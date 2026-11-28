@@ -273,11 +273,11 @@ describe("P5 wave A — bridge intent ops round-trip (law level, all platforms)"
       await expect(client.compileIntent({ ...COMPILE_DRAFT }, "sess-a1")).rejects.toMatchObject({
         name: "PayswapReaderBridgeError",
         code: "reader_error",
-        message: "intent compile face is not wired on this bridge server",
+        message: "[reader_error] intent compile face is not wired on this bridge server",
       });
       await expect(client.checkIntentEligibility("intent-1", "sess-a1")).rejects.toMatchObject({
         code: "reader_error",
-        message: "intent eligibility face is not wired on this bridge server",
+        message: "[reader_error] intent eligibility face is not wired on this bridge server",
       });
       server.stop();
       client.dispose();
@@ -297,7 +297,7 @@ describe("P5 wave A — bridge intent ops round-trip (law level, all platforms)"
       });
       await expect(client.compileIntent({ ...COMPILE_DRAFT }, "sess-a1")).rejects.toMatchObject({
         code: "reader_error",
-        message: "host-side intent runtime hiccup",
+        message: "[reader_error] host-side intent runtime hiccup",
       });
       const second = await client.compileIntent({ ...COMPILE_DRAFT }, "sess-a1");
       expect(second).toEqual(COMPILED);
@@ -316,7 +316,7 @@ describe("P5 wave A — bridge intent ops round-trip (law level, all platforms)"
       });
       await expect(client.compileIntent({ ...COMPILE_DRAFT }, "sess-a1")).rejects.toMatchObject({
         code: "reader_error",
-        message: "reader produced a value that failed the per-op law schema",
+        message: "[reader_error] reader produced a value that failed the per-op law schema",
       });
       server.stop();
       client.dispose();
