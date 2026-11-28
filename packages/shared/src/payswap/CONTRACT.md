@@ -625,3 +625,57 @@ intent 注册表；无 IO、无凭据、无 provider 触达）：**
 - **无权威外溢（§13.3/§13.5）**：本 wave 不产 adapter 面、不产签名/广播/提交
   面、不产链表、不产 connector 实现、不铸 grant；P7 authorization/
   reconciliation 门原样有效。结构断言与 wave 1–5 同款。
+
+**P5 wave A —— intent seam 接线半（compile_intent 数据路径 + 双缝注入 + bridge intent
+ops；doc 06 §2.4 compile face + doc 05 §7/§9 + PR #98 记录在案的缺口；shared
+intent-codes / eligibility-query（新建）+ operations compile wire union +
+account-reader-bridge intent ops —— wire 形状、闭集与桥协议单一事实源；无 IO、
+无凭据、无 provider 触达）：**
+
+- **compile wire union（operations.ts 单一事实源）**：`compile_intent` 的 wire 响应
+  data = 三臂 union `PayswapIntentCompileData`（broker 与插件共用，永不漂移）——
+  `compiled`（host 分配 intentId + no-secrets 意图投影 `PayswapIntentCompiledSummary`
+  + 编译器派生 `eligibilityQuery`）/ `clarification`（P4 wave 4 形状复用）/
+  `refused`（intent 拒绝码闭集）。compile 与 check 的分界（normative）：compile
+  回答「意图被编译成什么 / 缺什么材料 / 为什么被拒绝」，check 回答「编译产物对
+  连接证据的裁决」—— compile 的 refused 永不是三码连接/模式法则，check 的
+  `intent_unknown` 永不是 compile 的拒绝码。dispatch 数据半在三码法则判定
+  enabled + opted-in 且状态实读后咨询双缝（`intentCompiler` +
+  `intentEligibilityReader`）；缝抛错 = `internal_error`（接线法则住 broker
+  CONTRACT「P5 wave A 落地」段）。
+- **intent-codes / eligibility-query 单一事实源**：七枚 intent typed 拒绝码闭集
+  （intent_recipient_unverified / intent_sender_evidence_unavailable /
+  intent_amount_invalid / intent_currency_invalid / intent_kind_unknown /
+  intent_rail_unsupported / intent_operation_unsupported；消息零凭据材料）自 P4
+  wave 4 的 services intentCompiler.ts 迁入 shared `intent-codes.ts`；
+  `payswapEligibilityQuerySchema` + `PayswapEligibilityQuery` 同步迁入
+  `eligibility-query.ts`。services re-export 保持 P4 导出面不变（intentCompiler 经
+  `../eligibility/eligibilityEngine.js` 的导入原样；eligibilityEngine re-export
+  shared；eligibility-answer.ts 同款纪律）。成员资格永不复制：任何新增 arm 必须
+  先扩 shared 表；拒绝语义裁决仍住 services —— shared 只承载数据形状。
+- **bridge intent ops（request 消息闭集恰四 op）**：`overview` / `detail` 之外新增
+  `compile_intent` / `check_intent_eligibility`（strict zod）。intent 请求携带
+  sessionId hint 原样跨进程（桥不裁决 —— broker dispatch 的三码法则照常先于
+  reader）；intent 响应的 clarification / refused / `intent_unknown` 同为**值** ——
+  桥不吞 intent 语义（compile/check 的拒绝永不是 reader_error）；服务端 intent
+  face 缺席（未接线）对已过形状校验的请求答诚实 `reader_error`（配置事实，
+  不静默）。draft 深度校验内嵌 `payswapIntentCompileParamsSchema`；intent 值
+  schema 镜像 TS unions（compiled/clarification/refused 三臂 + check 面）；15 s
+  缺省预算与 op 缩放照旧。
+- **no-secrets 投影法则（`PayswapIntentCompiledSummary`）**：只投影操作者/模型
+  确认编译结果所需事实（kind / amount / purpose / operation / recipientId /
+  sender `{providerId, connectionId}` / rail? / deadline? / maxTotalCost?）；
+  **永不**投影 principalId、sender capabilityRevision、registry revision 等宿主
+  内部标识。services intent 的 senderAccountRef 含 principalId —— 恰因如此
+  **永不**上 wire；完整 intent 是宿主注册表的私有权威数据（account-connection
+  投影面同一纪律）。
+- **scope / `intent_unknown` 法则（缺席即不披露）**：intent 注册表进程本地
+  （desktop main，A2 接线），scope = (principalId, workspaceKey) 由 host 从已解析
+  会话解析；未知 intentId 与跨 scope 访问同答 `intent_unknown` —— absence is
+  not disclosure（不区分「不存在」与「不在本 scope」，不泄露存在性）。sessionId
+  是 resolve-not-assert 上下文（§8 已解析 hint 的透传；§8.1 resolver 端口照旧
+  workspace-key-only；context 永不作为身份断言返回）。
+- **诚实边界（deferred）**：bridge-client 双缝绑定 + intent runtime（desktop
+  main，registry 进程本地）随 A2 切片；elicitation UI 与 discover_routes 消费
+  随后续 P5 切片；六操作闭集不扩；P7 authorization/execution 门原样有效。
+  结构断言与 wave 1–6 同款。

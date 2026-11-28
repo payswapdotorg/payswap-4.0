@@ -11,6 +11,12 @@
  *    对端触达；token-only 回退被禁止。
  * 3. 端点落位（§3.1(2)/§3.4(1)）：per-boot 0700 目录 + 0600 socket + 绑定前拒绝/移除
  *    既有条目（server.ts 内执行，此处只负责编排与审计）。
+ *
+ * P5 wave A（intent seam 接线半）：boot options 正式声明 `intentEligibilityReader` 与
+ * `intentCompiler` 并同名转发进 server options —— 协调器自 P4 wave 4 已传入前者，但此前
+ * boot/server 两个 options 面都未声明，缝在 boot→server 一跳被丢弃。缺省语义不变（诚实
+ * fail-closed）；dispatch 请求携带 §8 已解析 sessionId 的 hint 透传（dispatch.ts
+ * `PayswapRequestContext`）。
  */
 
 import fs from "node:fs";
@@ -50,6 +56,8 @@ import {
 import type {
   PayswapAccountDetailReader,
   PayswapAccountOverviewReader,
+  PayswapIntentCompiler,
+  PayswapIntentEligibilityReader,
   PayswapLiveStateReader,
 } from "./dispatch.js";
 import type {
@@ -92,6 +100,19 @@ export interface PayswapBrokerBootOptions {
    * detail 数据面诚实缺席。仅当三码法则已判定 opted-in 且状态实读时被咨询。
    */
   accountDetailReader?: PayswapAccountDetailReader;
+  /**
+   * intent-eligibility reader（P5 wave A 正式接线 —— P4 wave 4 PR(b) 协调器传入但此前
+   * boot/server 两面都未声明，缝在此一跳被丢弃）：check_eligibility 的 intentId 解析半，
+   * 同名转发进 server options；见 dispatch.ts。缺省 → typed intent_unknown（诚实
+   * fail-closed）。
+   */
+  intentEligibilityReader?: PayswapIntentEligibilityReader;
+  /**
+   * intent-compiler seam（P5 wave A）：compile_intent 的 host 侧数据源，同名转发进
+   * server options；见 dispatch.ts。缺省 → compile 无数据路径（三码拒绝语义不变，
+   * 诚实 fail-closed）。
+   */
+  intentCompiler?: PayswapIntentCompiler;
   /** §8.1 会话 resolver（Step 5；缺省 → fail-closed session_unresolvable，见 server.ts）。 */
   sessionScopeResolver?: PayswapSessionScopeResolver;
   /** §8.3 实体工作区 resolver（Step 5；Wave 2 生产不接线，§13）。 */
@@ -269,6 +290,8 @@ export async function bootPayswapBroker(options: PayswapBrokerBootOptions): Prom
     liveStateReader: options.liveStateReader,
     accountOverviewReader: options.accountOverviewReader,
     accountDetailReader: options.accountDetailReader,
+    intentEligibilityReader: options.intentEligibilityReader,
+    intentCompiler: options.intentCompiler,
     sessionScopeResolver: options.sessionScopeResolver,
     entityWorkspaceResolver: options.entityWorkspaceResolver,
     seenRecords: options.seenRecords,

@@ -41,9 +41,18 @@ overview/detail reader 同门：仅当三码法则已判定 enabled + opted-in �
 （shared `operations.ts` 单一事实源 —— intent 解析失败是新 typed 码，不复用三码
 法则）；命中 → `{kind:"eligibility", answer}` / `{kind:"clarification", requests}`
 wire 联合原样（answer 形状法则已迁住 shared `eligibility-answer.ts`）。
-`compile_intent` params v2（additive optional）随本 PR 进 wire schema —— compile
-的 dispatch 数据半随 compile-face 切片（诚实边界：本 PR 不接编译器调用，六操作
-闭集不扩）。
+`compile_intent` params v2（additive optional）随本 PR 进 wire schema。
+
+P5 wave A 落地（intent seam 接线半，shared CONTRACT「P5 wave A」）：`compile_intent`
+的 dispatch 数据半落地 —— 注入面扩为双缝（`intentCompiler` + `intentEligibilityReader`，
+仅当三码法则已判定 enabled + opted-in 且状态实读时被咨询；抛错 internal_error；
+compile 拒答走 shared `intent-codes.ts` 七枚闭集，非三码法则）；dispatch 请求上下文
+携带 `sessionId`（§8 已解析 hint 的 resolve-not-assert 透传，永不作为身份断言）；
+compile 响应 = no-secrets projection + eligibilityQuery（shared `operations.ts` 的
+`PayswapIntentCompileData` 单一事实源 —— 完整 intent 与 principalId 永不上 wire）；
+boot/server/spawn-wiring 选项转发接全（A1 切片）；bridge-client 双缝绑定 + intent
+runtime（desktop main，registry 进程本地）随 A2 切片。诚实边界（deferred）：
+elicitation UI 与 discover_routes 消费随后续 P5 切片；六操作闭集不扩。
 
 ## 不变量
 

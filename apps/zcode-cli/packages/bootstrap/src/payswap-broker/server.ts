@@ -32,6 +32,11 @@
  * close()（ADR-6）：进入 shutting-down → 停止接纳 → **先**摘除 socket 路径（新连接从此
  * 找不到端点，§3.4/§10.3）→ 等待 live 连接归零，至多 closeGraceMs（默认 250ms）兜底强断
  * → finally 无条件清理 socket 文件 + per-boot 目录；幂等。
+ *
+ * P5 wave A（intent seam 转发半）：server options 面正式声明并透传 `intentEligibilityReader`
+ * 与 `intentCompiler`（boot 同名透传 —— 协调器自 P4 wave 4 已传入前者，但此前 boot/server
+ * 两个 options 面都未声明）。seam 缺省语义不变（诚实 fail-closed）；dispatch 请求携带
+ * §8 已解析 sessionId 的 hint 透传（dispatch.ts `PayswapRequestContext`）。
  */
 
 import { timingSafeEqual } from "node:crypto";
@@ -62,6 +67,8 @@ import {
   type PayswapAccountOverviewReader,
   type PayswapBrokerDispatch,
   type PayswapInstanceBinding,
+  type PayswapIntentCompiler,
+  type PayswapIntentEligibilityReader,
   type PayswapLiveStateReader,
 } from "./dispatch.js";
 import {
@@ -136,6 +143,17 @@ export interface PayswapBrokerServerOptions {
   /** ADR-P2-1 account-detail reader（boot 同名透传；见 dispatch.ts）。 */
   accountDetailReader?: PayswapAccountDetailReader;
   /**
+   * intent-eligibility reader（P5 wave A 正式声明 —— P4 wave 4 PR(b) 协调器传入但此前
+   * 本面未声明）：check_eligibility 的 intentId 解析半，boot 同名透传；见 dispatch.ts。
+   * 缺省 → typed intent_unknown（诚实 fail-closed）。
+   */
+  intentEligibilityReader?: PayswapIntentEligibilityReader;
+  /**
+   * intent-compiler seam（P5 wave A）：compile_intent 的 host 侧数据源，boot 同名透传；
+   * 见 dispatch.ts。缺省 → compile 无数据路径（三码拒绝语义不变，诚实 fail-closed）。
+   */
+  intentCompiler?: PayswapIntentCompiler;
+  /**
    * §8.1 会话 resolver（Step 5，ADR-8 D8.2）：live 实例请求的 sessionId hint 经此权威
    * 下游解析。**缺省 = fail-closed**（无 resolver → 一切 live 请求 session_unresolvable
    * —— 会话被解析而非被声明；与 liveStateReader 的宽松缺省不同：会话是每次 dispatch
@@ -192,6 +210,8 @@ export function createPayswapBrokerServer(options: PayswapBrokerServerOptions): 
     liveStateReader,
     accountOverviewReader,
     accountDetailReader,
+    intentEligibilityReader,
+    intentCompiler,
     sessionScopeResolver,
     entityWorkspaceResolver,
     seenRecords,
@@ -199,11 +219,14 @@ export function createPayswapBrokerServer(options: PayswapBrokerServerOptions): 
   const endpointPath = bootState.endpointPath;
   const endpointDir = path.dirname(endpointPath);
   const privateKey = bootState.keyPair.privateKey;
-  // §7 闭集 dispatch 表（Step 4 + P2.2 slice 3 概览真数据半）—— per-request 调用，无共享可变状态。
+  // §7 闭集 dispatch 表（Step 4 + P2.2 slice 3 概览真数据半 + P5 wave A intent 双 seam）
+  // —— per-request 调用，无共享可变状态。
   const dispatch: PayswapBrokerDispatch = createPayswapBrokerDispatch({
     liveStateReader,
     accountOverviewReader,
     accountDetailReader,
+    intentEligibilityReader,
+    intentCompiler,
   });
   // §9 seen-record 引擎（Step 6，ADR-9）：per-broker 实例（连接无关，§9.2）；同步纯内存
   // —— accept 判定+插入与退役解析各自是事件循环内不可交错的一步（§9.3(4) 原子性）。
@@ -672,9 +695,16 @@ export function createPayswapBrokerServer(options: PayswapBrokerServerOptions): 
 
       // (6) dispatch（§7 闭集六操作表 + §7.3 三码法则，Step 4）。per-op params 违例与
       // reader 故障是**绑定后**的桥接拒绝：request-attributed（绑定字段齐全，§6.4(3)
-      // 只对 pre-binding 拒绝要求 null-bound）。
+      // 只对 pre-binding 拒绝要求 null-bound）。P5 wave A：dispatch 请求携带 §8 已解析
+      // 的 sessionId hint 透传（resolve-not-assert；dispatch.ts PayswapRequestContext）。
       const outcome = await dispatch.resolveRequest(
-        { instanceId: mapped.instanceId, seq, op: opValue, params: request.params },
+        {
+          instanceId: mapped.instanceId,
+          seq,
+          op: opValue,
+          params: request.params,
+          sessionId: request.sessionId,
+        },
         { instanceBinding },
       );
       if (outcome.kind === "refused") {

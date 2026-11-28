@@ -28,6 +28,15 @@
  * 五操作维持 §7.3 拒绝语义（各自领域 —— intent/eligibility/routing/grant/
  * execution —— 随其切片落地，届时 not_connected 的 S2 前置由各领域自身证据驱动）。
  *
+ * P5 wave A（compile-face 数据半；shared CONTRACT「P5 wave A」）：`compile_intent`
+ * 与 `check_eligibility` 的 intent seam 同门 —— 仅当三码法则已判定 enabled +
+ * opted-in（not_connected 终态且状态**实读**）时被咨询。两臂都携带
+ * `PayswapRequestContext { sessionId }`：sessionId 是**已过 §8 权威解析的 hint 透传**
+ * （§8.1：会话被解析而非被声明 —— 本 context 只作 host 侧 scope 解析的输入，永不
+ * 回传为身份断言）；seam 缺省语义不变（compile 无 seam → 三码拒绝 —— 诚实
+ * fail-closed 保持；本 wave 前 compile 无数据路径的拒绝行为一字不变）。compile 的
+ * seam 故障与 eligibility reader 同类 → internal_error。
+ *
  * §7.4 dormant grant hook：`request_authorization` 的 dispatch 层预留 grant 校验步骤，
  * Wave 2 **休眠** —— 不铸造、不校验、不存储任何 grant；`authorizationId` 不是 Wave 1
  * 已知 params 键（§6.1(3) 1:1），schema 层即拒（Step 7 套件断言其永不到达 grant 逻辑）。
@@ -48,6 +57,8 @@ import {
   type PayswapBrokerResponseBody,
   type PayswapConnectionStatusProjection,
   type PayswapIntentCheckData,
+  type PayswapIntentCompileData,
+  type PayswapIntentCompileParams,
 } from "@zcode/shared/payswap";
 
 /** broker 观察到的 live 金融模式状态（§7.3 live 读，非子进程 env 快照）。 */
@@ -81,8 +92,46 @@ export type PayswapAccountOverviewReader =
 export type PayswapAccountDetailReader =
   (connectionId: string) => PayswapAccountOverviewDetail | Promise<PayswapAccountOverviewDetail>;
 
-export type PayswapIntentEligibilityReader =
-  (intentId: string) => PayswapIntentCheckData | null | Promise<PayswapIntentCheckData | null>;
+/**
+ * intent seam 的请求 context（P5 wave A）：**sessionId 透传 hint**。§8.1 已把会话
+ * 权威解析为注册条目的 sessionScope（workspace 绑定）；本 context 只把已过 §8 的
+ * sessionId 交给 host 侧 intent seam 做 scope 解析（principal/workspace 装配在
+ * host，模型陈述永不是 principal —— 见 intentCompiler 法则）。dispatch 永不
+ * 用本字段做任何身份断言；reader 侧把它当解析 hint，不当声明。
+ */
+export interface PayswapRequestContext {
+  sessionId: string;
+}
+
+/**
+ * intent-eligibility reader（P4 wave 4 PR(b)；P5 wave A 起签名携带请求 context）：
+ * `check_eligibility` 的 intentId 解析半 —— 仅当三码法则已判定 enabled +
+ * opted-in 且状态**实读**时被咨询（三码法则优先于数据路径 —— 数据永不绕过
+ * opt-in 门）；抛错 → internal_error（§6.3）。reader null → typed
+ * `intent_unknown`（intent 解析失败是独立 typed 码，不复用三码法则）。
+ * P5 wave A：context.sessionId 是 §8 已解析 hint 的透传 —— scope 裁决住 host
+ * 装配侧（intent runtime），broker 只透传（解析-not-声明纪律）。
+ */
+export type PayswapIntentEligibilityReader = (
+  intentId: string,
+  context: PayswapRequestContext,
+) => PayswapIntentCheckData | null | Promise<PayswapIntentCheckData | null>;
+
+/**
+ * intent-compiler seam（P5 wave A，compile-face 数据半）：`compile_intent` 的
+ * host 侧数据源 —— 输入是**已过 per-op strict schema 的解析 draft**（§6.1(4)
+ * pre-binding 已拒形状违例；schema 单一事实源 = shared
+ * `payswapIntentCompileParamsSchema`），输出是 shared `PayswapIntentCompileData`
+ * 三臂 union（compiled/clarification/refused —— intent 拒绝闭集，永不是三码
+ * 法则）。与兄弟 reader 同门：仅当三码法则已判定 enabled + opted-in 且状态
+ * **实读**时被咨询；缺省（seam 缺席）→ 三码拒绝（诚实 fail-closed）；抛错 →
+ * internal_error（§6.3）。intentId 铸造、principal 解析、证据解析全部住 host
+ * 装配侧 —— 本 seam 永不返回模型铸造的身份。
+ */
+export type PayswapIntentCompiler = (
+  draft: PayswapIntentCompileParams,
+  context: PayswapRequestContext,
+) => PayswapIntentCompileData | Promise<PayswapIntentCompileData>;
 
 /** §5.5 步 (4) 之后的实例绑定状态：live，或 disable 撤销（D5.6 流通到三码法则）。 */
 export type PayswapInstanceBinding = "live" | "disabled_revocation";
@@ -93,6 +142,12 @@ export interface PayswapDispatchRequest {
   op: PayswapBrokerOp;
   /** per-op schema 校验前的原始 params（unknown，§6.1 params record）。 */
   params: unknown;
+  /**
+   * 请求会话 id（P5 wave A）：§6.1 请求信封字段的透传（server 构造 dispatch 请求
+   * 时携带）—— 已过 §8.1 权威解析的 hint，intent seam 的 scope 输入（见
+   * `PayswapRequestContext` 法则注释）。dispatch 自身永不做身份断言。
+   */
+  sessionId: string;
 }
 
 export type PayswapDispatchResult =
@@ -115,6 +170,8 @@ export interface PayswapBrokerDispatchOptions {
    */
   accountDetailReader?: PayswapAccountDetailReader;
   intentEligibilityReader?: PayswapIntentEligibilityReader;
+  /** intent-compiler seam（P5 wave A；缺省 → compile 三码拒绝，诚实 fail-closed）。 */
+  intentCompiler?: PayswapIntentCompiler;
 }
 
 export interface PayswapBrokerDispatch {
@@ -139,6 +196,7 @@ export function createPayswapBrokerDispatch(
   const accountOverviewReader = options.accountOverviewReader;
   const accountDetailReader = options.accountDetailReader;
   const intentEligibilityReader = options.intentEligibilityReader;
+  const intentCompiler = options.intentCompiler;
   return {
     async resolveRequest(request, context) {
       const schema = PAYSWAP_OPERATION_PARAMS_SCHEMAS[request.op as PayswapBrokerOp];
@@ -234,7 +292,10 @@ export function createPayswapBrokerDispatch(
       ) {
         let data: PayswapIntentCheckData | null;
         try {
-          data = await intentEligibilityReader((params.data as { intentId: string }).intentId);
+          // P5 wave A：context.sessionId 透传（§8 已解析 hint —— 解析-not-声明）。
+          data = await intentEligibilityReader((params.data as { intentId: string }).intentId, {
+            sessionId: request.sessionId,
+          });
         } catch {
           return { kind: "refused", code: "internal_error", retryable: false };
         }
@@ -243,6 +304,30 @@ export function createPayswapBrokerDispatch(
             kind: "dispatched",
             body: { ok: true, seq: request.seq, data: payswapIntentUnknown() },
           };
+        }
+        return {
+          kind: "dispatched",
+          body: { ok: true, seq: request.seq, data },
+        };
+      }
+      // P5 wave A：compile_intent 的数据半 —— 与 check_eligibility 同门（enabled +
+      // opted-in 且状态实读）。seam 输入是已过 per-op strict schema 的解析 draft；
+      // 输出三臂 union 原样入 data（compile 的 refused 永不是三码法则 —— 见
+      // shared operations.ts 分界法则）。seam 缺席（缺省）不触 —— 三码拒绝是
+      // 唯一真话（诚实 fail-closed；本 wave 前的拒绝行为一字不变）。
+      if (
+        code === "not_connected" &&
+        stateWasRead &&
+        request.op === "compile_intent" &&
+        intentCompiler !== undefined
+      ) {
+        let data: PayswapIntentCompileData;
+        try {
+          data = await intentCompiler(params.data as PayswapIntentCompileParams, {
+            sessionId: request.sessionId,
+          });
+        } catch {
+          return { kind: "refused", code: "internal_error", retryable: false };
         }
         return {
           kind: "dispatched",
