@@ -135,15 +135,15 @@ export interface PayswapDesktopAccountRuntime {
 function mintPayswapIntentId(): string {
   const bytes = randomBytes(16);
   const ms = Date.now();
-  bytes[0] = Math.floor(ms / 2 ** 40) & 0xff;
-  bytes[1] = Math.floor(ms / 2 ** 32) & 0xff;
-  bytes[2] = Math.floor(ms / 2 ** 24) & 0xff;
-  bytes[3] = Math.floor(ms / 2 ** 16) & 0xff;
-  bytes[4] = Math.floor(ms / 2 ** 8) & 0xff;
-  bytes[5] = ms & 0xff;
-  bytes[6] = 0x70 | (bytes[6] & 0x0f);
-  bytes[8] = 0x80 | (bytes[8] & 0x3f);
-  const hex = Buffer.from(bytes).toString("hex");
+  bytes.writeUInt8(Math.floor(ms / 2 ** 40) & 0xff, 0);
+  bytes.writeUInt8(Math.floor(ms / 2 ** 32) & 0xff, 1);
+  bytes.writeUInt8(Math.floor(ms / 2 ** 24) & 0xff, 2);
+  bytes.writeUInt8(Math.floor(ms / 2 ** 16) & 0xff, 3);
+  bytes.writeUInt8(Math.floor(ms / 2 ** 8) & 0xff, 4);
+  bytes.writeUInt8(ms & 0xff, 5);
+  bytes.writeUInt8(0x70 | (bytes.readUInt8(6) & 0x0f), 6);
+  bytes.writeUInt8(0x80 | (bytes.readUInt8(8) & 0x3f), 8);
+  const hex = bytes.toString("hex");
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`;
 }
 

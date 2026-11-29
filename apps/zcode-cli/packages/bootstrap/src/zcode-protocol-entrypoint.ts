@@ -318,7 +318,10 @@ export async function runZCodeProtocolAgent(
             intentCompiler: (draft, context) =>
               activePayswapReaderBridgeClient.compileIntent(draft, context.sessionId),
             intentEligibilityReader: (intentId, context) =>
-              activePayswapReaderBridgeClient.checkIntentEligibility(intentId, context.sessionId),
+              // coordinator seam 法则（A1）：null = intent_unknown（dispatch 组
+              // payswapIntentUnknown() 上 wire）；client 的 typed refused 臂恰是
+              // unknown —— 适配在此，不在桥。
+              activePayswapReaderBridgeClient.checkIntentEligibility(intentId, context.sessionId).then((data) => (data.kind === "refused" ? null : data)),
           }
         : {}),
       // 长会话宿主：同 create-app —— broker 存活期 = 进程存活期（idle 轮换 = 元组过期）。

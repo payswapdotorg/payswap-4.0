@@ -54,6 +54,7 @@ import {
   type PayswapIntentCompileParams,
   type PayswapIntentCompiledSummary,
   type PayswapIntentUnknownData,
+  type PayswapVerifiedRecipientEvidence,
 } from "@zcode/shared/payswap";
 
 /** host 从已解析会话解析出的作用域（§8 已解析事实 —— 永不来自模型输入）。 */
@@ -80,26 +81,8 @@ export interface PayswapIntentRuntimeDependencies {
    */
   readonly resolveSenderCapability: (senderConnectionId: string) => PayswapCapabilityRecord | null;
   /** verified-recipient 证据（wave 3 的读取半）；null = 缺席（typed 拒绝）。 */
-  readonly resolveRecipientEvidence: (recipientId: string) => PayswapVerifiedRecipientEvidenceLike | null;
+  readonly resolveRecipientEvidence: (recipientId: string) => PayswapVerifiedRecipientEvidence | null;
 }
-
-/** 结构最小证据类型（形状法则住 shared parties.ts —— 本模块只消费不重建）。 */
-export type PayswapVerifiedRecipientEvidenceLike = {
-  readonly kind: "verified-recipient";
-  readonly recipientId: string;
-  readonly identity: {
-    readonly displayName?: string;
-    readonly evidenceRef: string;
-    readonly source: string;
-    readonly verifiedAt: string;
-  };
-  readonly acceptances: ReadonlyArray<{
-    readonly rail: { readonly class: string; readonly detail?: string };
-    readonly currency?: string;
-    readonly amountBounds?: { readonly min?: string; readonly max?: string };
-  }>;
-  readonly freshnessBoundMs: number;
-};
 
 export interface PayswapIntentRuntime {
   /** compile_intent 的编排半（host 解析 → 证据 → 编译 → declare → 投影）。 */

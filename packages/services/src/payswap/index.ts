@@ -136,11 +136,11 @@ export {
   type PayswapMppChallengeRegistryFace,
   type PayswapProtocolChallengeRecord,
   type PayswapProtocolChallengeRegistry,
-  type PayswapProtocolHost,
-  type PayswapProtocolHostInboundOutcome,
-  type PayswapProtocolHostOptions,
-  type PayswapProtocolRuntime,
-  type PayswapProtocolRuntimeDependencies,
+  type PayswapX402AdvertiseInput,
+  type PayswapX402CredentialConsume,
+  type PayswapX402PaymentRegistryFace,
+  type PayswapX402RequirementsMatch,
+  type PayswapX402RequirementsRecord,
 } from "./protocols/challengeRegistry.js";
 export {
   createPayswapHostEvidenceAuthority,
