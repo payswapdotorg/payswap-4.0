@@ -14,6 +14,12 @@
  * （§6.3）永不混淆）。插件侧 Wave 1 快照拒绝（`snapshotRefusal`）与其消息同文 ——
  * bootstrap 不能 import 插件包（方向相反），单一事实源注释在此（与 Step 3 的
  * not_connected 临时回答同一条纪律）。
+ *
+ * P5 wave A：`compile_intent` 的 wire 响应 data（三臂 union）入本文件 ——
+ * compiled（意图投影 + 派生 eligibilityQuery）/ clarification（P4 wave 4 形状
+ * 复用）/ refused（intent 拒绝码闭集，单一事实源 = shared `intent-codes.ts`）。
+ * dispatch 数据半（seam 转发链 boot/server/spawn-wiring + reader 桥意图 ops）
+ * 随 P5 wave A 同波落地。
  */
 
 import { z } from "zod";
@@ -29,6 +35,8 @@ import {
   payswapPurposeCodeSchema,
 } from "./parties.js";
 import type { PayswapEligibilityAnswer } from "./eligibility-answer.js";
+import type { PayswapEligibilityQuery } from "./eligibility-query.js";
+import type { PayswapIntentRefusalCode } from "./intent-codes.js";
 
 // ---------------------------------------------------------------------------
 // per-op params schema（§6.1(3)/§7.1 —— Wave 1 工具面 1:1）
@@ -49,9 +57,11 @@ const compileIntentParams = z
  * optional 字段，v1 五键不变；CONTRACT「P4 wave 4」）。kind 的闭集成员资格是语义
  * 检查（编译器 typed `intent_kind_unknown`），wire 层不 enum-gate；rail/purpose/
  * maxTotalCost/deadline/privacy/数值字段由 wave 3 parties.ts schema 结构性 gate
- * （违例 = §6.1(4) request_invalid，pre-binding）。
+ * （违例 = §6.1(4) request_invalid，pre-binding）。P5 wave A 起导出为
+ * `payswapIntentCompileParamsSchema` —— dispatch compile seam 与 reader 桥的
+ * 意图 op 以本 schema 为输入形状单一事实源（schema 演化即类型演化，永不手写复本）。
  */
-const compileIntentParamsV2 = compileIntentParams
+export const payswapIntentCompileParamsSchema = compileIntentParams
   .extend({
     kind: z.string().optional(),
     senderConnectionId: z.string().optional(),
@@ -91,13 +101,20 @@ const accountOverviewParams = z
 export const PAYSWAP_OPERATION_PARAMS_SCHEMAS: Readonly<
   Record<PayswapBrokerOp, z.ZodType>
 > = {
-  compile_intent: compileIntentParamsV2,
+  compile_intent: payswapIntentCompileParamsSchema,
   check_eligibility: intentIdParams,
   discover_routes: intentIdParams,
   request_authorization: intentIdParams,
   get_execution_status: executionStatusParams,
   get_account_overview: accountOverviewParams,
 };
+
+/**
+ * compile_intent 解析后的 params 类型（P5 wave A）：dispatch 的 compile seam 与
+ * reader 桥的意图 op 以本类型为输入形状 —— 与 per-op schema 单一事实源（schema
+ * 演化即类型演化，永不手写复本）。
+ */
+export type PayswapIntentCompileParams = z.infer<typeof payswapIntentCompileParamsSchema>;
 
 // ---------------------------------------------------------------------------
 // §6.1 请求信封 schema（`.strict()` —— 未知键拒绝；shipped trace triple）
@@ -236,3 +253,55 @@ export function payswapIntentUnknown(): PayswapIntentUnknownData {
     },
   };
 }
+
+// ---------------------------------------------------------------------------
+// §6.2/P5 wave A —— compile_intent 的 wire 响应形状单一事实源（broker 与插件
+// 共用，永不漂移）。三臂 union：compiled（no-secrets 投影 + 派生
+// eligibilityQuery）/ clarification（P4 wave 4 形状复用）/ refused（intent
+// 拒绝码闭集 —— shared intent-codes.ts 单一事实源）。
+// ---------------------------------------------------------------------------
+
+/**
+ * `compiled` 臂的意图投影（**no-secrets 投影法则**，normative）：只投影操作者/
+ * 模型确认编译结果所需的事实 —— kind/金额/用途/操作/收付方引用与用户约束；
+ * **永不**投影 principalId、sender 的 capabilityRevision、registry revision
+ * 等宿主内部标识。完整 intent 是宿主注册表的私有权威数据，wire 面只答投影
+ * （与 account-connection 投影面同一纪律）。
+ */
+export interface PayswapIntentCompiledSummary {
+  readonly kind: string;
+  readonly amount: { readonly value: string; readonly currency: string };
+  readonly purpose: string;
+  readonly operation: string;
+  readonly recipientId: string;
+  readonly sender: { readonly providerId: string; readonly connectionId: string };
+  readonly rail?: string;
+  readonly deadline?: string;
+  readonly maxTotalCost?: { readonly value: string; readonly currency: string };
+}
+
+/** compile 成功臂：host 分配的 intentId + 意图投影 + 编译器派生的 eligibilityQuery。 */
+export interface PayswapIntentCompiledData {
+  kind: "compiled";
+  intentId: string;
+  summary: PayswapIntentCompiledSummary;
+  eligibilityQuery: PayswapEligibilityQuery;
+}
+
+/** intent 拒绝臂：P4 wave 4 七枚闭集（shared intent-codes.ts；消息零凭据材料）。 */
+export interface PayswapIntentRefusedData {
+  kind: "refused";
+  refusal: { code: PayswapIntentRefusalCode; message: string };
+}
+
+/**
+ * `compile_intent` 的 wire 响应 data（三臂）。与 `PayswapIntentCheckData`
+ * （check_eligibility）的分界（normative）：compile 回答「意图被编译成什么 /
+ * 缺什么材料 / 为什么被拒绝」；check 回答「编译产物对连接证据的裁决」。两个面
+ * 永不互换 —— compile 的 refused 永不是三码连接/模式法则，check 的
+ * intent_unknown 永不是 compile 的拒绝码。
+ */
+export type PayswapIntentCompileData =
+  | PayswapIntentCompiledData
+  | PayswapIntentClarificationData
+  | PayswapIntentRefusedData;

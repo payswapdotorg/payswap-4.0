@@ -42,6 +42,7 @@ import {
   payswapPurposeCodeSchema,
   payswapSenderAccountRefSchema,
   type PayswapClarificationRequest,
+  type PayswapIntentRefusalCode,
   type PayswapVerifiedRecipientEvidence,
 } from "@zcode/shared/payswap";
 // P4 wave 4 PR(b)：clarification 行类型迁住 shared（operations.ts wire 单一事实源）——
@@ -79,18 +80,12 @@ export const PAYSWAP_INTENT_OPERATION_MAP: Readonly<Record<PayswapIntentKind, st
 
 // ---------------------------------------------------------------------------
 // typed 拒绝闭集（七枚 —— 闭集，不扩）
+// P5 wave A：闭集单一来源移住 shared（intent-codes.ts）—— 此处 re-export 保持
+// 导出面不变，内部类型引用共用同一份 shared 实现（eligibility-answer.ts 同款）。
 // ---------------------------------------------------------------------------
 
-export const PAYSWAP_INTENT_REFUSAL_CODES = [
-  "intent_recipient_unverified",
-  "intent_sender_evidence_unavailable",
-  "intent_amount_invalid",
-  "intent_currency_invalid",
-  "intent_kind_unknown",
-  "intent_rail_unsupported",
-  "intent_operation_unsupported",
-] as const;
-export type PayswapIntentRefusalCode = (typeof PAYSWAP_INTENT_REFUSAL_CODES)[number];
+export { PAYSWAP_INTENT_REFUSAL_CODES } from "@zcode/shared/payswap";
+export type { PayswapIntentRefusalCode } from "@zcode/shared/payswap";
 
 // ---------------------------------------------------------------------------
 // draft（compile_intent params v2 的编译器侧形状 —— PR(b) 在 operations.ts 落

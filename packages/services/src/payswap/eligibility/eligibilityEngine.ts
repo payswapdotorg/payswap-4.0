@@ -22,10 +22,11 @@
  *    不是授权（doc 12 §2.2）。
  */
 
-import { z } from "zod";
 import type { PayswapCapabilityRecord } from "../capability/capabilityRegistry.js";
 import type {
   PayswapEligibilityAnswer,
+  PayswapEligibilityConstraints,
+  PayswapEligibilityQuery,
   PayswapEligibilityRefusalCode,
 } from "@zcode/shared/payswap";
 
@@ -33,40 +34,17 @@ import type {
 // query / answer 形状（doc 05 §7）
 // ---------------------------------------------------------------------------
 
-export const payswapEligibilityConstraintsSchema = z
-  .object({
-    country: z.string().min(1).optional(),
-    currency: z.string().min(1).optional(),
-    amount: z.string().regex(/^-?\d+$/).optional(),
-    method: z.string().min(1).optional(),
-    recipientKind: z.string().min(1).optional(),
-    purpose: z.string().min(1).optional(),
-    product: z.string().min(1).optional(),
-    entitlement: z.string().min(1).optional(),
-    chain: z.string().min(1).optional(),
-    // P4 wave 6：验收点名的区块链约束尾部。token/wallet/destination/contractOperation/
-    // finality 的值面与兄弟维度同纪律（自由字符串 —— 链专属词汇不发明，canonical
-    // 形由证据/adapter 切片承载）；feeCap = gas/fee 上限的最小单位非负整数字符串
-    //（BigInt 安全，与 amount 同形 —— 共用 min/max 界限裁决）。network 不另立维度
-    //（canonical chain id 即网络身份）—— TL 决定，见 shared CONTRACT「P4 wave 6」。
-    token: z.string().min(1).optional(),
-    wallet: z.string().min(1).optional(),
-    destination: z.string().min(1).optional(),
-    contractOperation: z.string().min(1).optional(),
-    feeCap: z.string().regex(/^\d+$/).optional(),
-    finality: z.string().min(1).optional(),
-  })
-  .strict();
-export type PayswapEligibilityConstraints = z.infer<typeof payswapEligibilityConstraintsSchema>;
-
-export const payswapEligibilityQuerySchema = z
-  .object({
-    operation: z.string().min(1),
-    connectionId: z.string().min(1),
-    constraints: payswapEligibilityConstraintsSchema,
-  })
-  .strict();
-export type PayswapEligibilityQuery = z.infer<typeof payswapEligibilityQuerySchema>;
+// P5 wave A：query/constraints wire schema 迁住 shared（eligibility-query.ts ——
+// compile 响应携带的 wire 单一事实源）。本模块 re-export 保持 wave-2 导出面不变：
+// 单一实现，永不漂移。
+export {
+  payswapEligibilityConstraintsSchema,
+  payswapEligibilityQuerySchema,
+} from "@zcode/shared/payswap";
+export type {
+  PayswapEligibilityConstraints,
+  PayswapEligibilityQuery,
+} from "@zcode/shared/payswap";
 
 // P4 wave 4 PR(b)：answer 法则迁住 shared（eligibility-answer.ts —— wire 形状
 // 单一事实源）。本模块 re-export 保持 wave-2 导出面不变：单一实现，永不漂移。

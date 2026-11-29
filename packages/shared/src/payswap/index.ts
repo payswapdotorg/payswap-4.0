@@ -21,6 +21,10 @@
  * （account-connection.ts：PSP 存储键模板、连接记录/状态投影 schema、Stripe
  * authSpec 事实、账户服务 typed refusal —— doc 05 §5 + doc 06 §2.2）也在此：
  * services 账户服务与 law 级测试共用同一份实现。
+ *
+ * P5 wave A（intent seam 接线半）：intent 拒答码闭集（intent-codes.ts，services 的
+ * 单一来源移入 shared，services 侧 re-export 面）与 eligibility query wire
+ * schema（eligibility-query.ts，compile 响应携带）经本 barrel 导出。
  */
 
 export * from "./canonical-json.js";
@@ -46,6 +50,8 @@ export * from "./credential-security.js";
 export * from "./account-connection.js";
 export * from "./account-connection-rpc.js";
 export * from "./account-data.js";
+export * from "./intent-codes.js";
+export * from "./eligibility-query.js";
 export * from "./eligibility-answer.js";
 export * from "./account-reader-bridge.js";
 export * from "./protocols/protocol-facts.js";

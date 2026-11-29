@@ -22,6 +22,11 @@
  *   servers（不注入半组；子进程无凭据 → Wave 1 fail-closed 拒绝路径，§4.4(1)）。
  * - **live 状态 reader（§7.3）**：缺省 reader 每次请求现读合并 config（enabled map +
  *   financialWorkspace opt-in，非子进程 env 快照 —— T2/T3 live-flip 的基础）。
+ *
+ * P5 wave A（intent seam 接线半）：协调器选项补齐 `intentCompiler`（eligibility 选项
+ * P4 wave 4 已在，自此经 boot/server 同名缝真正流通），二者按同款条件展开纪律转发给
+ * boot —— 缺省不注入（dispatch 三码拒答 / intent_unknown 合成，诚实 fail-closed）。
+ * 生产绑定（入口面 reader bridge 客户端 → desktop main 的 intent 运行时）随 P5-A2。
  */
 
 import { randomBytes, randomUUID } from "node:crypto";
@@ -45,6 +50,7 @@ import {
 import type {
   PayswapAccountDetailReader,
   PayswapAccountOverviewReader,
+  PayswapIntentCompiler,
   PayswapIntentEligibilityReader,
   PayswapLiveStateReader,
 } from "./dispatch.js";
@@ -94,7 +100,20 @@ export interface PayswapBrokerCoordinatorOptions {
    * 生产装配经账户运行时绑定（createPayswapAccountRuntime.accountDetailReader）。
    */
   accountDetailReader?: PayswapAccountDetailReader;
+  /**
+   * intent-eligibility reader（P5 wave A 接线面 —— P4 wave 4 预留的选项自此真正流通）：
+   * check_eligibility 的 intentId 门面经 boot/server 同名缝转发到 dispatch（reader 收
+   * {sessionId} 上下文）。缺省 → dispatch 合成 intent_unknown（唯一合成点，fail-closed）。
+   * 生产绑定（A2）经 reader bridge 客户端到 desktop main；unknown→null 映射在入口绑定面。
+   */
   intentEligibilityReader?: PayswapIntentEligibilityReader;
+  /**
+   * intent-compiler seam（P5 wave A）：compile_intent 的宿主数据面，经 boot/server 同名缝
+   * 转发到 dispatch 数据路径（仍在三码门之内）。缺省 → compile 无数据路径（三码拒答，
+   * 诚实 fail-closed）。生产绑定（A2）经 reader bridge 客户端到 desktop main 的 intent
+   * 运行时（主机权威 principal，模型输入永不是 principal）。
+   */
+  intentCompiler?: PayswapIntentCompiler;
   /**
    * §8.1 会话 resolver（Step 5，ADR-8 D8.6）：构造时初值（app 面在此一次性绑定）；
    * 协议宿主面用 bindSessionScopeResolver 延迟绑定（server 构造晚于协调器）。未绑定
@@ -203,6 +222,9 @@ export function createPayswapBrokerCoordinator(
           : {}),
         ...(options.intentEligibilityReader !== undefined
           ? { intentEligibilityReader: options.intentEligibilityReader }
+          : {}),
+        ...(options.intentCompiler !== undefined
+          ? { intentCompiler: options.intentCompiler }
           : {}),
         sessionScopeResolver: sessionScopeFacade,
         ...(options.entityWorkspaceResolver !== undefined
