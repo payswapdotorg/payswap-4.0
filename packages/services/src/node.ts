@@ -3493,3 +3493,14 @@ export {
   type PayswapIntentRefusalCode,
   type PayswapIntentRegistry,
 } from "#src/payswap/index.js";
+
+// PaySwap P5 wave A2：intent 运行时（compile → declare → check 编排；scope =
+// (principalId, workspaceKey) host 解析，缺席即不披露；进程本地注册表 —— P7
+// 才有 persistence；desktop main 装配（D3），broker 进程不持有注册表状态）。
+// 经 services-payswap 模块的 publicEntrypoint 桶导出（architecture-governance）。
+export {
+  createPayswapIntentRuntime,
+  type PayswapIntentRuntime,
+  type PayswapIntentRuntimeDependencies,
+  type PayswapIntentScopeResolution,
+} from "#src/payswap/index.js";

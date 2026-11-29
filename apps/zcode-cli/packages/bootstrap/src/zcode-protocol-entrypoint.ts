@@ -310,6 +310,15 @@ export async function runZCodeProtocolAgent(
             accountOverviewReader: () => activePayswapReaderBridgeClient.accountOverviewReader(),
             accountDetailReader: (connectionId: string) =>
               activePayswapReaderBridgeClient.accountDetailReader(connectionId),
+            // P5 wave A2（意图双缝，shared CONTRACT「P5 wave A」+ 桥法则 3）：
+            // compile_intent / check_intent_eligibility 的桥形绑定 —— sessionId 是
+            // §8 已解析 hint 的透传（桥不裁决；stub 一切失败 = throw → §7.3
+            // internal_error，与两 reader 同门）。标记缺席 → 双缝不绑定 =
+            // 既有 fail-closed 缺省（拓扑不变）。
+            intentCompiler: (draft, context) =>
+              activePayswapReaderBridgeClient.compileIntent(draft, context.sessionId),
+            intentEligibilityReader: (intentId, context) =>
+              activePayswapReaderBridgeClient.checkIntentEligibility(intentId, context.sessionId),
           }
         : {}),
       // 长会话宿主：同 create-app —— broker 存活期 = 进程存活期（idle 轮换 = 元组过期）。

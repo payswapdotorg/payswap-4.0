@@ -30,6 +30,15 @@
  *    账户运行时重建而重建**：challenge 注册表是宿主实例状态（challengeRegistry
  *    法则 2），否则一次钥匙串事件就会静默重置重放状态。时钟与账户运行时共用
  *    同一注入的 `now` 时间源（生产 = 真实时钟）。
+ * 7. **intent 运行时恰装配一次（P5 wave A2）**：`intentResolvers` 在位 →
+ *    services 的 `createPayswapIntentRuntime` 在构造时创建（纯内存装配，无 IO、
+ *    不触键 store），`serve()` 恰接线 compile_intent / check_intent_eligibility
+ *    双意图面（sessionId hint 透传 —— 桥不裁决）；resolvers 缺席 = 意图面不接线
+ *    → 桥的诚实 reader_error（配置事实，account-reader-bridge 法则 4）。
+ *    principal 永远 host 解析（D4：resolvePrincipal(sessionId) —— 模型陈述永不
+ *    是 principal）；intentId 缺省铸造 = RFC 9562 UUIDv7（48-bit unix-ms +
+ *    随机位，满足编译器的 UUIDV7_REGEX 形状法则）；时钟缺省 = 真实时钟（法则 6
+ *    同款）；intent 注册表进程本地、不随账户运行时重建而重建（单写者，D3）。
  */
 
 import {
@@ -37,18 +46,49 @@ import {
   type PayswapReaderBridgePort,
   type PayswapReaderBridgeServer,
 } from "@zcode/shared/payswap";
+import type { PayswapVerifiedRecipientEvidence } from "@zcode/shared/payswap";
 import {
   createPayswapAccountRuntime,
+  createPayswapIntentRuntime,
   createPayswapProtocolRuntime,
   type PayswapAccountRuntime,
   type PayswapAccountRuntimeDependencies,
+  type PayswapCapabilityRecord,
   type PayswapProtocolRuntime,
 } from "@zcode/services/node";
+import { randomBytes } from "node:crypto";
 import {
   warmupPayswapPspRuntimeEnv,
   type PayswapPspWarmupResult,
 } from "./accountWarmup.js";
 import type { PayswapPspKeyStore } from "./pspCredentialKeyStore.js";
+
+/** host 从已解析会话解析出的意图作用域（D4 —— 永不来自模型输入）。 */
+export interface PayswapDesktopIntentScopeResolution {
+  readonly principalId: string;
+  readonly workspaceKey: string;
+}
+
+/**
+ * 意图运行时的证据解析半（全部 host 注入 —— 本模块不实现解析）：
+ * sender 记录按发送方连接引用现取（compile 传 draft.senderConnectionId、check
+ * 传 query.connectionId）；recipient 证据按 recipientId 现取；null = 证据缺席
+ * （typed 拒绝 / 引擎 evidence-unavailable —— 由编译器/引擎裁决，永不本模块造）。
+ */
+export interface PayswapDesktopIntentResolvers {
+  resolvePrincipal(sessionId: string): PayswapDesktopIntentScopeResolution | null;
+  resolveSenderCapability(senderConnectionId: string): PayswapCapabilityRecord | null;
+  resolveRecipientEvidence(recipientId: string): PayswapVerifiedRecipientEvidence | null;
+}
+
+export interface PayswapDesktopIntentRuntimeOptions {
+  /** 缺省 = 真实时钟（法则 6/7 同款生产缺省）。 */
+  now?: () => string;
+  /** 缺省 = 本模块的 RFC 9562 UUIDv7 铸造器（法则 7）。 */
+  idMinter?: () => string;
+  /** 缺省 = eligibility 引擎的 24h 法则。 */
+  stalenessMs?: number;
+}
 
 export interface PayswapDesktopAccountRuntimeOptions {
   /** PSP 键 store（真实装配 = createPayswapPspKeyStore(safeStorage, platform, fs)）。 */
@@ -57,6 +97,15 @@ export interface PayswapDesktopAccountRuntimeOptions {
   onWarmupError?: (error: unknown) => void;
   /** runtime 依赖注入（store 路径/transport/时钟/ID 铸造；env 由本模块持有 —— 法则 2）。 */
   runtimeDependencies?: Omit<PayswapAccountRuntimeDependencies, "env">;
+  /**
+   * 意图运行时的 host 解析半（P5 wave A2，法则 7）。在位 → compile_intent /
+   * check_intent_eligibility 双缝接线（services intent 运行时应答）；缺席 →
+   * 意图面不接线（桥的诚实 reader_error —— 桥法则 4）。真实证据源随连接流
+   * 切片落地；本切片只装配接线半。
+   */
+  intentResolvers?: PayswapDesktopIntentResolvers;
+  /** 意图运行时的时钟/铸造/新鲜度覆盖（全缺省 —— 法则 7）。 */
+  intentRuntimeOptions?: PayswapDesktopIntentRuntimeOptions;
 }
 
 export interface PayswapDesktopAccountRuntime {
@@ -79,9 +128,29 @@ export interface PayswapDesktopAccountRuntime {
 }
 
 /**
- * 受监督账户运行时装配（法则 1-6）。除协议运行时（纯内存、构造即装配）外无
- * boot 副作用 —— 首个请求/预热才触达键 store；runtime 内部懒装配（store/凭据
- * 文件按操作触达）。
+ * 缺省 intentId 铸造（法则 7）：RFC 9562 UUIDv7 —— 48-bit unix-ms（big-endian，
+ * bytes 0-5）+ ver 7 + 12-bit rand_a + var 10 + 62-bit rand_b。满足编译器的
+ * UUIDV7_REGEX 形状法则（编译器永不产 id —— host 铸造是它的注入前提）。
+ */
+function mintPayswapIntentId(): string {
+  const bytes = randomBytes(16);
+  const ms = Date.now();
+  bytes[0] = Math.floor(ms / 2 ** 40) & 0xff;
+  bytes[1] = Math.floor(ms / 2 ** 32) & 0xff;
+  bytes[2] = Math.floor(ms / 2 ** 24) & 0xff;
+  bytes[3] = Math.floor(ms / 2 ** 16) & 0xff;
+  bytes[4] = Math.floor(ms / 2 ** 8) & 0xff;
+  bytes[5] = ms & 0xff;
+  bytes[6] = 0x70 | (bytes[6] & 0x0f);
+  bytes[8] = 0x80 | (bytes[8] & 0x3f);
+  const hex = Buffer.from(bytes).toString("hex");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`;
+}
+
+/**
+ * 受监督账户运行时装配（法则 1-7）。除协议运行时（纯内存、构造即装配）与意图
+ * 运行时（resolvers 在位时构造，纯内存）外无 boot 副作用 —— 首个请求/预热才触达
+ * 键 store；runtime 内部懒装配（store/凭据文件按操作触达）。
  */
 export function createPayswapDesktopAccountRuntime(
   options: PayswapDesktopAccountRuntimeOptions,
@@ -99,6 +168,24 @@ export function createPayswapDesktopAccountRuntime(
   const protocolRuntime = createPayswapProtocolRuntime(
     accountNow === undefined ? {} : { clock: () => new Date(accountNow()) },
   );
+  // 法则 7：意图运行时恰装配一次（resolvers 在位时；纯内存构造）。resolvers
+  // 缺席 → 意图面不接线（桥的诚实 reader_error）—— 不发明缺省 principal。
+  const intentResolvers = options.intentResolvers;
+  const intentRuntime =
+    intentResolvers === undefined
+      ? null
+      : createPayswapIntentRuntime({
+          resolvePrincipal: (sessionId) => intentResolvers.resolvePrincipal(sessionId),
+          resolveSenderCapability: (senderConnectionId) =>
+            intentResolvers.resolveSenderCapability(senderConnectionId),
+          resolveRecipientEvidence: (recipientId) =>
+            intentResolvers.resolveRecipientEvidence(recipientId),
+          now: options.intentRuntimeOptions?.now ?? (() => new Date().toISOString()),
+          idMinter: options.intentRuntimeOptions?.idMinter ?? mintPayswapIntentId,
+          ...(options.intentRuntimeOptions?.stalenessMs !== undefined
+            ? { stalenessMs: options.intentRuntimeOptions.stalenessMs }
+            : {}),
+        });
 
   async function ensureRuntime(): Promise<PayswapAccountRuntime> {
     const warm = custodianRequired
@@ -145,6 +232,14 @@ export function createPayswapDesktopAccountRuntime(
           const runtime = await ensureRuntime();
           return runtime.accountDetailReader(connectionId);
         },
+        ...(intentRuntime === null
+          ? {}
+          : {
+              intentCompiler: (draft, context) =>
+                intentRuntime.compile(draft, context.sessionId),
+              intentEligibilityReader: (intentId, context) =>
+                intentRuntime.checkEligibility(intentId, context.sessionId),
+            }),
       });
     },
   };

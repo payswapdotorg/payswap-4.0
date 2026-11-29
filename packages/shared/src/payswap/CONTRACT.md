@@ -675,7 +675,8 @@ account-reader-bridge intent ops —— wire 形状、闭集与桥协议单一�
   not disclosure（不区分「不存在」与「不在本 scope」，不泄露存在性）。sessionId
   是 resolve-not-assert 上下文（§8 已解析 hint 的透传；§8.1 resolver 端口照旧
   workspace-key-only；context 永不作为身份断言返回）。
-- **诚实边界（deferred）**：bridge-client 双缝绑定 + intent runtime（desktop
-  main，registry 进程本地）随 A2 切片；elicitation UI 与 discover_routes 消费
-  随后续 P5 切片；六操作闭集不扩；P7 authorization/execution 门原样有效。
-  结构断言与 wave 1–6 同款。
+- **诚实边界（2026-11-29 A2 落地后更新）**：bridge-client 双缝绑定 + intent
+  runtime（desktop main，registry 进程本地）已随 A2 切片落地（services CONTRACT
+  「P5 wave A2」；broker CONTRACT「P5 wave A2 落地」）；elicitation UI 与
+  discover_routes 消费随后续 P5 切片；六操作闭集不扩；P7 authorization/execution
+  门原样有效。结构断言与 wave 1–6 同款。

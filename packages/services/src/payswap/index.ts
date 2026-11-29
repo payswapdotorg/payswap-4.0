@@ -104,6 +104,15 @@ export {
   createPayswapIntentRegistry,
   type PayswapIntentRegistry,
 } from "./intent/intentRegistry.js";
+// PaySwap P5 wave A2：intent 运行时（compile → declare → check 编排；scope =
+// (principalId, workspaceKey) host 解析，缺席即不披露；进程本地注册表 —— P7
+// 才有 persistence；desktop main 装配（D3），broker 进程不持有注册表状态）。
+export {
+  createPayswapIntentRuntime,
+  type PayswapIntentRuntime,
+  type PayswapIntentRuntimeDependencies,
+  type PayswapIntentScopeResolution,
+} from "./intent/intentRuntime.js";
 export {
   createPayswapAccountReadBackRouter,
   type PayswapAccountReadBackRouterDependencies,
@@ -127,11 +136,11 @@ export {
   type PayswapMppChallengeRegistryFace,
   type PayswapProtocolChallengeRecord,
   type PayswapProtocolChallengeRegistry,
-  type PayswapX402AdvertiseInput,
-  type PayswapX402CredentialConsume,
-  type PayswapX402PaymentRegistryFace,
-  type PayswapX402RequirementsMatch,
-  type PayswapX402RequirementsRecord,
+  type PayswapProtocolHost,
+  type PayswapProtocolHostInboundOutcome,
+  type PayswapProtocolHostOptions,
+  type PayswapProtocolRuntime,
+  type PayswapProtocolRuntimeDependencies,
 } from "./protocols/challengeRegistry.js";
 export {
   createPayswapHostEvidenceAuthority,
