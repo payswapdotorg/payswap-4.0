@@ -266,8 +266,11 @@ describe("payswap intent runtime (P5 wave A2 law battery, W7)", () => {
 
   it("check re-resolves the capability record at check time and answers eligibility_evidence_stale under the freshness law", async () => {
     const staleDeclaredAt = "2026-11-29T06:00:00.000Z";
+    // recipient 证据必须对 compile 时刻的时钟新鲜（verifiedAt 13:30 + 1h bound
+    // ≥ 14:00）—— compile 时刻的 recipient 把关先于 check 的记录新鲜度。
     const runtime = runtimeWith({
       record: freshCapabilityRecord(staleDeclaredAt),
+      evidence: freshRecipientEvidence("2026-11-29T13:30:00.000Z"),
       now: () => T0_PLUS_2H,
       stalenessMs: 1_000,
     });
@@ -283,12 +286,21 @@ describe("payswap intent runtime (P5 wave A2 law battery, W7)", () => {
   });
 
   it("check with no capability record at check time answers eligibility_evidence_unavailable (business answer, not intent_unknown)", async () => {
-    const runtime = runtimeWith({});
+    // 同一 runtime 实例、同一 scope（同 principal 同 workspace）—— check 时刻把
+    // resolver 翻转为 null：拒绝来自引擎的证据缺席业务答，不是 scope 缺席。
+    let record: ReturnType<typeof freshCapabilityRecord> | null = freshCapabilityRecord();
+    const base = resolversWith({});
+    const runtime = createPayswapIntentRuntime({
+      resolvePrincipal: base.resolvePrincipal,
+      resolveSenderCapability: () => record,
+      resolveRecipientEvidence: base.resolveRecipientEvidence,
+      now: () => T0,
+      idMinter: () => INTENT_IDS[0],
+    });
     const compiled = await runtime.compile(sendDraft(), "sess-a2");
     if (compiled.kind !== "compiled") throw new Error("expected compiled");
-    // 同一 scope（同 principal 同 workspace）—— 拒绝来自引擎的证据缺席业务答。
-    const stripped = runtimeWith({ record: null });
-    const check = await stripped.checkEligibility(compiled.intentId, "sess-a2");
+    record = null;
+    const check = await runtime.checkEligibility(compiled.intentId, "sess-a2");
     expect(check.kind).toBe("eligibility");
     if (check.kind !== "eligibility") return;
     expect(check.answer.kind).toBe("refused");

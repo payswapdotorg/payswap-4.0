@@ -58,7 +58,7 @@ function findBridgeConditionalSpread(): ts.SpreadElement | undefined {
 function faceInitializer(name: string): string | undefined {
   const spread = findBridgeConditionalSpread();
   if (!spread) return undefined;
-  const inner = spread.getExpression();
+  const inner: ts.Expression = (spread as ts.SpreadAssignment).expression;
   if (!inner || !ts.isConditionalExpression(inner)) return undefined;
   const whenTrue = inner.whenTrue;
   if (!ts.isObjectLiteralExpression(whenTrue)) return undefined;
@@ -85,7 +85,7 @@ describe("protocol entrypoint intent-seam binding call-site contract (P5 wave A2
     if (!spread) return;
     const text = spread.getText(sourceFile).replace(/\r\n/g, "\n");
     expect(text).toContain("activePayswapReaderBridgeClient");
-    const inner = spread.getExpression();
+    const inner: ts.Expression = (spread as ts.SpreadAssignment).expression;
     expect(ts.isConditionalExpression(inner)).toBe(true);
     if (ts.isConditionalExpression(inner)) {
       expect(ts.isObjectLiteralExpression(inner.whenFalse)).toBe(true);
