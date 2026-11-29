@@ -55,10 +55,22 @@ function findBridgeConditionalSpread(): ts.SpreadElement | undefined {
   return undefined;
 }
 
+/**
+ * 条件表达式在源里可带括号 —— TS AST 保留为 ParenthesizedExpression
+ * （实测 2026-11-29 testfix 3：入口文件的条件 spread 写作
+ * `...(guard ? {...} : {})`，isConditionalExpression 对括号节点答 false），
+ * 结构断言前逐层剥开。
+ */
+function unwrapParen(node: ts.Expression): ts.Expression {
+  let current = node;
+  while (ts.isParenthesizedExpression(current)) current = current.expression;
+  return current;
+}
+
 function faceInitializer(name: string): string | undefined {
   const spread = findBridgeConditionalSpread();
   if (!spread) return undefined;
-  const inner: ts.Expression = (spread as ts.SpreadAssignment).expression;
+  const inner: ts.Expression = unwrapParen((spread as ts.SpreadAssignment).expression);
   if (!inner || !ts.isConditionalExpression(inner)) return undefined;
   const whenTrue = inner.whenTrue;
   if (!ts.isObjectLiteralExpression(whenTrue)) return undefined;
@@ -85,7 +97,7 @@ describe("protocol entrypoint intent-seam binding call-site contract (P5 wave A2
     if (!spread) return;
     const text = spread.getText(sourceFile).replace(/\r\n/g, "\n");
     expect(text).toContain("activePayswapReaderBridgeClient");
-    const inner: ts.Expression = (spread as ts.SpreadAssignment).expression;
+    const inner: ts.Expression = unwrapParen((spread as ts.SpreadAssignment).expression);
     expect(ts.isConditionalExpression(inner)).toBe(true);
     if (ts.isConditionalExpression(inner)) {
       expect(ts.isObjectLiteralExpression(inner.whenFalse)).toBe(true);
