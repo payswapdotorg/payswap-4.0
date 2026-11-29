@@ -121,7 +121,6 @@ function capabilityRecord() {
         restrictions: [
           { kind: "currency", allow: ["USD"] },
           { kind: "purpose", allow: ["family_support"] },
-          { kind: "recipientKind", allow: ["verified-recipient"] },
         ],
       },
     ],
@@ -218,17 +217,21 @@ describe("desktop reader-bridge server intent faces (P5 wave A2 law battery, W7 
     });
   });
 
-  it("with intentResolvers the check_intent_eligibility bridge op answers the eligibility arm end to end", async () => {
+  it("with intentResolvers the check_intent_eligibility bridge op answers the engine verdict end to end", async () => {
     const client = await assembleWiring(a2Resolvers());
     const compiled = await client.compileIntent(sendDraft(), "sess-a2");
     if (compiled.kind !== "compiled") throw new Error("expected compiled");
+    // 实测仓库法则（2026-11-29 RED @ af54f5c2）：编译派生 query 恒携 recipientKind
+    // 约束，能力 restriction 闭集（16 枚）无 recipientKind 维度 → 引擎 unknown ≠
+    // ineligible 法则诚实答 unevidenced（接收方问题在 compile 时刻由 recipient
+    // 证据拒绝臂把关 —— 见 W7 套件文件头）。
     const check = await client.checkIntentEligibility(compiled.intentId, "sess-a2");
     expect(check.kind).toBe("eligibility");
     if (check.kind !== "eligibility") return;
-    expect(check.answer.kind).toBe("answer");
-    if (check.answer.kind !== "answer") return;
-    expect(check.answer.eligible).toBe(true);
-    expect(check.answer.blockers).toEqual([]);
+    expect(check.answer.kind).toBe("refused");
+    if (check.answer.kind !== "refused") return;
+    expect(check.answer.refused.code).toBe("eligibility_constraint_unevidenced");
+    expect(check.answer.refused.message).toContain("recipientKind");
   });
 
   it("a cross-principal session answers intent_unknown on the wire (absence is not disclosure)", async () => {

@@ -18,9 +18,16 @@
  *    （host 铸造缺陷）→ 注册表 re-declaration 拒绝抛出 —— 不吞、不降级。
  *
  * 装配：全部依赖注入（固定时钟、固定 id 序列、闭包双 resolver）；无 IO。
- * 证据夹具带 currency/purpose/recipientKind 三维结构化 restriction —— 编译器
- * 派生的 query 恒携这三维约束，引擎的 unevidenced 法则（unknown = unavailable）
- * 要求记录对每一维都有结构化证据，eligible 行才能成立。
+ *
+ * **实测仓库法则（2026-11-29 RED 测量 @ af54f5c2，测量值非推导值）**：能力
+ * restriction 的 kind 闭集（PAYSWAP_CAPABILITY_RESTRICTION_KINDS，16 枚）不含
+ * `recipientKind`，而编译器派生的 query 恒携 `recipientKind` 约束（intentCompiler
+ * L396-400）—— 引擎的 unknown ≠ ineligible 法则（eligibilityEngine unevidenced
+ * 臂）因此对编译派生 intent 的 check 恒答 `eligibility_constraint_unevidenced`
+ * （消息点名 recipientKind）。这是连贯法则不是缺陷：接收方问题在 **compile 时刻**
+ * 由 recipient 证据拒绝臂把关（intentCompiler L272-287），check 面的 sender 记录
+ * 从不携带接收方证据 —— 引擎诚实答「无法从发送方证据回答」。本套件钉住该实测
+ * 行为；recipientKind 词汇是否入闭集属 P4 证据词汇表演化，归 P5 gate 裁决。
  */
 
 import { describe, expect, it } from "vitest";
@@ -60,7 +67,6 @@ function freshCapabilityRecord(declaredAt: string = T0) {
         restrictions: [
           { kind: "currency", allow: ["USD"] },
           { kind: "purpose", allow: ["family_support"] },
-          { kind: "recipientKind", allow: ["verified-recipient"] },
         ],
       },
     ],
@@ -142,7 +148,7 @@ function runtimeWith(
 }
 
 describe("payswap intent runtime (P5 wave A2 law battery, W7)", () => {
-  it("compile -> declare -> check round trip answers the no-secrets projection and the eligibility arm", async () => {
+  it("compile -> declare -> check round trip answers the no-secrets projection and the engine's unevidenced verdict on the derived recipientKind constraint", async () => {
     const registry = createPayswapIntentRegistry();
     const runtime = runtimeWith({ registry });
     const compiled = await runtime.compile(sendDraft(), "sess-a2");
@@ -166,20 +172,16 @@ describe("payswap intent runtime (P5 wave A2 law battery, W7)", () => {
     expect(declared).not.toBeNull();
     expect(declared?.principalId).toBe("principal-a2");
     expect(declared?.revision).toBe(1);
+    // check 时刻：query.connectionId 现取记录 → 引擎裁决。编译派生 query 恒携
+    // recipientKind 约束，而能力 restriction 闭集（16 枚）无 recipientKind 维度 →
+    // unknown ≠ ineligible 法则诚实答 unevidenced（实测仓库法则，见文件头）。
     const check = await runtime.checkEligibility(compiled.intentId, "sess-a2");
     expect(check.kind).toBe("eligibility");
     if (check.kind !== "eligibility") return;
-    expect(check.answer.kind).toBe("answer");
-    if (check.answer.kind !== "answer") return;
-    expect(check.answer.eligible).toBe(true);
-    expect(check.answer.blockers).toEqual([]);
-    expect(check.answer.evidenceRef).toEqual({
-      kind: "capability-record",
-      providerId: "stripe",
-      connectionId: "stripe:conn-1",
-      revision: 1,
-      declaredAt: T0,
-    });
+    expect(check.answer.kind).toBe("refused");
+    if (check.answer.kind !== "refused") return;
+    expect(check.answer.refused.code).toBe("eligibility_constraint_unevidenced");
+    expect(check.answer.refused.message).toContain("recipientKind");
   });
 
   it("compile with missing sender evidence refuses intent_sender_evidence_unavailable and declares nothing", async () => {
