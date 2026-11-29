@@ -98,6 +98,7 @@ jobs:
           tests/payswap-stdio-bridge-port.test.ts
           tests/payswap-broker-intent-seam.test.ts
           tests/payswap-account-reader-bridge-intent.test.ts
+          tests/payswap-protocol-entrypoint-intent-binding.test.ts
 
       # PaySwap P2（架构师评审 2026-11-14 第 2 项）：P2 法则级工程电池的 PR CI
       # 可复现注册。此前这些测试只在本地 verify:pre-push（工程清单 176 文件）里
@@ -160,6 +161,16 @@ jobs:
           packages/services/test/payswap-eligibility-engine.test.ts
           packages/services/test/payswap-payment-parties.test.ts
           packages/services/test/payswap-intent-compiler.test.ts
+
+      # PaySwap P5 wave A：intent 运行时（services）+ desktop 桥服务端意图面装配
+      # 的法则电池 PR CI 注册（同 P2/P3/P4 模式 —— exact PR head 上可复现的绿；
+      # 清单本身不是执行证据）。bootstrap 的入口双缝绑定行（W8 调用点 AST）随
+      # 上方 plugin-system 电池（A1 同款注册面）。
+      - name: Payswap P5 wave A law battery (root engineering project)
+        run: >
+          pnpm exec vitest run --project engineering
+          packages/services/test/payswap-intent-runtime.test.ts
+          packages/desktop/test/payswap-account-runtime-wiring-intent.test.ts
 
       # PaySwap P1.6：server 侧 operator-principal 生产边界套件（真实 createHttpServer +
       # 真实 HTTP/WS 升级握手 + 0600 原子持久化；packages/server/vitest.config.ts 装配

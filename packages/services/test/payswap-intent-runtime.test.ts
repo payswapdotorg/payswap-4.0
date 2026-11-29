@@ -1,0 +1,297 @@
+/**
+ * PaySwap P5 wave A2 —— intent 运行时的法则证明（shared CONTRACT「P5 wave A」
+ * 的 runtime 半 + services CONTRACT「P5 wave A2」；spec RED 矩阵 W7）。
+ *
+ * 被测法则（intentRuntime.ts 文件头 1-6）：
+ * 1. **compile → declare → check 全链**：host 作用域解析、证据解析、编译、
+ *    注册表不可变 declare、no-secrets wire 投影（principalId / capability
+ *    revision / registry revision 永不出现在 wire 面）。
+ * 2. **typed 拒绝/澄清映射**：sender / recipient 证据缺席与 stale → 编译器
+ *    七枚闭集；材料缺口 → clarification（逐字段）—— 运行时只映射臂，永不
+ *    复制裁决语义。
+ * 3. **scope 法则（absence is not disclosure）**：未知 intentId / 跨 principal /
+ *    跨 workspace / 会话不可解析 → 同答 intent_unknown（不区分，不泄露存在性）。
+ * 4. **check 时刻新鲜证据**：check 现取最新能力记录（不是编译时刻快照）+
+ *    stalenessMs → eligibility_evidence_stale；record 缺席 →
+ *    eligibility_evidence_unavailable（业务答，不是 intent_unknown）。
+ * 5. **宿主装配错误抛出**：compile 侧 principal 解析失败抛出；重复 intentId
+ *    （host 铸造缺陷）→ 注册表 re-declaration 拒绝抛出 —— 不吞、不降级。
+ *
+ * 装配：全部依赖注入（固定时钟、固定 id 序列、闭包双 resolver）；无 IO。
+ * 证据夹具带 currency/purpose/recipientKind 三维结构化 restriction —— 编译器
+ * 派生的 query 恒携这三维约束，引擎的 unevidenced 法则（unknown = unavailable）
+ * 要求记录对每一维都有结构化证据，eligible 行才能成立。
+ */
+
+import { describe, expect, it } from "vitest";
+import {
+  createPayswapIntentRegistry,
+  createPayswapIntentRuntime,
+  payswapCapabilityRecordSchema,
+} from "@zcode/services/node";
+import { PAYSWAP_PARTY_EVIDENCE_SOURCES } from "@zcode/shared/payswap";
+
+const T0 = "2026-11-29T12:00:00.000Z";
+const T0_PLUS_2H = "2026-11-29T14:00:00.000Z";
+
+/** host 端 UUIDv7 序列（形状法则由编译器的 UUIDV7_REGEX 把关 —— v7 变体位）。 */
+const INTENT_IDS = [
+  "0192b1e0-7c3a-7def-9abc-0123456789ab",
+  "0192b1e0-7c3a-7def-9abc-0123456789ac",
+];
+
+function freshCapabilityRecord(declaredAt: string = T0) {
+  return payswapCapabilityRecordSchema.parse({
+    providerId: "stripe",
+    connectionId: "stripe:conn-1",
+    schemaVersion: 1,
+    revision: 1,
+    declaredAt,
+    evidence: {
+      kind: "read-back",
+      outcomeKind: "verified",
+      providerAccountId: "acct_1QxWiring",
+      hasCapabilityEvidence: true,
+    },
+    operations: [
+      {
+        operation: "collections.read",
+        status: "enabled",
+        restrictions: [
+          { kind: "currency", allow: ["USD"] },
+          { kind: "purpose", allow: ["family_support"] },
+          { kind: "recipientKind", allow: ["verified-recipient"] },
+        ],
+      },
+    ],
+  });
+}
+
+function freshRecipientEvidence(verifiedAt: string = T0) {
+  return {
+    kind: "verified-recipient" as const,
+    recipientId: "party-1",
+    identity: {
+      evidenceRef: "evd-1",
+      source: PAYSWAP_PARTY_EVIDENCE_SOURCES[0],
+      verifiedAt,
+    },
+    acceptances: [{ rail: { class: "card" as const } }],
+    freshnessBoundMs: 3_600_000,
+  };
+}
+
+function sendDraft() {
+  return {
+    description: "wire 100 USD to party-1",
+    kind: "send",
+    amount: "100.00",
+    currency: "USD",
+    senderConnectionId: "stripe:conn-1",
+    recipientId: "party-1",
+    purpose: { code: "family_support" },
+  };
+}
+
+interface ScopeEntry {
+  principalId: string;
+  workspaceKey: string;
+}
+
+/** 闭包 resolver 双（可编程 —— 每行按需置缺席/陈旧态）。 */
+function resolversWith(overrides: {
+  record?: ReturnType<typeof freshCapabilityRecord> | null;
+  evidence?: ReturnType<typeof freshRecipientEvidence> | null;
+  scopes?: Record<string, ScopeEntry | null>;
+}) {
+  const scopes: Record<string, ScopeEntry | null> = overrides.scopes ?? {
+    "sess-a2": { principalId: "principal-a2", workspaceKey: "ws-a2" },
+    "sess-other-principal": { principalId: "principal-b", workspaceKey: "ws-a2" },
+    "sess-other-workspace": { principalId: "principal-a2", workspaceKey: "ws-b" },
+    "sess-unresolvable": null,
+  };
+  return {
+    resolvePrincipal: (sessionId: string) => scopes[sessionId] ?? null,
+    resolveSenderCapability: (_senderConnectionId: string) =>
+      overrides.record === undefined ? freshCapabilityRecord() : overrides.record,
+    resolveRecipientEvidence: (recipientId: string) => {
+      if (overrides.evidence !== undefined) return overrides.evidence;
+      const evidence = freshRecipientEvidence();
+      return evidence.recipientId === recipientId ? evidence : null;
+    },
+  };
+}
+
+function runtimeWith(
+  overrides: Parameters<typeof resolversWith>[0] & {
+    now?: () => string;
+    stalenessMs?: number;
+    idSequence?: string[];
+    registry?: ReturnType<typeof createPayswapIntentRegistry>;
+  },
+) {
+  let minted = 0;
+  const ids = overrides.idSequence ?? INTENT_IDS;
+  return createPayswapIntentRuntime({
+    ...resolversWith(overrides),
+    now: overrides.now ?? (() => T0),
+    idMinter: () => ids[Math.min(minted++, ids.length - 1)],
+    ...(overrides.stalenessMs !== undefined ? { stalenessMs: overrides.stalenessMs } : {}),
+    ...(overrides.registry !== undefined ? { registry: overrides.registry } : {}),
+  });
+}
+
+describe("payswap intent runtime (P5 wave A2 law battery, W7)", () => {
+  it("compile -> declare -> check round trip answers the no-secrets projection and the eligibility arm", async () => {
+    const registry = createPayswapIntentRegistry();
+    const runtime = runtimeWith({ registry });
+    const compiled = await runtime.compile(sendDraft(), "sess-a2");
+    expect(compiled.kind).toBe("compiled");
+    if (compiled.kind !== "compiled") return;
+    expect(compiled.intentId).toBe(INTENT_IDS[0]);
+    expect(compiled.summary).toEqual({
+      kind: "send",
+      amount: { value: "100.00", currency: "USD" },
+      purpose: "family_support",
+      operation: "collections.read",
+      recipientId: "party-1",
+      sender: { providerId: "stripe", connectionId: "stripe:conn-1" },
+    });
+    // no-secrets：principalId 与宿主 revision 标识永不上 wire。
+    const wireText = JSON.stringify(compiled);
+    expect(wireText).not.toContain("principalId");
+    expect(wireText).not.toContain("capabilityRevision");
+    // declare 恰一次：注册表里存在该 intent（immutable 权威面）。
+    const declared = registry.latest(compiled.intentId);
+    expect(declared).not.toBeNull();
+    expect(declared?.principalId).toBe("principal-a2");
+    expect(declared?.revision).toBe(1);
+    const check = await runtime.checkEligibility(compiled.intentId, "sess-a2");
+    expect(check.kind).toBe("eligibility");
+    if (check.kind !== "eligibility") return;
+    expect(check.answer.kind).toBe("answer");
+    if (check.answer.kind !== "answer") return;
+    expect(check.answer.eligible).toBe(true);
+    expect(check.answer.blockers).toEqual([]);
+    expect(check.answer.evidenceRef).toEqual({
+      kind: "capability-record",
+      providerId: "stripe",
+      connectionId: "stripe:conn-1",
+      revision: 1,
+      declaredAt: T0,
+    });
+  });
+
+  it("compile with missing sender evidence refuses intent_sender_evidence_unavailable and declares nothing", async () => {
+    const registry = createPayswapIntentRegistry();
+    const runtime = runtimeWith({ registry, record: null });
+    const refused = await runtime.compile(sendDraft(), "sess-a2");
+    expect(refused.kind).toBe("refused");
+    if (refused.kind !== "refused") return;
+    expect(refused.refusal.code).toBe("intent_sender_evidence_unavailable");
+    expect(registry.latest(INTENT_IDS[0])).toBeNull();
+  });
+
+  it("compile with missing recipient evidence refuses intent_recipient_unverified", async () => {
+    const runtime = runtimeWith({ evidence: null });
+    const refused = await runtime.compile(sendDraft(), "sess-a2");
+    expect(refused.kind).toBe("refused");
+    if (refused.kind !== "refused") return;
+    expect(refused.refusal.code).toBe("intent_recipient_unverified");
+  });
+
+  it("compile with stale recipient evidence refuses intent_recipient_unverified with the refresh message", async () => {
+    const runtime = runtimeWith({
+      evidence: freshRecipientEvidence("2026-11-29T05:00:00.000Z"),
+      now: () => T0_PLUS_2H,
+    });
+    const refused = await runtime.compile(sendDraft(), "sess-a2");
+    expect(refused.kind).toBe("refused");
+    if (refused.kind !== "refused") return;
+    expect(refused.refusal.code).toBe("intent_recipient_unverified");
+    expect(refused.refusal.message).toContain("stale");
+  });
+
+  it("compile with material field gaps answers the compiler clarification arm verbatim", async () => {
+    const runtime = runtimeWith({});
+    const draft = sendDraft();
+    const clarification = await runtime.compile({ ...draft, amount: undefined }, "sess-a2");
+    expect(clarification.kind).toBe("clarification");
+    if (clarification.kind !== "clarification") return;
+    expect(clarification.requests).toEqual([
+      { field: "amount", reason: "the intent amount is required (decimal string Money value)" },
+    ]);
+  });
+
+  it("a repeated host intentId surfaces the registry re-declaration refusal as an assembly error", async () => {
+    const runtime = runtimeWith({ idSequence: [INTENT_IDS[0], INTENT_IDS[0]] });
+    await expect(runtime.compile(sendDraft(), "sess-a2")).resolves.toMatchObject({
+      kind: "compiled",
+    });
+    await expect(runtime.compile(sendDraft(), "sess-a2")).rejects.toThrow(/re-declaration/i);
+  });
+
+  it("compile with an unresolvable session throws (host assembly error, never a fabricated principal)", async () => {
+    const runtime = runtimeWith({});
+    await expect(runtime.compile(sendDraft(), "sess-missing")).rejects.toThrow(
+      /the model input is never a principal/,
+    );
+  });
+
+  it("check with an unknown intentId answers intent_unknown (absence is not disclosure)", async () => {
+    const runtime = runtimeWith({});
+    const check = await runtime.checkEligibility(
+      "0192b1e0-7c3a-7def-9abc-0123456789ff",
+      "sess-a2",
+    );
+    expect(check).toEqual({
+      kind: "refused",
+      refusal: { code: "intent_unknown", message: expect.any(String) },
+    });
+  });
+
+  it("check across principals, across workspaces and with an unresolvable session all answer intent_unknown without disclosing existence", async () => {
+    const runtime = runtimeWith({});
+    const compiled = await runtime.compile(sendDraft(), "sess-a2");
+    if (compiled.kind !== "compiled") throw new Error("expected compiled");
+    for (const sessionId of ["sess-other-principal", "sess-other-workspace", "sess-unresolvable"]) {
+      const check = await runtime.checkEligibility(compiled.intentId, sessionId);
+      expect(check.kind).toBe("refused");
+      if (check.kind !== "refused") continue;
+      expect(check.refusal.code).toBe("intent_unknown");
+    }
+  });
+
+  it("check re-resolves the capability record at check time and answers eligibility_evidence_stale under the freshness law", async () => {
+    const staleDeclaredAt = "2026-11-29T06:00:00.000Z";
+    const runtime = runtimeWith({
+      record: freshCapabilityRecord(staleDeclaredAt),
+      now: () => T0_PLUS_2H,
+      stalenessMs: 1_000,
+    });
+    const compiled = await runtime.compile(sendDraft(), "sess-a2");
+    if (compiled.kind !== "compiled") throw new Error("expected compiled");
+    const check = await runtime.checkEligibility(compiled.intentId, "sess-a2");
+    expect(check.kind).toBe("eligibility");
+    if (check.kind !== "eligibility") return;
+    expect(check.answer.kind).toBe("refused");
+    if (check.answer.kind !== "refused") return;
+    expect(check.answer.refused.code).toBe("eligibility_evidence_stale");
+    expect(check.answer.refused.message).toContain(staleDeclaredAt);
+  });
+
+  it("check with no capability record at check time answers eligibility_evidence_unavailable (business answer, not intent_unknown)", async () => {
+    const runtime = runtimeWith({});
+    const compiled = await runtime.compile(sendDraft(), "sess-a2");
+    if (compiled.kind !== "compiled") throw new Error("expected compiled");
+    // 同一 scope（同 principal 同 workspace）—— 拒绝来自引擎的证据缺席业务答。
+    const stripped = runtimeWith({ record: null });
+    const check = await stripped.checkEligibility(compiled.intentId, "sess-a2");
+    expect(check.kind).toBe("eligibility");
+    if (check.kind !== "eligibility") return;
+    expect(check.answer.kind).toBe("refused");
+    if (check.answer.kind !== "refused") return;
+    expect(check.answer.refused.code).toBe("eligibility_evidence_unavailable");
+    expect(check.answer.refused.message).toContain("stripe:conn-1");
+  });
+});
