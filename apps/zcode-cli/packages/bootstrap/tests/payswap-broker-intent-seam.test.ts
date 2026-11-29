@@ -65,19 +65,19 @@ const CHILD_SCRIPT = `
 const net = require("node:net");
 const path = process.env.PB_TEST_PATH;
 const lineArg = process.env.PB_TEST_LINE || "";
-function send(o) { process.stdout.write(JSON.stringify(o) + "\n"); }
+function send(o) { process.stdout.write(JSON.stringify(o) + "\\n"); }
 // 生产链路：host 的观察注册先于子进程首个 broker 请求 —— 测试模拟该顺序（延迟连接，
 // 留出 onStarted 注册窗口；spawn-wiring 套件同款）。
 const connect = () => {
   const s = net.connect(path, () => {
     send({ t: "connected" });
-    s.write(lineArg + "\n");
+    s.write(lineArg + "\\n");
   });
   let acc = "";
   s.on("data", (d) => {
     acc += d.toString("utf8");
     let i;
-    while ((i = acc.indexOf("\n")) >= 0) {
+    while ((i = acc.indexOf("\\n")) >= 0) {
       send({ t: "response", line: acc.slice(0, i) });
       acc = acc.slice(i + 1);
     }
