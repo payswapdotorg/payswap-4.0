@@ -3524,3 +3524,10 @@ export {
   type PayswapRouteDiscoveryInput,
   type PayswapRouteDiscoveryOutcome,
 } from "#src/payswap/index.js";
+// PaySwap P5 wave D2：participant offer 注册表（shared CONTRACT「P5 wave D2」）。
+export {
+  createPayswapOfferRegistry,
+  PayswapOfferLifecycleError,
+  payswapOfferLifecycleErrorCode,
+  type PayswapOfferRegistry,
+} from "#src/payswap/index.js";

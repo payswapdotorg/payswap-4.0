@@ -173,3 +173,9 @@ export {
   type PayswapRouteDiscoveryInput,
   type PayswapRouteDiscoveryOutcome,
 } from "./route/routeDiscovery.js";
+export {
+  createPayswapOfferRegistry,
+  PayswapOfferLifecycleError,
+  payswapOfferLifecycleErrorCode,
+  type PayswapOfferRegistry,
+} from "./route/offerRegistry.js";

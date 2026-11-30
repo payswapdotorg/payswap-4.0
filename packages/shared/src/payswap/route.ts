@@ -56,7 +56,8 @@ export const payswapRouteParticipantOfferSchema = z
     legIds: z.array(z.string().min(1)).min(1),
     compensation: payswapMoneySchema,
     evidenceRefs: z.array(z.string().min(1)).min(1),
-    status: z.enum(["proposed"]),
+    status: z.enum(["proposed", "accepted", "declined"]),
+    decidedAt: payswapIsoDateTimeSchema.optional(),
   })
   .strict();
 export type PayswapRouteParticipantOffer = z.infer<typeof payswapRouteParticipantOfferSchema>;
