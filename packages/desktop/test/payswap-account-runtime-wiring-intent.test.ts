@@ -34,7 +34,9 @@ import {
 import { createPayswapDesktopAccountRuntime } from "../src/main/payswap/accountRuntimeWiring.js";
 import { afterEach, describe, expect, it } from "vitest";
 
-const T0 = "2026-11-29T12:00:00.000Z";
+// 固定意图时钟并派生证据时间，避免真实日期推进后触发新鲜度拒绝。
+const FIXED_NOW = "2026-11-30T12:00:00.000Z";
+const T0 = new Date(Date.parse(FIXED_NOW) - 5 * 60_000).toISOString();
 
 const createdDirs: string[] = [];
 const openServers: PayswapReaderBridgeServer[] = [];
@@ -170,6 +172,7 @@ async function assembleWiring(intentResolvers?: {
       apiClient: recordingApiClient(stripeHandler),
       mintConnectionId: () => "77777777-7777-4777-8777-777777777777",
     },
+    intentRuntimeOptions: { now: () => FIXED_NOW },
     ...(intentResolvers === undefined ? {} : { intentResolvers }),
   });
   const [serverPort, clientPort] = createPairedPorts();
