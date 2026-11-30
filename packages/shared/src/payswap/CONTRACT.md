@@ -738,3 +738,44 @@ account-reader-bridge intent ops —— wire 形状、闭集与桥协议单一�
 连接键 —— 因此**一次评估调用内的 legId 必须跨候选全局唯一**。composer 铸造路由
 时以 routeId 为前缀铸造 legId（如 `"<routeId>:leg-1"`），同一调用内绝不碰撞；
 碰撞时候选共享同一答案槽位 = 未定义行为（composer 契约，battery 断言唯一性）。
+
+**P5 route discovery composer（wave D1；handoff §3「direct baseline + composed alternatives」
++ doc 12 §4 的无执行者纪律；`route/routeDiscovery.ts` —— 纯确定性枚举，无 IO、无凭据、
+无 provider 触达、无时钟）：
+
+- **输入**：`discoverPayswapRoutes({ intent, senderRecord, recipientEvidence,
+  participants, now })` —— intent = wave 4 的 `PayswapFinancialIntent`（不可变原点）；
+  senderRecord = wave 1 注册表的最新能力记录；recipientEvidence = 已验证接收方证据
+  （acceptances 携 rail + 可选 currency/bounds）；participants = 参与方能力证据数组
+  （kind: participant-capability，financialRole 携 rail_bridge 等角色）。全部来自
+  权威来源 —— 模型/agent 输出不是输入证据。
+- **direct baseline 先行**：sender 记录中 intent.operation 状态为 enabled/available
+  且接收方 acceptances 覆盖 intent rail class（或 intent 无 rail → 接受任意一类）→
+  mint direct 候选：恰一腿零依赖，amount = intent.amount（不可变原点法则 —— 绝不
+  改额/改币/改受益人/改目的），legId = `<routeId>:leg-1`（legId 连接键法则），
+  routeId = `direct:<intentId 前缀>`。direct 腿的 eligibilityQuery 由 intent +
+  sender record 派生（operation + connectionId + constraints: currency + purpose +
+  recipientKind=verified-recipient）。sender 记录缺席 / 操作 unavailable 或
+  restricted / 接收方 rail 不覆盖 → **无 direct 候选**（不是 refusal —— 是枚举
+  事实，evaluator 的 verdicts 里不会有 direct 行）。
+- **composed 候选枚举（deterministic 配对）**：对每个 rail-bridge 参与方，其
+  availability.status = "available" 时，枚举（senderRail, recipientRail）对 ——
+  senderRail = intent rail class（或 sender 记录里 enabled 的 rail class）， 
+  recipientRail = 接收方 acceptance 的 rail class，且 senderRail ≠ recipientRail。
+  每对 mint 一个 composed 候选：两腿 —— 腿 1 = sender → participant（senderRail，
+  amount = intent.amount），腿 2 = participant → recipient（recipientRail，
+  amount = intent.amount），腿 2 dependsOn 腿 1；legId = `<routeId>:leg-1/2`；
+  routeId = `composed:<participantId 前缀>:<intentId 前缀>`。participant 的
+  compensation 尚无证据 —— **不 mint offer**（offer 是 wave D2 的提案面，需要
+  participant 显式接受；composer 只产候选 + availability 事实）。
+- **typed 拒绝（整体发现面）**：intent 未知（composer 不查 —— 由调用方传，缺失
+  即类型错误）；sender 记录缺席 → `route_sender_evidence_unavailable`；接收方
+  证据缺失/acceptances 空 → `route_recipient_unverified`（共享码）。**候选数为零
+  不是拒绝** —— 是诚实空（evaluator 空 verdicts + null baseline）。
+- **确定性枚举序**：direct 先于 composed；composed 按参与者 participantId 字典序；
+  同参与者按 (senderRail, recipientRail) 字典序。routeId 前缀保证全局唯一 legId
+  （连接键法则）。
+- **输出**：`{ candidates: PayswapRouteCandidate[], offers: [] }`（wave D1 无 offer；
+  offer mint 随 D2 提案面），直接可喂 evaluator（wave C1）。
+- **无权威外溢**：composer 不评估（evaluator 的活）、不授权、不提交、不写账；
+  候选是提案 —— 绝不可执行（doc 12 §4「没有自治执行 agent」）。
