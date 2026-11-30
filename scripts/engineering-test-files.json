@@ -201,5 +201,6 @@
   "packages/zcode-server-cli/test/packaging.test.ts",
   "packages/zcode-server-cli/test/stageRemoteAssetsCli.test.ts",
   "packages/zcode-server-cli/test/tsupConfig.test.ts",
-  "packages/zcode-server-cli/test/verifyRemoteSshTarget.test.ts"
+  "packages/zcode-server-cli/test/verifyRemoteSshTarget.test.ts",
+  "apps/zcode-cli/packages/bootstrap/tests/payswap-route-contract.test.ts"
 ]
