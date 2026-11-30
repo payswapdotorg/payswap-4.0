@@ -131,3 +131,53 @@ describe("protocol entrypoint intent-seam binding call-site contract (P5 wave A2
     expect(text).toContain("intentEligibilityReader:");
   });
 });
+
+// ---------------------------------------------------------------------------
+// P5 wave W —— 入口 seam 的 resolvedScope 构造法则（shared CONTRACT「P5 wave F」
+// 法则 A 的 agent host 半）：解析在 agent host 侧发生、结果跨桥。三个意图 seam
+// 必须 (1) 从请求 context 的 §8 已解析 workspace outcome + host 铸造的本地主体
+// 构造 resolvedScope（模型陈述永不是 principal）；(2) workspace outcome 缺席
+// （disable 撤销臂等不可解析情形）→ 不发桥请求、直接答 intent_unknown /
+// null（absence is not disclosure）；(3) routeDiscovery 同法绑定。
+// -----------------------------------------------------------------------
+
+describe("protocol entrypoint resolved-scope construction law (P5 wave W, source law)", () => {
+  it("WW3 (RED at base: the compile seam sends no resolved scope) — the compile seam guards on the §8 workspace outcome, answers intent_unknown without a bridge call when absent, and constructs the host-resolved scope when present", () => {
+    const text = faceInitializer("intentCompiler");
+    expect(text).toBeDefined();
+    if (!text) return;
+    // workspace outcome 缺席 → 不发桥请求、直接答 typed intent_unknown。
+    expect(text).toContain("context.workspaceKey");
+    expect(text).toContain("payswapIntentUnknown()");
+    // present → host 铸造的本地主体 + 已解析工作区键构造 resolvedScope 跨桥。
+    expect(text).toContain("activePayswapReaderBridgeClient.compileIntent(");
+    expect(text).toContain("PAYSWAP_LOCAL_DESKTOP_PRINCIPAL_ID");
+    expect(text).toContain("workspaceKey: context.workspaceKey");
+  });
+
+  it("WW3 — the eligibility seam carries the same resolved-scope law (absent → null; present → host principal + resolved workspace)", () => {
+    const text = faceInitializer("intentEligibilityReader");
+    expect(text).toBeDefined();
+    if (!text) return;
+    expect(text).toContain("context.workspaceKey");
+    expect(text).toContain("activePayswapReaderBridgeClient.checkIntentEligibility(");
+    expect(text).toContain("PAYSWAP_LOCAL_DESKTOP_PRINCIPAL_ID");
+    expect(text).toContain("workspaceKey: context.workspaceKey");
+  });
+
+  it("WW3 (RED at base: discover_routes rides no resolved scope) — the routeDiscovery seam carries the same resolved-scope law", () => {
+    const text = faceInitializer("routeDiscovery");
+    expect(text).toBeDefined();
+    if (!text) return;
+    expect(text).toContain("activePayswapReaderBridgeClient.discoverRoutes(");
+    expect(text).toContain("context.workspaceKey");
+    expect(text).toContain("payswapIntentUnknown()");
+    expect(text).toContain("PAYSWAP_LOCAL_DESKTOP_PRINCIPAL_ID");
+    expect(text).toContain("workspaceKey: context.workspaceKey");
+  });
+
+  it("WW4 (pin at GREEN; RED at base) — the entrypoint imports the host-minted local principal constant and payswapIntentUnknown from the broker module", () => {
+    expect(source).toContain("PAYSWAP_LOCAL_DESKTOP_PRINCIPAL_ID");
+    expect(source).toContain("payswapIntentUnknown");
+  });
+});

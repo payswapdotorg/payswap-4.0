@@ -28,6 +28,9 @@
 
 import { spawn } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import type { McpServerConfig } from "@zcode/contracts";
 import {
   exportPublicKeyBase64,
@@ -42,6 +45,7 @@ import type {
   PayswapIntentCompileData,
   PayswapIntentCompiledData,
 } from "@zcode/shared/payswap";
+import ts from "typescript";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   bootPayswapBroker,
@@ -54,6 +58,7 @@ import {
   type PayswapIntentEligibilityReader,
   type PayswapIntentCompiler,
   type PayswapRequestContext,
+  type PayswapRouteDiscovery,
   type PayswapSessionScopeResolver,
 } from "../src/payswap-broker/index.js";
 
@@ -718,6 +723,180 @@ describe.skipIf(process.platform !== "linux")(
         expect(readerCalls).toHaveLength(1);
         expect(readerCalls[0]?.[0]).toBe("intent-1");
         expect(readerCalls[0]?.[1]).toEqual({ sessionId: "sess-a1" });
+      },
+      20000,
+    );
+  },
+);
+
+// ---------------------------------------------------------------------------
+// P5 wave W —— routeDiscovery 生产接线（coordinator→boot 与 server→dispatch 两跳
+// 全证明）+ §8 已解析工作区 outcome threading 到 intent seam context。
+//
+// 缺陷史（2026-11-30 TL 审计，main @ ea65d7c2）：wave E 把 routeDiscovery 写进了
+// boot/server/spawn-wiring 三个 options 面，但**两个消费跳都把它丢在地上** ——
+// coordinator 的 ensureBooted 条件 spread 漏转发（boot 永远收不到），server 的
+// createPayswapBrokerDispatch 构造漏传（dispatch 永远看不到）。与 P4 wave 4 的
+// intentEligibilityReader 同款缺陷（缝在 options 面声明 ≠ 缝被消费）。
+// ---------------------------------------------------------------------------
+
+const ROUTES_WIRE = { kind: "routes", candidates: [], evaluation: {} };
+
+describe("P5 wave W — routeDiscovery rides the coordinator → boot hop (all platforms, pure)", () => {
+  it(
+    "W9 (RED at base: the coordinator drops routeDiscovery at the boot hop) — routeDiscovery provided on the coordinator reaches the boot options by reference (conditional-spread discipline)",
+    async () => {
+      const bootCalls: PayswapBrokerBootOptions[] = [];
+      const routeDiscovery: PayswapRouteDiscovery = async () => ROUTES_WIRE;
+      const coordinator = createPayswapBrokerCoordinator({
+        liveStateReader: liveStateOptedIn,
+        routeDiscovery,
+        boot: async (options) => {
+          bootCalls.push(options);
+          throw new Error("probe-stop");
+        },
+        onWiringError: () => {},
+      });
+      activeCoordinators.push(coordinator);
+      const surfaces = makeSurfaces();
+      await coordinator.injectBrokerCredentials(surfaces.configuredServers, surfaces.pluginServers, { workspaceKey: "ws-test" });
+      expect(bootCalls).toHaveLength(1);
+      // 同引用转发（不是复制、不是包装）—— boot 同名透传进 server options。
+      expect(bootCalls[0]?.routeDiscovery).toBe(routeDiscovery);
+    },
+  );
+
+  it(
+    "W9 (pin: passes at base and GREEN) — routeDiscovery absent on the coordinator stays absent on the boot options (exact-keys conditional spread)",
+    async () => {
+      const bootCalls: PayswapBrokerBootOptions[] = [];
+      const coordinator = createPayswapBrokerCoordinator({
+        liveStateReader: liveStateOptedIn,
+        boot: async (options) => {
+          bootCalls.push(options);
+          throw new Error("probe-stop");
+        },
+        onWiringError: () => {},
+      });
+      activeCoordinators.push(coordinator);
+      const surfaces = makeSurfaces();
+      await coordinator.injectBrokerCredentials(surfaces.configuredServers, surfaces.pluginServers, { workspaceKey: "ws-test" });
+      expect(bootCalls).toHaveLength(1);
+      expect("routeDiscovery" in (bootCalls[0] as object)).toBe(false);
+    },
+  );
+});
+
+describe("P5 wave W — routeDiscovery rides the server → dispatch hop (all platforms, source law)", () => {
+  it(
+    "W9 (RED at base: server.ts constructs the dispatch table without routeDiscovery) — the createPayswapBrokerDispatch call site forwards routeDiscovery into the closed dispatch table",
+    () => {
+      const serverPath = join(dirname(fileURLToPath(import.meta.url)), "..", "src", "payswap-broker", "server.ts");
+      const source = readFileSync(serverPath, "utf8");
+      const sourceFile = ts.createSourceFile(serverPath, source, ts.ScriptTarget.Latest, true);
+      let found: ts.CallExpression | undefined;
+      const visit = (node: ts.Node): void => {
+        if (ts.isCallExpression(node) && node.expression.getText(sourceFile) === "createPayswapBrokerDispatch") {
+          found = node;
+        }
+        ts.forEachChild(node, visit);
+      };
+      ts.forEachChild(sourceFile, visit);
+      expect(found).toBeDefined();
+      if (!found) return;
+      const optionsArg = found.arguments[0];
+      expect(optionsArg && ts.isObjectLiteralExpression(optionsArg)).toBe(true);
+      if (!optionsArg || !ts.isObjectLiteralExpression(optionsArg)) return;
+      const names = optionsArg.properties.map((prop) => prop.name?.getText(sourceFile));
+      expect(names).toContain("routeDiscovery");
+    },
+  );
+});
+
+describe("P5 wave W — §8 resolved workspace threads to the intent seam context (pure dispatch, all platforms)", () => {
+  it(
+    "W10 (RED at base: the seam context carries sessionId only) — a dispatch request carrying the §8-resolved workspace outcome reaches the compiler as context {sessionId, workspaceKey}",
+    async () => {
+      const calls: CompileCall[] = [];
+      const dispatch = createPayswapBrokerDispatch({
+        liveStateReader: liveStateOptedIn,
+        intentCompiler: async (draft, context): Promise<PayswapIntentCompileData> => {
+          calls.push({ draft, context });
+          return COMPILED;
+        },
+      });
+      const result = await dispatch.resolveRequest({
+        instanceId: "inst-1",
+        seq: 9,
+        op: "compile_intent",
+        params: { ...COMPILE_DRAFT },
+        sessionId: "sess-a1",
+        workspaceKey: "ws-alpha",
+      });
+      expect(result.kind).toBe("dispatched");
+      if (result.kind !== "dispatched") throw new Error("unreachable");
+      expect(result.body.ok).toBe(true);
+      // §8 步 (4.5) 的解析 outcome（resolvedSession.workspaceKey）随请求进 seam ——
+      // agent host 侧的 resolvedScope 构造输入（模型陈述永不是 principal）。
+      expect(calls).toHaveLength(1);
+      expect(calls[0]?.context).toEqual({ sessionId: "sess-a1", workspaceKey: "ws-alpha" });
+    },
+  );
+
+  it(
+    "W10 (pin: passes at base and GREEN) — a request without the workspace outcome keeps the {sessionId}-only context",
+    async () => {
+      const calls: CompileCall[] = [];
+      const dispatch = createPayswapBrokerDispatch({
+        liveStateReader: liveStateOptedIn,
+        intentCompiler: async (draft, context): Promise<PayswapIntentCompileData> => {
+          calls.push({ draft, context });
+          return COMPILED;
+        },
+      });
+      const result = await dispatch.resolveRequest({
+        instanceId: "inst-1",
+        seq: 1,
+        op: "compile_intent",
+        params: { ...COMPILE_DRAFT },
+        sessionId: "sess-a1",
+      });
+      expect(result.kind).toBe("dispatched");
+      expect(calls[0]?.context).toEqual({ sessionId: "sess-a1" });
+    },
+  );
+});
+
+describe.skipIf(process.platform !== "linux")(
+  "P5 wave W — routeDiscovery through the real broker boot/server chain (real UDS + real child peer; Linux)",
+  () => {
+    it(
+      "W9 (RED at base: server drops routeDiscovery at dispatch — the door's not_connected fall-through answers) — discover_routes through a real bootPayswapBroker reaches the wired routeDiscovery seam and answers the routes arm over the signed envelope",
+      async () => {
+        const routeCalls: unknown[][] = [];
+        const { handle, bootState } = await startBroker({
+          liveStateReader: liveStateOptedIn,
+          routeDiscovery: (async (intentId: string, context: PayswapRequestContext) => {
+            routeCalls.push([intentId, context]);
+            return ROUTES_WIRE;
+          }) as PayswapRouteDiscovery,
+        });
+        const entry = mintEntry();
+        const line = requestLine(entry, { op: "discover_routes", params: { intentId: "intent-1" } });
+        const child = spawnClientChild({ path: handle.endpointPath, line });
+        handle.registerInstance({ ...entry, childPid: child.pid });
+        const response = await child.waitFor((event) => event.t === "response");
+        const verdict = verifyResponseEnvelope(
+          response.line as string,
+          attemptFor(entry, line, "discover_routes", 1),
+          oracleMaterial(bootState),
+        );
+        expect(verdict.ok, `discover_routes must answer a verifiable envelope, got ${JSON.stringify(verdict)}`).toBe(true);
+        if (!verdict.ok) return;
+        expect(verdict.body.ok).toBe(true);
+        expect(verdict.body.data).toEqual(ROUTES_WIRE);
+        expect(routeCalls).toHaveLength(1);
+        expect(routeCalls[0]?.[0]).toBe("intent-1");
       },
       20000,
     );

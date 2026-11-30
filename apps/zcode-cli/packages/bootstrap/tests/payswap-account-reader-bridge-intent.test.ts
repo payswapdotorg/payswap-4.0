@@ -462,3 +462,144 @@ describe("P5 wave A — intent wire schema law (strict schemas, closed refusal s
     },
   );
 });
+
+// ---------------------------------------------------------------------------
+// P5 wave W —— resolved scope 跨桥（shared CONTRACT「P5 wave F」法则 A 的落地）：
+// §8.1 权威会话 oracle 住 agent host，desktop main 没有会话 oracle —— 解析在
+// agent host 侧发生、结果跨桥。intent 桥请求必须携带 host 解析出的
+// resolvedScope {principalId, workspaceKey}；desktop 永不从 sessionId hint 猜
+// principal（absence is not disclosure）。
+// ---------------------------------------------------------------------------
+
+const W_SCOPE = { principalId: "principal-a", workspaceKey: "ws-a" } as const;
+
+describe("P5 wave W — resolved scope crosses the bridge (CONTRACT wave F law A, all platforms)", () => {
+  it(
+    "WW1 (RED at base: intent requests carry sessionId only) — an intent request without a resolved scope fails the strict request schema",
+    () => {
+      expect(
+        payswapReaderBridgeRequestSchema.safeParse({
+          kind: "payswap-account-reader-request",
+          callId: "w-1",
+          op: "check_intent_eligibility",
+          sessionId: "sess-a1",
+          intentId: "intent-1",
+        }).success,
+      ).toBe(false);
+      expect(
+        payswapReaderBridgeRequestSchema.safeParse({
+          kind: "payswap-account-reader-request",
+          callId: "w-2",
+          op: "compile_intent",
+          sessionId: "sess-a1",
+          draft: { ...COMPILE_DRAFT },
+        }).success,
+      ).toBe(false);
+      expect(
+        payswapReaderBridgeRequestSchema.safeParse({
+          kind: "payswap-account-reader-request",
+          callId: "w-3",
+          op: "discover_routes",
+          sessionId: "sess-a1",
+          intentId: "intent-1",
+        }).success,
+      ).toBe(false);
+    },
+  );
+
+  it(
+    "WW1 — an intent request carrying the host-resolved scope parses and the scope rides verbatim (strict shape, no extra keys)",
+    () => {
+      const compile = payswapReaderBridgeRequestSchema.safeParse({
+        kind: "payswap-account-reader-request",
+        callId: "w-4",
+        op: "compile_intent",
+        sessionId: "sess-a1",
+        resolvedScope: W_SCOPE,
+        draft: { ...COMPILE_DRAFT },
+      });
+      expect(compile.success).toBe(true);
+      if (compile.success && compile.data.op === "compile_intent") {
+        expect(compile.data.resolvedScope).toEqual(W_SCOPE);
+      }
+      // 形状违例：缺 principalId / 带 extra 键 → strict 拒。
+      expect(
+        payswapReaderBridgeRequestSchema.safeParse({
+          kind: "payswap-account-reader-request",
+          callId: "w-5",
+          op: "compile_intent",
+          sessionId: "sess-a1",
+          resolvedScope: { workspaceKey: "ws-a" },
+          draft: { ...COMPILE_DRAFT },
+        }).success,
+      ).toBe(false);
+      expect(
+        payswapReaderBridgeRequestSchema.safeParse({
+          kind: "payswap-account-reader-request",
+          callId: "w-6",
+          op: "discover_routes",
+          sessionId: "sess-a1",
+          resolvedScope: { ...W_SCOPE, extra: 1 },
+          intentId: "intent-1",
+        }).success,
+      ).toBe(false);
+    },
+  );
+
+  it(
+    "WW2 (RED at base: the client stub sends no scope) — compileIntent round-trips the host-resolved scope; the compile face receives it as request context",
+    async () => {
+      const calls: IntentCall[] = [];
+      const { client, server } = wireIntentBridge({
+        intentCompiler: async (draft, context): Promise<PayswapIntentCompileData> => {
+          calls.push({ arg: draft, context });
+          return COMPILED;
+        },
+      });
+      const value = await client.compileIntent({ ...COMPILE_DRAFT }, "sess-a1", W_SCOPE);
+      expect(value).toEqual(COMPILED);
+      expect(calls).toHaveLength(1);
+      expect(calls[0]?.context).toEqual({ sessionId: "sess-a1", resolvedScope: W_SCOPE });
+      server.stop();
+      client.dispose();
+    },
+  );
+
+  it(
+    "WW2 — check and discover faces receive the host-resolved scope as request context (the desktop runtime never resolves a principal from the hint)",
+    async () => {
+      const checkCalls: IntentCall[] = [];
+      const { client: checkClient, server: checkServer } = wireIntentBridge({
+        intentEligibilityReader: async (intentId, context): Promise<PayswapIntentCheckData | PayswapIntentUnknownData> => {
+          checkCalls.push({ arg: intentId, context });
+          return INTENT_UNKNOWN;
+        },
+      });
+      const checkValue = await checkClient.checkIntentEligibility("intent-1", "sess-a1", W_SCOPE);
+      expect(checkValue).toEqual(INTENT_UNKNOWN);
+      expect(checkCalls[0]?.context).toEqual({ sessionId: "sess-a1", resolvedScope: W_SCOPE });
+      checkServer.stop();
+      checkClient.dispose();
+
+      const routeCalls: IntentCall[] = [];
+      const [routeClientSide, routeServerSide] = createPairedPorts();
+      const routeServer = servePayswapReaderBridge({
+        port: routeServerSide,
+        accountOverviewReader: async () => [],
+        accountDetailReader: async () => {
+          throw new Error("unused in intent tests");
+        },
+        routeDiscovery: async (intentId, context) => {
+          routeCalls.push({ arg: intentId, context });
+          return { kind: "routes", candidates: [], evaluation: {} };
+        },
+      });
+      const routeClient = createPayswapReaderBridgeClient({ port: routeClientSide });
+      const routeValue = await routeClient.discoverRoutes("intent-1", "sess-a1", W_SCOPE);
+      expect(routeValue).toEqual({ kind: "routes", candidates: [], evaluation: {} });
+      expect(routeCalls[0]?.context).toEqual({ sessionId: "sess-a1", resolvedScope: W_SCOPE });
+      routeServer.stop();
+      routeClient.dispose();
+    },
+  );
+});

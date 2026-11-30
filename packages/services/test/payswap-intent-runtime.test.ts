@@ -311,3 +311,82 @@ describe("payswap intent runtime (P5 wave A2 law battery, W7)", () => {
     expect(check.answer.refused.message).toContain("stripe:conn-1");
   });
 });
+
+// ---------------------------------------------------------------------------
+// P5 wave W —— resolved scope 直读（shared CONTRACT「P5 wave F」法则 A 的
+// services 半）：§8.1 权威会话 oracle 住 agent host，解析在 agent host 侧发生、
+// **结果跨桥**。intentRuntime 以调用点传入的已解析 scope 为 principal 来源
+// （resolvePrincipal(sessionId) 退役为 fallback —— 永不从 hint 猜 principal）。
+// ---------------------------------------------------------------------------
+
+describe("payswap intent runtime — host-resolved scope is the principal source (P5 wave W, CONTRACT wave F law A)", () => {
+  it("WW7 (RED at base: compile consults resolvePrincipal(hint) only) — a host-resolved scope passed on the call is the principal source and the hint resolver is never consulted", async () => {
+    const principalCalls: string[] = [];
+    const runtime = createPayswapIntentRuntime({
+      resolvePrincipal: (sessionId) => {
+        principalCalls.push(sessionId);
+        return null;
+      },
+      resolveSenderCapability: () => freshCapabilityRecord(),
+      resolveRecipientEvidence: (recipientId) => {
+        const evidence = freshRecipientEvidence();
+        return evidence.recipientId === recipientId ? evidence : null;
+      },
+      now: () => T0,
+      idMinter: () => INTENT_IDS[0],
+    });
+    const compiled = await runtime.compile(sendDraft(), "sess-not-in-any-table", {
+      principalId: "principal-x",
+      workspaceKey: "ws-x",
+    });
+    expect(compiled.kind).toBe("compiled");
+    expect(principalCalls).toHaveLength(0);
+  });
+
+  it("WW7 — check and discover decide isolation by the passed scope (not the hint): a cross-scope read answers intent_unknown, the in-scope read answers", async () => {
+    const runtime = createPayswapIntentRuntime({
+      resolvePrincipal: () => null,
+      resolveSenderCapability: () => freshCapabilityRecord(),
+      resolveRecipientEvidence: (recipientId) => {
+        const evidence = freshRecipientEvidence();
+        return evidence.recipientId === recipientId ? evidence : null;
+      },
+      now: () => T0,
+      idMinter: () => INTENT_IDS[0],
+    });
+    const compiled = await runtime.compile(sendDraft(), "sess-ignored", {
+      principalId: "principal-x",
+      workspaceKey: "ws-x",
+    });
+    if (compiled.kind !== "compiled") throw new Error("expected compiled");
+    // 跨 scope 直读（另一 principal 的工作区）→ intent_unknown（不泄露存在性）。
+    const crossScope = await runtime.checkEligibility(compiled.intentId, "sess-ignored", {
+      principalId: "principal-y",
+      workspaceKey: "ws-x",
+    });
+    expect(crossScope).toEqual({
+      kind: "refused",
+      refusal: { code: "intent_unknown", message: expect.any(String) },
+    });
+    // 同 scope 直读 → 引擎裁决（不是 intent_unknown）。
+    const inScope = await runtime.checkEligibility(compiled.intentId, "sess-ignored", {
+      principalId: "principal-x",
+      workspaceKey: "ws-x",
+    });
+    expect(inScope.kind).toBe("eligibility");
+    // discover 同法：跨 scope → intent_unknown；同 scope → routes 臂。
+    const crossRoutes = await runtime.discoverRoutes(compiled.intentId, "sess-ignored", {
+      principalId: "principal-y",
+      workspaceKey: "ws-x",
+    });
+    expect(crossRoutes).toEqual({
+      kind: "refused",
+      refusal: { code: "intent_unknown", message: expect.any(String) },
+    });
+    const inRoutes = await runtime.discoverRoutes(compiled.intentId, "sess-ignored", {
+      principalId: "principal-x",
+      workspaceKey: "ws-x",
+    });
+    expect(inRoutes.kind).toBe("routes");
+  });
+});
