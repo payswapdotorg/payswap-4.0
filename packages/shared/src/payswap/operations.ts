@@ -305,3 +305,17 @@ export type PayswapIntentCompileData =
   | PayswapIntentCompiledData
   | PayswapIntentClarificationData
   | PayswapIntentRefusedData;
+
+/**
+ * `discover_routes` 的 wire 响应 data（P5 wave E；candidates + evaluation 的
+ * 联合来自 wave D1 composer + wave C1 evaluator 的 services 面类型 —— 这里是
+ * wire 形状声明，非重复定义）。typed 拒绝臂 = intent_unknown（与
+ * check_intent_eligibility 同法：absence is not disclosure）。
+ */
+export interface PayswapRouteDiscoveryData {
+  kind: "routes";
+  candidates: unknown[];
+  evaluation: unknown;
+}
+
+export type PayswapRouteDiscoveryWireData = PayswapRouteDiscoveryData | PayswapIntentUnknownData;
