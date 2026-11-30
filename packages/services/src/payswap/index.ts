@@ -168,3 +168,8 @@ export {
   type PayswapRouteVerdictCost,
   payswapRouteEvaluationSchema,
 } from "./route/routeEvaluation.js";
+export {
+  discoverPayswapRoutes,
+  type PayswapRouteDiscoveryInput,
+  type PayswapRouteDiscoveryOutcome,
+} from "./route/routeDiscovery.js";
