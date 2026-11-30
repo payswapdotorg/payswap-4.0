@@ -691,3 +691,50 @@ account-reader-bridge intent ops —— wire 形状、闭集与桥协议单一�
 - **typed 拒绝闭集 v1（五枚，gate 复核可否决；成员资格永不复制 —— 新增 arm 必须先扩本表）**：`route_intent_unknown`（缺席即不披露 —— 与 `check_intent_eligibility` 同语义：不区分不存在/跨 scope/会话不可解析）、`route_sender_evidence_unavailable`（直连基线前置证据缺席；消息零凭据材料）、`route_recipient_unverified`、`route_dependency_cycle`（legs DAG 环 = 结构非法）、`route_mutates_original`。`route_offer_unbacked` 不另立码 —— offer 无证据引用是 schema 结构拒绝（装配错误 → 抛出），不是业务裁决面（与「重复 intentId = 装配错误」同门）。
 - **no-write 与闭集延续**：本 wave 无提交/执行/ledger 面，无 provider 触达（P7 authorization/execution 门原样有效）；`discover_routes` 的 bridge op 与 broker 装配不在本 schema 半 —— 六操作闭集不扩，消费面随后续切片（A2 诚实边界原样）。估时字段命名 `estimatedCompletionMs?`（estimate —— 验收「estimates are distinguished from actual fees」的同款纪律延伸到时间）。
 - **TL 决定（gate 复核可否决）**：(a) conditional 与 composed 同 schema（见上）；(b) leg `feeCeiling`（Money）与 intent `maxTotalCost`（route 级总上限）分立 —— 两个不同事实，不互替；与 eligibility `feeCap`（gas/fee 上限，最小单位整数字符串）三分 —— 各自语义不混；(c) routeFacts 拷贝是唯一防漂移锚 —— 不引入「引用即绑定」的第二机制。
+
+**P5 确定性 route evaluator（wave C1；doc 12 §5 语义 + handoff §6 的裁决法则；
+`route/routeEvaluation.ts` —— 纯确定性求值，无 IO、无凭据、无 provider 触达、无时钟）：
+
+- **输入 = schema 合法候选 + 逐腿 eligibility 答案**：`evaluatePayswapRoutes({
+  candidates, offers, eligibilityAnswers, now })` —— candidates/offers 是
+  `route.ts` 的 schema 形状；eligibilityAnswers 是 wave 2 引擎对每腿
+  `eligibilityQuery` 的回答（腿与答案按 legId 对齐）。引擎不做发现（发现是
+  composer 的活），只裁决已提交的候选。
+- **完整性裁决先行（每候选独立，typed blocker 而非整体拒绝）**：
+  - `dependsOn` 引用不存在的 legId → blocker 码 `route_dependency_dangling`；
+    dependsOn 成环 → `route_dependency_cycle`（共享码）；
+  - `kind: "direct"` 恰一腿且无依赖；违反 → `route_shape_invalid`；
+  - **原意图不可变**：direct 腿 amount ≠ routeFacts.amount（或货币不一致）→
+    `route_mutates_original`（共享码）；composed 腿合计 ≠ routeFacts.amount →
+    同码；leg 货币 ≠ routeFacts 货币 → `route_currency_mismatch`（无 FX 证据
+    字段 —— 跨货币腿在 FX 证据法则落地前 fail-closed，additive 码）；
+  - offer 引用不存在的 legId → `route_offer_unknown_leg`（additive）。
+- **eligibility 集成（同一契约治理执行）**：每腿必须有 wave 2 引擎的回答；缺席
+  → blocker 码 `route_eligibility_missing`（fail-closed：无答案 = unknown，绝不
+  视为可行）；回答 `refused` 或 `eligible: false` → 该腿 blocker（refused 臂携带
+  引擎 refusal code 进 note）。
+- **承诺态是事实不是拒绝**：被 offer 的腿（legId 在某 offer 的 legIds 中）状态
+  恒为 `proposed`（schema 闭集）→ 候选的 `commitmentsOutstanding: true` —— 路由
+  不得呈现为可执行，但这是**事实字段**，不是 blocker（doc 12 §7「an offer is not
+  a commitment」；P7 负责承诺/授权）。
+- **成本法则（verified facts，零估计）**：`cost.legsTotal` = Σ 腿 amount；
+  `cost.feeCeilingTotal` = Σ feeCeiling（缺席 = 不计）；`cost.compensationTotal` =
+  Σ offer compensation。全部 exact 运算（minor-unit 整数字符串 + BigInt），币种
+  与 routeFacts 一致（不一致已被完整性裁决挡下）。
+- **排序法则（确定性，零 tie-break 歧义）**：feasible 者先；同 feasible 按
+  total（legsTotal + feeCeilingTotal + compensationTotal 的 minor-unit 和）升序；
+  再按腿数升序；再按 routeId 字典序。direct 候选标 `baseline: true`（handoff §6
+  「Always calculate the direct-route baseline」—— baseline 是事实标注，不是排名
+  优惠）。
+- **answer 形状**：`PayswapRouteEvaluation`（strict）：`{ now, verdicts[] }`，
+  每 verdict = `{ routeId, kind, baseline, feasible, commitmentsOutstanding,
+  blockers[], cost{}, legs[] }`（legs = 逐腿 `{legId, eligibility: "eligible" |
+  "ineligible" | "refused" | "missing", blockerNote?}`）。空候选 = 空 verdicts +
+  无 baseline（诚实空，非错误）。
+- **无权威外溢**：evaluator 不发现、不提交、不授权、不写账 —— P6 opportunity
+  discovery 与 P7 授权消费它的 verdicts；verdict 不是授权（doc 12 §2.2）。
+
+**legId 连接键法则（2026-11-25 评估器首跑暴露）**：`eligibilityAnswers` 以 legId 为
+连接键 —— 因此**一次评估调用内的 legId 必须跨候选全局唯一**。composer 铸造路由
+时以 routeId 为前缀铸造 legId（如 `"<routeId>:leg-1"`），同一调用内绝不碰撞；
+碰撞时候选共享同一答案槽位 = 未定义行为（composer 契约，battery 断言唯一性）。
