@@ -733,3 +733,8 @@ account-reader-bridge intent ops —— wire 形状、闭集与桥协议单一�
   无 baseline（诚实空，非错误）。
 - **无权威外溢**：evaluator 不发现、不提交、不授权、不写账 —— P6 opportunity
   discovery 与 P7 授权消费它的 verdicts；verdict 不是授权（doc 12 §2.2）。
+
+**legId 连接键法则（2026-11-25 评估器首跑暴露）**：`eligibilityAnswers` 以 legId 为
+连接键 —— 因此**一次评估调用内的 legId 必须跨候选全局唯一**。composer 铸造路由
+时以 routeId 为前缀铸造 legId（如 `"<routeId>:leg-1"`），同一调用内绝不碰撞；
+碰撞时候选共享同一答案槽位 = 未定义行为（composer 契约，battery 断言唯一性）。
