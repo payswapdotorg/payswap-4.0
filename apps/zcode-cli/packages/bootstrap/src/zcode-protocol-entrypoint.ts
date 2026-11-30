@@ -7,6 +7,7 @@ import {
   PAYSWAP_BROKER_HOST_SESSION_IDLE_TIMEOUT_MS,
   createPayswapBrokerCoordinator,
   createPayswapStdioBridgePort,
+  readPayswapLiveStateFromConfig,
 } from "./payswap-broker/index.js";
 import {
   createPayswapReaderBridgeClient,
@@ -322,6 +323,11 @@ export async function runZCodeProtocolAgent(
               // payswapIntentUnknown() 上 wire）；client 的 typed refused 臂恰是
               // unknown —— 适配在此，不在桥。
               activePayswapReaderBridgeClient.checkIntentEligibility(intentId, context.sessionId).then((data) => (data.kind === "refused" ? null : data)),
+            // P5 wave E: discover_routes bridge binding (composer + evaluator joint outcome).
+            routeDiscovery: (intentId, context) =>
+              activePayswapReaderBridgeClient.discoverRoutes(intentId, context.sessionId),
+            // P5 wave E: liveStateReader — per-dispatch read of the CLI config plugin opt-in state.
+            liveStateReader: () => readPayswapLiveStateFromConfig(configResult.config),
           }
         : {}),
       // 长会话宿主：同 create-app —— broker 存活期 = 进程存活期（idle 轮换 = 元组过期）。
