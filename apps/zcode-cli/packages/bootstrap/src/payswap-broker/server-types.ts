@@ -16,6 +16,7 @@ import type {
   PayswapAccountDetailReader,
   PayswapAccountOverviewReader,
   PayswapIntentCompiler,
+  PayswapRouteDiscovery,
   PayswapIntentEligibilityReader,
   PayswapLiveStateReader,
 } from "./dispatch.js";
@@ -102,6 +103,7 @@ export interface PayswapBrokerServerOptions {
    * 见 dispatch.ts。缺省 → compile 无数据路径（三码拒绝语义不变，诚实 fail-closed）。
    */
   intentCompiler?: PayswapIntentCompiler;
+  routeDiscovery?: PayswapRouteDiscovery;
   /**
    * §8.1 会话 resolver（Step 5，ADR-8 D8.2）：live 实例请求的 sessionId hint 经此权威
    * 下游解析。**缺省 = fail-closed**（无 resolver → 一切 live 请求 session_unresolvable

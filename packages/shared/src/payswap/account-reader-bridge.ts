@@ -73,6 +73,7 @@ import {
   type PayswapIntentCompileData,
   type PayswapIntentCompileParams,
   type PayswapIntentUnknownData,
+  type PayswapRouteDiscoveryWireData,
 } from "./operations.js";
 
 // ---------------------------------------------------------------------------
@@ -88,6 +89,7 @@ const opSchema = z.enum([
   "detail",
   "compile_intent",
   "check_intent_eligibility",
+  "discover_routes",
 ]);
 const sessionIdSchema = z.string().min(1);
 
@@ -118,20 +120,28 @@ export type PayswapReaderBridgeRequest =
       readonly op: "check_intent_eligibility";
       readonly sessionId: string;
       readonly intentId: string;
+    }
+  | {
+      /** P5 wave E：route 发现请求 —— 同上（sessionId hint 透传，桥不裁决）。 */
+      readonly kind: typeof PAYSWAP_READER_BRIDGE_REQUEST_KIND;
+      readonly callId: string;
+      readonly op: "discover_routes";
+      readonly sessionId: string;
+      readonly intentId: string;
     };
 
 export type PayswapReaderBridgeResponse =
   | {
       readonly kind: typeof PAYSWAP_READER_BRIDGE_RESPONSE_KIND;
       readonly callId: string;
-      readonly op: "overview" | "detail" | "compile_intent" | "check_intent_eligibility";
+      readonly op: "overview" | "detail" | "compile_intent" | "check_intent_eligibility" | "discover_routes";
       readonly ok: true;
       readonly value: unknown;
     }
   | {
       readonly kind: typeof PAYSWAP_READER_BRIDGE_RESPONSE_KIND;
       readonly callId: string;
-      readonly op: "overview" | "detail" | "compile_intent" | "check_intent_eligibility";
+      readonly op: "overview" | "detail" | "compile_intent" | "check_intent_eligibility" | "discover_routes";
       readonly ok: false;
       readonly code: "reader_error";
       readonly message: string;
@@ -203,6 +213,15 @@ export const payswapReaderBridgeRequestSchema = z.discriminatedUnion("op", [
       kind: z.literal(PAYSWAP_READER_BRIDGE_REQUEST_KIND),
       callId: callIdSchema,
       op: z.literal("check_intent_eligibility"),
+      sessionId: sessionIdSchema,
+      intentId: z.string().min(1),
+    })
+    .strict(),
+  z
+    .object({
+      kind: z.literal(PAYSWAP_READER_BRIDGE_REQUEST_KIND),
+      callId: callIdSchema,
+      op: z.literal("discover_routes"),
       sessionId: sessionIdSchema,
       intentId: z.string().min(1),
     })
@@ -401,6 +420,10 @@ export interface PayswapReaderBridgeClient {
     intentId: string,
     sessionId: string,
   ): Promise<PayswapIntentCheckData | PayswapIntentUnknownData>;
+  discoverRoutes(
+    intentId: string,
+    sessionId: string,
+  ): Promise<PayswapRouteDiscoveryWireData>;
   /** 端口终结：全部挂起 port_closed、退订、后续呼叫立即拒绝。 */
   dispose(): void;
 }
@@ -422,6 +445,8 @@ function valueSchemaFor(op: PayswapReaderBridgeRequest["op"]): z.ZodType {
       return payswapReaderBridgeIntentCompileValueSchema;
     case "check_intent_eligibility":
       return payswapReaderBridgeIntentCheckValueSchema;
+    case "discover_routes":
+      return z.object({}).passthrough();
   }
 }
 
@@ -515,6 +540,14 @@ export function createPayswapReaderBridgeClient(
         sessionId,
         intentId,
       }),
+    discoverRoutes: (intentId: string, sessionId: string) =>
+      call<PayswapRouteDiscoveryWireData>({
+        kind: PAYSWAP_READER_BRIDGE_REQUEST_KIND,
+        callId: mintCallId(),
+        op: "discover_routes",
+        sessionId,
+        intentId,
+      }),
     dispose() {
       disposed = true;
       unsubscribe();
@@ -548,6 +581,7 @@ export interface PayswapReaderBridgeServerOptions {
    * P5 wave A：intent 裁决 face（同上 —— A2 接线；缺席语义同上）。
    */
   intentEligibilityReader?(intentId: string, context: { sessionId: string }): Promise<PayswapIntentCheckData | PayswapIntentUnknownData>;
+  routeDiscovery?(intentId: string, context: { sessionId: string }): Promise<PayswapRouteDiscoveryWireData>;
 }
 
 export interface PayswapReaderBridgeServer {
@@ -591,7 +625,7 @@ export function servePayswapReaderBridge(
               return;
             }
             value = await options.intentCompiler(parsed.draft, { sessionId: parsed.sessionId });
-          } else {
+          } else if (parsed.op === "check_intent_eligibility") {
             if (options.intentEligibilityReader === undefined) {
               options.port.post({
                 kind: PAYSWAP_READER_BRIDGE_RESPONSE_KIND,
@@ -604,6 +638,21 @@ export function servePayswapReaderBridge(
               return;
             }
             value = await options.intentEligibilityReader(parsed.intentId, {
+              sessionId: parsed.sessionId,
+            });
+          } else {
+            if (options.routeDiscovery === undefined) {
+              options.port.post({
+                kind: PAYSWAP_READER_BRIDGE_RESPONSE_KIND,
+                callId: parsed.callId,
+                op: parsed.op,
+                ok: false,
+                code: "reader_error",
+                message: "route discovery face is not wired on this bridge server",
+              });
+              return;
+            }
+            value = await options.routeDiscovery(parsed.intentId, {
               sessionId: parsed.sessionId,
             });
           }

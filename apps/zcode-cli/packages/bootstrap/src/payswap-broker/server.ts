@@ -68,6 +68,7 @@ import {
   type PayswapBrokerDispatch,
   type PayswapInstanceBinding,
   type PayswapIntentCompiler,
+  type PayswapRouteDiscovery,
   type PayswapIntentEligibilityReader,
   type PayswapLiveStateReader,
 } from "./dispatch.js";
@@ -128,6 +129,7 @@ export function createPayswapBrokerServer(options: PayswapBrokerServerOptions): 
     accountDetailReader,
     intentEligibilityReader,
     intentCompiler,
+    routeDiscovery,
     sessionScopeResolver,
     entityWorkspaceResolver,
     seenRecords,

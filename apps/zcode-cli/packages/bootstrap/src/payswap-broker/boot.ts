@@ -59,6 +59,7 @@ import type {
   PayswapIntentCompiler,
   PayswapIntentEligibilityReader,
   PayswapLiveStateReader,
+  PayswapRouteDiscovery,
 } from "./dispatch.js";
 import type {
   PayswapEntityWorkspaceResolver,
@@ -113,6 +114,7 @@ export interface PayswapBrokerBootOptions {
    * 诚实 fail-closed）。
    */
   intentCompiler?: PayswapIntentCompiler;
+  routeDiscovery?: PayswapRouteDiscovery;
   /** §8.1 会话 resolver（Step 5；缺省 → fail-closed session_unresolvable，见 server.ts）。 */
   sessionScopeResolver?: PayswapSessionScopeResolver;
   /** §8.3 实体工作区 resolver（Step 5；Wave 2 生产不接线，§13）。 */
@@ -292,6 +294,7 @@ export async function bootPayswapBroker(options: PayswapBrokerBootOptions): Prom
     accountDetailReader: options.accountDetailReader,
     intentEligibilityReader: options.intentEligibilityReader,
     intentCompiler: options.intentCompiler,
+    routeDiscovery: options.routeDiscovery,
     sessionScopeResolver: options.sessionScopeResolver,
     entityWorkspaceResolver: options.entityWorkspaceResolver,
     seenRecords: options.seenRecords,

@@ -46,6 +46,8 @@ import {
   evaluatePayswapEligibility,
   type PayswapEligibilityQuery,
 } from "../eligibility/eligibilityEngine.js";
+import { discoverPayswapRoutes } from "../route/routeDiscovery.js";
+import { evaluatePayswapRoutes } from "../route/routeEvaluation.js";
 import type { PayswapCapabilityRecord } from "../capability/capabilityRegistry.js";
 import {
   payswapIntentUnknown,
@@ -55,6 +57,9 @@ import {
   type PayswapIntentCompiledSummary,
   type PayswapIntentUnknownData,
   type PayswapVerifiedRecipientEvidence,
+  type PayswapParticipantCapabilityEvidence,
+  type PayswapRouteDiscoveryWireData,
+  type PayswapRouteCandidate,
 } from "@zcode/shared/payswap";
 
 /** host 从已解析会话解析出的作用域（§8 已解析事实 —— 永不来自模型输入）。 */
@@ -82,6 +87,12 @@ export interface PayswapIntentRuntimeDependencies {
   readonly resolveSenderCapability: (senderConnectionId: string) => PayswapCapabilityRecord | null;
   /** verified-recipient 证据（wave 3 的读取半）；null = 缺席（typed 拒绝）。 */
   readonly resolveRecipientEvidence: (recipientId: string) => PayswapVerifiedRecipientEvidence | null;
+  /**
+   * rail-bridge 参与方证据（P4 wave 4 的读取半；返回当前 workspace 可见的全部
+   * rail_bridge 参与方 —— composer 过滤 availability）。缺省 = 空数组（无参与方
+   * 参与发现 —— honest enumeration）。
+   */
+  readonly resolveParticipants?: () => readonly PayswapParticipantCapabilityEvidence[];
 }
 
 export interface PayswapIntentRuntime {
@@ -89,6 +100,8 @@ export interface PayswapIntentRuntime {
   compile(draft: PayswapIntentCompileParams, sessionId: string): Promise<PayswapIntentCompileData>;
   /** check_intent_eligibility 的编排半（scope 复核 → 现取记录 → 引擎裁决）。 */
   checkEligibility(intentId: string, sessionId: string): Promise<PayswapIntentCheckData | PayswapIntentUnknownData>;
+  /** discover_routes 的编排半（scope 复核 → 证据 → composer 枚举 → evaluator 裁决）。 */
+  discoverRoutes(intentId: string, sessionId: string): Promise<PayswapRouteDiscoveryWireData>;
 }
 
 /** no-secrets 投影（法则 3）：意图的 wire 摘要 —— 宿主内部标识永不外溢。 */
@@ -205,5 +218,65 @@ export function createPayswapIntentRuntime(
     return { kind: "eligibility", answer };
   }
 
-  return { compile, checkEligibility };
+  async function discoverRoutes(
+    intentId: string,
+    sessionId: string,
+  ): Promise<PayswapRouteDiscoveryWireData> {
+    const entry = entries.get(intentId);
+    if (entry === undefined) {
+      // 法则 1/2：未知 id = 意图未知（absence is not disclosure）。
+      return payswapIntentUnknown();
+    }
+    const scope = dependencies.resolvePrincipal(sessionId);
+    if (
+      scope === null ||
+      scope.principalId !== entry.scope.principalId ||
+      scope.workspaceKey !== entry.scope.workspaceKey
+    ) {
+      // 法则 2：跨 scope / 会话不可解析 = 意图未知。
+      return payswapIntentUnknown();
+    }
+    // 现取最新证据（法则 5 同款）：sender 记录 + 接收方证据 + 参与方。
+    const senderRecord = dependencies.resolveSenderCapability(entry.query.connectionId);
+    const recipientEvidence = dependencies.resolveRecipientEvidence(entry.intent.recipient.recipientId);
+    const participants = dependencies.resolveParticipants?.() ?? [];
+    const discovery = discoverPayswapRoutes({
+      intent: entry.intent,
+      senderRecord,
+      recipientEvidence,
+      participants,
+      now: dependencies.now(),
+    });
+    if (discovery.kind === "refused") {
+      return payswapIntentUnknown();
+    }
+    // 逐腿 eligibility 回答（同一契约治理执行）：sender 腿按 query.connectionId
+    // 现取记录；participant 腿按其 connectionId（若证据携带）现取。
+    const eligibilityAnswers = [];
+    for (const candidate of discovery.candidates) {
+      for (const leg of candidate.legs) {
+        const record = dependencies.resolveSenderCapability(leg.eligibilityQuery.connectionId);
+        const answer = evaluatePayswapEligibility({
+          query: leg.eligibilityQuery,
+          record,
+          now: dependencies.now(),
+          ...(dependencies.stalenessMs !== undefined ? { stalenessMs: dependencies.stalenessMs } : {}),
+        });
+        eligibilityAnswers.push({ legId: leg.legId, answer });
+      }
+    }
+    const evaluation = evaluatePayswapRoutes({
+      candidates: discovery.candidates,
+      offers: discovery.offers,
+      eligibilityAnswers,
+      now: dependencies.now(),
+    });
+    return {
+      kind: "routes",
+      candidates: [...discovery.candidates],
+      evaluation: { ...evaluation },
+    };
+  }
+
+  return { compile, checkEligibility, discoverRoutes };
 }

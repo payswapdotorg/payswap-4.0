@@ -57,6 +57,7 @@ import {
   type PayswapBrokerResponseBody,
   type PayswapConnectionStatusProjection,
   type PayswapIntentCheckData,
+  type PayswapRouteDiscoveryWireData,
   type PayswapIntentCompileData,
   type PayswapIntentCompileParams,
 } from "@zcode/shared/payswap";
@@ -109,6 +110,21 @@ export interface PayswapRequestContext {
  * opted-in 且状态**实读**时被咨询（三码法则优先于数据路径 —— 数据永不绕过
  * opt-in 门）；抛错 → internal_error（§6.3）。reader null → typed
  * `intent_unknown`（intent 解析失败是独立 typed 码，不复用三码法则）。
+ * P5 wave A：context.sessionId 是 §8 已解析 hint 的透传 —— scope 裁决住 host
+ * 装配侧（intent runtime），broker 只透传（解析-not-声明纪律）。
+ */
+/**
+ * route-discovery seam（P5 wave E）：discover_routes 的 host 侧数据源 —— 输入是
+ * host 铸造的 intentId + §8 已解析 sessionId hint（透传）；输出是 composer+evaluator
+ * 的联合 outcome（candidates + evaluation）。缺省 → discover_routes 无数据路径
+ * （三码拒绝语义不变，诚实 fail-closed）。
+ */
+export type PayswapRouteDiscovery = (
+  intentId: string,
+  context: PayswapRequestContext,
+) => Promise<PayswapRouteDiscoveryWireData>;
+
+/**
  * P5 wave A：context.sessionId 是 §8 已解析 hint 的透传 —— scope 裁决住 host
  * 装配侧（intent runtime），broker 只透传（解析-not-声明纪律）。
  */
@@ -172,6 +188,7 @@ export interface PayswapBrokerDispatchOptions {
   intentEligibilityReader?: PayswapIntentEligibilityReader;
   /** intent-compiler seam（P5 wave A；缺省 → compile 三码拒绝，诚实 fail-closed）。 */
   intentCompiler?: PayswapIntentCompiler;
+  routeDiscovery?: PayswapRouteDiscovery;
 }
 
 export interface PayswapBrokerDispatch {
@@ -197,6 +214,7 @@ export function createPayswapBrokerDispatch(
   const accountDetailReader = options.accountDetailReader;
   const intentEligibilityReader = options.intentEligibilityReader;
   const intentCompiler = options.intentCompiler;
+  const routeDiscovery = options.routeDiscovery;
   return {
     async resolveRequest(request, context) {
       const schema = PAYSWAP_OPERATION_PARAMS_SCHEMAS[request.op as PayswapBrokerOp];
@@ -315,6 +333,25 @@ export function createPayswapBrokerDispatch(
       // 输出三臂 union 原样入 data（compile 的 refused 永不是三码法则 —— 见
       // shared operations.ts 分界法则）。seam 缺席（缺省）不触 —— 三码拒绝是
       // 唯一真话（诚实 fail-closed；本 wave 前的拒绝行为一字不变）。
+      if (
+        code === "not_connected" &&
+        stateWasRead &&
+        request.op === "discover_routes" &&
+        routeDiscovery !== undefined
+      ) {
+        let data: PayswapRouteDiscoveryWireData;
+        try {
+          data = await routeDiscovery((params.data as { intentId: string }).intentId, {
+            sessionId: request.sessionId,
+          });
+        } catch {
+          return { kind: "refused", code: "internal_error", retryable: false };
+        }
+        return {
+          kind: "dispatched",
+          body: { ok: true, seq: request.seq, data },
+        };
+      }
       if (
         code === "not_connected" &&
         stateWasRead &&

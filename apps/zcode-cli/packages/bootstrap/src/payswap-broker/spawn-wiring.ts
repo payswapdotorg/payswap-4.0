@@ -53,6 +53,7 @@ import type {
   PayswapIntentCompiler,
   PayswapIntentEligibilityReader,
   PayswapLiveStateReader,
+  PayswapRouteDiscovery,
 } from "./dispatch.js";
 import type {
   PayswapEntityWorkspaceResolver,
@@ -107,6 +108,7 @@ export interface PayswapBrokerCoordinatorOptions {
    * 生产绑定（A2）经 reader bridge 客户端到 desktop main；unknown→null 映射在入口绑定面。
    */
   intentEligibilityReader?: PayswapIntentEligibilityReader;
+  routeDiscovery?: PayswapRouteDiscovery;
   /**
    * intent-compiler seam（P5 wave A）：compile_intent 的宿主数据面，经 boot/server 同名缝
    * 转发到 dispatch 数据路径（仍在三码门之内）。缺省 → compile 无数据路径（三码拒答，
