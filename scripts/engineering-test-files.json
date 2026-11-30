@@ -185,6 +185,7 @@
   "packages/services/test/payswap-intent-compiler.test.ts",
   "packages/services/test/payswap-intent-runtime.test.ts",
   "packages/services/test/payswap-mpp-message-face.test.ts",
+  "packages/services/test/payswap-offer-registry.test.ts",
   "packages/services/test/payswap-payment-parties.test.ts",
   "packages/services/test/payswap-paypal-data.test.ts",
   "packages/services/test/payswap-paypal-live-conformance.test.ts",

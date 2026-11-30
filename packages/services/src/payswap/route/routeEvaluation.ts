@@ -279,9 +279,20 @@ export function evaluatePayswapRoutes(input: PayswapRouteEvaluationInput): Paysw
       for (const leg of route.legs) legs.push({ legId: leg.legId, eligibility: "missing" });
     }
 
-    // 3) 承诺态 = 事实（不是 blocker）。
+    // 3) 承诺态（wave D2）：proposed offer → outstanding；accepted → 已承诺
+    //（不再 outstanding）；declined → infeasible + blocker（参与方拒绝 = 该组合
+    // 变体死亡，不是 unknown）。
     for (const leg of route.legs) {
-      if (offersByLeg.has(leg.legId)) commitmentsOutstanding = true;
+      const covering = input.offers.filter((o) => o.legIds.includes(leg.legId));
+      for (const offer of covering) {
+        if (offer.status === "proposed") commitmentsOutstanding = true;
+        if (offer.status === "declined") {
+          blockers.push({
+            code: "route_participant_declined",
+            note: `participant '${offer.participant.participantId}' declined the offer for leg '${leg.legId}'; the composed variant is dead (not unknown)`,
+          });
+        }
+      }
     }
 
     // 4) 成本 exact 求和（render 规范化到 2 位小数 —— money schema 的十进制形状）。

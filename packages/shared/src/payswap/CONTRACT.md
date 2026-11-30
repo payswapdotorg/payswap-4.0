@@ -789,3 +789,19 @@ payee、参与方角色」的字面要求。direct 腿 payer 仍是 connected-ac
 **实施记录**：`route.ts` 的 `payswapRoutePartyRefSchema` 扩展 sender-account-ref
 （三形 union），`payswapRouteLegSchema.payer` 改用该 union —— direct 腿 payer 形状
 由电池钉住（connected-account）。
+
+**P5 wave D2 —— participant offer 生命周期（handoff §7「offers and commitments are
+distinct」+「an offer is not a commitment」；additive schema + services 注册表）：
+
+- **offer 状态闭集扩为三态**（additive；旧 "proposed"-only 数据原样可解析）：
+  `proposed | accepted | declined`。proposed = 已发现未答复；accepted = 参与方
+  明确接受（P5 证据级 —— P7 的 principal-bound 授权是另一回事）；declined =
+  参与方拒绝（无 PaySwap 使用其账户/资金）。
+- **offer 注册表**（`route/offerRegistry.ts` —— 进程内不可变，同 intent/capability
+  注册表纪律）：keyed by (participantId, routeId)；`accept`/`decline` 是状态迁移
+  面（proposed → accepted/declined；terminal 态再迁移 = typed 拒绝）；registry
+  保留历史、frozen views。
+- **evaluator 语义扩展**：`commitmentsOutstanding` = 存在覆盖本路由腿的 offer 仍处
+  proposed（accepted 不再 outstanding —— 全部 accepted ⇒ false）；覆盖腿的 offer
+  declined → 路由 infeasible + blocker `route_participant_declined`（参与方拒绝 =
+  该组合变体死亡，不是 unknown）。

@@ -145,11 +145,14 @@ describe("P5 wave B — route contract schema", () => {
     }
   });
 
-  it("accepts a proposed participant offer and rejects other statuses", () => {
+  it("accepts a proposed participant offer; the D2 3-state closed set (proposed|accepted|declined) is lawful and other statuses are rejected", () => {
     expect(payswapRouteParticipantOfferSchema.parse(validOffer)).toEqual(validOffer);
-    expect(
-      payswapRouteParticipantOfferSchema.safeParse({ ...validOffer, status: "accepted" }).success,
-    ).toBe(false);
+    // wave D2 widened the closed set additively (spec commit a40dc2a5)
+    for (const lawful of ["accepted", "declined"] as const) {
+      expect(payswapRouteParticipantOfferSchema.safeParse({ ...validOffer, status: lawful }).success).toBe(true);
+    }
+    expect(payswapRouteParticipantOfferSchema.safeParse({ ...validOffer, status: "expired" }).success).toBe(false);
+    expect(payswapRouteParticipantOfferSchema.safeParse({ ...validOffer, status: "pending" }).success).toBe(false);
   });
 
   it("rejects participant offers without evidence references", () => {
