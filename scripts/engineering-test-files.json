@@ -106,6 +106,7 @@
   "packages/desktop/test/payswap-account-runtime-wiring.test.ts",
   "packages/desktop/test/payswap-custodian-provisioning-fail-closed.test.ts",
   "packages/desktop/test/payswap-paypal-connection-ipc.test.ts",
+  "packages/desktop/test/payswap-production-intent-resolvers.test.ts",
   "packages/desktop/test/payswap-protocol-runtime-wiring.test.ts",
   "packages/desktop/test/payswap-psp-key-store.test.ts",
   "packages/desktop/test/payswap-psp-storage-backend-policy.test.ts",
