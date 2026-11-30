@@ -3504,3 +3504,15 @@ export {
   type PayswapIntentRuntimeDependencies,
   type PayswapIntentScopeResolution,
 } from "#src/payswap/index.js";
+// PaySwap P5 wave C1：确定性 route evaluator（shared CONTRACT「P5 确定性
+// route evaluator」—— 纯求值，裁决 schema 合法候选 + 逐腿 eligibility 答案）。
+export {
+  evaluatePayswapRoutes,
+  payswapRouteEvaluationSchema,
+  type PayswapRouteEvaluation,
+  type PayswapRouteEvaluationInput,
+  type PayswapRouteLegVerdict,
+  type PayswapRouteVerdict,
+  type PayswapRouteVerdictBlocker,
+  type PayswapRouteVerdictCost,
+} from "#src/payswap/index.js";

@@ -1,4 +1,5 @@
 [
+  "apps/zcode-cli/packages/bootstrap/tests/payswap-route-contract.test.ts",
   "packages/desktop/scripts/gen-ui-runtime-assets.test.ts",
   "packages/desktop/test/app-asar-repack.test.ts",
   "packages/desktop/test/build-native-search-tools.test.ts",
@@ -101,8 +102,8 @@
   "packages/desktop/test/packagedPlatformDependencyPrune.test.ts",
   "packages/desktop/test/packagedSourcemapCleanup.test.ts",
   "packages/desktop/test/payswap-account-connection-ipc.test.ts",
-  "packages/desktop/test/payswap-account-runtime-wiring.test.ts",
   "packages/desktop/test/payswap-account-runtime-wiring-intent.test.ts",
+  "packages/desktop/test/payswap-account-runtime-wiring.test.ts",
   "packages/desktop/test/payswap-custodian-provisioning-fail-closed.test.ts",
   "packages/desktop/test/payswap-paypal-connection-ipc.test.ts",
   "packages/desktop/test/payswap-protocol-runtime-wiring.test.ts",
@@ -183,8 +184,8 @@
   "packages/services/test/payswap-eligibility-engine.test.ts",
   "packages/services/test/payswap-intent-compiler.test.ts",
   "packages/services/test/payswap-intent-runtime.test.ts",
-  "packages/services/test/payswap-payment-parties.test.ts",
   "packages/services/test/payswap-mpp-message-face.test.ts",
+  "packages/services/test/payswap-payment-parties.test.ts",
   "packages/services/test/payswap-paypal-data.test.ts",
   "packages/services/test/payswap-paypal-live-conformance.test.ts",
   "packages/services/test/payswap-paypal-provider.test.ts",
@@ -193,6 +194,7 @@
   "packages/services/test/payswap-paystack-provider.test.ts",
   "packages/services/test/payswap-protocol-contract.test.ts",
   "packages/services/test/payswap-protocol-host.test.ts",
+  "packages/services/test/payswap-route-evaluation.test.ts",
   "packages/services/test/payswap-stripe-read-back.test.ts",
   "packages/services/test/payswap-x402-message-face.test.ts",
   "packages/ui/test/payswap-connection-ui-presentation.test.ts",
@@ -201,6 +203,5 @@
   "packages/zcode-server-cli/test/packaging.test.ts",
   "packages/zcode-server-cli/test/stageRemoteAssetsCli.test.ts",
   "packages/zcode-server-cli/test/tsupConfig.test.ts",
-  "packages/zcode-server-cli/test/verifyRemoteSshTarget.test.ts",
-  "apps/zcode-cli/packages/bootstrap/tests/payswap-route-contract.test.ts"
+  "packages/zcode-server-cli/test/verifyRemoteSshTarget.test.ts"
 ]

@@ -158,3 +158,13 @@ export {
   type PayswapProtocolRuntime,
   type PayswapProtocolRuntimeDependencies,
 } from "./protocols/protocolRuntime.js";
+export {
+  evaluatePayswapRoutes,
+  type PayswapRouteEvaluation,
+  type PayswapRouteEvaluationInput,
+  type PayswapRouteLegVerdict,
+  type PayswapRouteVerdict,
+  type PayswapRouteVerdictBlocker,
+  type PayswapRouteVerdictCost,
+  payswapRouteEvaluationSchema,
+} from "./route/routeEvaluation.js";
