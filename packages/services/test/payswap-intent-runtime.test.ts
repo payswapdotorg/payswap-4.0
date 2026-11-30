@@ -233,11 +233,13 @@ describe("payswap intent runtime (P5 wave A2 law battery, W7)", () => {
     await expect(runtime.compile(sendDraft(), "sess-a2")).rejects.toThrow(/re-declaration/i);
   });
 
-  it("compile with an unresolvable session throws (host assembly error, never a fabricated principal)", async () => {
+  it("compile with an unresolvable session answers intent_unknown (absence is not disclosure — wave F: the production resolver legitimately returns null for unknown sessions)", async () => {
     const runtime = runtimeWith({});
-    await expect(runtime.compile(sendDraft(), "sess-missing")).rejects.toThrow(
-      /the model input is never a principal/,
-    );
+    const outcome = await runtime.compile(sendDraft(), "sess-missing");
+    expect(outcome).toEqual({
+      kind: "refused",
+      refusal: { code: "intent_unknown", message: expect.any(String) },
+    });
   });
 
   it("check with an unknown intentId answers intent_unknown (absence is not disclosure)", async () => {

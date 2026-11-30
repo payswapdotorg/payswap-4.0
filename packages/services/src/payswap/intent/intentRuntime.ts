@@ -84,7 +84,7 @@ export interface PayswapIntentRuntimeDependencies {
    * （typed 拒绝 / 引擎 evidence-unavailable，本模块不区分）。compile 传
    * draft.senderConnectionId；check 传 query.connectionId（D10 现取）。
    */
-  readonly resolveSenderCapability: (senderConnectionId: string) => PayswapCapabilityRecord | null;
+  readonly resolveSenderCapability: (senderConnectionId: string) => PayswapCapabilityRecord | null | Promise<PayswapCapabilityRecord | null>;
   /** verified-recipient 证据（wave 3 的读取半）；null = 缺席（typed 拒绝）。 */
   readonly resolveRecipientEvidence: (recipientId: string) => PayswapVerifiedRecipientEvidence | null;
   /**
@@ -147,13 +147,14 @@ export function createPayswapIntentRuntime(
   ): Promise<PayswapIntentCompileData> {
     const scope = dependencies.resolvePrincipal(sessionId);
     if (scope === null) {
-      // 法则 1：principal 永远 host 解析 —— 解析不出 = 宿主装配错误（抛出；
-      // 桥把 throw 映射为 reader_error，绝不伪装业务拒绝）。
-      throw new Error(
-        "intent runtime requires the host to resolve the session scope before compile_intent (the model input is never a principal)",
-      );
+      // wave F（2026-11-30）：生产 resolver 对未知会话合法返回 null（§8.1 oracle
+      // readiness/记录缺失 → null）。这必须作为 typed absence 答案上 wire（
+      // intent_unknown —— absence is not disclosure），而不是内部 throw：模型的
+      // honest 答案是「意图不存在」，不是 reader_error。装配缺陷仍由 dispatch 的
+      // seam 缺席检查兜底（intentRuntime 为 null → 桥 reader_error）。
+      return payswapIntentUnknown();
     }
-    const senderCapabilityRecord = dependencies.resolveSenderCapability(
+    const senderCapabilityRecord = await dependencies.resolveSenderCapability(
       typeof draft.senderConnectionId === "string" ? draft.senderConnectionId : "",
     );
     const recipientEvidence = dependencies.resolveRecipientEvidence(
@@ -208,7 +209,7 @@ export function createPayswapIntentRuntime(
       return payswapIntentUnknown();
     }
     // 法则 5：check 时刻现取最新记录（不是编译时刻快照）。
-    const record = dependencies.resolveSenderCapability(entry.query.connectionId);
+    const record = await dependencies.resolveSenderCapability(entry.query.connectionId);
     const answer = evaluatePayswapEligibility({
       query: entry.query,
       record,
@@ -237,7 +238,7 @@ export function createPayswapIntentRuntime(
       return payswapIntentUnknown();
     }
     // 现取最新证据（法则 5 同款）：sender 记录 + 接收方证据 + 参与方。
-    const senderRecord = dependencies.resolveSenderCapability(entry.query.connectionId);
+    const senderRecord = await dependencies.resolveSenderCapability(entry.query.connectionId);
     const recipientEvidence = dependencies.resolveRecipientEvidence(entry.intent.recipient.recipientId);
     const participants = dependencies.resolveParticipants?.() ?? [];
     const discovery = discoverPayswapRoutes({
@@ -255,7 +256,7 @@ export function createPayswapIntentRuntime(
     const eligibilityAnswers = [];
     for (const candidate of discovery.candidates) {
       for (const leg of candidate.legs) {
-        const record = dependencies.resolveSenderCapability(leg.eligibilityQuery.connectionId);
+        const record = await dependencies.resolveSenderCapability(leg.eligibilityQuery.connectionId);
         const answer = evaluatePayswapEligibility({
           query: leg.eligibilityQuery,
           record,

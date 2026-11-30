@@ -304,6 +304,7 @@ export interface PayswapIntentRefusedData {
 export type PayswapIntentCompileData =
   | PayswapIntentCompiledData
   | PayswapIntentClarificationData
+  | PayswapIntentUnknownData
   | PayswapIntentRefusedData;
 
 /**

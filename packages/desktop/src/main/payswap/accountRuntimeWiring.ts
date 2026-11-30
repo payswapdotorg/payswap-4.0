@@ -77,7 +77,7 @@ export interface PayswapDesktopIntentScopeResolution {
  */
 export interface PayswapDesktopIntentResolvers {
   resolvePrincipal(sessionId: string): PayswapDesktopIntentScopeResolution | null;
-  resolveSenderCapability(senderConnectionId: string): PayswapCapabilityRecord | null;
+  resolveSenderCapability(senderConnectionId: string): PayswapCapabilityRecord | null | Promise<PayswapCapabilityRecord | null>;
   resolveRecipientEvidence(recipientId: string): PayswapVerifiedRecipientEvidence | null;
 }
 

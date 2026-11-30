@@ -805,3 +805,35 @@ distinct」+「an offer is not a commitment」；additive schema + services 注�
   proposed（accepted 不再 outstanding —— 全部 accepted ⇒ false）；覆盖腿的 offer
   declined → 路由 infeasible + blocker `route_participant_declined`（参与方拒绝 =
   该组合变体死亡，不是 unknown）。
+
+**P5 wave F —— 生产 intent 证据解析半（2026-11-30；handoff §4「Resolve the principal
+from the authenticated PaySwap session … Never accept model-supplied principal
+identity or capability evidence」的生产落地）：
+
+- **缺陷史**：wave A2 起桥/运行时/引擎全链路已法则证明，但 desktop 生产装配
+  （`desktopPayswapBootstrap.ts`）从未供给 `intentResolvers` —— `intentRuntime`
+  恒 null，桥对 compile/check/discover 三面恒答 reader_error。装配层证明
+  （测试注入 resolvers）被误当成了生产接线。
+- **resolved scope 跨桥（法则 A）**：§8.1 的权威会话 oracle 住 agent protocol host
+  （`createPayswapSessionScopeResolver` —— readiness + 记录直查），desktop main
+  没有会话 oracle。因此 **解析在 agent host 侧发生、结果跨桥**：桥的三个意图请求
+  携 `resolvedScope: { workspaceKey, principalId }`（由 agent host 的 seam 绑定处
+  调 §8.1 resolver 得出；null → seam 不发桥请求、直接答 intent_unknown ——
+  absence is not disclosure）。desktop 的 intent runtime 以**已解析** scope 为
+  principal 来源（`resolvePrincipal(sessionId)` 退役为 resolvedScope 直读）。
+- **principalId 的来源**：P4 wave-4 法则是「principal = 已认证会话的主体」。
+  agent host 侧的权威主体是 **ZCode 用户身份**（单用户桌面 = 本机账户主体；
+  §1.6.3 的 server-principal 模型在 server 部署下接管）。bridge 的 resolvedScope
+  携 `principalId` = agent host 解析出的 principal 标识；desktop 永不从 sessionId
+  hint 猜 principal。
+- **sender capability 的生产来源**（法则 B）：desktop main 的**账户运行时**就是
+  wave 1 注册表的读取半 —— `resolveSenderCapability(connectionId)` = 按连接读回
+  现取最新能力记录（`getOverviewData` 的验证读 + 类别读 = 推导输入；读回
+  auth-failed/unavailable → null —— 引擎的 evidence-unavailable，不编造）。
+- **recipient evidence 的生产来源**（法则 C）：**没有权威接收方证据存储**。
+  verified-recipient 证据来自 provider 读回或 participant 证据面 —— 两者都没有
+  「按 recipientId 查证据」的生产存储。生产 resolver 恒答 **null**（编译器 typed
+  `recipient_evidence_required` —— 诚实拒绝，不伪造证据）。接收方证据存储是
+  P5 wave G（Worker A）的交付；在其落地前 compile 恒拒 —— 这比 reader_error
+  诚实一个量级（业务拒绝 vs 配置错误），且是真实产品法则：无证据不编译意图。
+- **participants 的生产来源**：同上 —— 无生产存储，恒空数组（honest enumeration）。

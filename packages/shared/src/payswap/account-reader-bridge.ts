@@ -317,7 +317,12 @@ export const payswapReaderBridgeIntentCompileValueSchema = z.discriminatedUnion(
   z
     .object({
       kind: z.literal("refused"),
-      refusal: intentRefusalValueSchema,
+      refusal: z.union([
+        intentRefusalValueSchema,
+        z
+          .object({ code: z.literal("intent_unknown"), message: z.string().min(1) })
+          .strict(),
+      ]),
     })
     .strict(),
 ]);
