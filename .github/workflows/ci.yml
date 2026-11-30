@@ -99,6 +99,7 @@ jobs:
           tests/payswap-broker-intent-seam.test.ts
           tests/payswap-account-reader-bridge-intent.test.ts
           tests/payswap-protocol-entrypoint-intent-binding.test.ts
+          tests/payswap-route-contract.test.ts
 
       # PaySwap P2（架构师评审 2026-11-14 第 2 项）：P2 法则级工程电池的 PR CI
       # 可复现注册。此前这些测试只在本地 verify:pre-push（工程清单 176 文件）里
