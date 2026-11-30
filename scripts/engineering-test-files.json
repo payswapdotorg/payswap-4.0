@@ -194,6 +194,7 @@
   "packages/services/test/payswap-paystack-provider.test.ts",
   "packages/services/test/payswap-protocol-contract.test.ts",
   "packages/services/test/payswap-protocol-host.test.ts",
+  "packages/services/test/payswap-route-discovery.test.ts",
   "packages/services/test/payswap-route-evaluation.test.ts",
   "packages/services/test/payswap-stripe-read-back.test.ts",
   "packages/services/test/payswap-x402-message-face.test.ts",

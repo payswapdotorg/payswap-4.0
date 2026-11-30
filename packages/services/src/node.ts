@@ -3516,3 +3516,11 @@ export {
   type PayswapRouteVerdictBlocker,
   type PayswapRouteVerdictCost,
 } from "#src/payswap/index.js";
+
+// PaySwap P5 wave D1：route discovery composer（shared CONTRACT「P5 route
+// discovery composer」—— 纯确定性枚举，direct baseline 先行）。
+export {
+  discoverPayswapRoutes,
+  type PayswapRouteDiscoveryInput,
+  type PayswapRouteDiscoveryOutcome,
+} from "#src/payswap/index.js";
