@@ -239,6 +239,8 @@ export function createPayswapDesktopAccountRuntime(
                 intentRuntime.compile(draft, context.sessionId),
               intentEligibilityReader: (intentId, context) =>
                 intentRuntime.checkEligibility(intentId, context.sessionId),
+              routeDiscovery: (intentId, context) =>
+                intentRuntime.discoverRoutes(intentId, context.sessionId),
             }),
       });
     },

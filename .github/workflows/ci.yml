@@ -160,6 +160,8 @@ jobs:
           packages/services/test/payswap-chain-constraints.test.ts
           packages/services/test/payswap-chain-tail-constraints.test.ts
           packages/services/test/payswap-eligibility-engine.test.ts
+          packages/services/test/payswap-route-discovery.test.ts
+          packages/services/test/payswap-route-evaluation.test.ts
           packages/services/test/payswap-payment-parties.test.ts
           packages/services/test/payswap-intent-compiler.test.ts
 
