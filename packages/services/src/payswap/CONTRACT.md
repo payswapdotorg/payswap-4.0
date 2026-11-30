@@ -194,3 +194,36 @@ P2.2 后续切片已全部落地（slice 5-9；ADR-P2-2 定案 —— 法则与�
 - **不是第二个账本**：本目录不持久化、不写任何账本；challenge 注册表是有界的
   传输/重放状态（doc 12 §6「Protocol transport state may be bounded adapter
   state；financial facts remain in the one PaySwap ledger」）。
+
+P5 wave A2 落地（intent 运行时，shared CONTRACT「P5 wave A」的 runtime 半 ——
+`intent/intentRuntime.ts` 的 `createPayswapIntentRuntime`：compile_intent /
+check_intent_eligibility 的生产编排半）。法则（normative；违反即实现缺陷）：
+
+- **principal 永远 host 解析（D4）**：`resolvePrincipal(sessionId)` 是唯一
+  principalId 来源（模型陈述永不是 principal）。compile 侧解析不出 = 宿主装配
+  错误 → 抛出（桥映射 reader_error，绝不伪装业务拒绝）；check 侧解析不出 /
+  未知 intentId / 跨 scope 同答 `intent_unknown`（absence is not disclosure ——
+  不区分「不存在」「不在本 scope」「会话不可解析」，不泄露存在性）。
+- **scope 法则**：scope = (principalId, workspaceKey)；compile 产物按 intentId
+  索引 scope，跨 scope 访问 = 意图未知。注册表进程本地、immutable、无账本语义
+  （P7 才有 persistence —— P4 法则不变；desktop main 单写者 —— D3，broker
+  进程不持有注册表状态）。
+- **no-secrets 投影**：wire 面只答 shared `PayswapIntentCompiledSummary` + 派生
+  eligibilityQuery；purpose 只投影闭集 code（freeText 不出宿主）；rail 投影 =
+  class[:detail]（blockchain 保留 canonical detail）；sender = `{providerId,
+  connectionId}`；principalId、sender capabilityRevision、registry revision
+  永不上 wire。
+- **compile → declare 一次完成**：编译产物先过 intentRegistry.declare
+  （immutable / re-declaration 拒绝 / stale createdAt 拒绝 —— 法则全文）再入
+  scope 索引；重复 intentId（host 铸造缺陷）→ 抛出 = 装配错误，不吞、不降级。
+- **check 时刻新鲜证据**：check 用 `resolveSenderCapability(query.connectionId)`
+  现取最新能力记录（不是编译时刻快照）再过引擎新鲜度法则（stalenessMs 注入；
+  缺省 24h 引擎法则）。record 缺席 = `eligibility_evidence_unavailable`
+  （引擎业务答，不是 intent_unknown）—— unknown ≠ ineligible 法则原样生效。
+- **IO 全注入**：now / idMinter / 三 resolvers 全部注入（compile 侧缺 id 铸造
+  缺省 = 无 —— 编译器「无 host id 就不产 intent」法则）；本模块无时钟、无随机、
+  无凭据、无 IO —— 确定性可测。registry 可注入（缺省 createPayswapIntentRegistry）。
+- **桌面装配（A2 接线半）**：desktop main 的 accountRuntimeWiring 在
+  intentResolvers 在位时恰装配一次意图运行时并接线桥双缝；resolvers 缺席 = 桥的
+  诚实 reader_error（配置事实）。真实证据源（能力注册表 / verified-recipient
+  证据的读取半）随连接流切片落地；本切片只装配接线半与运行时法则。

@@ -50,8 +50,13 @@ compile 拒答走 shared `intent-codes.ts` 七枚闭集，非三码法则）；d
 携带 `sessionId`（§8 已解析 hint 的 resolve-not-assert 透传，永不作为身份断言）；
 compile 响应 = no-secrets projection + eligibilityQuery（shared `operations.ts` 的
 `PayswapIntentCompileData` 单一事实源 —— 完整 intent 与 principalId 永不上 wire）；
-boot/server/spawn-wiring 选项转发接全（A1 切片）；bridge-client 双缝绑定 + intent
-runtime（desktop main，registry 进程本地）随 A2 切片。诚实边界（deferred）：
+boot/server/spawn-wiring 选项转发接全（A1 切片）；bridge-client 双缝绑定与 intent
+runtime（desktop main，registry 进程本地）已随 A2 切片落地 —— 入口在
+`ZCODE_PAYSWAP_READER_BRIDGE=1` 且桥 client 在位时把 `intentCompiler` /
+`intentEligibilityReader` 双缝绑到 `client.compileIntent(draft, ctx.sessionId)` /
+`client.checkIntentEligibility(intentId, ctx.sessionId)`（标记缺席 → 双缝不绑定 =
+既有 fail-closed 缺省，拓扑不变）；desktop main 的桥服务端经 services intent
+运行时应答（services CONTRACT「P5 wave A2」）。诚实边界（deferred）：
 elicitation UI 与 discover_routes 消费随后续 P5 切片；六操作闭集不扩。
 
 ## 不变量

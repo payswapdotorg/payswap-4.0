@@ -1,0 +1,209 @@
+/**
+ * PaySwap P5 wave A2 —— intent 运行时（services 侧；desktop main 装配，D3）。
+ *
+ * compile_intent / check_intent_eligibility 的生产编排半：host 作用域解析 →
+ * 证据解析 → compilePayswapIntent → intentRegistry.declare → no-secrets wire
+ * 投影；check = scope 复核 → check 时刻最新能力记录 → eligibility 引擎。
+ * 拒绝/澄清语义是编译器的（七枚闭集）—— 本模块只映射臂，永不复制裁决。
+ *
+ * 法则（normative；违反即实现缺陷）：
+ * 1. **principal 永远 host 解析**（D4）：resolvePrincipal(sessionId) 是唯一
+ *    principalId 来源；模型陈述永不是 principal。compile 侧解析不出 = 宿主
+ *    装配错误 → 抛出（桥映射 reader_error）；check 侧解析不出 / 未知 intentId /
+ *    跨 scope 同答 intent_unknown（absence is not disclosure —— 不区分
+ *    「不存在」「不在本 scope」「会话不可解析」，不泄露存在性）。
+ * 2. **scope 法则**：scope = (principalId, workspaceKey) 由 host 从已解析会话
+ *    解析；compile 产物按 intentId 索引 scope；跨 scope 访问 = 意图未知。
+ *    注册表进程本地、immutable、无账本语义（P7 才有 persistence —— P4 法则
+ *    不变；desktop main 单写者 —— D3，broker 进程不持有注册表状态）。
+ * 3. **no-secrets 投影**（shared CONTRACT「P5 wave A」）：wire 面只答
+ *    PayswapIntentCompiledSummary + 派生 eligibilityQuery；principalId、
+ *    sender capabilityRevision、registry revision 永不上 wire；purpose 只投影
+ *    闭集 code（freeText 不出宿主）；rail 投影 = class[:detail]（blockchain
+ *    保留 canonical detail，非 blockchain 无 detail 时恰为 class）。
+ * 4. **compile → declare 一次完成**：编译产物先过 registry.declare（immutable、
+ *    re-declaration 拒绝、stale createdAt 拒绝 —— intentRegistry.ts 法则全文），
+ *    declare 成功才入 scope 索引。重复 intentId（host 铸造缺陷）= 注册表抛出
+ *    —— 装配错误，不吞、不降级。
+ * 5. **check 时刻新鲜证据**：check 用 resolveSenderCapability 对 query 的
+ *    connectionId 现取最新能力记录（不是编译时刻快照），再过 eligibility 引擎
+ *    的新鲜度法则（stalenessMs 注入；缺省 24h 引擎法则）。record 缺席 =
+ *    引擎的 eligibility_evidence_unavailable（业务答，不是 intent_unknown）。
+ * 6. **IO 全注入**：now / idMinter / 三 resolvers 全部注入；本模块无时钟、
+ *    无随机、无凭据、无 IO —— 确定性可测。registry 可注入（缺省
+ *    createPayswapIntentRegistry()）。
+ */
+
+import {
+  compilePayswapIntent,
+  type PayswapFinancialIntent,
+} from "./intentCompiler.js";
+import {
+  createPayswapIntentRegistry,
+  type PayswapIntentRegistry,
+} from "./intentRegistry.js";
+import {
+  evaluatePayswapEligibility,
+  type PayswapEligibilityQuery,
+} from "../eligibility/eligibilityEngine.js";
+import type { PayswapCapabilityRecord } from "../capability/capabilityRegistry.js";
+import {
+  payswapIntentUnknown,
+  type PayswapIntentCheckData,
+  type PayswapIntentCompileData,
+  type PayswapIntentCompileParams,
+  type PayswapIntentCompiledSummary,
+  type PayswapIntentUnknownData,
+  type PayswapVerifiedRecipientEvidence,
+} from "@zcode/shared/payswap";
+
+/** host 从已解析会话解析出的作用域（§8 已解析事实 —— 永不来自模型输入）。 */
+export interface PayswapIntentScopeResolution {
+  readonly principalId: string;
+  readonly workspaceKey: string;
+}
+
+export interface PayswapIntentRuntimeDependencies {
+  /** intent 注册表（缺省 = 进程内新建；测试可注入既存实例）。 */
+  readonly registry?: PayswapIntentRegistry;
+  /** 唯一时间源（ISO-8601 可解析字符串）。 */
+  readonly now: () => string;
+  /** host 分配的 UUIDv7 铸造器（编译器不产 id —— 无 host id 就不产 intent）。 */
+  readonly idMinter: () => string;
+  /** 记录新鲜度上界（缺省 = eligibility 引擎的 24h 法则）。 */
+  readonly stalenessMs?: number;
+  /** 会话 → 作用域解析（§8 已解析 hint 的宿主半）。null = 会话不可解析。 */
+  readonly resolvePrincipal: (sessionId: string) => PayswapIntentScopeResolution | null;
+  /**
+   * 最新能力记录（wave 1 注册表的读取半）。按发送方连接引用解析；null = 无证据
+   * （typed 拒绝 / 引擎 evidence-unavailable，本模块不区分）。compile 传
+   * draft.senderConnectionId；check 传 query.connectionId（D10 现取）。
+   */
+  readonly resolveSenderCapability: (senderConnectionId: string) => PayswapCapabilityRecord | null;
+  /** verified-recipient 证据（wave 3 的读取半）；null = 缺席（typed 拒绝）。 */
+  readonly resolveRecipientEvidence: (recipientId: string) => PayswapVerifiedRecipientEvidence | null;
+}
+
+export interface PayswapIntentRuntime {
+  /** compile_intent 的编排半（host 解析 → 证据 → 编译 → declare → 投影）。 */
+  compile(draft: PayswapIntentCompileParams, sessionId: string): Promise<PayswapIntentCompileData>;
+  /** check_intent_eligibility 的编排半（scope 复核 → 现取记录 → 引擎裁决）。 */
+  checkEligibility(intentId: string, sessionId: string): Promise<PayswapIntentCheckData | PayswapIntentUnknownData>;
+}
+
+/** no-secrets 投影（法则 3）：意图的 wire 摘要 —— 宿主内部标识永不外溢。 */
+function projectIntentSummary(intent: PayswapFinancialIntent): PayswapIntentCompiledSummary {
+  return {
+    kind: intent.kind,
+    amount: { value: intent.amount.value, currency: intent.amount.currency },
+    purpose: intent.purpose.code,
+    operation: intent.operation,
+    recipientId: intent.recipient.recipientId,
+    sender: { providerId: intent.sender.providerId, connectionId: intent.sender.connectionId },
+    ...(intent.rail !== undefined
+      ? {
+          rail:
+            intent.rail.detail === undefined || intent.rail.detail.length === 0
+              ? intent.rail.class
+              : `${intent.rail.class}:${intent.rail.detail}`,
+        }
+      : {}),
+    ...(intent.deadline !== undefined ? { deadline: intent.deadline } : {}),
+    ...(intent.maxTotalCost !== undefined
+      ? { maxTotalCost: { value: intent.maxTotalCost.value, currency: intent.maxTotalCost.currency } }
+      : {}),
+  };
+}
+
+export function createPayswapIntentRuntime(
+  dependencies: PayswapIntentRuntimeDependencies,
+): PayswapIntentRuntime {
+  const registry = dependencies.registry ?? createPayswapIntentRegistry();
+  const entries = new Map<
+    string,
+    {
+      readonly intent: PayswapFinancialIntent;
+      readonly query: PayswapEligibilityQuery;
+      readonly scope: PayswapIntentScopeResolution;
+    }
+  >();
+
+  async function compile(
+    draft: PayswapIntentCompileParams,
+    sessionId: string,
+  ): Promise<PayswapIntentCompileData> {
+    const scope = dependencies.resolvePrincipal(sessionId);
+    if (scope === null) {
+      // 法则 1：principal 永远 host 解析 —— 解析不出 = 宿主装配错误（抛出；
+      // 桥把 throw 映射为 reader_error，绝不伪装业务拒绝）。
+      throw new Error(
+        "intent runtime requires the host to resolve the session scope before compile_intent (the model input is never a principal)",
+      );
+    }
+    const senderCapabilityRecord = dependencies.resolveSenderCapability(
+      typeof draft.senderConnectionId === "string" ? draft.senderConnectionId : "",
+    );
+    const recipientEvidence = dependencies.resolveRecipientEvidence(
+      typeof draft.recipientId === "string" ? draft.recipientId : "",
+    );
+    const outcome = compilePayswapIntent({
+      draft,
+      intentId: dependencies.idMinter(),
+      principalId: scope.principalId,
+      senderCapabilityRecord,
+      recipientEvidence,
+      now: dependencies.now(),
+    });
+    if (outcome.kind === "clarification") {
+      return { kind: "clarification", requests: outcome.requests };
+    }
+    if (outcome.kind === "refused") {
+      return { kind: "refused", refusal: outcome.refused };
+    }
+    // 法则 4：先 declare（immutable 法则全文 —— 重复 id / stale createdAt 抛出）
+    // 再入 scope 索引；两步之间无 await，无部分状态可观察。
+    const declared = registry.declare(outcome.intent);
+    entries.set(declared.intentId, {
+      intent: declared,
+      query: outcome.eligibilityQuery,
+      scope: { principalId: scope.principalId, workspaceKey: scope.workspaceKey },
+    });
+    return {
+      kind: "compiled",
+      intentId: declared.intentId,
+      summary: projectIntentSummary(declared),
+      eligibilityQuery: outcome.eligibilityQuery,
+    };
+  }
+
+  async function checkEligibility(
+    intentId: string,
+    sessionId: string,
+  ): Promise<PayswapIntentCheckData | PayswapIntentUnknownData> {
+    const entry = entries.get(intentId);
+    if (entry === undefined) {
+      // 法则 1/2：未知 id = 意图未知（absence is not disclosure）。
+      return payswapIntentUnknown();
+    }
+    const scope = dependencies.resolvePrincipal(sessionId);
+    if (
+      scope === null ||
+      scope.principalId !== entry.scope.principalId ||
+      scope.workspaceKey !== entry.scope.workspaceKey
+    ) {
+      // 法则 2：跨 scope / 会话不可解析 = 意图未知 —— 不区分，不泄露存在性。
+      return payswapIntentUnknown();
+    }
+    // 法则 5：check 时刻现取最新记录（不是编译时刻快照）。
+    const record = dependencies.resolveSenderCapability(entry.query.connectionId);
+    const answer = evaluatePayswapEligibility({
+      query: entry.query,
+      record,
+      now: dependencies.now(),
+      ...(dependencies.stalenessMs !== undefined ? { stalenessMs: dependencies.stalenessMs } : {}),
+    });
+    return { kind: "eligibility", answer };
+  }
+
+  return { compile, checkEligibility };
+}
