@@ -785,3 +785,7 @@ account-reader-bridge intent ops —— wire 形状、闭集与桥协议单一�
 payer 是参与方，schema 无法表达。widen 为与 payee 同一 union（verified-recipient |
 participant-capability | sender-account-ref）—— handoff §5「每腿识别 payer 与
 payee、参与方角色」的字面要求。direct 腿 payer 仍是 connected-account（电池钉住）。
+
+**实施记录**：`route.ts` 的 `payswapRoutePartyRefSchema` 扩展 sender-account-ref
+（三形 union），`payswapRouteLegSchema.payer` 改用该 union —— direct 腿 payer 形状
+由电池钉住（connected-account）。

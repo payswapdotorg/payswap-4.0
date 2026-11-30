@@ -22,6 +22,7 @@ export type PayswapRouteKind = (typeof payswapRouteKindCodes)[number];
 export const payswapRoutePartyRefSchema = z.discriminatedUnion("kind", [
   payswapVerifiedRecipientEvidenceSchema,
   payswapParticipantCapabilityEvidenceSchema,
+  payswapSenderAccountRefSchema,
 ]);
 export type PayswapRoutePartyRef = z.infer<typeof payswapRoutePartyRefSchema>;
 
@@ -29,7 +30,7 @@ export const payswapRouteLegSchema = z
   .object({
     legId: z.string().min(1),
     dependsOn: z.array(z.string().min(1)),
-    payer: payswapSenderAccountRefSchema,
+    payer: payswapRoutePartyRefSchema,
     payee: payswapRoutePartyRefSchema,
     rail: payswapPaymentRailRefSchema,
     providerOperation: z.string().min(1),
