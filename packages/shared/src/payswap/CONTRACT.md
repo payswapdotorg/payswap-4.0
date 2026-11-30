@@ -779,3 +779,9 @@ account-reader-bridge intent ops —— wire 形状、闭集与桥协议单一�
   offer mint 随 D2 提案面），直接可喂 evaluator（wave C1）。
 - **无权威外溢**：composer 不评估（evaluator 的活）、不授权、不提交、不写账；
   候选是提案 —— 绝不可执行（doc 12 §4「没有自治执行 agent」）。
+
+**leg payer schema widening（2026-11-30，composer 首跑暴露）**：`payswapRouteLegSchema.payer`
+原为 sender-account-ref 单形 —— composed 路由的第二腿（participant → recipient）的
+payer 是参与方，schema 无法表达。widen 为与 payee 同一 union（verified-recipient |
+participant-capability | sender-account-ref）—— handoff §5「每腿识别 payer 与
+payee、参与方角色」的字面要求。direct 腿 payer 仍是 connected-account（电池钉住）。
