@@ -1060,3 +1060,79 @@ packages A/B/C；`shared/src/payswap/opportunity.ts` 契约半 +
   负 savings → not_beneficial；baseline 缺席 → economics null；确定性（重复
   输入逐字同输出 + 64-hex id）；typed 拒绝（<2 intents / 非 send kind）；无
   权威外溢；runtime scope 法则 + 桌面诚实空 + wire schema。
+
+**P6 wave V2 —— 全协议密码学验证 + 受控意图映射门（2026-12-01；handoff §4 的完
+成半；`services/protocols/verification/ap2MandateVerifier.ts` +
+`mppEvmVerifier.ts` + `verifyInboundGate.ts` + registry 的 `ap2` face）：
+
+- **AP2 mandate.checkout.1 = ES256 真实验证**：compact JWS `checkout_jwt` 严格
+  ES256（ECDSA P-256 + SHA-256，IEEE P1363 64 字节）—— 验证实现 = Node 内置
+  审计 `node:crypto`（`createPublicKey` JWK + `verify` ieee-p1363），零新第三方
+  依赖。信任锚闭集 = 宿主装配的 P-256 公钥 JWK（组装面**拒绝私钥字段 `d`**）；
+  未知签发者 → `invalid / unknown_trust_anchor`；`alg ≠ ES256` →
+  `unsupported / algorithm_unsupported`；宿主时钟裁决 `exp`/`nbf`（expired /
+  stale typed）；独立复核 `checkout_hash == base64url(sha-256(checkout_jwt))`
+  （`digest_mismatch`）；mandate `iss` 与 JWT `iss` 错配 → `binding_mismatch`。
+  mandate 引用（`issuer:jti` 或 checkout_hash）经 registry 新 `ap2` face 单次
+  消费 —— 重放 → `replayed / mandate_already_consumed`。
+- **MPP evm+session voucher/close = EIP-712 真实验证**：钉住的
+  `EVM Payment Channel` v1（域 name/version/chainId/escrowContract 来自已签发
+  challenge 的 JCS request）+ `Voucher(bytes32 channelId,uint128 cumulativeAmount)`
+  → 采纳审计依赖 `@noble/curves` secp256k1 ecrecover + **低 s 检查（EIP-2 防
+  延展）** → 恢复地址 ≡ 宿主装配的 `evmChannels` 锚 `authorizedSigner`（大小写
+  无关）。未登记通道 → `unable-to-verify / rail_verifier_not_provisioned`（不
+  烧 challenge）；签名无效（错签名者/改金额/高 s）→ `invalid` **且不烧**
+  challenge（电池证明三次无效后诚实凭据仍可验证成功）。验证成功才原子消费
+  challenge。stripe SPT 与其余 rail 的 typed 边界原样（wave V1）。
+- **受控意图映射门 `admitVerifiedIntentDraft`**（handoff §4 的结构锁）：只有
+  本宿主验证注册表真签发、对象身份通过校验、protocolId 与 untrustedPayloadDigest
+  逐字匹配的 `verified` 结局才可进入信任意图映射路径 —— 未验证
+  （validated-untrusted-proposal / challenge-consumed unverified / 任何
+  invalid/expired/stale/replayed/unable-to-verify/refused 臂）、伪造
+  `kind:"verified"` 对象、跨宿主复制的 `verificationEvidenceRef`、跨协议篡改
+  → 全部 typed `inbound_not_verified`。adapters/agents 类型面根本无法铸造可被
+  本门采信的结局（对象身份 = 宿主进程内能力）。
+- **信任上下文扩展**：`ap2.trustedIssuers`（P-256 公钥锚）与
+  `mpp.evmChannels`（chainId + escrow + channelId + authorizedSigner）加入宿主
+  装配面；缺省仍全空 fail-closed。
+
+**P6 wave O2 —— 四类机会 + 全维度 WP-C 排序（2026-12-01；handoff §3 的完成半；
+`opportunity/{opportunityContracts,opportunityAssembly,opportunityDiscovery,
+opportunityRanking,opportunityEngine}.ts` 五切片 —— 单文件 ≤ 800 行 + 零依赖
+环）：
+
+- **四类发现（WP-B 全覆盖）**：
+  1. `bilateral_netting`：不等额 → 单腿净额；**等额互欠 → 全抵消零转移安排**
+     （`settlementMode: "full_offset_zero_transfer"`：无结算路由，但每条原义务
+     仍独立过同一 eligibility 引擎；不可行 → `unavailable`）；
+  2. `cycle_clearing`：三方同币种有向环（A→B→C→A，party key 互匹配、三主体互
+     异）—— 按 min 边减额：等额 → 全抵消零转移；不等额 → 正残余腿结算路由
+     （exact 履行证明逐边："residual 60.00 + cycle offset 40.00 = obligation
+     100.00"）；
+  3. `participant_assisted`：净额幸存方 rail 未被接收方覆盖时，**可用**
+     `rail_bridge` 参与方组合两腿结算；`privacyDisclosureCount` 计入 + 显式
+     "third-party participant" 权衡串；
+  4. `conditional`：净额幸存方 rail 未被覆盖且只有**不可用** rail_bridge 可桥
+     接时 —— 显式未满足条件（`evidence_refresh_required`，`satisfied: false`
+     + subjectRef）呈现；条件未满足 → 永不 `feasible`，typed
+     `opportunity_conditions_unsatisfied`；proposed offer 覆盖结算腿 →
+     `participant_acceptance_required` 条件 + `awaiting_acceptance`。
+- **`executable: false` 字面量锁**（schema 级）：P6 只发现与评估 —— 任何机会
+  （尤其条件机会）在 P6 语义下不可标可执行。
+- **全维度 WP-C 经济学/度量**：economics 分立 providerFeeTotal /
+  participantCompensationTotal / fxCostTotal / principalReduced /
+  baselineTotalIncrementalCost / settlementTotalIncrementalCost / grossSavings /
+  transfersAvoided（全 exact）；metrics 计 legCount / counterpartyCount /
+  dependencyDepth（DAG 深度）/ estimatedCompletionMs / reliabilityBps /
+  minEvidenceFreshnessMs / privacyDisclosureCount / unacceptedCommitmentCount。
+- **排序与权衡解释（WP-C）**：`rankPayswapOpportunities` —— state 优先序 →
+  savings 降序 → transfersAvoided 降序 → reliability 降序 → 完成时延升序 →
+  腿数升序 → id 字典序；跨候选权衡自动注入（更慢 / 更低可靠 / 隐私披露 /
+  未接受承诺计数），#1 候选携与次名的显式 rationale（savings 对比）。
+- **模块切片纪律**：contracts（叶子输入契约）/ assembly（组装 + 五态 + WP-C
+  经济学）/ discovery（四类 builder）/ ranking（排序 + 权衡）/ engine（枚举序
+  入口）—— 单文件 ≤ 800 行、零依赖环（architecture 电池钉住）。
+- **电池**：`payswap-opportunity-engine.test.ts` 16 用例（净额 + 等额环全抵消 +
+  不等额环残余腿 + 非环诚实缺席 + 参与方辅助 + 条件机会 + 排序 rationale +
+  strict wire schema）；`payswap-verify-inbound-wave2.test.ts` 6 用例（AP2
+  ES256 全对抗矩阵 + MPP voucher 全对抗矩阵 + 映射门五臂对抗）。

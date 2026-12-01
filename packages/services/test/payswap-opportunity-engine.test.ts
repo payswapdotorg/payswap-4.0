@@ -46,7 +46,7 @@ function eligibleAnswer(): PayswapEligibilityAnswer {
   };
 }
 
-function senderRecord(connectionId: string, principalId: string) {
+function senderRecord(connectionId: string, _principalId: string) {
   return {
     providerId: "stripe",
     connectionId,
@@ -58,12 +58,12 @@ function senderRecord(connectionId: string, principalId: string) {
   } as PayswapCapabilityRecord;
 }
 
-function recipientEvidence(recipientId: string, verifiedAt = NOW) {
+function recipientEvidence(recipientId: string, verifiedAt = NOW, extraRails: string[] = []) {
   return {
     kind: "verified-recipient" as const,
     recipientId,
     identity: { evidenceRef: `ev-${recipientId}`, source: "provider-read-back" as const, verifiedAt },
-    acceptances: [{ rail: { class: "card" as const } }],
+    acceptances: [{ rail: { class: "card" as const } }, ...(extraRails ?? []).map((r) => ({ rail: { class: r as const } }))],
     freshnessBoundMs: 3_600_000,
   };
 }
@@ -144,14 +144,22 @@ describe("P6 wave O engine — bilateral netting discovery", () => {
     // exact 履行证明：60 + 40 = 100；offset 方 40 被抵消。
     expect(opportunity.fulfillmentProof).toHaveLength(2);
     expect(opportunity.fulfillmentProof[0].equation).toContain("net 60.00 + offset 40.00 = obligation 100.00");
-    // economics：baseline 4.00 − settlement 0.00 = 4.00；避免 1 笔转账。
+    // economics：baseline 4.00 − settlement 0.00 = 4.00；避免 1 笔转账；本金缩减 80.00（双向 offset 合计）。
     expect(opportunity.economics).toEqual({
       currency: "USD",
       baselineTotalIncrementalCost: "4.00",
       settlementTotalIncrementalCost: "0.00",
+      providerFeeTotal: "0.00",
+      participantCompensationTotal: "0.00",
+      fxCostTotal: "0.00",
+      principalReduced: "80.00",
       grossSavings: "4.00",
       transfersAvoided: 1,
     });
+    expect(opportunity.executable).toBe(false);
+    expect(opportunity.settlementMode).toBe("route_legs");
+    expect(opportunity.metrics.legCount).toBe(1);
+    expect(opportunity.metrics.counterpartyCount).toBeGreaterThanOrEqual(2);
     expect(opportunity.tradeOffs.some((t) => t.includes("saves 4.00 USD"))).toBe(true);
     // wire 形状过 strict schema（含 settlementVerdict record）。
     const parsed = payswapOpportunityDiscoverySchema.safeParse({
@@ -387,5 +395,176 @@ describe("P6 wave O runtime — discoverOpportunities orchestration (single regi
     expect(outcome.opportunities).toEqual([]);
     const parsed = payswapOpportunityDiscoverySchema.safeParse(outcome);
     expect(parsed.success, JSON.stringify(parsed.error?.issues ?? [])).toBe(true);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// P6 wave O2 —— 四类机会全覆盖 + WP-C 排序/权衡
+// ---------------------------------------------------------------------------
+
+function bridgeParticipant(participantId: string, status: "available" | "unavailable" = "available") {
+  return {
+    kind: "participant-capability" as const,
+    participantId,
+    financialRole: "rail_bridge" as const,
+    verifiedCapability: { evidenceRef: `ev-${participantId}`, source: "participant-account-evidence" as const, verifiedAt: NOW },
+    authority: { scope: "route-legs" },
+    availability: { status, evidenceRef: `ev-avail-${participantId}`, observedAt: NOW },
+    freshnessBoundMs: 3_600_000,
+  };
+}
+
+describe("P6 wave O2 — cycle clearing (equal full offset and unequal reduced legs)", () => {
+  function cycleObligations(values: [string, string, string]) {
+    const a = obligation(sendIntent({ intentId: "cyc-a", principalId: "p-a", recipientId: "p-b", value: values[0]! }), "1.00");
+    const b = obligation(sendIntent({ intentId: "cyc-b", principalId: "p-b", recipientId: "p-c", value: values[1]! }), "1.00");
+    const c = obligation(sendIntent({ intentId: "cyc-c", principalId: "p-c", recipientId: "p-a", value: values[2]! }), "1.00");
+    return [a, b, c] as const;
+  }
+
+  it("an equal 3-party directed cycle (A→B, B→C, C→A) clears with zero transfers and honest economics", () => {
+    const outcome = discoverPayswapOpportunities(engineInput(cycleObligations(["50.00", "50.00", "50.00"])));
+    expect(outcome.kind).toBe("discovered");
+    if (outcome.kind !== "discovered") return;
+    expect(outcome.opportunities).toHaveLength(1);
+    const opportunity = outcome.opportunities[0]!;
+    expect(opportunity.kind).toBe("cycle_clearing");
+    expect(opportunity.settlementMode).toBe("full_offset_zero_transfer");
+    expect(opportunity.state).toBe("feasible");
+    expect(opportunity.executable).toBe(false);
+    expect(opportunity.economics?.transfersAvoided).toBe(3);
+    expect(opportunity.economics?.grossSavings).toBe("3.00");
+    expect(opportunity.fulfillmentProof).toHaveLength(3);
+    expect(opportunity.fulfillmentProof.every((p) => p.equation.includes("cycle offset 50.00 = obligation 50.00"))).toBe(true);
+  });
+
+  it("an unequal cycle reduces by the minimum edge and settles the residual legs through the P5 evaluator", () => {
+    const outcome = discoverPayswapOpportunities(engineInput(cycleObligations(["100.00", "40.00", "60.00"])));
+    expect(outcome.kind).toBe("discovered");
+    if (outcome.kind !== "discovered") return;
+    expect(outcome.opportunities).toHaveLength(1);
+    const opportunity = outcome.opportunities[0]!;
+    expect(opportunity.kind).toBe("cycle_clearing");
+    expect(opportunity.settlementMode).toBe("route_legs");
+    // min = 40.00：cyc-a 残余 60.00、cyc-c 残余 20.00；cyc-b 全抵消。
+    expect(opportunity.settlementRoute?.legs).toHaveLength(2);
+    expect(opportunity.settlementRoute?.legs[0]?.amount.value).toBe("60.00");
+    expect(opportunity.settlementRoute?.legs[1]?.amount.value).toBe("20.00");
+    expect(opportunity.fulfillmentProof).toHaveLength(3);
+    expect(opportunity.fulfillmentProof.some((p) => p.equation.includes("residual 60.00 + cycle offset 40.00 = obligation 100.00"))).toBe(true);
+    expect(opportunity.fulfillmentProof.some((p) => p.equation.includes("cycle offset 40.00 = obligation 40.00"))).toBe(true);
+    const parsed = payswapOpportunityDiscoverySchema.safeParse({
+      kind: "opportunities",
+      primaryIntentId: "cyc-a",
+      consideredIntentIds: ["cyc-a", "cyc-b", "cyc-c"],
+      opportunities: [opportunity],
+    });
+    expect(parsed.success, JSON.stringify(parsed.error?.issues ?? [])).toBe(true);
+  });
+
+  it("non-cycle trios produce honest absence (no forced candidates)", () => {
+    const nonCycle = [
+      obligation(sendIntent({ intentId: "nc-a", principalId: "p-a", recipientId: "p-d", value: "50.00" })),
+      obligation(sendIntent({ intentId: "nc-b", principalId: "p-b", recipientId: "p-e", value: "50.00" })),
+      obligation(sendIntent({ intentId: "nc-c", principalId: "p-c", recipientId: "p-f", value: "50.00" })),
+    ];
+    const outcome = discoverPayswapOpportunities(engineInput(nonCycle));
+    expect(outcome.kind).toBe("discovered");
+    if (outcome.kind === "discovered") expect(outcome.opportunities).toHaveLength(0);
+  });
+});
+
+describe("P6 wave O2 — participant-assisted opportunities (available rail_bridge)", () => {
+  it("an uncovered net settlement is bridged by an available participant with an explicit privacy trade-off", () => {
+    // 幸存方 p-a 发 card rail，接收方只接受 bank → 直连不覆盖。
+    const a = {
+      ...obligation(sendIntent({ intentId: "as-a", principalId: "p-a", recipientId: "p-b", value: "100.00" }), "2.00"),
+      recipientEvidence: recipientEvidence("p-b", NOW, ["bank"]).acceptances.length > 0
+        ? { ...recipientEvidence("p-b", NOW, ["bank"]) }
+        : null,
+    };
+    // 只接受 bank（把 card 从默认 acceptances 中排除）。
+    a.recipientEvidence = {
+      ...(recipientEvidence("p-b") as unknown as ReturnType<typeof recipientEvidence>),
+      acceptances: [{ rail: { class: "bank" as const } }],
+    };
+    const b = obligation(sendIntent({ intentId: "as-b", principalId: "p-b", recipientId: "p-a", value: "40.00" }), "2.00");
+    const outcome = discoverPayswapOpportunities(engineInput([a, b], {
+      participants: [bridgeParticipant("bridge-1")],
+    }));
+    expect(outcome.kind).toBe("discovered");
+    if (outcome.kind !== "discovered") return;
+    expect(outcome.opportunities.length).toBeGreaterThanOrEqual(1);
+    const assisted = outcome.opportunities.find((o) => o.kind === "participant_assisted");
+    expect(assisted).toBeDefined();
+    if (assisted === undefined) return;
+    expect(assisted.settlementRoute?.kind).toBe("composed");
+    expect(assisted.settlementRoute?.legs).toHaveLength(2);
+    expect(assisted.settlementRoute?.legs[0]?.rail.class).toBe("card");
+    expect(assisted.settlementRoute?.legs[1]?.rail.class).toBe("bank");
+    expect(assisted.metrics.privacyDisclosureCount).toBe(1);
+    expect(assisted.tradeOffs.some((t) => t.includes("third-party participant"))).toBe(true);
+    // wire 形状过 strict schema。
+    const parsed = payswapOpportunityDiscoverySchema.safeParse({
+      kind: "opportunities",
+      primaryIntentId: "as-a",
+      consideredIntentIds: ["as-a", "as-b"],
+      opportunities: [assisted],
+    });
+    expect(parsed.success, JSON.stringify(parsed.error?.issues ?? [])).toBe(true);
+  });
+});
+
+describe("P6 wave O2 — conditional opportunities (unavailable bridge, explicit unsatisfied condition)", () => {
+  it("an uncovered net settlement with only an UNAVAILABLE bridge becomes a conditional opportunity that is never executable", () => {
+    const a = obligation(sendIntent({ intentId: "cond-a", principalId: "p-a", recipientId: "p-b", value: "100.00" }), "2.00");
+    // 只接受 bank（card 未覆盖）。
+    const aAdjusted = {
+      ...a,
+      recipientEvidence: {
+        ...(recipientEvidence("p-b") as unknown as ReturnType<typeof recipientEvidence>),
+        acceptances: [{ rail: { class: "bank" as const } }],
+      },
+    };
+    const b = obligation(sendIntent({ intentId: "cond-b", principalId: "p-b", recipientId: "p-a", value: "40.00" }), "2.00");
+    const outcome = discoverPayswapOpportunities(engineInput([aAdjusted, b], {
+      participants: [bridgeParticipant("sleepy-bridge", "unavailable")],
+    }));
+    expect(outcome.kind).toBe("discovered");
+    if (outcome.kind !== "discovered") return;
+    const conditional = outcome.opportunities.find((o) => o.kind === "conditional");
+    expect(conditional).toBeDefined();
+    if (conditional === undefined) return;
+    expect(conditional.state).not.toBe("feasible");
+    expect(conditional.executable).toBe(false);
+    expect(conditional.conditions).toHaveLength(1);
+    expect(conditional.conditions[0]).toMatchObject({
+      kind: "evidence_refresh_required",
+      satisfied: false,
+      subjectRef: "sleepy-bridge",
+    });
+    expect(conditional.infeasibilityCodes).toContain("opportunity_conditions_unsatisfied");
+  });
+});
+
+describe("P6 wave O2 — WP-C ranking and trade-off rationale", () => {
+  it("ranks by savings descending and annotates the #1 candidate with a ranking rationale against the runner-up", () => {
+    // 高 savings 对（80 net of 100/20）与低 savings 对（10 net of 30/20）。
+    const high = [
+      obligation(sendIntent({ intentId: "rk-a1", principalId: "p-a", recipientId: "p-b", value: "100.00" }), "8.00"),
+      obligation(sendIntent({ intentId: "rk-a2", principalId: "p-b", recipientId: "p-a", value: "20.00" }), "2.00"),
+    ];
+    const low = [
+      obligation(sendIntent({ intentId: "rk-b1", principalId: "p-c", recipientId: "p-d", value: "30.00" }), "1.00"),
+      obligation(sendIntent({ intentId: "rk-b2", principalId: "p-d", recipientId: "p-c", value: "20.00" }), "1.00"),
+    ];
+    const outcome = discoverPayswapOpportunities(engineInput([...high, ...low]));
+    expect(outcome.kind).toBe("discovered");
+    if (outcome.kind !== "discovered") return;
+    const nettings = outcome.opportunities.filter((o) => o.kind === "bilateral_netting");
+    expect(nettings.length).toBeGreaterThanOrEqual(2);
+    expect(nettings[0]?.economics?.grossSavings).toBe("10.00");
+    expect(nettings[0]?.rankingRationale).toContain("rank #1");
+    expect(nettings[0]?.rankingRationale).toContain("vs next candidate");
   });
 });

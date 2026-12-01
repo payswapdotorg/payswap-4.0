@@ -145,9 +145,19 @@ export interface PayswapX402PaymentRegistryFace {
   peekCredential(credentialDigest: string): { readonly consumedAt: string; readonly retainUntil: string } | null;
 }
 
+export interface PayswapAp2MandateRegistryFace {
+  peekMandate(mandateRef: string): { readonly consumedAt: string; readonly retainUntil: string } | null;
+  consumeMandate(input: {
+    readonly mandateRef: string;
+    readonly retainUntil: Date;
+    readonly now: Date;
+  }): PayswapX402CredentialConsume;
+}
+
 export interface PayswapProtocolChallengeRegistry {
   readonly mpp: PayswapMppChallengeRegistryFace;
   readonly x402: PayswapX402PaymentRegistryFace;
+  readonly ap2: PayswapAp2MandateRegistryFace;
   /** 清理全部过期记录，返回清理数。 */
   sweep(now: Date): number;
   /** 摊还清理（规模达到阈值才扫）。签发路径每次调用。 */
@@ -190,9 +200,14 @@ export function createPayswapProtocolChallengeRegistry(): PayswapProtocolChallen
     string,
     { readonly consumedAt: string; readonly retainUntilMs: number }
   >();
+  const ap2ConsumedMandates = new Map<
+    string,
+    { readonly consumedAt: string; readonly retainUntilMs: number }
+  >();
   let sweepThreshold = MIN_SWEEP_THRESHOLD;
 
-  const total = () => mppById.size + x402Requirements.size + x402ConsumedCredentials.size;
+  const total = () =>
+    mppById.size + x402Requirements.size + x402ConsumedCredentials.size + ap2ConsumedMandates.size;
 
   function sweep(now: Date): number {
     const nowMs = epochMs(now, "sweep");
@@ -212,6 +227,12 @@ export function createPayswapProtocolChallengeRegistry(): PayswapProtocolChallen
     for (const [digest, consumed] of x402ConsumedCredentials) {
       if (consumed.retainUntilMs <= nowMs) {
         x402ConsumedCredentials.delete(digest);
+        removed += 1;
+      }
+    }
+    for (const [ref, consumed] of ap2ConsumedMandates) {
+      if (consumed.retainUntilMs <= nowMs) {
+        ap2ConsumedMandates.delete(ref);
         removed += 1;
       }
     }
@@ -400,9 +421,42 @@ export function createPayswapProtocolChallengeRegistry(): PayswapProtocolChallen
     },
   };
 
+  const ap2: PayswapAp2MandateRegistryFace = {
+    peekMandate(mandateRef) {
+      const consumed = ap2ConsumedMandates.get(mandateRef);
+      if (consumed === undefined) return null;
+      return { consumedAt: consumed.consumedAt, retainUntil: iso(consumed.retainUntilMs) };
+    },
+
+    consumeMandate(input) {
+      if (ap2ConsumedMandates.has(input.mandateRef)) {
+        return {
+          kind: "refused",
+          refusal: refusal(
+            "protocol_challenge_consumed",
+            `AP2 mandate '${input.mandateRef}' 已被消费（单次使用重放拒绝）`,
+          ),
+        };
+      }
+      const nowMs = epochMs(input.now, "now");
+      const retainUntilMs = Math.max(clampMs(epochMs(input.retainUntil, "retainUntil")), nowMs);
+      ap2ConsumedMandates.set(input.mandateRef, {
+        consumedAt: iso(nowMs),
+        retainUntilMs,
+      });
+      while (ap2ConsumedMandates.size > PAYSWAP_X402_CONSUMED_CREDENTIAL_RETENTION_MAX) {
+        const oldest = ap2ConsumedMandates.keys().next();
+        if (oldest.done) break;
+        ap2ConsumedMandates.delete(oldest.value);
+      }
+      return { kind: "consumed", consumedAt: iso(nowMs), retainUntil: iso(retainUntilMs) };
+    },
+  };
+
   return {
     mpp,
     x402,
+    ap2,
     sweep,
     maybeSweep(now) {
       if (total() < sweepThreshold) return 0;
