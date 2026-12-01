@@ -931,3 +931,66 @@ outcome）并让 WG4 全链行（compile → check → discover 出 direct basel
   - **跨候选 offer 隔离**：属于同批内其他候选合法腿的 offer 不得污染无关候选的 `route_offer_unknown_leg`；引用任何候选均不存在的腿或跨路由悬挂的 offer 仍拒绝 `route_offer_unknown_leg`。
   - **安全边界不变**：原意图受益人/金额/用途不可变、逐腿独立 eligibility 裁决、offer 仍为提案、零 provider 写操作或执行权威。
 
+
+**P6 wave V1 —— verified inbound 协议门（2026-12-01；TL1 handoff §4「Implement the
+P6 verifyInbound gate」；`shared/src/payswap/protocols/verify-inbound.ts` 类型半 +
+`services/src/payswap/protocols/verification/` 实现半 + `host.ts` 的
+`verifyInbound` 门）：
+
+- **结局七臂闭集**：`verified | invalid | stale | expired | replayed |
+  unsupported | unable-to-verify`（shared verify-inbound.ts —— 法则 1）。每臂
+  reasonCode 是导出常量数组的成员（闭集；新增先扩表）。**未知/不支持永不转成
+  verified**；结构非法消息在适配器 translate 层 typed 拒绝（`refused` 臂），
+  永不进入验证裁决。
+- **verified 只能由宿主铸造**（法则 2）：`translateInbound` 的结局 union 没有
+  verified 臂；验证证据注册表（`verification/verificationEvidence.ts`）沿用
+  结算证据权威的不可伪造性纪律（WeakSet 对象身份 + freeze + randomUUID
+  attestation；克隆/序列化往返/另一实例一律不采信）。**验证证据 ≠ 结算证据**
+  —— 本注册表证明「进站凭据在宿主信任规则下验证成功」，结算事实仍只出自 P3
+  证据权威（P7 接管签发）。
+- **信任上下文是宿主装配的**（法则 4）：`createPayswapProtocolTrustContext` ——
+  x402 网络 allowlist（CAIP-2 `eip155:<n>`；去重排序冻结）；**ap2 / mpp 可验证
+  集在类型级为空**（`readonly never[]`）—— 权威验证材料缺席的协议 refuse 该
+  能力，不实现投机验证路径（handoff §4「Where authoritative verification
+  material is unavailable, refuse the affected protocol capability」）。生产
+  缺省 = 空 allowlist —— 全部 x402 验证答 unable-to-verify 直到操作员显式
+  provision（`protocolRuntime` 的 `trustContext` 依赖）。
+- **x402 exact/EVM eip3009 = wave V1 的完全验证轨**（facilitator /verify 的
+  宿主半）：EIP-712 域（name/version = 宿主广告的 accepted.extra；chainId =
+  网络 eip155 前缀；verifyingContract = accepted.asset）+ EIP-3009
+  TransferWithAuthorization 结构哈希 → secp256k1 ecrecover（采纳审计依赖
+  `@noble/curves` 1.9.7 + `@noble/hashes` 1.8.0 —— 已在 lockfile 的传递依赖
+  升格为 @zcode/services 直接依赖；不发明替代算法）→ 恢复地址与
+  authorization.from 逐字一致（大小写无关）。裁决序：信任上下文 → 窗口
+  （宿主时钟秒；validAfter ≤ now < validBefore —— 窗外 stale/expired，先于
+  签名恢复，不烧重放 nonce）→ 签名 → requirements 广告绑定（match，不消费）
+  → 授权身份（network+from+nonce）peek + 原子消费（replayed 先于消费裁决）
+  → 验证证据签发。verified 结局携带挑战关联（challengeId/expiresAt/
+  consumedAt）与宿主验证证据引用。
+- **MPP wave V1 = 显式 typed 非验证边界**：本门做权威 challenge 关联裁决
+  （registry 新增只读 `peek` —— 不燃烧）后按 rail 分派：stripe SPT →
+  `unsupported / verification_is_provider_write`（SPT 验证是 provider 调用
+  —— P7 前禁止，P3 法则原样）；evm/tempo → `unable-to-verify /
+  rail_verifier_not_provisioned`（rail 密码学验证器未 provision —— refuse 而
+  非投机）。两种结局都**不消费 challenge**（信任材料就绪的后续 wave 可再验）。
+- **AP2 wave V1 = `unable-to-verify / trust_anchors_not_provisioned`**：SD-JWT
+  签发者锚未 provision；信任上下文类型级拒绝 provisioning。keyless
+  checkout_hash 完整性仍由适配器结构面强制（P3 F9 法则不变）。
+- **两面孔共享单次身份**：`handleInbound`（P3 会话面，challenge-consumed +
+  credential:"unverified"）与 `verifyInbound`（P6 信任门）消费同一 challenge
+  注册表 —— verified 后 handleInbound 答 protocol_challenge_consumed，反之
+  verifyInbound peek 到 consumed 答 replayed。**消费 ≠ 认证**（P3 法则 4
+  原样）。
+- **challengeRegistry 只读观测面**：新增 `mpp.peek(challengeId)` 与
+  `x402.peekCredential(credentialDigest)`（法则：不消费、不改状态 —— 重放
+  裁决在不燃烧诚实 challenge 的前提下进行）。
+- **无权威外溢**：verifyInbound 不执行、不签收据、不触 provider；生产装配
+  返回面仍只有 `protocolHost`（电池钉住）；适配器无 verify 方法（验证器住
+  services，经信任上下文注入宿主）。
+- **验证电池**（`payswap-verify-inbound.test.ts`，18 用例；RED 17/18 于
+  unmodified base）：真 secp256k1 EIP-3009 签名的 verified 路径（含单次消费
+  + 两面孔互斥）；改载荷 / 错签名者 / 未 provision 网络 / 过期窗口 / 未生效
+  窗口 / 从未广告的 requirements / 陈旧协议版本 / 不支持 scheme / 缺必填
+  claim / 跨协议载荷复用 / 非凭据载荷 —— 全部 typed；MPP 重放（peek 裁决）/
+  篡改回显 / 未知 challenge / 过期 challenge；AP2 unable-to-verify；验证证据
+  不可伪造（克隆/往返/异实例）；装配无外溢。

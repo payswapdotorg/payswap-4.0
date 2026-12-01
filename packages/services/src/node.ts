@@ -3518,6 +3518,20 @@ export {
   type PayswapRouteVerdictCost,
 } from "#src/payswap/index.js";
 
+// PaySwap P6 wave V1：verified inbound 协议门（信任上下文 / x402 EIP-3009
+// 验证器 / 验证证据注册表 —— shared verify-inbound.ts 法则）。
+export {
+  createPayswapProtocolTrustContext,
+  verifyPayswapX402Eip3009Authorization,
+  x402Eip712Digest,
+  createPayswapProtocolVerificationRegistry,
+  type PayswapProtocolTrustContextInput,
+  type PayswapX402Eip3009VerificationOutcome,
+  type PayswapProtocolVerificationClaim,
+  type PayswapProtocolVerificationEvidence,
+  type PayswapProtocolVerificationRegistry,
+} from "#src/payswap/index.js";
+
 // PaySwap P5 wave D1：route discovery composer（shared CONTRACT「P5 route
 // discovery composer」—— 纯确定性枚举，direct baseline 先行）。
 export {

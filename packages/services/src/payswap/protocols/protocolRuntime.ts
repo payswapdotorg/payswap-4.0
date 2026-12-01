@@ -12,7 +12,7 @@
  *    表、签发能力、provider 凭据（类型面与装配面都不注入）。
  */
 
-import { createPayswapProtocolMessageFaces } from "@zcode/shared/payswap";
+import { createPayswapProtocolMessageFaces, type PayswapProtocolTrustContext } from "@zcode/shared/payswap";
 import { createPayswapProtocolChallengeRegistry } from "./challengeRegistry.js";
 import { createPayswapHostEvidenceAuthority } from "./evidenceAuthority.js";
 import { createPayswapProtocolHost, type PayswapProtocolHost } from "./host.js";
@@ -20,6 +20,12 @@ import { createPayswapProtocolHost, type PayswapProtocolHost } from "./host.js";
 export interface PayswapProtocolRuntimeDependencies {
   /** 宿主时钟（过期裁决的唯一时间源）；缺省 = 系统时钟。测试注入。 */
   readonly clock?: () => Date;
+  /**
+   * P6 wave V1 —— 宿主信任上下文（x402 网络 allowlist 等）；缺省 = 空 allowlist
+   * （生产缺省 fail-closed：全部 x402 验证答 unable-to-verify 直到操作员显式
+   * provision）。
+   */
+  readonly trustContext?: PayswapProtocolTrustContext;
 }
 
 export interface PayswapProtocolRuntime {
@@ -37,6 +43,7 @@ export function createPayswapProtocolRuntime(
     challengeRegistry: createPayswapProtocolChallengeRegistry(),
     evidenceAuthority,
     ...(dependencies.clock === undefined ? {} : { clock: dependencies.clock }),
+    ...(dependencies.trustContext === undefined ? {} : { trustContext: dependencies.trustContext }),
   });
   return Object.freeze({ protocolHost });
 }

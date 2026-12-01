@@ -95,6 +95,11 @@ export type PayswapChallengeConsumeOutcome =
 export interface PayswapMppChallengeRegistryFace {
   issue(input: PayswapMppChallengeIssueInput): PayswapProtocolChallengeRecord;
   consume(input: PayswapMppChallengeConsumeInput): PayswapChallengeConsumeOutcome;
+  /**
+   * P6 wave V1 —— 只读观测：challenge 记录（含 consumed 状态）；不消费、不改
+   * 状态（verifyInbound 的重放裁决在不燃烧 challenge 的前提下进行）。
+   */
+  peek(challengeId: string): PayswapProtocolChallengeRecord | null;
 }
 
 /** x402：宿主签发的 402 中的一个 PaymentRequirements 条目。 */
@@ -133,6 +138,11 @@ export interface PayswapX402PaymentRegistryFace {
     readonly retainUntil: Date;
     readonly now: Date;
   }): PayswapX402CredentialConsume;
+  /**
+   * P6 wave V1 —— 只读观测：付款授权身份（network + from + nonce）是否已被消费；
+   * 不消费、不改状态（verifyInbound 的重放裁决在不燃烧授权的前提下进行）。
+   */
+  peekCredential(credentialDigest: string): { readonly consumedAt: string; readonly retainUntil: string } | null;
 }
 
 export interface PayswapProtocolChallengeRegistry {
@@ -303,6 +313,10 @@ export function createPayswapProtocolChallengeRegistry(): PayswapProtocolChallen
       mppById.set(record.challengeId, consumed);
       return { kind: "consumed", record: consumed };
     },
+
+    peek(challengeId) {
+      return mppById.get(challengeId) ?? null;
+    },
   };
 
   const x402: PayswapX402PaymentRegistryFace = {
@@ -377,6 +391,12 @@ export function createPayswapProtocolChallengeRegistry(): PayswapProtocolChallen
         x402ConsumedCredentials.delete(oldest.value);
       }
       return { kind: "consumed", consumedAt: iso(nowMs), retainUntil: iso(retainUntilMs) };
+    },
+
+    peekCredential(credentialDigest) {
+      const consumed = x402ConsumedCredentials.get(credentialDigest);
+      if (consumed === undefined) return null;
+      return { consumedAt: consumed.consumedAt, retainUntil: iso(consumed.retainUntilMs) };
     },
   };
 
