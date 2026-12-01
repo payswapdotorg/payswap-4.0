@@ -3539,6 +3539,14 @@ export {
   type PayswapRouteDiscoveryInput,
   type PayswapRouteDiscoveryOutcome,
 } from "#src/payswap/index.js";
+// PaySwap P6 wave O：multi-intent opportunity 引擎（shared CONTRACT「P6 wave O」
+// —— 纯确定性发现；结算腿由同一 P5 法则栈裁决）。
+export {
+  discoverPayswapOpportunities,
+  type PayswapObligationInput,
+  type PayswapOpportunityDiscoveryInput,
+  type PayswapOpportunityEngineOutcome,
+} from "#src/payswap/index.js";
 // PaySwap P5 wave D2：participant offer 注册表（shared CONTRACT「P5 wave D2」）。
 export {
   createPayswapOfferRegistry,

@@ -994,3 +994,69 @@ P6 verifyInbound gate」；`shared/src/payswap/protocols/verify-inbound.ts` 类�
   claim / 跨协议载荷复用 / 非凭据载荷 —— 全部 typed；MPP 重放（peek 裁决）/
   篡改回显 / 未知 challenge / 过期 challenge；AP2 unable-to-verify；验证证据
   不可伪造（克隆/往返/异实例）；装配无外溢。
+
+**P6 wave O —— multi-intent opportunity 引擎（2026-12-01；TL1 handoff §3 Work
+packages A/B/C；`shared/src/payswap/opportunity.ts` 契约半 +
+`services/src/payswap/opportunity/opportunityEngine.ts` 生成/裁决半 +
+`intentRuntime.discoverOpportunities` 编排半）：
+
+- **原义务不可变（WP-A）**：obligation ref 是已声明 intent 的只读投影
+  （intentId + revision + payer/beneficiary party key + amount + purpose +
+  factsDigest 快照锚）；机会永不改写谁欠谁、金额、用途或 principal/workspace
+  —— netting 只描述履行原义务的另一种结算方式，fulfillmentProof 以 exact 十
+  进制等式逐字证明（"net 60.00 + offset 40.00 = obligation 100.00"；等式不成立
+  = 构造错误）。
+- **party key 命名空间（WP-A 的身份法则）**：payer party =
+  sender.principalId；beneficiary party = recipient.recipientId；对方匹配要求
+  **字符串精确相等**（obl1.beneficiary === obl2.payer 且反向同）—— 保守、
+  确定性、无身份推断。**诚实边界**：桌面 = 单主体 scope（§8 已解析 principal），
+  同一 workspace 的 send 义务 payer 恒同 —— 方向相反的义务对在桌面结构性缺席
+  （诚实空集）；多主体净额在 server 部署（P7）成立 —— 引擎按 party key 键定，
+  引擎级电池以多主体输入证明 netting 法则，runtime 电池证明桌面 scope 的
+  诚实空。
+- **发现闭集（WP-B，wave O）**：bilateral_netting（同币种、方向相反的 send
+  义务对；净额 = |X − Y| exact 十进制；等额互欠 = 全抵消 —— 零转移安排在
+  route 契约「≥1 腿」形状下不可表达 → 诚实缺席，schema 演化随后续 wave）与
+  cycle_clearing（三方**等额**环 → 全抵消；同上诚实缺席）。不等额环的净头寸
+  结算、participant_assisted / conditional kind 的原生发现 = 后续 wave（形状
+  已在 kind 闭集预留）。跨币种义务对不产候选（FX 证据法则随 P5 evaluator 的
+  route_currency_mismatch / route_fx_* 码 fail-closed）。
+- **同一金融法则栈（WP-B/C 的无第二权威纪律）**：结算候选是 P5
+  `PayswapRouteCandidate` 形状（routeId = `netting:<sha256(身份元组)>` —— 与
+  P5 route-correctness 同一抗碰撞纪律），逐腿 eligibility（引擎注入解析器，
+  同一 wave-2 引擎裁决）、货币一致、分立成本、确定性排序全部由同一
+  `evaluatePayswapRoutes` 裁决 —— 不立第二金融权威（handoff §5 Worker C）。
+- **五态分类（WP-B）**：mathematically_possible → evidence_supported →
+  feasible → awaiting_acceptance（proposed offer 覆盖结算腿）→
+  unavailable（settlement 不可行 —— typed `opportunity_settlement_ineligible`，
+  route 级码住在 settlement verdict 里）。证据缺席的义务对 = 引擎诚实缺席
+  （不产 unavailable 伪候选）。
+- **经济学（WP-C）**：economics = {currency, baselineTotalIncrementalCost
+  （各原 intent 直连执行的 totalIncrementalCost 之和）,
+  settlementTotalIncrementalCost（结算 verdict）, grossSavings（exact，可为负
+  —— 负值 = `opportunity_not_beneficial` typed 码，仍诚实呈现）,
+  transfersAvoided}。baseline 缺席（直连不可行）→ economics null（诚实不可
+  比）。tradeOffs 是引擎产出的确定性说明串（savings / 转账数 / 待接受事实）
+  —— 永不模型生成。
+- **排序确定性**：state 优先序（feasible > awaiting_acceptance >
+  evidence_supported > mathematically_possible > unavailable）→ grossSavings
+  降序 → transfersAvoided 降序 → opportunityId 字典序；重复输入 → 逐字相同
+  输出（id 与排序都是输入的纯函数 —— 无时钟/随机）。
+- **编排半（单注册表，无第二意图存储）**：`intentRuntime.discoverOpportunities`
+  —— scope 法则与 discover_routes 同款（未知 id / 跨 scope / 会话不可解析 =
+  intent_unknown，absence is not disclosure）；同 scope 全部已声明 intent 中
+  wave O 只取 kind send（其余诚实不参与）；逐 intent 直连 baseline 经既有
+  P5 composer/evaluator（单次发现的证据瞬时记忆化同款）；<2 send intents =
+  诚实空集（wire `{kind:"opportunities", opportunities:[]}`，非拒绝）。
+  opportunityId/settlementRouteId 均为身份元组 SHA-256（64-hex，无截断）。
+- **无权威外溢**：引擎不发现 intent（输入是已声明集）、不授权、不提交、不写
+  账 —— 机会是提案（handoff：P6 只发现与评估，不执行；P7 拥有授权与协调执
+  行）。机会的 **broker/plugin wire 面**（六操作闭集不扩）随 P6 gate PR 决
+  策 —— 本 wave 的生产缝 = intentRuntime（desktop main 装配内可达）。
+- **电池**（`payswap-opportunity-engine.test.ts`，10 用例；RED 10/10 于
+  unmodified base）：净额发现（净额腿 + exact 履行证明 + economics + strict
+  wire schema）；party key 不匹配 / 跨币种 / 证据缺席 → 诚实缺席；eligibility
+  缺席 → unavailable（fail-closed）；proposed offer → awaiting_acceptance；
+  负 savings → not_beneficial；baseline 缺席 → economics null；确定性（重复
+  输入逐字同输出 + 64-hex id）；typed 拒绝（<2 intents / 非 send kind）；无
+  权威外溢；runtime scope 法则 + 桌面诚实空 + wire schema。

@@ -192,6 +192,12 @@ export {
   type PayswapRouteDiscoveryOutcome,
 } from "./route/routeDiscovery.js";
 export {
+  discoverPayswapOpportunities,
+  type PayswapObligationInput,
+  type PayswapOpportunityDiscoveryInput,
+  type PayswapOpportunityEngineOutcome,
+} from "./opportunity/opportunityEngine.js";
+export {
   createPayswapOfferRegistry,
   PayswapOfferLifecycleError,
   payswapOfferLifecycleErrorCode,
