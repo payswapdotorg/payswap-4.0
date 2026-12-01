@@ -123,7 +123,7 @@ describe("desktop production intent resolvers (P5 wave F law battery)", () => {
     const { client } = await assembleProduction({ "sess-a": SCOPE_A });
     // recipient evidence has no production store → the compiler's typed refusal
     // (a BUSINESS refusal, not the configuration-error reader_error).
-    const outcome = await client.compileIntent(draft, "sess-a");
+    const outcome = await client.compileIntent(draft, "sess-a", SCOPE_A);
     expect(outcome.kind).toBe("refused");
     if (outcome.kind === "refused") {
       // 合法业务拒绝闭集：sender 证据缺席先于 recipient 检查（编译器检查序），
@@ -134,10 +134,21 @@ describe("desktop production intent resolvers (P5 wave F law battery)", () => {
     }
   });
 
-  it("an unresolved session (null scope) answers intent_unknown — the principal is never guessed from the hint", async () => {
+  it("the production resolver without a resolveScope fallback answers null (the desktop never resolves a principal from the hint) and the bridge answers intent_unknown for an unknown intent", async () => {
+    // P5 wave W：解析在 agent host 侧发生、结果跨桥 —— 生产装配省略 resolveScope
+    // （desktop 没有会话 oracle）；fallback 恒 null（fail-closed），unknown-intentId
+    // 的 check 面在桥值面答 intent_unknown（absence is not disclosure）。
+    const factory = createPayswapProductionIntentResolvers({
+      getAccountService: async () => {
+        throw new Error("unused");
+      },
+      now: () => NOW,
+    });
+    expect(factory.resolvePrincipal("sess-unresolved")).toBeNull();
+
     const { client } = await assembleProduction({});
-    const outcome = await client.compileIntent(draft, "sess-unresolved");
-    expect(outcome).toEqual({
+    const unknown = await client.checkIntentEligibility("0192b1e0-7c3a-7def-9abc-0123456789ab", "sess-a", SCOPE_A);
+    expect(unknown).toEqual({
       kind: "refused",
       refusal: { code: "intent_unknown", message: expect.any(String) },
     });
@@ -203,8 +214,10 @@ describe("desktop production assembly wiring law (P5 wave W, source law)", () =>
       const options = callSiteOptionsObject(sourceFile, "createPayswapDesktopAccountRuntime");
       expect(options).toBeDefined();
       if (!options) return;
-      const names = options.properties.map((prop) => prop.name?.getText(sourceFile));
-      expect(names).toContain("intentResolvers");
+      // 转发形态 = 仓库的 conditional-spread 纪律（options.intentResolvers 在场才带键）
+      // —— 文本法断言（spread 元素的 AST name 为 undefined）。
+      const text = options.getText(sourceFile).replace(/\r\n/g, "\n");
+      expect(text).toContain("options.intentResolvers");
     },
   );
 
@@ -232,7 +245,8 @@ describe("desktop production assembly wiring law (P5 wave W, source law)", () =>
       createdDirs.push(dir);
       setDataBaseDir(dir);
       const ipcHandlers = new Map<string, unknown>();
-      const installation = installDesktopPayswapConnections({
+      let installation: ReturnType<typeof installDesktopPayswapConnections>;
+      installation = installDesktopPayswapConnections({
         getMainWindowFrameUrl: () => "",
         platform: "linux",
         safeStorage: {
@@ -258,6 +272,13 @@ describe("desktop production assembly wiring law (P5 wave W, source law)", () =>
           apiClient: { async request(input: string | URL) { return stripeHandler(String(input)); } } satisfies ApiClient,
           mintConnectionId: () => "77777777-7777-4777-8777-777777777777",
         },
+        // 生产装配同款（main/index.ts）：真实工厂供给 —— WW5 的源法钉住转发，本行
+        // 行为证明「经真实 bootstrap + 生产工厂 → compile 面可达」。resolveScope
+        // 省略（desktop 没有会话 oracle —— scope 由 agent host 跨桥）。
+        intentResolvers: createPayswapProductionIntentResolvers({
+          getAccountService: async () => (await installation.runtime.getRuntime()).accountService,
+          now: () => NOW,
+        }),
         ipcMain: {
           handle: (channel: string, handler: unknown) => {
             ipcHandlers.set(channel, handler);

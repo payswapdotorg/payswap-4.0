@@ -96,12 +96,24 @@ export interface PayswapIntentRuntimeDependencies {
 }
 
 export interface PayswapIntentRuntime {
-  /** compile_intent 的编排半（host 解析 → 证据 → 编译 → declare → 投影）。 */
-  compile(draft: PayswapIntentCompileParams, sessionId: string): Promise<PayswapIntentCompileData>;
-  /** check_intent_eligibility 的编排半（scope 复核 → 现取记录 → 引擎裁决）。 */
-  checkEligibility(intentId: string, sessionId: string): Promise<PayswapIntentCheckData | PayswapIntentUnknownData>;
-  /** discover_routes 的编排半（scope 复核 → 证据 → composer 枚举 → evaluator 裁决）。 */
-  discoverRoutes(intentId: string, sessionId: string): Promise<PayswapRouteDiscoveryWireData>;
+  /**
+   * compile_intent 的编排半（host 解析 → 证据 → 编译 → declare → 投影）。P5 wave W：
+   * `resolvedScope` 在场（跨桥的 host 解析结果）→ 直读为 principal 来源（wave F 法则
+   * A）；缺席 → 既有 `resolvePrincipal(sessionId)` fallback（A2 注入双的规律）。
+   */
+  compile(draft: PayswapIntentCompileParams, sessionId: string, resolvedScope?: PayswapIntentScopeResolution): Promise<PayswapIntentCompileData>;
+  /** check_intent_eligibility 的编排半（scope 复核 → 现取记录 → 引擎裁决）。同上 wave W。 */
+  checkEligibility(
+    intentId: string,
+    sessionId: string,
+    resolvedScope?: PayswapIntentScopeResolution,
+  ): Promise<PayswapIntentCheckData | PayswapIntentUnknownData>;
+  /** discover_routes 的编排半（scope 复核 → 证据 → composer 枚举 → evaluator 裁决）。同上 wave W。 */
+  discoverRoutes(
+    intentId: string,
+    sessionId: string,
+    resolvedScope?: PayswapIntentScopeResolution,
+  ): Promise<PayswapRouteDiscoveryWireData>;
 }
 
 /** no-secrets 投影（法则 3）：意图的 wire 摘要 —— 宿主内部标识永不外溢。 */
@@ -144,8 +156,12 @@ export function createPayswapIntentRuntime(
   async function compile(
     draft: PayswapIntentCompileParams,
     sessionId: string,
+    resolvedScope?: PayswapIntentScopeResolution,
   ): Promise<PayswapIntentCompileData> {
-    const scope = dependencies.resolvePrincipal(sessionId);
+    // P5 wave W（wave F 法则 A）：跨桥的 host 解析结果在场 → 直读为 principal 来源；
+    // 缺席 → 既有 resolvePrincipal(sessionId) fallback（A2 注入双的规律）。null =
+    // 未解析 → intent_unknown（absence is not disclosure）。
+    const scope = resolvedScope ?? dependencies.resolvePrincipal(sessionId);
     if (scope === null) {
       // wave F（2026-11-30）：生产 resolver 对未知会话合法返回 null（§8.1 oracle
       // readiness/记录缺失 → null）。这必须作为 typed absence 答案上 wire（
@@ -193,13 +209,15 @@ export function createPayswapIntentRuntime(
   async function checkEligibility(
     intentId: string,
     sessionId: string,
+    resolvedScope?: PayswapIntentScopeResolution,
   ): Promise<PayswapIntentCheckData | PayswapIntentUnknownData> {
     const entry = entries.get(intentId);
     if (entry === undefined) {
       // 法则 1/2：未知 id = 意图未知（absence is not disclosure）。
       return payswapIntentUnknown();
     }
-    const scope = dependencies.resolvePrincipal(sessionId);
+    // P5 wave W：跨桥的 host 解析结果在场 → 直读；缺席 → resolvePrincipal fallback。
+    const scope = resolvedScope ?? dependencies.resolvePrincipal(sessionId);
     if (
       scope === null ||
       scope.principalId !== entry.scope.principalId ||
@@ -222,13 +240,15 @@ export function createPayswapIntentRuntime(
   async function discoverRoutes(
     intentId: string,
     sessionId: string,
+    resolvedScope?: PayswapIntentScopeResolution,
   ): Promise<PayswapRouteDiscoveryWireData> {
     const entry = entries.get(intentId);
     if (entry === undefined) {
       // 法则 1/2：未知 id = 意图未知（absence is not disclosure）。
       return payswapIntentUnknown();
     }
-    const scope = dependencies.resolvePrincipal(sessionId);
+    // P5 wave W：跨桥的 host 解析结果在场 → 直读；缺席 → resolvePrincipal fallback。
+    const scope = resolvedScope ?? dependencies.resolvePrincipal(sessionId);
     if (
       scope === null ||
       scope.principalId !== entry.scope.principalId ||

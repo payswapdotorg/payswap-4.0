@@ -837,3 +837,40 @@ identity or capability evidence」的生产落地）：
   P5 wave G（Worker A）的交付；在其落地前 compile 恒拒 —— 这比 reader_error
   诚实一个量级（业务拒绝 vs 配置错误），且是真实产品法则：无证据不编译意图。
 - **participants 的生产来源**：同上 —— 无生产存储，恒空数组（honest enumeration）。
+
+**P5 wave W —— 生产接线修复（2026-12-01 TL 审计缺陷关闭；法则 A 的落地半）：
+
+wave F 的**法则文本**已合并（上文），但三个生产消费面从未实现它 —— 装配层/选项面
+声明 ≠ 缝被消费（P4 wave 4 intentEligibilityReader 缺陷的同款第三次复发）。审计
+在 main @ ea65d7c2 发现并修复：
+
+- **缺陷 1（两跳丢缝）**：wave E 把 `routeDiscovery` 写进了 boot/server/spawn-wiring
+  三个 options 面，但 `spawn-wiring.ts` 的 `ensureBooted` 条件 spread 漏转发（boot
+  永远收不到），`server.ts` 的 `createPayswapBrokerDispatch` 构造漏传（dispatch
+  永远看不到）—— `discover_routes` 恒答三码拒绝。修复：两跳同名转发 + 行为级
+  （Linux 真实链）与源级（AST 调用点）双证明。
+- **缺陷 2（生产工厂从未接线）**：PR #114 交付了生产 resolver 工厂 + 直接构造
+  runtime 的电池，但 `installDesktopPayswapConnections`（真实 desktop main 装配）
+  不接受也不供给 `intentResolvers` —— 生产 `intentRuntime` 恒 null，桥对三个意图
+  面恒答 reader_error（WW6 行为行在 base 实测复现该 reader_error）。修复：bootstrap
+  选项面增补 `intentResolvers`/`intentRuntimeOptions` 同名转发；`main/index.ts` 供
+  给生产工厂（`getAccountService` 延迟解引用受监督运行时）。
+- **缺陷 3（法则 A 未实现）**：`resolvedScope` 只存在于本文，不在任何代码 —— 桥
+  请求只携 `sessionId`，host 无 principalId 来源，desktop 工厂的 `resolveScope`
+  回调无生产实现。落地（本 wave）：
+  - **桥 wire**：三个意图桥请求必携 `resolvedScope {principalId, workspaceKey}`
+    （strict；缺/形违例 → 请求非法静默忽略）。
+  - **agent host 构造**：§8 步 (4.5) 的解析 outcome（`resolvedSession.workspaceKey`）
+    经 dispatch 请求（`PayswapRequestContext.workspaceKey`）下传到入口 seam 绑定处；
+    seam 构造 `{ principalId: PAYSWAP_LOCAL_DESKTOP_PRINCIPAL_ID（host 编译期铸造的
+    本地桌面主体 —— 单用户桌面 = 本机账户主体；§1.6.3 server-principal 模型在
+    server 部署接管）, workspaceKey: context.workspaceKey }` 跨桥。workspace outcome
+    缺席（disable 撤销臂等）→ 不发桥请求、直接答 intent_unknown / null（absence
+    is not disclosure）。
+  - **services 直读**：intent 运行时 compile/check/discover 增补可选 `resolvedScope`
+    参数 —— 在场即 principal 来源（`resolvePrincipal(sessionId)` 退役为 fallback，
+    A2 注入双的测试面）；隔离判定由该 scope 决定。
+  - **desktop 工厂**：`resolveScope` 降为可选 fallback（生产装配省略 —— desktop
+    没有会话 oracle，恒 null = fail-closed）。
+  - 波及事实：桥面 resolvedScope 为必携后，「null scope 跨桥」不存在 —— null-scope
+    的 intent_unknown 法则住 agent host seam（不发桥请求）与 services fallback 两处。

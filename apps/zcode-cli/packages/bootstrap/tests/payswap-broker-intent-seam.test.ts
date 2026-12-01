@@ -689,7 +689,9 @@ describe.skipIf(process.platform !== "linux")(
         expect((verdict.body.data as { kind: string }).kind).toBe("compiled");
         expect(verdict.body.data).toEqual(COMPILED);
         expect(compilerCalls).toHaveLength(1);
-        expect(compilerCalls[0]?.context).toEqual({ sessionId: "sess-a1" });
+        // P5 wave W：§8 步 (4.5) 的解析 outcome（resolvedSession.workspaceKey）随
+        // dispatch 请求进 seam context —— resolvedScope 的 agent host 构造输入。
+        expect(compilerCalls[0]?.context).toEqual({ sessionId: "sess-a1", workspaceKey: "ws-alpha" });
         expect(compilerCalls[0]?.draft).toEqual({ ...COMPILE_DRAFT });
       },
       20000,
@@ -722,7 +724,7 @@ describe.skipIf(process.platform !== "linux")(
         expect(verdict.body.data).toMatchObject({ kind: "refused", refusal: { code: "intent_unknown" } });
         expect(readerCalls).toHaveLength(1);
         expect(readerCalls[0]?.[0]).toBe("intent-1");
-        expect(readerCalls[0]?.[1]).toEqual({ sessionId: "sess-a1" });
+        expect(readerCalls[0]?.[1]).toEqual({ sessionId: "sess-a1", workspaceKey: "ws-alpha" });
       },
       20000,
     );

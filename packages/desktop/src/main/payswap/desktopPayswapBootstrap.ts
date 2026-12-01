@@ -46,6 +46,8 @@ import {
 import {
   createPayswapDesktopAccountRuntime,
   type PayswapDesktopAccountRuntime,
+  type PayswapDesktopIntentResolvers,
+  type PayswapDesktopIntentRuntimeOptions,
 } from "./accountRuntimeWiring.js";
 import { createPayswapReaderBridgePortMinter } from "./accountReaderBridgeEntry.js";
 import {
@@ -138,6 +140,14 @@ export interface InstallDesktopPayswapConnectionsOptions {
   >;
   /** runtime 依赖注入（store 路径/transport/时钟/ID 铸造；env 由 wiring 持有）。 */
   runtimeDependencies?: Omit<PayswapAccountRuntimeDependencies, "env">;
+  /**
+   * 意图运行时的 host 解析半（P5 wave W 缺陷修复 —— PR #114 的生产工厂自此经真实
+   * 装配在位）。生产装配（main/index.ts）供给 `createPayswapProductionIntentResolvers`；
+   * 缺席 = 意图面不接线（桥的诚实 reader_error —— 桥法则 4）。
+   */
+  intentResolvers?: PayswapDesktopIntentResolvers;
+  /** 意图运行时的时钟/铸造/新鲜度覆盖（全缺省 —— accountRuntimeWiring 法则 7）。 */
+  intentRuntimeOptions?: PayswapDesktopIntentRuntimeOptions;
   /** ipcMain（缺省 = Electron ipcMain；测试注入面）。 */
   ipcMain?: Pick<IpcMain, "handle" | "removeHandler">;
   /** 预热/internal 故障观察面（fail-safe 降级不抛出；此处可见）。 */
@@ -199,6 +209,12 @@ export function installDesktopPayswapConnections(
     ...(options.onWarmupError !== undefined ? { onWarmupError: options.onWarmupError } : {}),
     ...(options.runtimeDependencies !== undefined
       ? { runtimeDependencies: options.runtimeDependencies }
+      : {}),
+    // P5 wave W（WW5）：意图运行时的 host 解析半必须经真实装配供给 —— 缺席 =
+    // intentRuntime null = 桥对三个意图面恒答 reader_error（2026-11-30 审计缺陷）。
+    ...(options.intentResolvers !== undefined ? { intentResolvers: options.intentResolvers } : {}),
+    ...(options.intentRuntimeOptions !== undefined
+      ? { intentRuntimeOptions: options.intentRuntimeOptions }
       : {}),
   });
   const registration = installPayswapDesktopConnectionIpc({

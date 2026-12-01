@@ -33,10 +33,13 @@ export interface PayswapResolvedIntentScope {
 
 export interface PayswapProductionIntentResolverDependencies {
   /**
-   * 已解析 scope 的来源（§8.1 agent-host 侧解析 → 跨桥到达的已解析结果）。
-   * null = 未解析 → intent_unknown。本模块永不自行解析 sessionId hint。
+   * 已解析 scope 的 fallback 来源。P5 wave W：解析在 agent host 侧发生、**结果跨桥**
+   * （桥请求的 resolvedScope = §8.1 解析 outcome + host 铸造的本地主体）—— intent
+   * 运行时直读该 scope，本回调只在桥请求缺 scope 时被咨询（注入双的测试面）。生产
+   * 装配省略（desktop main 没有会话 oracle —— 永不从 sessionId hint 猜 principal）；
+   * 省略时 resolvePrincipal 恒 null（fail-closed → intent_unknown）。
    */
-  readonly resolveScope: (sessionId: string) => PayswapResolvedIntentScope | null;
+  readonly resolveScope?: (sessionId: string) => PayswapResolvedIntentScope | null;
   /** 活账户服务（受监督运行时的单写者面 —— 读回现取）。 */
   readonly getAccountService: () => Promise<PayswapAccountService>;
   /** 时间源（能力记录推导的 declaredAt —— 与 intent 运行时同一注入时钟）。 */
@@ -77,7 +80,7 @@ export function createPayswapProductionIntentResolvers(
   };
 
   return {
-    resolvePrincipal: (sessionId) => dependencies.resolveScope(sessionId),
+    resolvePrincipal: (sessionId) => dependencies.resolveScope?.(sessionId) ?? null,
     resolveSenderCapability: (senderConnectionId) =>
       resolveSenderCapability(senderConnectionId),
     resolveRecipientEvidence: () => null,

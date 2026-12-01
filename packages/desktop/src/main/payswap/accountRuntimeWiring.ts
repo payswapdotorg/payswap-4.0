@@ -235,12 +235,15 @@ export function createPayswapDesktopAccountRuntime(
         ...(intentRuntime === null
           ? {}
           : {
+              // P5 wave W：桥 face context 的 resolvedScope（agent host 侧 §8.1 解析
+              // 结果跨桥 —— wave F 法则 A）直读为 intent 运行时的 principal 来源；
+              // sessionId hint 仅透传（fallback 臂 —— 生产桥请求恒携 resolvedScope）。
               intentCompiler: (draft, context) =>
-                intentRuntime.compile(draft, context.sessionId),
+                intentRuntime.compile(draft, context.sessionId, context.resolvedScope),
               intentEligibilityReader: (intentId, context) =>
-                intentRuntime.checkEligibility(intentId, context.sessionId),
+                intentRuntime.checkEligibility(intentId, context.sessionId, context.resolvedScope),
               routeDiscovery: (intentId, context) =>
-                intentRuntime.discoverRoutes(intentId, context.sessionId),
+                intentRuntime.discoverRoutes(intentId, context.sessionId, context.resolvedScope),
             }),
       });
     },

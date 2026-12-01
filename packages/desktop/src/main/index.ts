@@ -293,7 +293,12 @@ import {
   getPluginSandboxHost,
   installPluginSandboxHost,
 } from "./pluginSandbox/index.js";
-import { installDesktopPayswapApproval, installDesktopPayswapConnections } from "./payswap/index.js";
+import {
+  installDesktopPayswapApproval,
+  installDesktopPayswapConnections,
+  createPayswapProductionIntentResolvers,
+  type PayswapDesktopConnectionsInstallation,
+} from "./payswap/index.js";
 import { provisionDesktopCustodianBridge } from "./payswap/custodianClient.js";
 import { buildPayswapReaderBridgeSpawnOptions } from "./payswap/readerBridgeSpawnOptions.js";
 
@@ -2206,7 +2211,11 @@ app.whenReady().then(async () => {
         custodianProvisioning.detail,
     );
   }
-  const payswapConnectionsInstallation = installDesktopPayswapConnections({
+  // P5 wave W（WW5 缺陷修复）：生产 intent 证据 resolver 工厂经真实装配供给 ——
+  // PR #114 交付了工厂但从未接线（intentRuntime 恒 null，桥对三个意图面恒答
+  // reader_error）。getAccountService 延迟解引用（装配完成后的首个桥请求才触达）。
+  let payswapConnectionsInstallation: PayswapDesktopConnectionsInstallation;
+  payswapConnectionsInstallation = installDesktopPayswapConnections({
     getMainWindowFrameUrl: () =>
       getApplicationWindowsExcludingCuaIndicator()[0]?.webContents.getURL() ?? "",
     runtimeDependencies: {
@@ -2215,6 +2224,11 @@ app.whenReady().then(async () => {
         : {}),
       credentialCustody: process.platform === "win32" ? "custodian-required" : "legacy",
     },
+    intentResolvers: createPayswapProductionIntentResolvers({
+      getAccountService: async () =>
+        (await payswapConnectionsInstallation.runtime.getRuntime()).accountService,
+      now: () => new Date().toISOString(),
+    }),
     onWarmupError: (error) => {
       logger.warn("[payswap] connection key warmup failed (fail-safe, empty env):", error);
     },

@@ -68,6 +68,9 @@ export {
   type PayswapDesktopAccountRuntime,
   type PayswapDesktopAccountRuntimeOptions,
 } from "./accountRuntimeWiring.js";
+// P5 wave F 的生产 intent 证据 resolver 工厂（P5 wave W 起经真实装配供给 ——
+// main/index.ts 的 installDesktopPayswapConnections 调用点）。
+export { createPayswapProductionIntentResolvers } from "./intentEvidenceResolvers.js";
 // P2.2 slice 9（ADR-P2-2 Addendum B）：reader 桥端口铸造（spawn 转移的 main 侧半）。
 export {
   adaptMessagePortMainToPayswapReaderBridgePort,

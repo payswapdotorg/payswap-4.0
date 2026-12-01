@@ -228,6 +228,11 @@ export function createPayswapBrokerCoordinator(
         ...(options.intentCompiler !== undefined
           ? { intentCompiler: options.intentCompiler }
           : {}),
+        // P5 wave W（W9 缺陷修复）：routeDiscovery 曾在 options 面声明但 ensureBooted
+        // 的条件 spread 漏转发 —— boot 永远收不到，discover_routes 恒答三码拒绝。
+        ...(options.routeDiscovery !== undefined
+          ? { routeDiscovery: options.routeDiscovery }
+          : {}),
         sessionScopeResolver: sessionScopeFacade,
         ...(options.entityWorkspaceResolver !== undefined
           ? { entityWorkspaceResolver: options.entityWorkspaceResolver }

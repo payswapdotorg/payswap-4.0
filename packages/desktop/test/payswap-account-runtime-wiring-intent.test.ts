@@ -188,6 +188,9 @@ const A2_SCOPES: Record<string, { principalId: string; workspaceKey: string } | 
   "sess-other-principal": { principalId: "principal-b", workspaceKey: "ws-a2" },
 };
 
+const SCOPE_A2 = { principalId: "principal-a2", workspaceKey: "ws-a2" };
+const SCOPE_OTHER_PRINCIPAL = { principalId: "principal-b", workspaceKey: "ws-a2" };
+
 function a2Resolvers() {
   return {
     resolvePrincipal: (sessionId: string) => A2_SCOPES[sessionId] ?? null,
@@ -200,7 +203,8 @@ function a2Resolvers() {
 describe("desktop reader-bridge server intent faces (P5 wave A2 law battery, W7 assembly half)", () => {
   it("with intentResolvers the compile_intent bridge op answers the no-secrets compiled arm end to end", async () => {
     const client = await assembleWiring(a2Resolvers());
-    const compiled = await client.compileIntent(sendDraft(), "sess-a2");
+    // P5 wave W：桥请求携带跨桥的 host-resolved scope（desktop 直读为 principal 来源）。
+    const compiled = await client.compileIntent(sendDraft(), "sess-a2", SCOPE_A2);
     expect(compiled.kind).toBe("compiled");
     if (compiled.kind !== "compiled") return;
     expect(compiled.intentId).toMatch(INTENT_ID_REGEX);
@@ -222,13 +226,13 @@ describe("desktop reader-bridge server intent faces (P5 wave A2 law battery, W7 
 
   it("with intentResolvers the check_intent_eligibility bridge op answers the engine verdict end to end", async () => {
     const client = await assembleWiring(a2Resolvers());
-    const compiled = await client.compileIntent(sendDraft(), "sess-a2");
+    const compiled = await client.compileIntent(sendDraft(), "sess-a2", SCOPE_A2);
     if (compiled.kind !== "compiled") throw new Error("expected compiled");
     // 实测仓库法则（2026-11-29 RED @ af54f5c2）：编译派生 query 恒携 recipientKind
     // 约束，能力 restriction 闭集（16 枚）无 recipientKind 维度 → 引擎 unknown ≠
     // ineligible 法则诚实答 unevidenced（接收方问题在 compile 时刻由 recipient
     // 证据拒绝臂把关 —— 见 W7 套件文件头）。
-    const check = await client.checkIntentEligibility(compiled.intentId, "sess-a2");
+    const check = await client.checkIntentEligibility(compiled.intentId, "sess-a2", SCOPE_A2);
     expect(check.kind).toBe("eligibility");
     if (check.kind !== "eligibility") return;
     expect(check.answer.kind).toBe("refused");
@@ -237,11 +241,16 @@ describe("desktop reader-bridge server intent faces (P5 wave A2 law battery, W7 
     expect(check.answer.refused.message).toContain("recipientKind");
   });
 
-  it("a cross-principal session answers intent_unknown on the wire (absence is not disclosure)", async () => {
+  it("a cross-principal resolved scope answers intent_unknown on the wire (absence is not disclosure)", async () => {
     const client = await assembleWiring(a2Resolvers());
-    const compiled = await client.compileIntent(sendDraft(), "sess-a2");
+    const compiled = await client.compileIntent(sendDraft(), "sess-a2", SCOPE_A2);
     if (compiled.kind !== "compiled") throw new Error("expected compiled");
-    const check = await client.checkIntentEligibility(compiled.intentId, "sess-other-principal");
+    // P5 wave W：隔离判定由跨桥的 resolved scope 决定（desktop 永不解析 hint）。
+    const check = await client.checkIntentEligibility(
+      compiled.intentId,
+      "sess-other-principal",
+      SCOPE_OTHER_PRINCIPAL,
+    );
     expect(check).toEqual({
       kind: "refused",
       refusal: { code: "intent_unknown", message: expect.any(String) },
@@ -250,7 +259,7 @@ describe("desktop reader-bridge server intent faces (P5 wave A2 law battery, W7 
 
   it("without intentResolvers the compile_intent face answers the honest unwired reader_error", async () => {
     const client = await assembleWiring();
-    await expect(client.compileIntent(sendDraft(), "sess-a2")).rejects.toThrow(
+    await expect(client.compileIntent(sendDraft(), "sess-a2", SCOPE_A2)).rejects.toThrow(
       "[reader_error] intent compile face is not wired on this bridge server",
     );
   });
@@ -258,7 +267,11 @@ describe("desktop reader-bridge server intent faces (P5 wave A2 law battery, W7 
   it("without intentResolvers the check_intent_eligibility face answers the honest unwired reader_error", async () => {
     const client = await assembleWiring();
     await expect(
-      client.checkIntentEligibility("0192b1e0-7c3a-7def-9abc-0123456789ab", "sess-a2"),
+      client.checkIntentEligibility(
+        "0192b1e0-7c3a-7def-9abc-0123456789ab",
+        "sess-a2",
+        SCOPE_A2,
+      ),
     ).rejects.toThrow("[reader_error] intent eligibility face is not wired on this bridge server");
   });
 });
