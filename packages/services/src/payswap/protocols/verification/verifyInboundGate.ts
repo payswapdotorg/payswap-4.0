@@ -1,0 +1,421 @@
+/**
+ * P6 wave V2 —— 宿主 `verifyInbound` 协议门 + 受控意图映射门实现（从 host.ts
+ * 抽出以严守 architecture-policy maxFileLines ≤ 800）。
+ *
+ * 覆盖全部三协议的已钉住子集与显式拒绝边界：
+ * - x402 exact/EVM eip3009：EIP-712/EIP-3009 secp256k1 ecrecover + 广告绑定 + 单次消费；
+ * - AP2 mandate.checkout.1：ES256（node:crypto P-256）+ 受信任签发者锚 + exp/nbf + 单次消费；
+ * - MPP evm+session voucher/close：EIP-712 EVM Payment Channel v1 + 低 s 检查 + 单次消费；
+ *   MPP stripe SPT → unsupported（provider write）；未 provision 轨 → unable-to-verify。
+ * - `admitVerifiedIntentDraft`：仅接受本宿主 `verificationRegistry` 签发且对象身份
+ *   通过校验的 `verified` 结局 —— 任何未验证/克隆/跨宿主伪造结果一律 typed 拒绝
+ *   `inbound_not_verified`。
+ */
+
+import {
+  payswapCanonicalDigest,
+  type PayswapIntentCompileParams,
+  type PayswapProtocolHostVerificationOutcome,
+  type PayswapProtocolInboundValidated,
+  type PayswapProtocolTrustContext,
+  type PayswapVerifiedInboundIntentAdmission,
+  type PayswapX402RequirementsBinding,
+} from "@zcode/shared/payswap";
+import type { PayswapProtocolChallengeRegistry } from "../challengeRegistry.js";
+import { verifyPayswapX402Eip3009Authorization } from "./x402Eip3009Verifier.js";
+import { verifyPayswapAp2Mandate } from "./ap2MandateVerifier.js";
+import { verifyPayswapMppEvmSessionVoucher } from "./mppEvmVerifier.js";
+import type { PayswapProtocolVerificationRegistry } from "./verificationEvidence.js";
+
+const MAX_DATE_MS = 8_640_000_000_000_000;
+
+export interface PayswapVerifyInboundGateDeps {
+  readonly challengeRegistry: PayswapProtocolChallengeRegistry;
+  readonly trustContext: PayswapProtocolTrustContext;
+  readonly verificationRegistry: PayswapProtocolVerificationRegistry;
+  readonly projectMppBinding: (challenge: unknown) => Record<string, unknown>;
+}
+
+function extractX402Signature(message: unknown): string | null {
+  if (typeof message !== "object" || message === null) return null;
+  const paymentPayload = (message as { payload?: unknown }).payload;
+  if (typeof paymentPayload !== "object" || paymentPayload === null) return null;
+  const schemePayload = (paymentPayload as { payload?: unknown }).payload;
+  if (typeof schemePayload !== "object" || schemePayload === null) return null;
+  const signature = (schemePayload as { signature?: unknown }).signature;
+  return typeof signature === "string" ? signature : null;
+}
+
+function extractMppCredentialPayload(message: unknown): unknown {
+  if (typeof message !== "object" || message === null) return null;
+  const credEnvelope = (message as { payload?: unknown }).payload;
+  if (typeof credEnvelope !== "object" || credEnvelope === null) return null;
+  return (credEnvelope as { payload?: unknown }).payload ?? null;
+}
+
+export async function runPayswapVerifyInbound(
+  deps: PayswapVerifyInboundGateDeps,
+  translated: PayswapProtocolInboundValidated,
+  message: unknown,
+  now: Date,
+): Promise<PayswapProtocolHostVerificationOutcome> {
+  if (translated.protocolId === "x402") {
+    return verifyX402Payment(deps, translated, message, now);
+  }
+  if (translated.protocolId === "mpp") {
+    return verifyMppCredential(deps, translated, message, now);
+  }
+  return verifyAp2Mandate(deps, translated, message, now);
+}
+
+async function verifyX402Payment(
+  deps: PayswapVerifyInboundGateDeps,
+  translated: PayswapProtocolInboundValidated,
+  message: unknown,
+  now: Date,
+): Promise<PayswapProtocolHostVerificationOutcome> {
+  const binding = translated.challengeBinding;
+  if (binding === undefined || binding.kind !== "x402-requirements-binding") {
+    return {
+      kind: "unsupported",
+      protocolId: translated.protocolId,
+      reasonCode: "payload_kind_not_verifiable",
+      detail:
+        "only x402 payment payloads carry a verifiable payment authorization; requirements advertisements and settlement responses are not credentials",
+    };
+  }
+  const x402Binding = binding as PayswapX402RequirementsBinding;
+  if (!deps.trustContext.x402.networks.includes(x402Binding.accepted.network)) {
+    return {
+      kind: "unable-to-verify",
+      protocolId: translated.protocolId,
+      reasonCode: "network_not_in_trust_context",
+      detail: `network '${x402Binding.accepted.network}' is not in the host trust context; provision it explicitly to enable x402 verification`,
+    };
+  }
+  const signatureHex = extractX402Signature(message);
+  if (signatureHex === null) {
+    return {
+      kind: "invalid",
+      protocolId: translated.protocolId,
+      reasonCode: "payload_malformed",
+      detail: "payment payload does not carry a 65-byte signature string",
+    };
+  }
+  const result = verifyPayswapX402Eip3009Authorization({
+    accepted: x402Binding.accepted,
+    authorization: x402Binding.authorization,
+    signatureHex,
+    now,
+  });
+  if (result.kind !== "verified") {
+    return { ...result, protocolId: translated.protocolId };
+  }
+  const matched = deps.challengeRegistry.x402.match({
+    requirementsDigest: x402Binding.requirementsDigest,
+    now,
+  });
+  if (matched.kind === "refused") {
+    if (matched.refusal.code === "protocol_challenge_expired") {
+      return {
+        kind: "expired",
+        protocolId: translated.protocolId,
+        reasonCode: "challenge_expired",
+        detail: matched.refusal.message,
+      };
+    }
+    return {
+      kind: "invalid",
+      protocolId: translated.protocolId,
+      reasonCode: "requirements_never_advertised",
+      detail: matched.refusal.message,
+    };
+  }
+  const peeked = deps.challengeRegistry.x402.peekCredential(x402Binding.credentialDigest);
+  if (peeked !== null) {
+    return {
+      kind: "replayed",
+      protocolId: translated.protocolId,
+      reasonCode: "credential_already_consumed",
+      detail: `payment authorization was already consumed at ${peeked.consumedAt}`,
+    };
+  }
+  const validBeforeMs = Number(BigInt(x402Binding.authorization.validBefore)) * 1000;
+  const consumed = deps.challengeRegistry.x402.consumeCredential({
+    credentialDigest: x402Binding.credentialDigest,
+    retainUntil: new Date(Math.min(Math.max(validBeforeMs, 0), MAX_DATE_MS)),
+    now,
+  });
+  if (consumed.kind === "refused") {
+    return {
+      kind: "replayed",
+      protocolId: translated.protocolId,
+      reasonCode: "credential_already_consumed",
+      detail: consumed.refusal.message,
+    };
+  }
+  const evidence = deps.verificationRegistry.issue({
+    protocolId: translated.protocolId,
+    versionPin: translated.versionPin,
+    untrustedPayloadDigest: translated.untrustedPayloadDigest,
+    subjectKind: "x402-payer",
+    subjectAddress: result.payerAddress,
+    verifiedAt: now.toISOString(),
+  });
+  return {
+    kind: "verified",
+    protocolId: translated.protocolId,
+    versionPin: translated.versionPin,
+    untrustedPayloadDigest: translated.untrustedPayloadDigest,
+    verifiedAt: now.toISOString(),
+    subject: { kind: "x402-payer", address: result.payerAddress },
+    verificationEvidenceRef: evidence.verificationEvidenceRef,
+    challenge: {
+      challengeId: matched.record.challengeId,
+      expiresAt: matched.record.expiresAt,
+      consumedAt: consumed.consumedAt,
+    },
+  };
+}
+
+function verifyAp2Mandate(
+  deps: PayswapVerifyInboundGateDeps,
+  translated: PayswapProtocolInboundValidated,
+  message: unknown,
+  now: Date,
+): PayswapProtocolHostVerificationOutcome {
+  const result = verifyPayswapAp2Mandate({
+    message,
+    trustedIssuers: deps.trustContext.ap2.trustedIssuers,
+    now,
+  });
+  if (result.kind !== "verified") {
+    return { ...result, protocolId: translated.protocolId };
+  }
+  const peeked = deps.challengeRegistry.ap2.peekMandate(result.mandateRef);
+  if (peeked !== null) {
+    return {
+      kind: "replayed",
+      protocolId: translated.protocolId,
+      reasonCode: "mandate_already_consumed",
+      detail: `AP2 mandate '${result.mandateRef}' was already consumed at ${peeked.consumedAt}`,
+    };
+  }
+  const consumed = deps.challengeRegistry.ap2.consumeMandate({
+    mandateRef: result.mandateRef,
+    retainUntil: new Date(Math.min(Math.max(result.retainUntilMs, 0), MAX_DATE_MS)),
+    now,
+  });
+  if (consumed.kind === "refused") {
+    return {
+      kind: "replayed",
+      protocolId: translated.protocolId,
+      reasonCode: "mandate_already_consumed",
+      detail: consumed.refusal.message,
+    };
+  }
+  const evidence = deps.verificationRegistry.issue({
+    protocolId: translated.protocolId,
+    versionPin: translated.versionPin,
+    untrustedPayloadDigest: translated.untrustedPayloadDigest,
+    subjectKind: "ap2-issuer",
+    subjectAddress: `${result.issuer}:${result.mandateRef}`,
+    verifiedAt: now.toISOString(),
+  });
+  return {
+    kind: "verified",
+    protocolId: translated.protocolId,
+    versionPin: translated.versionPin,
+    untrustedPayloadDigest: translated.untrustedPayloadDigest,
+    verifiedAt: now.toISOString(),
+    subject: { kind: "ap2-issuer", issuer: result.issuer, mandateRef: result.mandateRef },
+    verificationEvidenceRef: evidence.verificationEvidenceRef,
+  };
+}
+
+async function verifyMppCredential(
+  deps: PayswapVerifyInboundGateDeps,
+  translated: PayswapProtocolInboundValidated,
+  message: unknown,
+  now: Date,
+): Promise<PayswapProtocolHostVerificationOutcome> {
+  const binding = translated.challengeBinding;
+  if (binding === undefined || binding.kind !== "mpp-challenge-echo") {
+    return {
+      kind: "unsupported",
+      protocolId: translated.protocolId,
+      reasonCode: "payload_kind_not_verifiable",
+      detail:
+        "only MPP credential echoes bound to a host-issued challenge are adjudicable; challenges and receipts are not credentials",
+    };
+  }
+  const record = deps.challengeRegistry.mpp.peek(binding.challengeId);
+  if (record === null) {
+    return {
+      kind: "invalid",
+      protocolId: translated.protocolId,
+      reasonCode: "challenge_unknown",
+      detail: `challenge '${binding.challengeId}' was never issued by this host (unknown / swept / host restarted)`,
+    };
+  }
+  if (record.state === "consumed") {
+    return {
+      kind: "replayed",
+      protocolId: translated.protocolId,
+      reasonCode: "challenge_already_consumed",
+      detail: `challenge '${binding.challengeId}' was already consumed at ${String(record.consumedAt)}`,
+    };
+  }
+  if (now.getTime() >= Date.parse(record.expiresAt)) {
+    return {
+      kind: "expired",
+      protocolId: translated.protocolId,
+      reasonCode: "challenge_expired",
+      detail: `challenge '${binding.challengeId}' expired at ${record.expiresAt} (host clock ${now.toISOString()})`,
+    };
+  }
+  let presentedBindingDigest: string;
+  try {
+    presentedBindingDigest = await payswapCanonicalDigest(
+      deps.projectMppBinding(binding.echoedChallenge),
+    );
+  } catch {
+    return {
+      kind: "invalid",
+      protocolId: translated.protocolId,
+      reasonCode: "payload_malformed",
+      detail: "credential challenge echo is not a projectable object",
+    };
+  }
+  if (presentedBindingDigest !== record.bindingDigest) {
+    return {
+      kind: "invalid",
+      protocolId: translated.protocolId,
+      reasonCode: "binding_mismatch",
+      detail: `credential echo binding does not match the issued record for challenge '${binding.challengeId}'`,
+    };
+  }
+  if (record.method === "stripe") {
+    return {
+      kind: "unsupported",
+      protocolId: translated.protocolId,
+      reasonCode: "verification_is_provider_write",
+      detail:
+        "MPP stripe SPT verification requires provider calls (a provider write forbidden before P7); the credential stays an untrusted proposal and the challenge stays unconsumed",
+    };
+  }
+  if (record.method === "evm" && record.intent === "session") {
+    const voucherCheck = verifyPayswapMppEvmSessionVoucher({
+      requestB64Url: binding.request,
+      credentialPayload: extractMppCredentialPayload(message),
+      evmChannels: deps.trustContext.mpp.evmChannels,
+    });
+    if (voucherCheck.kind !== "verified") {
+      return { ...voucherCheck, protocolId: translated.protocolId };
+    }
+    const consumed = deps.challengeRegistry.mpp.consume({
+      challengeId: binding.challengeId,
+      protocolId: "mpp",
+      method: binding.method,
+      intent: binding.intent,
+      presentedBindingDigest,
+      now,
+    });
+    if (consumed.kind === "refused") {
+      return {
+        kind: "replayed",
+        protocolId: translated.protocolId,
+        reasonCode: "challenge_already_consumed",
+        detail: consumed.refusal.message,
+      };
+    }
+    const evidence = deps.verificationRegistry.issue({
+      protocolId: translated.protocolId,
+      versionPin: translated.versionPin,
+      untrustedPayloadDigest: translated.untrustedPayloadDigest,
+      subjectKind: "mpp-evm-payer",
+      subjectAddress: `${voucherCheck.signerAddress}:${voucherCheck.channelId}`,
+      verifiedAt: now.toISOString(),
+    });
+    return {
+      kind: "verified",
+      protocolId: translated.protocolId,
+      versionPin: translated.versionPin,
+      untrustedPayloadDigest: translated.untrustedPayloadDigest,
+      verifiedAt: now.toISOString(),
+      subject: {
+        kind: "mpp-evm-payer",
+        address: voucherCheck.signerAddress,
+        channelId: voucherCheck.channelId,
+      },
+      verificationEvidenceRef: evidence.verificationEvidenceRef,
+      challenge: {
+        challengeId: consumed.record.challengeId,
+        expiresAt: consumed.record.expiresAt,
+        consumedAt: consumed.record.consumedAt ?? now.toISOString(),
+      },
+    };
+  }
+  return {
+    kind: "unable-to-verify",
+    protocolId: translated.protocolId,
+    reasonCode: "rail_verifier_not_provisioned",
+    detail: `MPP method '${record.method}' intent '${record.intent}' has no provisioned cryptographic verifier; the credential stays an untrusted proposal and the challenge stays unconsumed`,
+  };
+}
+
+/**
+ * 受控意图映射门（handoff §4）：只有本宿主验证注册表真签发、对象身份未伪造、
+ * 摘要与协议匹配的 `verified` 结局才允许进入意图映射路径。
+ */
+export function admitPayswapVerifiedInboundIntent(
+  verificationRegistry: PayswapProtocolVerificationRegistry,
+  input: {
+    readonly outcome: unknown;
+    readonly draft: PayswapIntentCompileParams;
+  },
+): PayswapVerifiedInboundIntentAdmission {
+  const candidate = input.outcome as Partial<PayswapProtocolHostVerificationOutcome> | null | undefined;
+  if (
+    typeof candidate !== "object" ||
+    candidate === null ||
+    candidate.kind !== "verified" ||
+    typeof candidate.verificationEvidenceRef !== "string" ||
+    typeof candidate.protocolId !== "string" ||
+    typeof candidate.untrustedPayloadDigest !== "string"
+  ) {
+    return {
+      kind: "refused",
+      refusal: {
+        code: "inbound_not_verified",
+        message:
+          "Only a host-verified inbound protocol outcome may enter the trusted intent-mapping path; unverified, structurally validated, or refused payloads are blocked.",
+      },
+    };
+  }
+  const evidence = verificationRegistry.lookup(candidate.verificationEvidenceRef);
+  if (
+    evidence === null ||
+    !verificationRegistry.verifier.verify(evidence) ||
+    evidence.protocolId !== candidate.protocolId ||
+    evidence.untrustedPayloadDigest !== candidate.untrustedPayloadDigest
+  ) {
+    return {
+      kind: "refused",
+      refusal: {
+        code: "inbound_not_verified",
+        message:
+          "The supplied verificationEvidenceRef is not an authentic verification record issued by this host for the presented protocol payload.",
+      },
+    };
+  }
+  return Object.freeze({
+    kind: "admitted" as const,
+    protocolId: candidate.protocolId,
+    versionPin: evidence.versionPin,
+    verificationEvidenceRef: evidence.verificationEvidenceRef,
+    subject: candidate.subject!,
+    verifiedAt: evidence.verifiedAt,
+    draft: input.draft,
+  });
+}

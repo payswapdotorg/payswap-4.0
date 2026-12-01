@@ -170,6 +170,15 @@ export {
   type PayswapX402Eip3009VerificationOutcome,
 } from "./protocols/verification/x402Eip3009Verifier.js";
 export {
+  verifyPayswapAp2Mandate,
+  type PayswapAp2VerificationOutcome,
+} from "./protocols/verification/ap2MandateVerifier.js";
+export {
+  verifyPayswapMppEvmSessionVoucher,
+  mppEvmSessionVoucherDigest,
+  type PayswapMppEvmVoucherVerificationOutcome,
+} from "./protocols/verification/mppEvmVerifier.js";
+export {
   createPayswapProtocolVerificationRegistry,
   type PayswapProtocolVerificationClaim,
   type PayswapProtocolVerificationEvidence,

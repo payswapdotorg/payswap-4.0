@@ -29,6 +29,7 @@
 import {
   evaluatePayswapX402RequirementSupport,
   payswapCanonicalDigest,
+  type PayswapIntentCompileParams,
   type PayswapProtocolAdapter,
   type PayswapProtocolHostVerificationOutcome,
   type PayswapProtocolId,
@@ -36,7 +37,7 @@ import {
   type PayswapProtocolReceiptOutcome,
   type PayswapProtocolRefusal,
   type PayswapProtocolTrustContext,
-  type PayswapX402RequirementsBinding,
+  type PayswapVerifiedInboundIntentAdmission,
 } from "@zcode/shared/payswap";
 import {
   createPayswapProtocolChallengeRegistry,
@@ -46,10 +47,11 @@ import {
 } from "./challengeRegistry.js";
 import type { PayswapHostEvidenceAuthority } from "./evidenceAuthority.js";
 import { createPayswapProtocolTrustContext } from "./verification/trustContext.js";
-import { verifyPayswapX402Eip3009Authorization } from "./verification/x402Eip3009Verifier.js";
+import { createPayswapProtocolVerificationRegistry } from "./verification/verificationEvidence.js";
 import {
-  createPayswapProtocolVerificationRegistry,
-} from "./verification/verificationEvidence.js";
+  admitPayswapVerifiedInboundIntent,
+  runPayswapVerifyInbound,
+} from "./verification/verifyInboundGate.js";
 
 /** JS Date 的最大 epoch 毫秒 —— 上钳位（防畸形超大 validBefore 溢出成 Invalid Date）。 */
 const MAX_DATE_MS = 8_640_000_000_000_000;
@@ -111,6 +113,14 @@ export interface PayswapProtocolHost {
     readonly protocolId: PayswapProtocolId;
     readonly message: unknown;
   }): Promise<PayswapProtocolHostVerificationOutcome>;
+  /**
+   * P6 wave V2 —— 受控意图映射门（handoff §4）：只允许本宿主真验证通过的
+   * `verified` 结局进入信任意图映射路径；未验证/伪造/跨宿主复制一律拒绝。
+   */
+  admitVerifiedIntentDraft(input: {
+    readonly outcome: unknown;
+    readonly draft: PayswapIntentCompileParams;
+  }): PayswapVerifiedInboundIntentAdmission;
   /** 出站收据：按宿主证据引用取回签发记录后交给适配器。 */
   emitReceipt(input: {
     readonly protocolId: PayswapProtocolId;
@@ -447,242 +457,16 @@ export function createPayswapProtocolHost(
         return translated;
       }
       const now = hostClock();
+      return runPayswapVerifyInbound(
+        { challengeRegistry, trustContext, verificationRegistry, projectMppBinding },
+        translated,
+        message,
+        now,
+      );
+    },
 
-      if (protocolId === "x402") {
-        return verifyX402Payment(translated, message, now);
-      }
-      if (protocolId === "mpp") {
-        return adjudicateMppCredential(translated, now);
-      }
-      // AP2：mandate 的权威验证需要 SD-JWT 签发者信任锚 —— wave V1 信任上下文
-      // 在类型级拒绝 provisioning（无审计验证器不实现投机路径）。keyless
-      // checkout_hash 完整性仍由适配器结构面强制（P3 法则不变）。
-      return {
-        kind: "unable-to-verify",
-        protocolId,
-        reasonCode: "trust_anchors_not_provisioned",
-        detail:
-          "AP2 verification requires provisioned SD-JWT trusted-issuer anchors; the wave V1 trust context refuses their provisioning, so the mandate stays an untrusted proposal (checkout_hash integrity remains enforced structurally).",
-      };
+    admitVerifiedIntentDraft(input) {
+      return admitPayswapVerifiedInboundIntent(verificationRegistry, input);
     },
   };
-  // -------------------------------------------------------------------------
-  // x402 exact/EVM eip3009：信任上下文 → 窗口（宿主时钟）→ EIP-712 ecrecover →
-  // requirements 广告绑定 → 授权身份单次消费 → 验证证据签发。
-  // -------------------------------------------------------------------------
-  async function verifyX402Payment(
-    translated: PayswapProtocolInboundValidated,
-    message: unknown,
-    now: Date,
-  ): Promise<PayswapProtocolHostVerificationOutcome> {
-    const binding = translated.challengeBinding;
-    if (binding === undefined || binding.kind !== "x402-requirements-binding") {
-      return {
-        kind: "unsupported",
-        protocolId: translated.protocolId,
-        reasonCode: "payload_kind_not_verifiable",
-        detail:
-          "only x402 payment payloads carry a verifiable payment authorization; requirements advertisements and settlement responses are not credentials",
-      };
-    }
-    const x402Binding = binding as PayswapX402RequirementsBinding;
-    // (1) 信任上下文：网络 allowlist（空 = 生产缺省 —— 全部 unable-to-verify）。
-    if (!trustContext.x402.networks.includes(x402Binding.accepted.network)) {
-      return {
-        kind: "unable-to-verify",
-        protocolId: translated.protocolId,
-        reasonCode: "network_not_in_trust_context",
-        detail: `network '${x402Binding.accepted.network}' is not in the host trust context; provision it explicitly to enable x402 verification`,
-      };
-    }
-    // (2) 窗口（宿主时钟；先于签名 —— 不烧重放 nonce）。
-    const signatureHex = extractX402Signature(message);
-    if (signatureHex === null) {
-      return {
-        kind: "invalid",
-        protocolId: translated.protocolId,
-        reasonCode: "payload_malformed",
-        detail: "payment payload does not carry a 65-byte signature string",
-      };
-    }
-    const windowOrSignature = verifyPayswapX402Eip3009Authorization({
-      accepted: x402Binding.accepted,
-      authorization: x402Binding.authorization,
-      signatureHex,
-      now,
-    });
-    if (windowOrSignature.kind === "expired") {
-      return { ...windowOrSignature, protocolId: translated.protocolId };
-    }
-    if (windowOrSignature.kind === "stale") {
-      return { ...windowOrSignature, protocolId: translated.protocolId };
-    }
-    if (windowOrSignature.kind === "invalid") {
-      return { ...windowOrSignature, protocolId: translated.protocolId };
-    }
-    // (3) 选中的 requirements 必须命中宿主广告的 402（摘要绑定；不消费）。
-    const matched = challengeRegistry.x402.match({
-      requirementsDigest: x402Binding.requirementsDigest,
-      now,
-    });
-    if (matched.kind === "refused") {
-      if (matched.refusal.code === "protocol_challenge_expired") {
-        return {
-          kind: "expired",
-          protocolId: translated.protocolId,
-          reasonCode: "challenge_expired",
-          detail: matched.refusal.message,
-        };
-      }
-      return {
-        kind: "invalid",
-        protocolId: translated.protocolId,
-        reasonCode: "requirements_never_advertised",
-        detail: matched.refusal.message,
-      };
-    }
-    // (4) 授权身份（network + from + nonce）恰好消费一次 —— 重放裁决。
-    const peeked = challengeRegistry.x402.peekCredential(x402Binding.credentialDigest);
-    if (peeked !== null) {
-      return {
-        kind: "replayed",
-        protocolId: translated.protocolId,
-        reasonCode: "credential_already_consumed",
-        detail: `payment authorization was already consumed at ${peeked.consumedAt}`,
-      };
-    }
-    const validBeforeMs = Number(BigInt(x402Binding.authorization.validBefore)) * 1000;
-    const consumed = challengeRegistry.x402.consumeCredential({
-      credentialDigest: x402Binding.credentialDigest,
-      retainUntil: new Date(Math.min(Math.max(validBeforeMs, 0), MAX_DATE_MS)),
-      now,
-    });
-    if (consumed.kind === "refused") {
-      return {
-        kind: "replayed",
-        protocolId: translated.protocolId,
-        reasonCode: "credential_already_consumed",
-        detail: consumed.refusal.message,
-      };
-    }
-    // (5) 宿主验证证据签发（verified 只能由本门铸造）。
-    const evidence = verificationRegistry.issue({
-      protocolId: translated.protocolId,
-      versionPin: translated.versionPin,
-      untrustedPayloadDigest: translated.untrustedPayloadDigest,
-      subjectKind: "x402-payer",
-      subjectAddress: windowOrSignature.payerAddress,
-      verifiedAt: now.toISOString(),
-    });
-    return {
-      kind: "verified",
-      protocolId: translated.protocolId,
-      versionPin: translated.versionPin,
-      untrustedPayloadDigest: translated.untrustedPayloadDigest,
-      verifiedAt: now.toISOString(),
-      subject: { kind: "x402-payer", address: windowOrSignature.payerAddress },
-      verificationEvidenceRef: evidence.verificationEvidenceRef,
-      challenge: {
-        challengeId: matched.record.challengeId,
-        expiresAt: matched.record.expiresAt,
-        consumedAt: consumed.consumedAt,
-      },
-    };
-  }
-
-  // -------------------------------------------------------------------------
-  // MPP：wave V1 无 rail 密码学验证器（stripe SPT = provider write —— P7 前
-  // 禁止；evm/tempo verifier 未 provision —— refuse 而非投机）。本门仍做权威
-  // 的 challenge 关联裁决（peek —— 不燃烧）：unknown/mismatch/expired/consumed
-  // 各自 typed；验证留待信任材料就绪的后续 wave。
-  // -------------------------------------------------------------------------
-  async function adjudicateMppCredential(
-    translated: PayswapProtocolInboundValidated,
-    now: Date,
-  ): Promise<PayswapProtocolHostVerificationOutcome> {
-    const binding = translated.challengeBinding;
-    if (binding === undefined || binding.kind !== "mpp-challenge-echo") {
-      return {
-        kind: "unsupported",
-        protocolId: translated.protocolId,
-        reasonCode: "payload_kind_not_verifiable",
-        detail:
-          "only MPP credential echoes bound to a host-issued challenge are adjudicable; challenges and receipts are not credentials",
-      };
-    }
-    const record = challengeRegistry.mpp.peek(binding.challengeId);
-    if (record === null) {
-      return {
-        kind: "invalid",
-        protocolId: translated.protocolId,
-        reasonCode: "challenge_unknown",
-        detail: `challenge '${binding.challengeId}' was never issued by this host (unknown / swept / host restarted)`,
-      };
-    }
-    if (record.state === "consumed") {
-      return {
-        kind: "replayed",
-        protocolId: translated.protocolId,
-        reasonCode: "challenge_already_consumed",
-        detail: `challenge '${binding.challengeId}' was already consumed at ${String(record.consumedAt)}`,
-      };
-    }
-    if (now.getTime() >= Date.parse(record.expiresAt)) {
-      return {
-        kind: "expired",
-        protocolId: translated.protocolId,
-        reasonCode: "challenge_expired",
-        detail: `challenge '${binding.challengeId}' expired at ${record.expiresAt} (host clock ${now.toISOString()})`,
-      };
-    }
-    let presentedBindingDigest: string;
-    try {
-      presentedBindingDigest = await payswapCanonicalDigest(projectMppBinding(binding.echoedChallenge));
-    } catch {
-      return {
-        kind: "invalid",
-        protocolId: translated.protocolId,
-        reasonCode: "payload_malformed",
-        detail: "credential challenge echo is not a projectable object",
-      };
-    }
-    if (presentedBindingDigest !== record.bindingDigest) {
-      return {
-        kind: "invalid",
-        protocolId: translated.protocolId,
-        reasonCode: "binding_mismatch",
-        detail: `credential echo binding does not match the issued record for challenge '${binding.challengeId}'`,
-      };
-    }
-    if (record.method === "stripe") {
-      return {
-        kind: "unsupported",
-        protocolId: translated.protocolId,
-        reasonCode: "verification_is_provider_write",
-        detail:
-          "MPP stripe SPT verification requires provider calls (a provider write forbidden before P7); the credential stays an untrusted proposal and the challenge stays unconsumed",
-      };
-    }
-    return {
-      kind: "unable-to-verify",
-      protocolId: translated.protocolId,
-      reasonCode: "rail_verifier_not_provisioned",
-      detail: `MPP method '${record.method}' has no provisioned cryptographic verifier in wave V1; the credential stays an untrusted proposal and the challenge stays unconsumed`,
-    };
-  }
-}
-
-/**
- * 从 x402 wire 信封提取 65-byte 签名：信封 `{x402Kind, payload}` 的 payload 是
- * PaymentPayload，scheme 载荷在其 `.payload.signature`（结构形态由适配器 schema
- * 挡过 —— 防御性提取）。
- */
-function extractX402Signature(message: unknown): string | null {
-  if (typeof message !== "object" || message === null) return null;
-  const paymentPayload = (message as { payload?: unknown }).payload;
-  if (typeof paymentPayload !== "object" || paymentPayload === null) return null;
-  const schemePayload = (paymentPayload as { payload?: unknown }).payload;
-  if (typeof schemePayload !== "object" || schemePayload === null) return null;
-  const signature = (schemePayload as { signature?: unknown }).signature;
-  return typeof signature === "string" ? signature : null;
 }
