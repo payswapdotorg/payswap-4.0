@@ -161,3 +161,37 @@ describe("Class A informational surfaces (P0 addendum §1.6.0)", () => {
     }
   });
 });
+
+// ---------------------------------------------------------------------------
+// P5 wave W+（缺陷 7）：compile 工具的 inputSchema 曾是 v1 旧面（v2 物质字段
+// senderConnectionId/recipientId/kind/purpose 不能被模型表达）—— live journey
+// 2026-12-01：compile 恒答 sender-evidence 拒绝（空 senderConnectionId）。
+// 1:1 结构映射法则（shared operations.ts 单一事实源）要求工具面随 wire schema
+// 演化。RED 先行（本行在 base 断言失败）。
+// ---------------------------------------------------------------------------
+
+describe("compile tool inputSchema rides the v2 wire schema (P5 wave W+, defect 7)", () => {
+  it("WW11 (RED at base: the tool surface is v1) — the compile inputSchema keeps the v1 five keys AND advertises the v2 evidence fields, so the model can express the material fields the compiler consumes", async () => {
+    const { client, server } = await connectClient({ [FINANCIAL_WORKSPACE_ENV]: "false" });
+    closer = async () => {
+      await client.close();
+      await server.close();
+    };
+    const tool = (await client.listTools()).tools.find((entry) => entry.name === "payswap_compile_intent");
+    expect(tool).toBeDefined();
+    const schema = tool?.inputSchema as { properties?: Record<string, unknown> } | undefined;
+    const keys = Object.keys(schema?.properties ?? {});
+    // v1 五键不变（additive 版本化法则 —— v1 客户端面不破）。
+    for (const v1Key of ["description", "amount", "currency", "recipient", "reference"]) {
+      expect(keys, `v1 key '${v1Key}' must stay advertised`).toContain(v1Key);
+    }
+    // v2 物质字段（编译器消费的证据面 —— 模型必须能表达）。
+    for (const v2Key of ["senderConnectionId", "recipientId", "kind", "purpose"]) {
+      expect(keys, `v2 key '${v2Key}' must be advertised`).toContain(v2Key);
+    }
+    // 工具描述引导模型用 connectionId / recipientId 的证据语义。
+    const description = tool?.description ?? "";
+    expect(description).toMatch(/connectionId/);
+    expect(description).toMatch(/verified-recipient|verified recipient evidence/);
+  });
+});

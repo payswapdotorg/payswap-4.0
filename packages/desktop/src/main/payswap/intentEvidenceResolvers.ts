@@ -65,6 +65,7 @@ export function createPayswapProductionIntentResolvers(
       const accountService = await dependencies.getAccountService();
       const detail = await accountService.getOverviewData({ connectionId });
       if (detail.kind !== "detail") {
+        console.error("[payswap-diag] factory getOverviewData non-detail:", detail.kind, JSON.stringify(detail).slice(0, 400));
         // refused / expired / revoked → 无证据（不编造）。
         return null;
       }
