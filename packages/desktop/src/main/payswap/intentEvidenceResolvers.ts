@@ -87,7 +87,11 @@ export function createPayswapProductionIntentResolvers(
         data: detail.data,
         now: dependencies.now(),
       });
-    } catch {
+    } catch (error) {
+      // fail-safe 可见性（accountWarmup 法则 3 同款）：降级不抛出，但绝不静默 ——
+      // live journey 2026-12-01 的两处生产缺陷（evidence 丢布线 / schema 漂移）正是
+      // 靠这条可见性线定位。console.error 在 desktop main 进程落到宿主日志。
+      console.error("[payswap] intent sender-capability resolution degraded (no evidence):", error);
       return null;
     }
   };
