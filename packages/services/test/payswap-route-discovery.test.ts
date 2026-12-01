@@ -96,7 +96,7 @@ describe("payswap route discovery composer (P5 wave D1) — the direct baseline 
     expect(out.candidates).toHaveLength(1);
     const direct = out.candidates[0];
     expect(direct.kind).toBe("direct");
-    expect(direct.routeId).toMatch(/^direct:/);
+    expect(direct.routeId).toMatch(/^direct:[0-9a-f]{64}$/);
     expect(direct.legs).toHaveLength(1);
     expect(direct.legs[0].legId).toBe(direct.routeId + ":leg-1");
     expect(direct.legs[0].dependsOn).toEqual([]);
@@ -143,7 +143,7 @@ describe("payswap route discovery composer (P5 wave D1) — composed enumeration
     expect(out.candidates).toHaveLength(1);
     const composed = out.candidates[0];
     expect(composed.kind).toBe("composed");
-    expect(composed.routeId).toMatch(/^composed:part-bri:/);
+    expect(composed.routeId).toMatch(/^composed:[0-9a-f]{64}$/);
     expect(composed.legs).toHaveLength(2);
     expect(composed.legs[0].rail.class).toBe("mobile_money");
     expect(composed.legs[1].rail.class).toBe("card");
@@ -158,7 +158,7 @@ describe("payswap route discovery composer (P5 wave D1) — composed enumeration
     expect(out.offers).toEqual([]);
   });
 
-  it("enumeration is deterministic: direct first, composed by participantId then rail-pair lexicographic", () => {
+  it("enumeration is deterministic and collision-free: direct first, composed by participantId then rail-pair lexicographic with unique routeIds and legIds", () => {
     const out = discoverPayswapRoutes({
       intent: { ...INTENT, rail: { class: "mobile_money" as const } },
       senderRecord: senderRecord(),
@@ -169,12 +169,131 @@ describe("payswap route discovery composer (P5 wave D1) — composed enumeration
       participants: [bridgeParticipant("part-zeta"), bridgeParticipant("part-alpha")],
       now: NOW,
     });
+    expect(out.kind).toBe("candidates");
+    if (out.kind !== "candidates") return;
     const composed = out.candidates.filter((c) => c.kind === "composed");
-    expect(composed.length).toBeGreaterThanOrEqual(2);
-    // 枚举序：participantId 字典序（part-alpha < part-zeta），同参与者内 rail-pair 字典序
+    expect(composed).toHaveLength(4);
+    // 枚举序：participantId 字典序（part-alpha < part-zeta），同参与者内 recipientRail 字典序（bank < card）
+    const ordering = composed.map((c) => ({
+      participantId: c.legs[1].payer.kind === "participant-capability" ? c.legs[1].payer.participantId : "",
+      recipientRail: c.legs[1].rail.class,
+    }));
+    expect(ordering).toEqual([
+      { participantId: "part-alpha", recipientRail: "bank" },
+      { participantId: "part-alpha", recipientRail: "card" },
+      { participantId: "part-zeta", recipientRail: "bank" },
+      { participantId: "part-zeta", recipientRail: "card" },
+    ]);
+    // 所有 routeId 与 legId 必须全局唯一
     const routeIds = composed.map((c) => c.routeId);
-    expect(routeIds).toEqual([...routeIds].sort());
-    expect(composed.every((c) => c.routeId.startsWith("composed:part-alp:") || c.routeId.startsWith("composed:part-zet:"))).toBe(true);
+    expect(new Set(routeIds).size).toBe(composed.length);
+    const legIds = composed.flatMap((c) => c.legs.map((l) => l.legId));
+    expect(new Set(legIds).size).toBe(legIds.length);
+  });
+
+  it("one participant + one intent + two recipient rails produces two distinct route IDs and distinct leg IDs", () => {
+    const out = discoverPayswapRoutes({
+      intent: { ...INTENT, rail: { class: "mobile_money" as const } },
+      senderRecord: senderRecord(),
+      recipientEvidence: recipientEvidence([
+        { rail: { class: "card" }, currency: "USD" },
+        { rail: { class: "bank" }, currency: "USD" },
+      ]),
+      participants: [bridgeParticipant("part-bridge-1")],
+      now: NOW,
+    });
+    expect(out.kind).toBe("candidates");
+    if (out.kind !== "candidates") return;
+    expect(out.candidates).toHaveLength(2);
+    expect(out.candidates[0].routeId).not.toBe(out.candidates[1].routeId);
+    const allLegIds = out.candidates.flatMap((c) => c.legs.map((l) => l.legId));
+    expect(allLegIds).toHaveLength(4);
+    expect(new Set(allLegIds).size).toBe(4);
+  });
+
+  it("every leg ID is globally unique across direct and composed candidates", () => {
+    const out = discoverPayswapRoutes({
+      intent: { ...INTENT, rail: { class: "card" as const } },
+      senderRecord: senderRecord(),
+      recipientEvidence: recipientEvidence([
+        { rail: { class: "card" }, currency: "USD" },
+        { rail: { class: "bank" }, currency: "USD" },
+        { rail: { class: "mobile_money" }, currency: "USD" },
+      ]),
+      participants: [bridgeParticipant("part-a"), bridgeParticipant("part-b")],
+      now: NOW,
+    });
+    expect(out.kind).toBe("candidates");
+    if (out.kind !== "candidates") return;
+    // 1 direct (card) + 2 participants * 2 distinct recipient rails (bank, mobile_money) = 5 candidates
+    expect(out.candidates).toHaveLength(5);
+    const routeIds = out.candidates.map((c) => c.routeId);
+    expect(new Set(routeIds).size).toBe(5);
+    const allLegIds = out.candidates.flatMap((c) => c.legs.map((l) => l.legId));
+    expect(allLegIds).toHaveLength(1 + 4 * 2);
+    expect(new Set(allLegIds).size).toBe(allLegIds.length);
+  });
+
+  it("two participants sharing the same 8-character identifier prefix cannot collide", () => {
+    const out = discoverPayswapRoutes({
+      intent: { ...INTENT, rail: { class: "mobile_money" as const } },
+      senderRecord: senderRecord(),
+      recipientEvidence: recipientEvidence([{ rail: { class: "card" }, currency: "USD" }]),
+      participants: [bridgeParticipant("part-1234-alpha"), bridgeParticipant("part-1234-beta")],
+      now: NOW,
+    });
+    expect(out.kind).toBe("candidates");
+    if (out.kind !== "candidates") return;
+    expect(out.candidates).toHaveLength(2);
+    expect(out.candidates[0].routeId).not.toBe(out.candidates[1].routeId);
+    const legIds = out.candidates.flatMap((c) => c.legs.map((l) => l.legId));
+    expect(new Set(legIds).size).toBe(4);
+  });
+
+  it("different intents sharing the same 8-character UUIDv7 prefix cannot collide", () => {
+    const intentA = { ...INTENT, intentId: "0192b1e0-7c3a-7def-9abc-0123456789a1", rail: { class: "card" as const } };
+    const intentB = { ...INTENT, intentId: "0192b1e0-7c3a-7def-9abc-0123456789a2", rail: { class: "card" as const } };
+    const rec = recipientEvidence([
+      { rail: { class: "card" }, currency: "USD" },
+      { rail: { class: "bank" }, currency: "USD" },
+    ]);
+    const outA = discoverPayswapRoutes({
+      intent: intentA,
+      senderRecord: senderRecord(),
+      recipientEvidence: rec,
+      participants: [bridgeParticipant("part-1")],
+      now: NOW,
+    });
+    const outB = discoverPayswapRoutes({
+      intent: intentB,
+      senderRecord: senderRecord(),
+      recipientEvidence: rec,
+      participants: [bridgeParticipant("part-1")],
+      now: NOW,
+    });
+    expect(outA.kind).toBe("candidates");
+    expect(outB.kind).toBe("candidates");
+    if (outA.kind !== "candidates" || outB.kind !== "candidates") return;
+    const allRouteIds = [...outA.candidates, ...outB.candidates].map((c) => c.routeId);
+    expect(allRouteIds).toHaveLength(4);
+    expect(new Set(allRouteIds).size).toBe(4);
+    const allLegIds = [...outA.candidates, ...outB.candidates].flatMap((c) => c.legs.map((l) => l.legId));
+    expect(new Set(allLegIds).size).toBe(allLegIds.length);
+  });
+
+  it("repeating the same input produces bit-for-bit identical identifiers and ordering (independent of now)", () => {
+    const params = {
+      intent: { ...INTENT, rail: { class: "mobile_money" as const } },
+      senderRecord: senderRecord(),
+      recipientEvidence: recipientEvidence([
+        { rail: { class: "card" }, currency: "USD" },
+        { rail: { class: "bank" }, currency: "USD" },
+      ]),
+      participants: [bridgeParticipant("part-zeta"), bridgeParticipant("part-alpha")],
+    };
+    const first = discoverPayswapRoutes({ ...params, now: NOW });
+    const second = discoverPayswapRoutes({ ...params, now: "2026-12-01T00:00:00.000Z" });
+    expect(first).toEqual(second);
   });
 });
 
