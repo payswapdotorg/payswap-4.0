@@ -159,6 +159,23 @@ export {
   type PayswapProtocolRuntimeDependencies,
 } from "./protocols/protocolRuntime.js";
 export {
+  createPayswapProtocolTrustContext,
+  type PayswapProtocolTrustContextInput,
+} from "./protocols/verification/trustContext.js";
+export {
+  verifyPayswapX402Eip3009Authorization,
+  x402Eip712Digest,
+  x402Eip712DomainSeparator,
+  x402Eip3009StructHash,
+  type PayswapX402Eip3009VerificationOutcome,
+} from "./protocols/verification/x402Eip3009Verifier.js";
+export {
+  createPayswapProtocolVerificationRegistry,
+  type PayswapProtocolVerificationClaim,
+  type PayswapProtocolVerificationEvidence,
+  type PayswapProtocolVerificationRegistry,
+} from "./protocols/verification/verificationEvidence.js";
+export {
   evaluatePayswapRoutes,
   type PayswapRouteEvaluation,
   type PayswapRouteEvaluationInput,
@@ -174,6 +191,12 @@ export {
   type PayswapRouteDiscoveryInput,
   type PayswapRouteDiscoveryOutcome,
 } from "./route/routeDiscovery.js";
+export {
+  discoverPayswapOpportunities,
+  type PayswapObligationInput,
+  type PayswapOpportunityDiscoveryInput,
+  type PayswapOpportunityEngineOutcome,
+} from "./opportunity/opportunityEngine.js";
 export {
   createPayswapOfferRegistry,
   PayswapOfferLifecycleError,

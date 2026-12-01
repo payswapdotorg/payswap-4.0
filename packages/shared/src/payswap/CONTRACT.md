@@ -931,3 +931,132 @@ outcome）并让 WG4 全链行（compile → check → discover 出 direct basel
   - **跨候选 offer 隔离**：属于同批内其他候选合法腿的 offer 不得污染无关候选的 `route_offer_unknown_leg`；引用任何候选均不存在的腿或跨路由悬挂的 offer 仍拒绝 `route_offer_unknown_leg`。
   - **安全边界不变**：原意图受益人/金额/用途不可变、逐腿独立 eligibility 裁决、offer 仍为提案、零 provider 写操作或执行权威。
 
+
+**P6 wave V1 —— verified inbound 协议门（2026-12-01；TL1 handoff §4「Implement the
+P6 verifyInbound gate」；`shared/src/payswap/protocols/verify-inbound.ts` 类型半 +
+`services/src/payswap/protocols/verification/` 实现半 + `host.ts` 的
+`verifyInbound` 门）：
+
+- **结局七臂闭集**：`verified | invalid | stale | expired | replayed |
+  unsupported | unable-to-verify`（shared verify-inbound.ts —— 法则 1）。每臂
+  reasonCode 是导出常量数组的成员（闭集；新增先扩表）。**未知/不支持永不转成
+  verified**；结构非法消息在适配器 translate 层 typed 拒绝（`refused` 臂），
+  永不进入验证裁决。
+- **verified 只能由宿主铸造**（法则 2）：`translateInbound` 的结局 union 没有
+  verified 臂；验证证据注册表（`verification/verificationEvidence.ts`）沿用
+  结算证据权威的不可伪造性纪律（WeakSet 对象身份 + freeze + randomUUID
+  attestation；克隆/序列化往返/另一实例一律不采信）。**验证证据 ≠ 结算证据**
+  —— 本注册表证明「进站凭据在宿主信任规则下验证成功」，结算事实仍只出自 P3
+  证据权威（P7 接管签发）。
+- **信任上下文是宿主装配的**（法则 4）：`createPayswapProtocolTrustContext` ——
+  x402 网络 allowlist（CAIP-2 `eip155:<n>`；去重排序冻结）；**ap2 / mpp 可验证
+  集在类型级为空**（`readonly never[]`）—— 权威验证材料缺席的协议 refuse 该
+  能力，不实现投机验证路径（handoff §4「Where authoritative verification
+  material is unavailable, refuse the affected protocol capability」）。生产
+  缺省 = 空 allowlist —— 全部 x402 验证答 unable-to-verify 直到操作员显式
+  provision（`protocolRuntime` 的 `trustContext` 依赖）。
+- **x402 exact/EVM eip3009 = wave V1 的完全验证轨**（facilitator /verify 的
+  宿主半）：EIP-712 域（name/version = 宿主广告的 accepted.extra；chainId =
+  网络 eip155 前缀；verifyingContract = accepted.asset）+ EIP-3009
+  TransferWithAuthorization 结构哈希 → secp256k1 ecrecover（采纳审计依赖
+  `@noble/curves` 1.9.7 + `@noble/hashes` 1.8.0 —— 已在 lockfile 的传递依赖
+  升格为 @zcode/services 直接依赖；不发明替代算法）→ 恢复地址与
+  authorization.from 逐字一致（大小写无关）。裁决序：信任上下文 → 窗口
+  （宿主时钟秒；validAfter ≤ now < validBefore —— 窗外 stale/expired，先于
+  签名恢复，不烧重放 nonce）→ 签名 → requirements 广告绑定（match，不消费）
+  → 授权身份（network+from+nonce）peek + 原子消费（replayed 先于消费裁决）
+  → 验证证据签发。verified 结局携带挑战关联（challengeId/expiresAt/
+  consumedAt）与宿主验证证据引用。
+- **MPP wave V1 = 显式 typed 非验证边界**：本门做权威 challenge 关联裁决
+  （registry 新增只读 `peek` —— 不燃烧）后按 rail 分派：stripe SPT →
+  `unsupported / verification_is_provider_write`（SPT 验证是 provider 调用
+  —— P7 前禁止，P3 法则原样）；evm/tempo → `unable-to-verify /
+  rail_verifier_not_provisioned`（rail 密码学验证器未 provision —— refuse 而
+  非投机）。两种结局都**不消费 challenge**（信任材料就绪的后续 wave 可再验）。
+- **AP2 wave V1 = `unable-to-verify / trust_anchors_not_provisioned`**：SD-JWT
+  签发者锚未 provision；信任上下文类型级拒绝 provisioning。keyless
+  checkout_hash 完整性仍由适配器结构面强制（P3 F9 法则不变）。
+- **两面孔共享单次身份**：`handleInbound`（P3 会话面，challenge-consumed +
+  credential:"unverified"）与 `verifyInbound`（P6 信任门）消费同一 challenge
+  注册表 —— verified 后 handleInbound 答 protocol_challenge_consumed，反之
+  verifyInbound peek 到 consumed 答 replayed。**消费 ≠ 认证**（P3 法则 4
+  原样）。
+- **challengeRegistry 只读观测面**：新增 `mpp.peek(challengeId)` 与
+  `x402.peekCredential(credentialDigest)`（法则：不消费、不改状态 —— 重放
+  裁决在不燃烧诚实 challenge 的前提下进行）。
+- **无权威外溢**：verifyInbound 不执行、不签收据、不触 provider；生产装配
+  返回面仍只有 `protocolHost`（电池钉住）；适配器无 verify 方法（验证器住
+  services，经信任上下文注入宿主）。
+- **验证电池**（`payswap-verify-inbound.test.ts`，18 用例；RED 17/18 于
+  unmodified base）：真 secp256k1 EIP-3009 签名的 verified 路径（含单次消费
+  + 两面孔互斥）；改载荷 / 错签名者 / 未 provision 网络 / 过期窗口 / 未生效
+  窗口 / 从未广告的 requirements / 陈旧协议版本 / 不支持 scheme / 缺必填
+  claim / 跨协议载荷复用 / 非凭据载荷 —— 全部 typed；MPP 重放（peek 裁决）/
+  篡改回显 / 未知 challenge / 过期 challenge；AP2 unable-to-verify；验证证据
+  不可伪造（克隆/往返/异实例）；装配无外溢。
+
+**P6 wave O —— multi-intent opportunity 引擎（2026-12-01；TL1 handoff §3 Work
+packages A/B/C；`shared/src/payswap/opportunity.ts` 契约半 +
+`services/src/payswap/opportunity/opportunityEngine.ts` 生成/裁决半 +
+`intentRuntime.discoverOpportunities` 编排半）：
+
+- **原义务不可变（WP-A）**：obligation ref 是已声明 intent 的只读投影
+  （intentId + revision + payer/beneficiary party key + amount + purpose +
+  factsDigest 快照锚）；机会永不改写谁欠谁、金额、用途或 principal/workspace
+  —— netting 只描述履行原义务的另一种结算方式，fulfillmentProof 以 exact 十
+  进制等式逐字证明（"net 60.00 + offset 40.00 = obligation 100.00"；等式不成立
+  = 构造错误）。
+- **party key 命名空间（WP-A 的身份法则）**：payer party =
+  sender.principalId；beneficiary party = recipient.recipientId；对方匹配要求
+  **字符串精确相等**（obl1.beneficiary === obl2.payer 且反向同）—— 保守、
+  确定性、无身份推断。**诚实边界**：桌面 = 单主体 scope（§8 已解析 principal），
+  同一 workspace 的 send 义务 payer 恒同 —— 方向相反的义务对在桌面结构性缺席
+  （诚实空集）；多主体净额在 server 部署（P7）成立 —— 引擎按 party key 键定，
+  引擎级电池以多主体输入证明 netting 法则，runtime 电池证明桌面 scope 的
+  诚实空。
+- **发现闭集（WP-B，wave O）**：bilateral_netting（同币种、方向相反的 send
+  义务对；净额 = |X − Y| exact 十进制；等额互欠 = 全抵消 —— 零转移安排在
+  route 契约「≥1 腿」形状下不可表达 → 诚实缺席，schema 演化随后续 wave）与
+  cycle_clearing（三方**等额**环 → 全抵消；同上诚实缺席）。不等额环的净头寸
+  结算、participant_assisted / conditional kind 的原生发现 = 后续 wave（形状
+  已在 kind 闭集预留）。跨币种义务对不产候选（FX 证据法则随 P5 evaluator 的
+  route_currency_mismatch / route_fx_* 码 fail-closed）。
+- **同一金融法则栈（WP-B/C 的无第二权威纪律）**：结算候选是 P5
+  `PayswapRouteCandidate` 形状（routeId = `netting:<sha256(身份元组)>` —— 与
+  P5 route-correctness 同一抗碰撞纪律），逐腿 eligibility（引擎注入解析器，
+  同一 wave-2 引擎裁决）、货币一致、分立成本、确定性排序全部由同一
+  `evaluatePayswapRoutes` 裁决 —— 不立第二金融权威（handoff §5 Worker C）。
+- **五态分类（WP-B）**：mathematically_possible → evidence_supported →
+  feasible → awaiting_acceptance（proposed offer 覆盖结算腿）→
+  unavailable（settlement 不可行 —— typed `opportunity_settlement_ineligible`，
+  route 级码住在 settlement verdict 里）。证据缺席的义务对 = 引擎诚实缺席
+  （不产 unavailable 伪候选）。
+- **经济学（WP-C）**：economics = {currency, baselineTotalIncrementalCost
+  （各原 intent 直连执行的 totalIncrementalCost 之和）,
+  settlementTotalIncrementalCost（结算 verdict）, grossSavings（exact，可为负
+  —— 负值 = `opportunity_not_beneficial` typed 码，仍诚实呈现）,
+  transfersAvoided}。baseline 缺席（直连不可行）→ economics null（诚实不可
+  比）。tradeOffs 是引擎产出的确定性说明串（savings / 转账数 / 待接受事实）
+  —— 永不模型生成。
+- **排序确定性**：state 优先序（feasible > awaiting_acceptance >
+  evidence_supported > mathematically_possible > unavailable）→ grossSavings
+  降序 → transfersAvoided 降序 → opportunityId 字典序；重复输入 → 逐字相同
+  输出（id 与排序都是输入的纯函数 —— 无时钟/随机）。
+- **编排半（单注册表，无第二意图存储）**：`intentRuntime.discoverOpportunities`
+  —— scope 法则与 discover_routes 同款（未知 id / 跨 scope / 会话不可解析 =
+  intent_unknown，absence is not disclosure）；同 scope 全部已声明 intent 中
+  wave O 只取 kind send（其余诚实不参与）；逐 intent 直连 baseline 经既有
+  P5 composer/evaluator（单次发现的证据瞬时记忆化同款）；<2 send intents =
+  诚实空集（wire `{kind:"opportunities", opportunities:[]}`，非拒绝）。
+  opportunityId/settlementRouteId 均为身份元组 SHA-256（64-hex，无截断）。
+- **无权威外溢**：引擎不发现 intent（输入是已声明集）、不授权、不提交、不写
+  账 —— 机会是提案（handoff：P6 只发现与评估，不执行；P7 拥有授权与协调执
+  行）。机会的 **broker/plugin wire 面**（六操作闭集不扩）随 P6 gate PR 决
+  策 —— 本 wave 的生产缝 = intentRuntime（desktop main 装配内可达）。
+- **电池**（`payswap-opportunity-engine.test.ts`，10 用例；RED 10/10 于
+  unmodified base）：净额发现（净额腿 + exact 履行证明 + economics + strict
+  wire schema）；party key 不匹配 / 跨币种 / 证据缺席 → 诚实缺席；eligibility
+  缺席 → unavailable（fail-closed）；proposed offer → awaiting_acceptance；
+  负 savings → not_beneficial；baseline 缺席 → economics null；确定性（重复
+  输入逐字同输出 + 64-hex id）；typed 拒绝（<2 intents / 非 send kind）；无
+  权威外溢；runtime scope 法则 + 桌面诚实空 + wire schema。

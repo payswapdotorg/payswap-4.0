@@ -48,6 +48,7 @@ import {
 } from "../eligibility/eligibilityEngine.js";
 import { discoverPayswapRoutes } from "../route/routeDiscovery.js";
 import { evaluatePayswapRoutes } from "../route/routeEvaluation.js";
+import { discoverPayswapOpportunities } from "../opportunity/opportunityEngine.js";
 import type { PayswapCapabilityRecord } from "../capability/capabilityRegistry.js";
 import {
   payswapIntentUnknown,
@@ -58,8 +59,9 @@ import {
   type PayswapIntentUnknownData,
   type PayswapVerifiedRecipientEvidence,
   type PayswapParticipantCapabilityEvidence,
-  type PayswapRouteDiscoveryWireData,
+  type PayswapOpportunityDiscoveryWireData,
   type PayswapRouteCandidate,
+  type PayswapRouteDiscoveryWireData,
 } from "@zcode/shared/payswap";
 
 /** host 从已解析会话解析出的作用域（§8 已解析事实 —— 永不来自模型输入）。 */
@@ -114,6 +116,16 @@ export interface PayswapIntentRuntime {
     sessionId: string,
     resolvedScope?: PayswapIntentScopeResolution,
   ): Promise<PayswapRouteDiscoveryWireData>;
+  /**
+   * P6 wave O —— discover_opportunities 的编排半（scope 复核 → 同 scope 的已声明
+   * send 意图集 → 逐 intent 的 P5 直连 baseline → 确定性机会引擎）。单注册表、
+   * 无第二金融权威 —— 机会的结算腿由同一 eligibility/cost/ranking 法则栈裁决。
+   */
+  discoverOpportunities(
+    intentId: string,
+    sessionId: string,
+    resolvedScope?: PayswapIntentScopeResolution,
+  ): Promise<PayswapOpportunityDiscoveryWireData>;
 }
 
 /** no-secrets 投影（法则 3）：意图的 wire 摘要 —— 宿主内部标识永不外溢。 */
@@ -254,7 +266,7 @@ export function createPayswapIntentRuntime(
       scope.principalId !== entry.scope.principalId ||
       scope.workspaceKey !== entry.scope.workspaceKey
     ) {
-      // 法则 2：跨 scope / 会话不可解析 = 意图未知。
+      // 法则 2：跨 scope / 会话不可解析 = 意图未知 —— 不区分，不泄露存在性。
       return payswapIntentUnknown();
     }
     // 现取最新证据（法则 5 同款）：sender 记录 + 接收方证据 + 参与方。
@@ -315,5 +327,149 @@ export function createPayswapIntentRuntime(
     };
   }
 
-  return { compile, checkEligibility, discoverRoutes };
+  async function discoverOpportunities(
+    intentId: string,
+    sessionId: string,
+    resolvedScope?: PayswapIntentScopeResolution,
+  ): Promise<PayswapOpportunityDiscoveryWireData> {
+    const entry = entries.get(intentId);
+    if (entry === undefined) {
+      return payswapIntentUnknown();
+    }
+    const scope = resolvedScope ?? dependencies.resolvePrincipal(sessionId);
+    if (
+      scope === null ||
+      scope.principalId !== entry.scope.principalId ||
+      scope.workspaceKey !== entry.scope.workspaceKey
+    ) {
+      // 法则 2：跨 scope / 会话不可解析 = 意图未知 —— 不区分，不泄露存在性。
+      return payswapIntentUnknown();
+    }
+    // 同 scope 的全部已声明 intent（字典序；单注册表 —— 不建第二意图存储）。
+    const scopeEntries = [...entries.values()]
+      .filter(
+        (candidate) =>
+          candidate.scope.principalId === entry.scope.principalId &&
+          candidate.scope.workspaceKey === entry.scope.workspaceKey,
+      )
+      .sort((a, b) => (a.intent.intentId < b.intent.intentId ? -1 : 1));
+    // wave O 发现面只覆盖 opposing send 义务 —— 其余 kind 诚实不参与
+    // （consideredIntentIds 仍列出全 scope 的 send 集）。
+    const sendEntries = scopeEntries.filter((candidate) => candidate.intent.kind === "send");
+    if (sendEntries.length < 2) {
+      return {
+        kind: "opportunities",
+        primaryIntentId: intentId,
+        consideredIntentIds: sendEntries.map((candidate) => candidate.intent.intentId),
+        opportunities: [],
+      };
+    }
+
+    // 单次发现的连贯证据瞬时（discoverRoutes 同款记忆化）。
+    const recordCache = new Map<string, PayswapCapabilityRecord | null>();
+    const recordFor = async (connectionId: string): Promise<PayswapCapabilityRecord | null> => {
+      const cached = recordCache.get(connectionId);
+      if (cached !== undefined || recordCache.has(connectionId)) {
+        return cached ?? null;
+      }
+      const record = await dependencies.resolveSenderCapability(connectionId);
+      recordCache.set(connectionId, record);
+      return record;
+    };
+    const participants = dependencies.resolveParticipants?.() ?? [];
+
+    // 逐 intent 的直连 baseline（P5 composer + evaluator —— 同一法则栈）。
+    const obligations = [];
+    const allOffers = [];
+    for (const candidate of sendEntries) {
+      const senderRecord = await recordFor(candidate.query.connectionId);
+      const recipientEvidence = dependencies.resolveRecipientEvidence(
+        candidate.intent.recipient.recipientId,
+      );
+      const discovery = discoverPayswapRoutes({
+        intent: candidate.intent,
+        senderRecord,
+        recipientEvidence,
+        participants,
+        now: dependencies.now(),
+      });
+      if (discovery.kind !== "candidates") {
+        obligations.push({
+          intent: candidate.intent,
+          senderRecord,
+          recipientEvidence,
+          baseline: { routeId: null, totalIncrementalCost: null },
+        });
+        continue;
+      }
+      const eligibilityAnswers = [];
+      for (const routeCandidate of discovery.candidates) {
+        for (const leg of routeCandidate.legs) {
+          const record = await recordFor(leg.eligibilityQuery.connectionId);
+          const answer = evaluatePayswapEligibility({
+            query: leg.eligibilityQuery,
+            record,
+            now: dependencies.now(),
+            ...(dependencies.stalenessMs !== undefined
+              ? { stalenessMs: dependencies.stalenessMs }
+              : {}),
+          });
+          eligibilityAnswers.push({ legId: leg.legId, answer });
+        }
+      }
+      const evaluation = evaluatePayswapRoutes({
+        candidates: discovery.candidates,
+        offers: discovery.offers,
+        eligibilityAnswers,
+        now: dependencies.now(),
+      });
+      allOffers.push(...discovery.offers);
+      // 直连 baseline = 该 intent 的 baseline 标注 verdict（直连执行基准）。
+      const baselineVerdict =
+        evaluation.verdicts.find((v) => v.baseline && v.feasible) ?? null;
+      obligations.push({
+        intent: candidate.intent,
+        senderRecord,
+        recipientEvidence,
+        baseline: {
+          routeId: baselineVerdict?.routeId ?? null,
+          totalIncrementalCost: baselineVerdict?.cost.totalIncrementalCost ?? null,
+        },
+      });
+    }
+
+    const outcome = discoverPayswapOpportunities({
+      obligations,
+      offers: allOffers,
+      resolveSettlementEligibility: (query) => {
+        // 同步签名下的现取不可能（resolver 是 async）—— 结算腿的 eligibility
+        // 在构造前已由 baseline 循环按 connectionId 记忆化；此处直取缓存，
+        // 缺席 = 引擎 fail-closed（route_eligibility_missing）。
+        const cached = recordCache.get(query.connectionId);
+        return evaluatePayswapEligibility({
+          query,
+          record: cached ?? null,
+          now: dependencies.now(),
+          ...(dependencies.stalenessMs !== undefined
+            ? { stalenessMs: dependencies.stalenessMs }
+            : {}),
+        });
+      },
+      now: dependencies.now(),
+    });
+    if (outcome.kind === "refused") {
+      // 引擎拒绝 = 类型错误（运行时已预过滤 kind/数量）—— 装配错误不吞。
+      throw new Error(
+        `Payswap opportunity discovery refused (${outcome.refused.code}): ${outcome.refused.message}`,
+      );
+    }
+    return {
+      kind: "opportunities",
+      primaryIntentId: intentId,
+      consideredIntentIds: [...outcome.consideredIntentIds],
+      opportunities: [...outcome.opportunities],
+    };
+  }
+
+  return { compile, checkEligibility, discoverRoutes, discoverOpportunities };
 }

@@ -3518,12 +3518,34 @@ export {
   type PayswapRouteVerdictCost,
 } from "#src/payswap/index.js";
 
+// PaySwap P6 wave V1：verified inbound 协议门（信任上下文 / x402 EIP-3009
+// 验证器 / 验证证据注册表 —— shared verify-inbound.ts 法则）。
+export {
+  createPayswapProtocolTrustContext,
+  verifyPayswapX402Eip3009Authorization,
+  x402Eip712Digest,
+  createPayswapProtocolVerificationRegistry,
+  type PayswapProtocolTrustContextInput,
+  type PayswapX402Eip3009VerificationOutcome,
+  type PayswapProtocolVerificationClaim,
+  type PayswapProtocolVerificationEvidence,
+  type PayswapProtocolVerificationRegistry,
+} from "#src/payswap/index.js";
+
 // PaySwap P5 wave D1：route discovery composer（shared CONTRACT「P5 route
 // discovery composer」—— 纯确定性枚举，direct baseline 先行）。
 export {
   discoverPayswapRoutes,
   type PayswapRouteDiscoveryInput,
   type PayswapRouteDiscoveryOutcome,
+} from "#src/payswap/index.js";
+// PaySwap P6 wave O：multi-intent opportunity 引擎（shared CONTRACT「P6 wave O」
+// —— 纯确定性发现；结算腿由同一 P5 法则栈裁决）。
+export {
+  discoverPayswapOpportunities,
+  type PayswapObligationInput,
+  type PayswapOpportunityDiscoveryInput,
+  type PayswapOpportunityEngineOutcome,
 } from "#src/payswap/index.js";
 // PaySwap P5 wave D2：participant offer 注册表（shared CONTRACT「P5 wave D2」）。
 export {
