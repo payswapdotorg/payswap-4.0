@@ -5,6 +5,7 @@ import { createNodeModelSelectionFacade } from "@zcode/provider-node";
 import { createNodeLoggerFactory } from "@zcode/adapters/logging";
 import {
   PAYSWAP_BROKER_HOST_SESSION_IDLE_TIMEOUT_MS,
+  PAYSWAP_LOCAL_DESKTOP_PRINCIPAL_ID,
   createPayswapBrokerCoordinator,
   createPayswapStdioBridgePort,
   readPayswapLiveStateFromConfig,
@@ -13,6 +14,7 @@ import {
   createPayswapReaderBridgeClient,
   PAYSWAP_READER_BRIDGE_NOTIFICATION_METHOD,
   ZCODE_PAYSWAP_READER_BRIDGE_ENV,
+  payswapIntentUnknown,
 } from "@zcode/shared/payswap";
 import {
   createMcpAdapterConnectionPool,
@@ -316,16 +318,28 @@ export async function runZCodeProtocolAgent(
             // §8 已解析 hint 的透传（桥不裁决；stub 一切失败 = throw → §7.3
             // internal_error，与两 reader 同门）。标记缺席 → 双缝不绑定 =
             // 既有 fail-closed 缺省（拓扑不变）。
+            // P5 wave W（shared CONTRACT「P5 wave F」法则 A 的 agent host 半）：
+            // 解析在 agent host 侧发生、**结果跨桥** —— resolvedScope = { principalId:
+            // host 铸造的本地主体（PAYSWAP_LOCAL_DESKTOP_PRINCIPAL_ID）, workspaceKey:
+            // §8 步 (4.5) 的解析 outcome }。workspace outcome 缺席（disable 撤销臂等
+            // 不可解析情形）→ 不发桥请求、直接答 intent_unknown / null（absence is
+            // not disclosure —— 永不从 hint 猜 principal；desktop 没有会话 oracle）。
             intentCompiler: (draft, context) =>
-              activePayswapReaderBridgeClient.compileIntent(draft, context.sessionId),
+              context.workspaceKey === undefined
+                ? Promise.resolve(payswapIntentUnknown())
+                : activePayswapReaderBridgeClient.compileIntent(draft, context.sessionId, { principalId: PAYSWAP_LOCAL_DESKTOP_PRINCIPAL_ID, workspaceKey: context.workspaceKey }),
             intentEligibilityReader: (intentId, context) =>
               // coordinator seam 法则（A1）：null = intent_unknown（dispatch 组
               // payswapIntentUnknown() 上 wire）；client 的 typed refused 臂恰是
               // unknown —— 适配在此，不在桥。
-              activePayswapReaderBridgeClient.checkIntentEligibility(intentId, context.sessionId).then((data) => (data.kind === "refused" ? null : data)),
+              context.workspaceKey === undefined
+                ? Promise.resolve(null)
+                : activePayswapReaderBridgeClient.checkIntentEligibility(intentId, context.sessionId, { principalId: PAYSWAP_LOCAL_DESKTOP_PRINCIPAL_ID, workspaceKey: context.workspaceKey }).then((data) => (data.kind === "refused" ? null : data)),
             // P5 wave E: discover_routes bridge binding (composer + evaluator joint outcome).
             routeDiscovery: (intentId, context) =>
-              activePayswapReaderBridgeClient.discoverRoutes(intentId, context.sessionId),
+              context.workspaceKey === undefined
+                ? Promise.resolve(payswapIntentUnknown())
+                : activePayswapReaderBridgeClient.discoverRoutes(intentId, context.sessionId, { principalId: PAYSWAP_LOCAL_DESKTOP_PRINCIPAL_ID, workspaceKey: context.workspaceKey }),
             // P5 wave E: liveStateReader — per-dispatch read of the CLI config plugin opt-in state.
             liveStateReader: () => readPayswapLiveStateFromConfig(configResult.config),
           }

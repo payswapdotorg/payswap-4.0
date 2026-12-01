@@ -94,14 +94,17 @@ export type PayswapAccountDetailReader =
   (connectionId: string) => PayswapAccountOverviewDetail | Promise<PayswapAccountOverviewDetail>;
 
 /**
- * intent seam 的请求 context（P5 wave A）：**sessionId 透传 hint**。§8.1 已把会话
- * 权威解析为注册条目的 sessionScope（workspace 绑定）；本 context 只把已过 §8 的
- * sessionId 交给 host 侧 intent seam 做 scope 解析（principal/workspace 装配在
- * host，模型陈述永不是 principal —— 见 intentCompiler 法则）。dispatch 永不
- * 用本字段做任何身份断言；reader 侧把它当解析 hint，不当声明。
+ * intent seam 的请求 context（P5 wave A；P5 wave W 增补 §8 解析 outcome）：
+ * **sessionId 透传 hint + workspaceKey = §8 步 (4.5) 的解析 outcome**。§8.1 已把
+ * 会话权威解析为注册条目的 sessionScope（workspace 绑定）；本 context 把已过 §8 的
+ * sessionId 与解析出的 workspace 键交给 host 侧 intent seam 做 resolvedScope 构造
+ * （principal/workspace 装配在 host，模型陈述永不是 principal —— 见 intentCompiler
+ * 法则）。dispatch 永不用本字段做任何身份断言；reader 侧把它当解析输入，不当声明。
  */
 export interface PayswapRequestContext {
   sessionId: string;
+  /** §8 步 (4.5) 的解析 outcome（P5 wave W）；缺席 = 未过 live 臂解析。 */
+  workspaceKey?: string;
 }
 
 /**
@@ -164,6 +167,14 @@ export interface PayswapDispatchRequest {
    * `PayswapRequestContext` 法则注释）。dispatch 自身永不做身份断言。
    */
   sessionId: string;
+  /**
+   * §8 步 (4.5) 的**解析 outcome**（P5 wave W）：resolvedSession.workspaceKey ——
+   * server 在 live 臂完成 §8.1/§8.2 权威解析后随请求下传。intent seam 的
+   * resolvedScope 构造输入（agent host 侧的 principal/workspace 来源；模型陈述
+   * 永不是 principal）。缺席 = 未经 live 臂解析（disable 撤销臂 —— 三码法则先行，
+   * intent seam 永不被咨询）。
+   */
+  workspaceKey?: string;
 }
 
 export type PayswapDispatchResult =
@@ -311,8 +322,11 @@ export function createPayswapBrokerDispatch(
         let data: PayswapIntentCheckData | null;
         try {
           // P5 wave A：context.sessionId 透传（§8 已解析 hint —— 解析-not-声明）。
+          // P5 wave W：§8 解析 outcome（workspaceKey）随请求下传 —— seam 的
+          // resolvedScope 构造输入。
           data = await intentEligibilityReader((params.data as { intentId: string }).intentId, {
             sessionId: request.sessionId,
+            ...(request.workspaceKey !== undefined ? { workspaceKey: request.workspaceKey } : {}),
           });
         } catch {
           return { kind: "refused", code: "internal_error", retryable: false };
@@ -343,6 +357,7 @@ export function createPayswapBrokerDispatch(
         try {
           data = await routeDiscovery((params.data as { intentId: string }).intentId, {
             sessionId: request.sessionId,
+            ...(request.workspaceKey !== undefined ? { workspaceKey: request.workspaceKey } : {}),
           });
         } catch {
           return { kind: "refused", code: "internal_error", retryable: false };
@@ -362,6 +377,7 @@ export function createPayswapBrokerDispatch(
         try {
           data = await intentCompiler(params.data as PayswapIntentCompileParams, {
             sessionId: request.sessionId,
+            ...(request.workspaceKey !== undefined ? { workspaceKey: request.workspaceKey } : {}),
           });
         } catch {
           return { kind: "refused", code: "internal_error", retryable: false };

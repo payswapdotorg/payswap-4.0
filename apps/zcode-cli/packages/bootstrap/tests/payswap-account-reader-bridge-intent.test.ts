@@ -29,6 +29,9 @@
 
 import {
   PAYSWAP_INTENT_REFUSAL_CODES,
+  PAYSWAP_READER_BRIDGE_DEFAULT_DETAIL_TIMEOUT_MS,
+  PAYSWAP_READER_BRIDGE_DEFAULT_INTENT_TIMEOUT_MS,
+  PAYSWAP_READER_BRIDGE_DEFAULT_TIMEOUT_MS,
   createPayswapReaderBridgeClient,
   payswapEligibilityQuerySchema,
   payswapIntentCompileParamsSchema,
@@ -178,6 +181,7 @@ describe("P5 wave A — bridge intent ops round-trip (law level, all platforms)"
         callId: "call-1",
         op: "compile_intent",
         sessionId: "sess-a1",
+        resolvedScope: W_SCOPE,
         draft: { ...COMPILE_DRAFT },
       };
       expect(payswapReaderBridgeRequestSchema.safeParse(compileRequest).success).toBe(true);
@@ -186,12 +190,20 @@ describe("P5 wave A — bridge intent ops round-trip (law level, all platforms)"
         callId: "call-2",
         op: "check_intent_eligibility",
         sessionId: "sess-a1",
+        resolvedScope: W_SCOPE,
         intentId: "intent-1",
       };
       expect(payswapReaderBridgeRequestSchema.safeParse(checkRequest).success).toBe(true);
       // draft 深度校验内嵌（per-op 法则 schema 单一事实源复用）：空 description 违例。
       const badDraft = { ...compileRequest, draft: { description: "" } };
       expect(payswapReaderBridgeRequestSchema.safeParse(badDraft).success).toBe(false);
+      // scope 形状违例（缺 principalId）→ 拒（P5 wave W）。
+      expect(
+        payswapReaderBridgeRequestSchema.safeParse({
+          ...checkRequest,
+          resolvedScope: { workspaceKey: "ws-a1" },
+        }).success,
+      ).toBe(false);
       // 未知 op 越闭集即拒（overview/detail/intent 四 op 之外无第五 op）。
       expect(
         payswapReaderBridgeRequestSchema.safeParse({
@@ -213,11 +225,11 @@ describe("P5 wave A — bridge intent ops round-trip (law level, all platforms)"
           return COMPILED;
         },
       });
-      const value = await client.compileIntent({ ...COMPILE_DRAFT }, "sess-a1");
+      const value = await client.compileIntent({ ...COMPILE_DRAFT }, "sess-a1", W_SCOPE);
       expect(value).toEqual(COMPILED);
       expect(calls).toHaveLength(1);
       expect(calls[0]?.arg).toEqual({ ...COMPILE_DRAFT });
-      expect(calls[0]?.context).toEqual({ sessionId: "sess-a1" });
+      expect(calls[0]?.context).toEqual({ sessionId: "sess-a1", resolvedScope: W_SCOPE });
       server.stop();
       client.dispose();
     },
@@ -230,7 +242,7 @@ describe("P5 wave A — bridge intent ops round-trip (law level, all platforms)"
         const { client, server } = wireIntentBridge({
           intentCompiler: async (): Promise<PayswapIntentCompileData> => arm,
         });
-        const value = await client.compileIntent({ ...COMPILE_DRAFT }, "sess-a1");
+        const value = await client.compileIntent({ ...COMPILE_DRAFT }, "sess-a1", W_SCOPE);
         expect(value).toEqual(arm);
         server.stop();
         client.dispose();
@@ -244,7 +256,7 @@ describe("P5 wave A — bridge intent ops round-trip (law level, all platforms)"
       const { client: eligibilityClient, server: eligibilityServer } = wireIntentBridge({
         intentEligibilityReader: async (): Promise<PayswapIntentCheckData> => ELIGIBILITY,
       });
-      const eligible = await eligibilityClient.checkIntentEligibility("intent-1", "sess-a1");
+      const eligible = await eligibilityClient.checkIntentEligibility("intent-1", "sess-a1", W_SCOPE);
       expect(eligible).toEqual(ELIGIBILITY);
       eligibilityServer.stop();
       eligibilityClient.dispose();
@@ -256,11 +268,11 @@ describe("P5 wave A — bridge intent ops round-trip (law level, all platforms)"
           return INTENT_UNKNOWN;
         },
       });
-      const value = await client.checkIntentEligibility("intent-404", "sess-a1");
+      const value = await client.checkIntentEligibility("intent-404", "sess-a1", W_SCOPE);
       expect(value).toEqual(INTENT_UNKNOWN);
       expect(unknownCalls).toHaveLength(1);
       expect(unknownCalls[0]?.arg).toBe("intent-404");
-      expect(unknownCalls[0]?.context).toEqual({ sessionId: "sess-a1" });
+      expect(unknownCalls[0]?.context).toEqual({ sessionId: "sess-a1", resolvedScope: W_SCOPE });
       server.stop();
       client.dispose();
     },
@@ -270,12 +282,12 @@ describe("P5 wave A — bridge intent ops round-trip (law level, all platforms)"
     "W4 (RED at base: no intent faces exist to omit) — an absent intent face answers the honest reader_error naming the configuration fact (never a fake timeout)",
     async () => {
       const { client, server } = wireIntentBridge({});
-      await expect(client.compileIntent({ ...COMPILE_DRAFT }, "sess-a1")).rejects.toMatchObject({
+      await expect(client.compileIntent({ ...COMPILE_DRAFT }, "sess-a1", W_SCOPE)).rejects.toMatchObject({
         name: "PayswapReaderBridgeError",
         code: "reader_error",
         message: "[reader_error] intent compile face is not wired on this bridge server",
       });
-      await expect(client.checkIntentEligibility("intent-1", "sess-a1")).rejects.toMatchObject({
+      await expect(client.checkIntentEligibility("intent-1", "sess-a1", W_SCOPE)).rejects.toMatchObject({
         code: "reader_error",
         message: "[reader_error] intent eligibility face is not wired on this bridge server",
       });
@@ -295,11 +307,11 @@ describe("P5 wave A — bridge intent ops round-trip (law level, all platforms)"
           return COMPILED;
         },
       });
-      await expect(client.compileIntent({ ...COMPILE_DRAFT }, "sess-a1")).rejects.toMatchObject({
+      await expect(client.compileIntent({ ...COMPILE_DRAFT }, "sess-a1", W_SCOPE)).rejects.toMatchObject({
         code: "reader_error",
         message: "[reader_error] host-side intent runtime hiccup",
       });
-      const second = await client.compileIntent({ ...COMPILE_DRAFT }, "sess-a1");
+      const second = await client.compileIntent({ ...COMPILE_DRAFT }, "sess-a1", W_SCOPE);
       expect(second).toEqual(COMPILED);
       server.stop();
       client.dispose();
@@ -314,7 +326,7 @@ describe("P5 wave A — bridge intent ops round-trip (law level, all platforms)"
           // 畸形值：compiled 臂缺 intentId/summary —— 值 schema 拒绝。
           ({ kind: "compiled" } as unknown as PayswapIntentCompileData),
       });
-      await expect(client.compileIntent({ ...COMPILE_DRAFT }, "sess-a1")).rejects.toMatchObject({
+      await expect(client.compileIntent({ ...COMPILE_DRAFT }, "sess-a1", W_SCOPE)).rejects.toMatchObject({
         code: "reader_error",
         message: "[reader_error] reader produced a value that failed the per-op law schema",
       });
@@ -358,7 +370,7 @@ describe("P5 wave A — bridge intent ops round-trip (law level, all platforms)"
       expect(seen).toHaveLength(0);
       // 服务端仍在：合法请求照常回答（排队不因畸形消息受损）。
       const client = createPayswapReaderBridgeClient({ port: clientSide });
-      const value = await client.compileIntent({ ...COMPILE_DRAFT }, "sess-a1");
+      const value = await client.compileIntent({ ...COMPILE_DRAFT }, "sess-a1", W_SCOPE);
       expect(value).toEqual(COMPILED);
       server.stop();
       client.dispose();
@@ -461,4 +473,184 @@ describe("P5 wave A — intent wire schema law (strict schemas, closed refusal s
       ).toBe(false);
     },
   );
+});
+
+// ---------------------------------------------------------------------------
+// P5 wave W —— resolved scope 跨桥（shared CONTRACT「P5 wave F」法则 A 的落地）：
+// §8.1 权威会话 oracle 住 agent host，desktop main 没有会话 oracle —— 解析在
+// agent host 侧发生、结果跨桥。intent 桥请求必须携带 host 解析出的
+// resolvedScope {principalId, workspaceKey}；desktop 永不从 sessionId hint 猜
+// principal（absence is not disclosure）。
+// ---------------------------------------------------------------------------
+
+const W_SCOPE = { principalId: "principal-a", workspaceKey: "ws-a" } as const;
+
+describe("P5 wave W — resolved scope crosses the bridge (CONTRACT wave F law A, all platforms)", () => {
+  it(
+    "WW1 (RED at base: intent requests carry sessionId only) — an intent request without a resolved scope fails the strict request schema",
+    () => {
+      expect(
+        payswapReaderBridgeRequestSchema.safeParse({
+          kind: "payswap-account-reader-request",
+          callId: "w-1",
+          op: "check_intent_eligibility",
+          sessionId: "sess-a1",
+          intentId: "intent-1",
+        }).success,
+      ).toBe(false);
+      expect(
+        payswapReaderBridgeRequestSchema.safeParse({
+          kind: "payswap-account-reader-request",
+          callId: "w-2",
+          op: "compile_intent",
+          sessionId: "sess-a1",
+          draft: { ...COMPILE_DRAFT },
+        }).success,
+      ).toBe(false);
+      expect(
+        payswapReaderBridgeRequestSchema.safeParse({
+          kind: "payswap-account-reader-request",
+          callId: "w-3",
+          op: "discover_routes",
+          sessionId: "sess-a1",
+          intentId: "intent-1",
+        }).success,
+      ).toBe(false);
+    },
+  );
+
+  it(
+    "WW1 — an intent request carrying the host-resolved scope parses and the scope rides verbatim (strict shape, no extra keys)",
+    () => {
+      const compile = payswapReaderBridgeRequestSchema.safeParse({
+        kind: "payswap-account-reader-request",
+        callId: "w-4",
+        op: "compile_intent",
+        sessionId: "sess-a1",
+        resolvedScope: W_SCOPE,
+        draft: { ...COMPILE_DRAFT },
+      });
+      expect(compile.success).toBe(true);
+      if (compile.success && compile.data.op === "compile_intent") {
+        expect(compile.data.resolvedScope).toEqual(W_SCOPE);
+      }
+      // 形状违例：缺 principalId / 带 extra 键 → strict 拒。
+      expect(
+        payswapReaderBridgeRequestSchema.safeParse({
+          kind: "payswap-account-reader-request",
+          callId: "w-5",
+          op: "compile_intent",
+          sessionId: "sess-a1",
+          resolvedScope: { workspaceKey: "ws-a" },
+          draft: { ...COMPILE_DRAFT },
+        }).success,
+      ).toBe(false);
+      expect(
+        payswapReaderBridgeRequestSchema.safeParse({
+          kind: "payswap-account-reader-request",
+          callId: "w-6",
+          op: "discover_routes",
+          sessionId: "sess-a1",
+          resolvedScope: { ...W_SCOPE, extra: 1 },
+          intentId: "intent-1",
+        }).success,
+      ).toBe(false);
+    },
+  );
+
+  it(
+    "WW2 (RED at base: the client stub sends no scope) — compileIntent round-trips the host-resolved scope; the compile face receives it as request context",
+    async () => {
+      const calls: IntentCall[] = [];
+      const { client, server } = wireIntentBridge({
+        intentCompiler: async (draft, context): Promise<PayswapIntentCompileData> => {
+          calls.push({ arg: draft, context });
+          return COMPILED;
+        },
+      });
+      const value = await client.compileIntent({ ...COMPILE_DRAFT }, "sess-a1", W_SCOPE);
+      expect(value).toEqual(COMPILED);
+      expect(calls).toHaveLength(1);
+      expect(calls[0]?.context).toEqual({ sessionId: "sess-a1", resolvedScope: W_SCOPE });
+      server.stop();
+      client.dispose();
+    },
+  );
+
+  it(
+    "WW2 — check and discover faces receive the host-resolved scope as request context (the desktop runtime never resolves a principal from the hint)",
+    async () => {
+      const checkCalls: IntentCall[] = [];
+      const { client: checkClient, server: checkServer } = wireIntentBridge({
+        intentEligibilityReader: async (intentId, context): Promise<PayswapIntentCheckData | PayswapIntentUnknownData> => {
+          checkCalls.push({ arg: intentId, context });
+          return INTENT_UNKNOWN;
+        },
+      });
+      const checkValue = await checkClient.checkIntentEligibility("intent-1", "sess-a1", W_SCOPE);
+      expect(checkValue).toEqual(INTENT_UNKNOWN);
+      expect(checkCalls[0]?.context).toEqual({ sessionId: "sess-a1", resolvedScope: W_SCOPE });
+      checkServer.stop();
+      checkClient.dispose();
+
+      const routeCalls: IntentCall[] = [];
+      const [routeClientSide, routeServerSide] = createPairedPorts();
+      const routeServer = servePayswapReaderBridge({
+        port: routeServerSide,
+        accountOverviewReader: async () => [],
+        accountDetailReader: async () => {
+          throw new Error("unused in intent tests");
+        },
+        routeDiscovery: async (intentId, context) => {
+          routeCalls.push({ arg: intentId, context });
+          return { kind: "routes", candidates: [], evaluation: {} };
+        },
+      });
+      const routeClient = createPayswapReaderBridgeClient({ port: routeClientSide });
+      const routeValue = await routeClient.discoverRoutes("intent-1", "sess-a1", W_SCOPE);
+      expect(routeValue).toEqual({ kind: "routes", candidates: [], evaluation: {} });
+      expect(routeCalls[0]?.context).toEqual({ sessionId: "sess-a1", resolvedScope: W_SCOPE });
+      routeServer.stop();
+      routeClient.dispose();
+    },
+  );
+});
+
+// ---------------------------------------------------------------------------
+// P5 wave W+ —— intent 面预算缩放（缺陷 5：wave A 的 15s 预算以「无 provider IO」
+// 为前提；wave F 起 compile/check/discover 的 sender 证据解析 = 验证读 + 四类别读
+// （顺序，各 ≤10s）—— 15s 预算把慢而合法的 intent 流误杀成 timeout → dispatch
+// internal_error。预算法则与 detail 面同一教训：显式缩放 + 文档化最坏情形。
+// ---------------------------------------------------------------------------
+
+describe("P5 wave W+ — intent face budget scales with the wave F provider IO reality", () => {
+  it(
+    "WW8 (RED at base: the intent budget is the 15s overview budget) — a compile face that answers at ~16s is ACCEPTED under the default budget (timeout only past the documented worst case), never the fake timeout error",
+    async () => {
+      const [clientSide, serverSide] = createPairedPorts();
+      const server = servePayswapReaderBridge({
+        port: serverSide,
+        accountOverviewReader: async () => [],
+        accountDetailReader: async () => {
+          throw new Error("unused");
+        },
+        intentCompiler: async (): Promise<PayswapIntentCompileData> => {
+          await new Promise((r) => setTimeout(r, 16_000));
+          return COMPILED;
+        },
+      });
+      const client = createPayswapReaderBridgeClient({ port: clientSide });
+      const value = await client.compileIntent({ ...COMPILE_DRAFT }, "sess-a1", W_SCOPE);
+      expect(value).toEqual(COMPILED);
+      server.stop();
+      client.dispose();
+    },
+    30000,
+  );
+
+  it("WW8 pin — the budget constants export the scaled intent law (60s intent budget alongside the 60s detail budget)", () => {
+    expect(PAYSWAP_READER_BRIDGE_DEFAULT_TIMEOUT_MS).toBe(15_000);
+    expect(PAYSWAP_READER_BRIDGE_DEFAULT_DETAIL_TIMEOUT_MS).toBe(60_000);
+    expect(PAYSWAP_READER_BRIDGE_DEFAULT_INTENT_TIMEOUT_MS).toBe(60_000);
+  });
 });

@@ -1,5 +1,6 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
+import { payswapIntentCompileParamsSchema } from "@zcode/shared/payswap";
 import {
   PANEL_MIME_TYPE,
   SURFACES,
@@ -90,14 +91,16 @@ export function createPayswapServer(options: PayswapServerOptions = {}): McpServ
       description:
         "Compile a natural-language payment description into a structured PaySwap intent. " +
         "Read-only analysis; never moves money. " +
+        "Pass senderConnectionId = a connected account's connectionId from payswap_get_account_overview, " +
+        "and recipientId = an identifier that resolves to verified-recipient evidence on the host " +
+        "(a bare name like 'Paystack customer' is a claim, never evidence). " +
+        "The input schema is the versioned compile_intent wire schema v2 (the v1 five keys stay). " +
         REFUSAL_NOTE,
-      inputSchema: {
-        description: z.string().min(1).describe("What the user wants to pay for or do, in their words."),
-        amount: z.string().optional().describe("Decimal-string amount, if stated (never a float)."),
-        currency: z.string().optional().describe("ISO-4217 currency code, if stated."),
-        recipient: z.string().optional().describe("Recipient identifier as stated."),
-        reference: z.string().optional().describe("User-supplied reference/invoice note, if any."),
-      },
+      // P5 wave W+（缺陷 7）：inputSchema 恰为 shared wire schema 的 shape（§7.1 1:1
+      // 结构映射法则 —— 工具面随 wire schema 演化，永不手写复本）。v1 五键
+      // description/amount/currency/recipient/reference 保留；v2 物质字段
+      // （senderConnectionId/recipientId/kind/purpose/rail/…）自此可被模型表达。
+      inputSchema: payswapIntentCompileParamsSchema.shape,
       annotations: { readOnlyHint: true },
     },
     toolHandler(TOOL_NAMES[0]) as never,

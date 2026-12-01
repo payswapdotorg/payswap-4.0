@@ -26,8 +26,15 @@ export {
   type PayswapDispatchRequest,
   type PayswapDispatchResult,
   type PayswapInstanceBinding,
+  type PayswapIntentCompiler,
+  type PayswapIntentEligibilityReader,
   type PayswapLiveStateReader,
+  type PayswapRequestContext,
+  type PayswapRouteDiscovery,
 } from "./dispatch.js";
+// P5 wave W：agent host 铸造的本地桌面主体标识（intent 注册表 scope 索引的唯一
+// principalId 来源 —— shared CONTRACT「P5 wave F」法则 A）。
+export { PAYSWAP_LOCAL_DESKTOP_PRINCIPAL_ID } from "./principal.js";
 export {
   PAYSWAP_BROKER_HOST_SESSION_IDLE_TIMEOUT_MS,
   createPayswapBrokerCoordinator,

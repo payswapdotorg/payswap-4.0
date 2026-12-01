@@ -137,14 +137,16 @@ export function createPayswapBrokerServer(options: PayswapBrokerServerOptions): 
   const endpointPath = bootState.endpointPath;
   const endpointDir = path.dirname(endpointPath);
   const privateKey = bootState.keyPair.privateKey;
-  // §7 闭集 dispatch 表（Step 4 + P2.2 slice 3 概览真数据半 + P5 wave A intent 双 seam）
-  // —— per-request 调用，无共享可变状态。
+  // §7 闭集 dispatch 表（Step 4 + P2.2 slice 3 概览真数据半 + P5 wave A intent 双 seam
+  // + P5 wave E 的 routeDiscovery seam —— wave W 缺陷修复：routeDiscovery 曾在 options
+  // 面声明但漏出本构造，dispatch 永远看不到，discover_routes 恒答三码拒绝）。
   const dispatch: PayswapBrokerDispatch = createPayswapBrokerDispatch({
     liveStateReader,
     accountOverviewReader,
     accountDetailReader,
     intentEligibilityReader,
     intentCompiler,
+    routeDiscovery,
   });
   // §9 seen-record 引擎（Step 6，ADR-9）：per-broker 实例（连接无关，§9.2）；同步纯内存
   // —— accept 判定+插入与退役解析各自是事件循环内不可交错的一步（§9.3(4) 原子性）。
@@ -518,11 +520,13 @@ export function createPayswapBrokerServer(options: PayswapBrokerServerOptions): 
         }
       };
       const opValue = op as PayswapBrokerOp;
+      // P5 wave W：§8 解析 outcome 提升到 dispatch 作用域 —— live 臂完成解析后随
+      // dispatch 请求下传（intent seam 的 resolvedScope 构造输入；W10）。
+      let resolvedSession: Awaited<ReturnType<PayswapSessionScopeResolver>> = null;
       if (lookup.status === "live") {
         // §8.1/§8.2 会话解析：hint 经 resolver 权威解析后须落在注册条目的 sessionScope
         // 内（hint 只能收窄永不放宽；判定字段是 sessionScope，不是 workspace）。无
         // resolver = fail-closed（无法权威解析即拒绝 —— 绝不从载荷采纳会话身份）。
-        let resolvedSession = null as Awaited<ReturnType<PayswapSessionScopeResolver>>;
         if (sessionScopeResolver !== undefined) {
           try {
             resolvedSession = await sessionScopeResolver(request.sessionId);
@@ -622,6 +626,10 @@ export function createPayswapBrokerServer(options: PayswapBrokerServerOptions): 
           op: opValue,
           params: request.params,
           sessionId: request.sessionId,
+          // P5 wave W（W10）：§8 步 (4.5) 的解析 outcome 随请求下传 —— intent seam
+          // 的 resolvedScope 构造输入。live 臂才有解析结果；disable 撤销臂此值为
+          // 缺席（三码法则先行，intent seam 永不被咨询）。
+          ...(resolvedSession !== null ? { workspaceKey: resolvedSession.workspaceKey } : {}),
         },
         { instanceBinding },
       );

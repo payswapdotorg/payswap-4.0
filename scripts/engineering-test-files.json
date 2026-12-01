@@ -113,6 +113,7 @@
   "packages/desktop/test/payswap-psp-warmup.test.ts",
   "packages/desktop/test/payswap-reader-bridge-entry.test.ts",
   "packages/desktop/test/payswap-reader-bridge-relay.test.ts",
+  "packages/desktop/test/payswap-recipient-registry.test.ts",
   "packages/desktop/test/payswapBrokerPeerHelperSupply.test.ts",
   "packages/desktop/test/payswapReaderBridgeCallSite.test.ts",
   "packages/desktop/test/payswapReaderBridgeSpawnOptions.test.ts",

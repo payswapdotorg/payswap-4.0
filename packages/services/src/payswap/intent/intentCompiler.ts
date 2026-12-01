@@ -34,6 +34,7 @@
 
 import { z } from "zod";
 import {
+  payswapIntentCompileParamsSchema,
   payswapIsoDateTimeSchema,
   payswapMoneyNonNegativeSchema,
   payswapMoneyValueRegex,
@@ -42,6 +43,7 @@ import {
   payswapPurposeCodeSchema,
   payswapSenderAccountRefSchema,
   type PayswapClarificationRequest,
+  type PayswapIntentCompileParams,
   type PayswapIntentRefusalCode,
   type PayswapVerifiedRecipientEvidence,
 } from "@zcode/shared/payswap";
@@ -94,26 +96,20 @@ export type { PayswapIntentRefusalCode } from "@zcode/shared/payswap";
 // —— schema 保持宽（string），闭集/Money 字形在编译逻辑里出 typed 拒绝）
 // ---------------------------------------------------------------------------
 
-export const payswapIntentDraftSchema = z
-  .object({
-    description: z.string().min(1),
-    kind: z.string().optional(),
-    amount: z.string().optional(),
-    currency: z.string().optional(),
-    senderConnectionId: z.string().optional(),
-    recipientId: z.string().optional(),
-    rail: payswapPaymentRailRefSchema.optional(),
-    operation: z.string().min(1).optional(),
-    purpose: payswapPurposeCodeSchema.optional(),
-    deadline: payswapIsoDateTimeSchema.optional(),
-    maxTotalCost: payswapMoneyNonNegativeSchema.optional(),
-    privacy: z.enum(["standard", "minimize_disclosure"]).optional(),
-    allowPartial: z.boolean().optional(),
-    fxToleranceBps: z.number().int().nonnegative().optional(),
-    minimumReliability: z.number().min(0).max(1).optional(),
-  })
-  .strict();
-export type PayswapIntentDraft = z.infer<typeof payswapIntentDraftSchema>;
+// ---------------------------------------------------------------------------
+// draft（compile_intent params v2 的编译器侧形状 —— PR(b) 在 operations.ts 落
+// wire schema。P5 wave W+ 缺陷 6（live journey 2026-12-01 实测）：本 schema 曾是
+// wire schema 的**手写复本**且丢了 v1 五键中的 recipient/reference —— 工具面
+// （plugin inputSchema 1:1 法则）与 wire gate（operations.ts 单一事实源）都放行
+// v1 键，编译器却 typed-throw → dispatch internal_error（2026-12-01 live journey
+// 实测两次）。修复按「schema 演化即类型演化，永不手写复本」法则：恰为 wire
+// schema 的别名 —— v1 自由文本键（recipient/reference）由 wire 校验形状；编译
+// 语义只消费 v2 证据字段（recipient 自由文本永不充当 recipientId —— 证据法则
+// 不变）。
+// ---------------------------------------------------------------------------
+
+export const payswapIntentDraftSchema = payswapIntentCompileParamsSchema;
+export type PayswapIntentDraft = PayswapIntentCompileParams;
 
 // ---------------------------------------------------------------------------
 // intent 形状（doc 06 §2.1 FinancialIntent 的 P4 子集；不可变 —— registry 冻结）

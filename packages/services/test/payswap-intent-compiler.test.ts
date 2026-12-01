@@ -409,3 +409,27 @@ describe("payswap intent compiler (P4 wave 4) — the draft-vs-evidence law", ()
     }
   });
 });
+
+describe("payswap intent compiler — v1 tool-surface keys ride the single wire schema (P5 wave W+, defect 6)", () => {
+  it("WW10 (RED at base: the compiler hand-copied the wire schema and dropped recipient/reference) — a draft carrying the advertised v1 keys compiles to a typed arm (clarification for the missing verified recipient), never a throw", () => {
+    const outcome = compilePayswapIntent({
+      draft: {
+        description: "send 100 GHS to a Paystack customer",
+        amount: "100.00",
+        currency: "GHS",
+        recipient: "Paystack customer",
+        reference: "customer payout",
+        kind: "send",
+        senderConnectionId: "conn-1",
+        purpose: { code: "family_support" },
+      },
+      intentId: INTENT_ID,
+      principalId: "principal-x",
+      senderCapabilityRecord: null,
+      recipientEvidence: null,
+      now: NOW,
+    });
+    expect(outcome.kind).not.toBe("throw-sentinel");
+    expect(["clarification", "refused"]).toContain(outcome.kind);
+  });
+});

@@ -93,6 +93,23 @@ const opSchema = z.enum([
 ]);
 const sessionIdSchema = z.string().min(1);
 
+/**
+ * P5 wave W —— resolved scope 跨桥（shared CONTRACT「P5 wave F」法则 A 的落地）：
+ * §8.1 权威会话 oracle 住 agent host，desktop main 没有会话 oracle —— 解析在
+ * agent host 侧发生、**结果跨桥**。三个意图桥请求必须携带 host 解析出的
+ * `resolvedScope {principalId, workspaceKey}`（agent host 的 seam 绑定处构造：
+ * §8 已解析 workspace outcome + host 铸造的本地主体；模型陈述永不是 principal）。
+ * desktop 的 intent runtime 以该已解析 scope 为 principal 来源 —— 永不从
+ * sessionId hint 猜 principal（absence is not disclosure）。
+ */
+export const payswapResolvedIntentScopeSchema = z
+  .object({
+    principalId: z.string().min(1),
+    workspaceKey: z.string().min(1),
+  })
+  .strict();
+export type PayswapResolvedIntentScope = z.infer<typeof payswapResolvedIntentScopeSchema>;
+
 export type PayswapReaderBridgeRequest =
   | {
       readonly kind: typeof PAYSWAP_READER_BRIDGE_REQUEST_KIND;
@@ -106,11 +123,13 @@ export type PayswapReaderBridgeRequest =
       readonly connectionId: string;
     }
   | {
-      /** P5 wave A：compile 请求 —— sessionId 是 §8 已解析 hint 透传（法则 1）。 */
+      /** P5 wave A：compile 请求 —— sessionId 是 §8 已解析 hint 的透传（法则 1）。 */
       readonly kind: typeof PAYSWAP_READER_BRIDGE_REQUEST_KIND;
       readonly callId: string;
       readonly op: "compile_intent";
       readonly sessionId: string;
+      /** P5 wave W：host 解析出的 scope 跨桥（wave F 法则 A —— desktop 永不猜 principal）。 */
+      readonly resolvedScope: PayswapResolvedIntentScope;
       readonly draft: PayswapIntentCompileParams;
     }
   | {
@@ -119,6 +138,7 @@ export type PayswapReaderBridgeRequest =
       readonly callId: string;
       readonly op: "check_intent_eligibility";
       readonly sessionId: string;
+      readonly resolvedScope: PayswapResolvedIntentScope;
       readonly intentId: string;
     }
   | {
@@ -127,6 +147,7 @@ export type PayswapReaderBridgeRequest =
       readonly callId: string;
       readonly op: "discover_routes";
       readonly sessionId: string;
+      readonly resolvedScope: PayswapResolvedIntentScope;
       readonly intentId: string;
     };
 
@@ -202,6 +223,7 @@ export const payswapReaderBridgeRequestSchema = z.discriminatedUnion("op", [
       callId: callIdSchema,
       op: z.literal("compile_intent"),
       sessionId: sessionIdSchema,
+      resolvedScope: payswapResolvedIntentScopeSchema,
       // draft 深校验 = per-op 法则 schema 直接内嵌（§6.1 单一事实源复用，永不复制）；
       // 违例 → 请求非法 → 服务端静默忽略（法则 4 同款 —— dispatch 已先过同一 schema，
       // 生产通路永不见此分支）。
@@ -214,6 +236,7 @@ export const payswapReaderBridgeRequestSchema = z.discriminatedUnion("op", [
       callId: callIdSchema,
       op: z.literal("check_intent_eligibility"),
       sessionId: sessionIdSchema,
+      resolvedScope: payswapResolvedIntentScopeSchema,
       intentId: z.string().min(1),
     })
     .strict(),
@@ -223,6 +246,7 @@ export const payswapReaderBridgeRequestSchema = z.discriminatedUnion("op", [
       callId: callIdSchema,
       op: z.literal("discover_routes"),
       sessionId: sessionIdSchema,
+      resolvedScope: payswapResolvedIntentScopeSchema,
       intentId: z.string().min(1),
     })
     .strict(),
@@ -384,8 +408,7 @@ export class PayswapReaderBridgeError extends Error {
 }
 
 /** 每呼叫有界时限缺省（ms）—— overview 面：单次 listConnections 投影（无 provider
- * 读）+ 余量；含一次验证读语义的 face 实现也远在其内。P5 wave A：intent 两面
- * （compile/check）是本地注册表/证据内存裁决（无 provider IO），同用本预算。 */
+ * 读）+ 余量。 */
 export const PAYSWAP_READER_BRIDGE_DEFAULT_TIMEOUT_MS = 15_000;
 
 /** detail 面的缩放缺省（ms）—— 覆盖 getOverviewData 的文档化顺序最坏情形：
@@ -394,6 +417,17 @@ export const PAYSWAP_READER_BRIDGE_DEFAULT_TIMEOUT_MS = 15_000;
  * 慢而合法的 detail 流（迟到响应被丢弃，调用方只见 timeout）。显式
  * timeoutMs 覆盖仍对全部 op 全局生效。 */
 export const PAYSWAP_READER_BRIDGE_DEFAULT_DETAIL_TIMEOUT_MS = 60_000;
+
+/**
+ * intent 面的缩放缺省（ms；P5 wave W+ 缺陷 5）—— wave A 的 15 s 预算以「intent
+ * 两面是本地注册表/证据内存裁决（无 provider IO）」为前提；wave F 起 compile/
+ * check/discover 的 sender 证据解析 = **验证读 + 四类别读**（顺序，各 ≤10 s ——
+ * 与 detail 面同一最坏情形），discover 更是逐腿现取。15 s 预算把慢而合法的
+ * intent 流误杀成 timeout（迟到响应被丢弃 → dispatch internal_error —— 2026-12-01
+ * live journey 实测）。60 s 与 detail 面同一文档化最坏情形；显式 timeoutMs 覆盖
+ * 仍对全部 op 全局生效。
+ */
+export const PAYSWAP_READER_BRIDGE_DEFAULT_INTENT_TIMEOUT_MS = 60_000;
 
 // ---------------------------------------------------------------------------
 // stub（host 进程侧：broker 协调器的 reader 面 —— ADR-P2-2 Decision 3；P5 wave A
@@ -415,19 +449,22 @@ export interface PayswapReaderBridgeClient {
   accountOverviewReader(): Promise<PayswapConnectionStatusProjection[]>;
   /** broker detail reader 面（getOverviewData 的桥形态）。 */
   accountDetailReader(connectionId: string): Promise<PayswapAccountOverviewDetail>;
-  /** P5 wave A：compile seam 的桥形态（draft + sessionId hint 透传）。 */
+  /** P5 wave A：compile seam 的桥形态（draft + sessionId hint 透传 + wave W 的 host-resolved scope）。 */
   compileIntent(
     draft: PayswapIntentCompileParams,
     sessionId: string,
+    resolvedScope: PayswapResolvedIntentScope,
   ): Promise<PayswapIntentCompileData>;
-  /** P5 wave A：intent-eligibility seam 的桥形态（intentId + sessionId hint）。 */
+  /** P5 wave A：intent-eligibility seam 的桥形态（intentId + sessionId hint + host-resolved scope）。 */
   checkIntentEligibility(
     intentId: string,
     sessionId: string,
+    resolvedScope: PayswapResolvedIntentScope,
   ): Promise<PayswapIntentCheckData | PayswapIntentUnknownData>;
   discoverRoutes(
     intentId: string,
     sessionId: string,
+    resolvedScope: PayswapResolvedIntentScope,
   ): Promise<PayswapRouteDiscoveryWireData>;
   /** 端口终结：全部挂起 port_closed、退订、后续呼叫立即拒绝。 */
   dispose(): void;
@@ -492,13 +529,17 @@ export function createPayswapReaderBridgeClient(
       return Promise.reject(new PayswapReaderBridgeError("port_closed", "bridge client disposed"));
     }
     const callId = request.callId;
-    // 显式 timeoutMs 对全部 op 全局覆盖；缺省按 op 缩放（detail 面的文档化顺序
-    // 最坏情形装不进 overview/intent 的单读预算 —— 见常量注释）。
+    // 显式 timeoutMs 对全部 op 全局覆盖；缺省按 op 缩放（detail 与 intent 三面
+    // 各自的文档化最坏情形 —— 见常量注释）。
     const budgetMs =
       options.timeoutMs ??
       (request.op === "detail"
         ? PAYSWAP_READER_BRIDGE_DEFAULT_DETAIL_TIMEOUT_MS
-        : PAYSWAP_READER_BRIDGE_DEFAULT_TIMEOUT_MS);
+        : request.op === "compile_intent" ||
+            request.op === "check_intent_eligibility" ||
+            request.op === "discover_routes"
+          ? PAYSWAP_READER_BRIDGE_DEFAULT_INTENT_TIMEOUT_MS
+          : PAYSWAP_READER_BRIDGE_DEFAULT_TIMEOUT_MS);
     const promise = new Promise<T>((resolve, reject) => {
       const timer = setTimeout(() => {
         pending.delete(callId);
@@ -529,28 +570,31 @@ export function createPayswapReaderBridgeClient(
         op: "detail",
         connectionId,
       }),
-    compileIntent: (draft: PayswapIntentCompileParams, sessionId: string) =>
+    compileIntent: (draft: PayswapIntentCompileParams, sessionId: string, resolvedScope: PayswapResolvedIntentScope) =>
       call<PayswapIntentCompileData>({
         kind: PAYSWAP_READER_BRIDGE_REQUEST_KIND,
         callId: mintCallId(),
         op: "compile_intent",
         sessionId,
+        resolvedScope,
         draft,
       }),
-    checkIntentEligibility: (intentId: string, sessionId: string) =>
+    checkIntentEligibility: (intentId: string, sessionId: string, resolvedScope: PayswapResolvedIntentScope) =>
       call<PayswapIntentCheckData | PayswapIntentUnknownData>({
         kind: PAYSWAP_READER_BRIDGE_REQUEST_KIND,
         callId: mintCallId(),
         op: "check_intent_eligibility",
         sessionId,
+        resolvedScope,
         intentId,
       }),
-    discoverRoutes: (intentId: string, sessionId: string) =>
+    discoverRoutes: (intentId: string, sessionId: string, resolvedScope: PayswapResolvedIntentScope) =>
       call<PayswapRouteDiscoveryWireData>({
         kind: PAYSWAP_READER_BRIDGE_REQUEST_KIND,
         callId: mintCallId(),
         op: "discover_routes",
         sessionId,
+        resolvedScope,
         intentId,
       }),
     dispose() {
@@ -579,14 +623,24 @@ export interface PayswapReaderBridgeServerOptions {
   /**
    * P5 wave A：compile face（生产装配 = intent 运行时绑定面 —— A2 接线）。
    * 可选：缺席时对已过形状校验的 compile 请求答 `reader_error`（法则 4 ——
-   * 配置事实诚实可见，不伪装成 timeout）。
+   * 配置事实诚实可见，不伪装成 timeout）。P5 wave W：context 携带跨桥的
+   * host-resolved scope（wave F 法则 A —— desktop runtime 的 principal 来源）。
    */
-  intentCompiler?(draft: PayswapIntentCompileParams, context: { sessionId: string }): Promise<PayswapIntentCompileData>;
+  intentCompiler?(
+    draft: PayswapIntentCompileParams,
+    context: { sessionId: string; resolvedScope: PayswapResolvedIntentScope },
+  ): Promise<PayswapIntentCompileData>;
   /**
    * P5 wave A：intent 裁决 face（同上 —— A2 接线；缺席语义同上）。
    */
-  intentEligibilityReader?(intentId: string, context: { sessionId: string }): Promise<PayswapIntentCheckData | PayswapIntentUnknownData>;
-  routeDiscovery?(intentId: string, context: { sessionId: string }): Promise<PayswapRouteDiscoveryWireData>;
+  intentEligibilityReader?(
+    intentId: string,
+    context: { sessionId: string; resolvedScope: PayswapResolvedIntentScope },
+  ): Promise<PayswapIntentCheckData | PayswapIntentUnknownData>;
+  routeDiscovery?(
+    intentId: string,
+    context: { sessionId: string; resolvedScope: PayswapResolvedIntentScope },
+  ): Promise<PayswapRouteDiscoveryWireData>;
 }
 
 export interface PayswapReaderBridgeServer {
@@ -629,7 +683,10 @@ export function servePayswapReaderBridge(
               });
               return;
             }
-            value = await options.intentCompiler(parsed.draft, { sessionId: parsed.sessionId });
+            value = await options.intentCompiler(parsed.draft, {
+              sessionId: parsed.sessionId,
+              resolvedScope: parsed.resolvedScope,
+            });
           } else if (parsed.op === "check_intent_eligibility") {
             if (options.intentEligibilityReader === undefined) {
               options.port.post({
@@ -644,6 +701,7 @@ export function servePayswapReaderBridge(
             }
             value = await options.intentEligibilityReader(parsed.intentId, {
               sessionId: parsed.sessionId,
+              resolvedScope: parsed.resolvedScope,
             });
           } else {
             if (options.routeDiscovery === undefined) {
@@ -659,6 +717,7 @@ export function servePayswapReaderBridge(
             }
             value = await options.routeDiscovery(parsed.intentId, {
               sessionId: parsed.sessionId,
+              resolvedScope: parsed.resolvedScope,
             });
           }
           const valueSchema = valueSchemaFor(parsed.op);

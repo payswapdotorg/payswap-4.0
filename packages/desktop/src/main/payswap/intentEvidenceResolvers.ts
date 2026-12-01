@@ -22,9 +22,9 @@ import {
   derivePayswapCapabilityRecord,
   type PayswapCapabilityRecord,
 } from "@zcode/services/node";
-import type { PayswapVerifiedRecipientEvidence } from "@zcode/shared/payswap";
 import type { PayswapAccountService } from "@zcode/services/node";
 import type { PayswapDesktopIntentResolvers } from "./accountRuntimeWiring.js";
+import type { PayswapVerifiedRecipientEvidenceRegistry } from "./recipientEvidenceRegistry.js";
 
 export interface PayswapResolvedIntentScope {
   readonly principalId: string;
@@ -33,14 +33,23 @@ export interface PayswapResolvedIntentScope {
 
 export interface PayswapProductionIntentResolverDependencies {
   /**
-   * 已解析 scope 的来源（§8.1 agent-host 侧解析 → 跨桥到达的已解析结果）。
-   * null = 未解析 → intent_unknown。本模块永不自行解析 sessionId hint。
+   * 已解析 scope 的 fallback 来源。P5 wave W：解析在 agent host 侧发生、**结果跨桥**
+   * （桥请求的 resolvedScope = §8.1 解析 outcome + host 铸造的本地主体）—— intent
+   * 运行时直读该 scope，本回调只在桥请求缺 scope 时被咨询（注入双的测试面）。生产
+   * 装配省略（desktop main 没有会话 oracle —— 永不从 sessionId hint 猜 principal）；
+   * 省略时 resolvePrincipal 恒 null（fail-closed → intent_unknown）。
    */
-  readonly resolveScope: (sessionId: string) => PayswapResolvedIntentScope | null;
+  readonly resolveScope?: (sessionId: string) => PayswapResolvedIntentScope | null;
   /** 活账户服务（受监督运行时的单写者面 —— 读回现取）。 */
   readonly getAccountService: () => Promise<PayswapAccountService>;
   /** 时间源（能力记录推导的 declaredAt —— 与 intent 运行时同一注入时钟）。 */
   readonly now: () => string;
+  /**
+   * 接收方证据注册表（P5 wave G —— 法则 C 的 wave G 交付）：生产
+   * `resolveRecipientEvidence` 从本表现取；注册表缺席 → 恒 null（诚实缺席 ——
+   * 编译器 typed `recipient_evidence_required`，不伪造证据）。
+   */
+  readonly recipientRegistry?: PayswapVerifiedRecipientEvidenceRegistry;
 }
 
 /**
@@ -63,23 +72,37 @@ export function createPayswapProductionIntentResolvers(
       // 函数）。identityGap 只在 provider 官方不暴露身份时由 adapter 声明 ——
       // getOverviewData 的 detail 不携带 providerAccountId（内部状态），推导
       // 不需要它（只看 kind === "verified"）。
+      // P5 wave W 审计修复（缺陷 4）：evidence 必须进 outcome（derive 读
+      // `input.outcome.evidence`）—— PR #114 曾把它散在 derive 输入顶层而被
+      // 静默丢弃（Stripe 能力旗永不进生产 sender 记录；wave F 电池的弱断言
+      // `some enabled|available` 被 balances.read 掩盖）。
       return derivePayswapCapabilityRecord({
         providerId: detail.connection.providerId,
         connectionId,
-        outcome: { kind: "verified", providerAccountId: "resolved-from-overview" },
-        ...(detail.evidence !== undefined ? { evidence: detail.evidence } : {}),
+        outcome: {
+          kind: "verified",
+          providerAccountId: "resolved-from-overview",
+          ...(detail.evidence !== undefined ? { evidence: detail.evidence } : {}),
+        },
         data: detail.data,
         now: dependencies.now(),
       });
-    } catch {
+    } catch (error) {
+      // fail-safe 可见性（accountWarmup 法则 3 同款）：降级不抛出，但绝不静默 ——
+      // live journey 2026-12-01 的两处生产缺陷（evidence 丢布线 / schema 漂移）正是
+      // 靠这条可见性线定位。console.error 在 desktop main 进程落到宿主日志。
+      console.error("[payswap] intent sender-capability resolution degraded (no evidence):", error);
       return null;
     }
   };
 
   return {
-    resolvePrincipal: (sessionId) => dependencies.resolveScope(sessionId),
+    resolvePrincipal: (sessionId) => dependencies.resolveScope?.(sessionId) ?? null,
     resolveSenderCapability: (senderConnectionId) =>
       resolveSenderCapability(senderConnectionId),
-    resolveRecipientEvidence: () => null,
+    // P5 wave G（法则 C 的交付）：注册表在场的已验证接收方从表现取（读回 + 三元组
+    // 校验都在声明时完成 —— 读取半是纯查表）；注册表缺席 → 恒 null（诚实缺席）。
+    resolveRecipientEvidence: (recipientId) =>
+      dependencies.recipientRegistry?.resolve(recipientId) ?? null,
   };
 }
