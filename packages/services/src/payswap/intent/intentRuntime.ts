@@ -258,7 +258,22 @@ export function createPayswapIntentRuntime(
       return payswapIntentUnknown();
     }
     // 现取最新证据（法则 5 同款）：sender 记录 + 接收方证据 + 参与方。
-    const senderRecord = await dependencies.resolveSenderCapability(entry.query.connectionId);
+    // P5 wave W+（缺陷 5 的 discover 半）：单次 discovery 内按 connectionId
+    // 记忆化 —— 一次发现 = 一个连贯的证据瞬时（evaluator 的 evidenceSnapshot
+    // join 语义）；跨 dispatch 新鲜度不变（下次现取）。生产 resolver 的每次
+    // 现取是验证读 + 顺序类别读（≤50s 最坏情形）—— 逐腿重复读同一连接既超
+    // 预算又违背快照一致性。
+    const recordCache = new Map<string, PayswapCapabilityRecord | null>();
+    const recordFor = async (connectionId: string): Promise<PayswapCapabilityRecord | null> => {
+      const cached = recordCache.get(connectionId);
+      if (cached !== undefined || recordCache.has(connectionId)) {
+        return cached ?? null;
+      }
+      const record = await dependencies.resolveSenderCapability(connectionId);
+      recordCache.set(connectionId, record);
+      return record;
+    };
+    const senderRecord = await recordFor(entry.query.connectionId);
     const recipientEvidence = dependencies.resolveRecipientEvidence(entry.intent.recipient.recipientId);
     const participants = dependencies.resolveParticipants?.() ?? [];
     const discovery = discoverPayswapRoutes({
@@ -272,11 +287,12 @@ export function createPayswapIntentRuntime(
       return payswapIntentUnknown();
     }
     // 逐腿 eligibility 回答（同一契约治理执行）：sender 腿按 query.connectionId
-    // 现取记录；participant 腿按其 connectionId（若证据携带）现取。
+    // 现取记录（单次 discovery 内记忆化 —— 同上）；participant 腿按其
+    // connectionId（若证据携带）现取。
     const eligibilityAnswers = [];
     for (const candidate of discovery.candidates) {
       for (const leg of candidate.legs) {
-        const record = await dependencies.resolveSenderCapability(leg.eligibilityQuery.connectionId);
+        const record = await recordFor(leg.eligibilityQuery.connectionId);
         const answer = evaluatePayswapEligibility({
           query: leg.eligibilityQuery,
           record,

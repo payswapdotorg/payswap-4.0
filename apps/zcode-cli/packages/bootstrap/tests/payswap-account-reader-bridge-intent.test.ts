@@ -29,6 +29,9 @@
 
 import {
   PAYSWAP_INTENT_REFUSAL_CODES,
+  PAYSWAP_READER_BRIDGE_DEFAULT_DETAIL_TIMEOUT_MS,
+  PAYSWAP_READER_BRIDGE_DEFAULT_INTENT_TIMEOUT_MS,
+  PAYSWAP_READER_BRIDGE_DEFAULT_TIMEOUT_MS,
   createPayswapReaderBridgeClient,
   payswapEligibilityQuerySchema,
   payswapIntentCompileParamsSchema,
@@ -611,4 +614,43 @@ describe("P5 wave W — resolved scope crosses the bridge (CONTRACT wave F law A
       routeClient.dispose();
     },
   );
+});
+
+// ---------------------------------------------------------------------------
+// P5 wave W+ —— intent 面预算缩放（缺陷 5：wave A 的 15s 预算以「无 provider IO」
+// 为前提；wave F 起 compile/check/discover 的 sender 证据解析 = 验证读 + 四类别读
+// （顺序，各 ≤10s）—— 15s 预算把慢而合法的 intent 流误杀成 timeout → dispatch
+// internal_error。预算法则与 detail 面同一教训：显式缩放 + 文档化最坏情形。
+// ---------------------------------------------------------------------------
+
+describe("P5 wave W+ — intent face budget scales with the wave F provider IO reality", () => {
+  it(
+    "WW8 (RED at base: the intent budget is the 15s overview budget) — a compile face that answers at ~16s is ACCEPTED under the default budget (timeout only past the documented worst case), never the fake timeout error",
+    async () => {
+      const [clientSide, serverSide] = createPairedPorts();
+      const server = servePayswapReaderBridge({
+        port: serverSide,
+        accountOverviewReader: async () => [],
+        accountDetailReader: async () => {
+          throw new Error("unused");
+        },
+        intentCompiler: async (): Promise<PayswapIntentCompileData> => {
+          await new Promise((r) => setTimeout(r, 16_000));
+          return COMPILED;
+        },
+      });
+      const client = createPayswapReaderBridgeClient({ port: clientSide });
+      const value = await client.compileIntent({ ...COMPILE_DRAFT }, "sess-a1", W_SCOPE);
+      expect(value).toEqual(COMPILED);
+      server.stop();
+      client.dispose();
+    },
+    30000,
+  );
+
+  it("WW8 pin — the budget constants export the scaled intent law (60s intent budget alongside the 60s detail budget)", () => {
+    expect(PAYSWAP_READER_BRIDGE_DEFAULT_TIMEOUT_MS).toBe(15_000);
+    expect(PAYSWAP_READER_BRIDGE_DEFAULT_DETAIL_TIMEOUT_MS).toBe(60_000);
+    expect(PAYSWAP_READER_BRIDGE_DEFAULT_INTENT_TIMEOUT_MS).toBe(60_000);
+  });
 });

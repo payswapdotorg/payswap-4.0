@@ -408,8 +408,7 @@ export class PayswapReaderBridgeError extends Error {
 }
 
 /** 每呼叫有界时限缺省（ms）—— overview 面：单次 listConnections 投影（无 provider
- * 读）+ 余量；含一次验证读语义的 face 实现也远在其内。P5 wave A：intent 两面
- * （compile/check）是本地注册表/证据内存裁决（无 provider IO），同用本预算。 */
+ * 读）+ 余量。 */
 export const PAYSWAP_READER_BRIDGE_DEFAULT_TIMEOUT_MS = 15_000;
 
 /** detail 面的缩放缺省（ms）—— 覆盖 getOverviewData 的文档化顺序最坏情形：
@@ -418,6 +417,17 @@ export const PAYSWAP_READER_BRIDGE_DEFAULT_TIMEOUT_MS = 15_000;
  * 慢而合法的 detail 流（迟到响应被丢弃，调用方只见 timeout）。显式
  * timeoutMs 覆盖仍对全部 op 全局生效。 */
 export const PAYSWAP_READER_BRIDGE_DEFAULT_DETAIL_TIMEOUT_MS = 60_000;
+
+/**
+ * intent 面的缩放缺省（ms；P5 wave W+ 缺陷 5）—— wave A 的 15 s 预算以「intent
+ * 两面是本地注册表/证据内存裁决（无 provider IO）」为前提；wave F 起 compile/
+ * check/discover 的 sender 证据解析 = **验证读 + 四类别读**（顺序，各 ≤10 s ——
+ * 与 detail 面同一最坏情形），discover 更是逐腿现取。15 s 预算把慢而合法的
+ * intent 流误杀成 timeout（迟到响应被丢弃 → dispatch internal_error —— 2026-12-01
+ * live journey 实测）。60 s 与 detail 面同一文档化最坏情形；显式 timeoutMs 覆盖
+ * 仍对全部 op 全局生效。
+ */
+export const PAYSWAP_READER_BRIDGE_DEFAULT_INTENT_TIMEOUT_MS = 60_000;
 
 // ---------------------------------------------------------------------------
 // stub（host 进程侧：broker 协调器的 reader 面 —— ADR-P2-2 Decision 3；P5 wave A
@@ -519,13 +529,17 @@ export function createPayswapReaderBridgeClient(
       return Promise.reject(new PayswapReaderBridgeError("port_closed", "bridge client disposed"));
     }
     const callId = request.callId;
-    // 显式 timeoutMs 对全部 op 全局覆盖；缺省按 op 缩放（detail 面的文档化顺序
-    // 最坏情形装不进 overview/intent 的单读预算 —— 见常量注释）。
+    // 显式 timeoutMs 对全部 op 全局覆盖；缺省按 op 缩放（detail 与 intent 三面
+    // 各自的文档化最坏情形 —— 见常量注释）。
     const budgetMs =
       options.timeoutMs ??
       (request.op === "detail"
         ? PAYSWAP_READER_BRIDGE_DEFAULT_DETAIL_TIMEOUT_MS
-        : PAYSWAP_READER_BRIDGE_DEFAULT_TIMEOUT_MS);
+        : request.op === "compile_intent" ||
+            request.op === "check_intent_eligibility" ||
+            request.op === "discover_routes"
+          ? PAYSWAP_READER_BRIDGE_DEFAULT_INTENT_TIMEOUT_MS
+          : PAYSWAP_READER_BRIDGE_DEFAULT_TIMEOUT_MS);
     const promise = new Promise<T>((resolve, reject) => {
       const timer = setTimeout(() => {
         pending.delete(callId);

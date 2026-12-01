@@ -390,3 +390,37 @@ describe("payswap intent runtime — host-resolved scope is the principal source
     expect(inRoutes.kind).toBe("routes");
   });
 });
+
+describe("payswap intent runtime — single-dispatch evidence memoization (P5 wave W+)", () => {
+  it("WW9 (RED at base: discover re-reads the sender record per leg) — discover consults the sender resolver exactly once per distinct connectionId in one discovery", async () => {
+    const senderCalls: string[] = [];
+    const seenConnections = new Set<string>();
+    const runtime = createPayswapIntentRuntime({
+      resolvePrincipal: () => null,
+      resolveSenderCapability: (connectionId) => {
+        senderCalls.push(connectionId);
+        seenConnections.add(connectionId);
+        return freshCapabilityRecord();
+      },
+      resolveRecipientEvidence: (recipientId) => {
+        const evidence = freshRecipientEvidence();
+        return evidence.recipientId === recipientId ? evidence : null;
+      },
+      now: () => T0,
+      idMinter: () => INTENT_IDS[0],
+    });
+    const compiled = await runtime.compile(sendDraft(), "sess-x", {
+      principalId: "principal-x",
+      workspaceKey: "ws-x",
+    });
+    if (compiled.kind !== "compiled") throw new Error("expected compiled");
+    const routes = await runtime.discoverRoutes(compiled.intentId, "sess-x", {
+      principalId: "principal-x",
+      workspaceKey: "ws-x",
+    });
+    expect(routes.kind).toBe("routes");
+    // compile 读一次；discover 的 sender 记录 + 逐腿再引用 = 每个不同连接恰一次。
+    const discoverCalls = senderCalls.length - 1;
+    expect(discoverCalls).toBe(seenConnections.size);
+  });
+});
