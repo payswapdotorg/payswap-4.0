@@ -120,7 +120,16 @@ describe("payswap route evaluator (P5 wave C1) — integrity adjudication", () =
       baseline: true,
       feasible: true,
       commitmentsOutstanding: false,
-      cost: { legsTotal: "100.00", feeCeilingTotal: "0.00", compensationTotal: "0.00", currency: "USD" },
+      cost: {
+        principalAmount: "100.00",
+        grossLegVolume: "100.00",
+        legsTotal: "100.00",
+        feeCeilingTotal: "0.00",
+        compensationTotal: "0.00",
+        fxCostTotal: "0.00",
+        totalIncrementalCost: "0.00",
+        currency: "USD",
+      },
     });
     expect(v.blockers).toEqual([]);
     expect(payswapRouteEvaluationSchema.safeParse(evaluation).success).toBe(true);
@@ -321,5 +330,265 @@ describe("payswap route evaluator (P5 wave C1) — commitments, cost and ranking
     for (const forbidden of ["discover", "authorize", "submit", "ledger", "commit", "mint"]) {
       expect(evaluatePayswapRoutes).not.toHaveProperty(forbidden);
     }
+  });
+});
+
+describe("payswap route evaluator (P5 correctness) — incremental economic cost, no double-counting principal, and currency consistency", () => {
+  const participantRef = {
+    kind: "participant-capability" as const,
+    participantId: "part-bridge",
+    financialRole: "rail_bridge" as const,
+    verifiedCapability: { evidenceRef: "ev-1", source: "participant-account-evidence" as const, verifiedAt: "2026-11-30T00:00:00.000Z" },
+    authority: { scope: "route-legs" },
+    availability: { status: "available" as const, evidenceRef: "ev-2", observedAt: "2026-11-30T00:00:00.000Z" },
+    freshnessBoundMs: 3_600_000,
+  };
+
+  function composedCandidate(overrides: Record<string, unknown> = {}): PayswapRouteCandidate {
+    return {
+      routeId: "route-composed",
+      intentId: "intent-1",
+      kind: "composed",
+      legs: [
+        leg({
+          legId: "route-composed:leg-1",
+          payer,
+          payee: participantRef,
+          amount: MONEY,
+          feeCeiling: { value: "0.25", currency: "USD" },
+        }),
+        leg({
+          legId: "route-composed:leg-2",
+          dependsOn: ["route-composed:leg-1"],
+          payer: participantRef,
+          payee: recipientRef,
+          rail: { class: "bank" as const },
+          amount: MONEY,
+          feeCeiling: { value: "0.25", currency: "USD" },
+        }),
+      ],
+      routeFacts: { recipientRef, amount: MONEY, purpose: { code: "supplier_payment" } },
+      evidenceSnapshot: {
+        senderCapabilityRevision: 1,
+        recipientEvidenceVerifiedAt: "2026-11-30T00:00:00.000Z",
+        registryRevision: 1,
+      },
+      ...overrides,
+    } as PayswapRouteCandidate;
+  }
+
+  it("ranks by total incremental cost without double-counting principal: 100 USD composed (1.00 incremental cost, 200.00 gross volume) beats 100 USD direct (2.00 fees)", () => {
+    const direct = directCandidate({
+      routeId: "route-direct",
+      legs: [leg({ legId: "route-direct:leg-1", amount: MONEY, feeCeiling: { value: "2.00", currency: "USD" } })],
+    });
+    const composed = composedCandidate();
+    const offer: PayswapRouteParticipantOffer = {
+      participant: participantRef,
+      legIds: ["route-composed:leg-2"],
+      compensation: { value: "0.50", currency: "USD" },
+      evidenceRefs: ["ev-1"],
+      status: "proposed",
+    };
+
+    const evaluation = evaluatePayswapRoutes({
+      candidates: [direct, composed],
+      offers: [offer],
+      eligibilityAnswers: [...answersFor(direct), ...answersFor(composed)],
+      now: NOW,
+    });
+
+    expect(evaluation.verdicts.map((v) => v.routeId)).toEqual(["route-composed", "route-direct"]);
+    const [first, second] = evaluation.verdicts;
+    expect(first.feasible).toBe(true);
+    expect(first.cost).toEqual({
+      principalAmount: "100.00",
+      grossLegVolume: "200.00",
+      legsTotal: "200.00",
+      feeCeilingTotal: "0.50",
+      compensationTotal: "0.50",
+      fxCostTotal: "0.00",
+      totalIncrementalCost: "1.00",
+      currency: "USD",
+    });
+    expect(second.feasible).toBe(true);
+    expect(second.commitmentsOutstanding).toBe(false);
+    expect(second.cost).toEqual({
+      principalAmount: "100.00",
+      grossLegVolume: "100.00",
+      legsTotal: "100.00",
+      feeCeilingTotal: "2.00",
+      compensationTotal: "0.00",
+      fxCostTotal: "0.00",
+      totalIncrementalCost: "2.00",
+      currency: "USD",
+    });
+    expect(payswapRouteEvaluationSchema.safeParse(evaluation).success).toBe(true);
+  });
+
+  it("different fee currency without explicit FX evidence fails closed and never silently sums into USD cost", () => {
+    const route = directCandidate({
+      routeId: "route-eur-fee",
+      legs: [leg({ legId: "eur-fee:leg-1", amount: MONEY, feeCeiling: { value: "5.00", currency: "EUR" } })],
+    });
+    const evaluation = evaluatePayswapRoutes({
+      candidates: [route],
+      offers: [],
+      eligibilityAnswers: answersFor(route),
+      now: NOW,
+    });
+    const v = evaluation.verdicts[0];
+    expect(v.feasible).toBe(false);
+    expect(v.blockers.map((b) => b.code)).toContain("route_currency_mismatch");
+    expect(v.cost.feeCeilingTotal).toBe("0.00");
+    expect(v.cost.totalIncrementalCost).toBe("0.00");
+  });
+
+  it("different compensation currency without explicit FX evidence fails closed and never silently sums into USD cost", () => {
+    const composed = composedCandidate();
+    const foreignOffer: PayswapRouteParticipantOffer = {
+      participant: participantRef,
+      legIds: ["route-composed:leg-2"],
+      compensation: { value: "5.00", currency: "GBP" },
+      evidenceRefs: ["ev-1"],
+      status: "proposed",
+    };
+    const evaluation = evaluatePayswapRoutes({
+      candidates: [composed],
+      offers: [foreignOffer],
+      eligibilityAnswers: answersFor(composed),
+      now: NOW,
+    });
+    const v = evaluation.verdicts[0];
+    expect(v.feasible).toBe(false);
+    expect(v.blockers.map((b) => b.code)).toContain("route_currency_mismatch");
+    expect(v.cost.compensationTotal).toBe("0.00");
+  });
+
+  it("explicit fresh FX evidence converts foreign fee/compensation with exact decimal math and tracks fxCostTotal; stale FX fails closed", () => {
+    const route = directCandidate({
+      routeId: "route-fx-fee",
+      legs: [leg({ legId: "fx-fee:leg-1", amount: MONEY, feeCeiling: { value: "5.00", currency: "EUR" } })],
+    });
+    const freshEval = evaluatePayswapRoutes({
+      candidates: [route],
+      offers: [],
+      eligibilityAnswers: answersFor(route),
+      fxConversions: [
+        {
+          evidenceRef: "fx-eur-usd-1",
+          fromCurrency: "EUR",
+          toCurrency: "USD",
+          rate: "1.10",
+          fxCost: { value: "0.25", currency: "USD" },
+          observedAt: "2026-11-30T17:55:00.000Z",
+          expiresAt: "2026-11-30T18:10:00.000Z",
+        },
+      ],
+      now: NOW,
+    });
+    expect(freshEval.verdicts[0].feasible).toBe(true);
+    expect(freshEval.verdicts[0].cost).toMatchObject({
+      principalAmount: "100.00",
+      feeCeilingTotal: "5.50",
+      fxCostTotal: "0.25",
+      totalIncrementalCost: "5.75",
+      currency: "USD",
+    });
+
+    const staleEval = evaluatePayswapRoutes({
+      candidates: [route],
+      offers: [],
+      eligibilityAnswers: answersFor(route),
+      fxConversions: [
+        {
+          evidenceRef: "fx-eur-usd-stale",
+          fromCurrency: "EUR",
+          toCurrency: "USD",
+          rate: "1.10",
+          observedAt: "2026-11-30T17:00:00.000Z",
+          expiresAt: "2026-11-30T17:59:59.000Z",
+        },
+      ],
+      now: NOW,
+    });
+    expect(staleEval.verdicts[0].feasible).toBe(false);
+    expect(staleEval.verdicts[0].blockers.map((b) => b.code)).toContain("route_fx_evidence_stale");
+  });
+
+  it("exact decimal arithmetic handles small sub-cent decimals and avoids IEEE-754 drift", () => {
+    const composed = composedCandidate({
+      routeId: "route-decimal",
+      legs: [
+        leg({
+          legId: "route-decimal:leg-1",
+          payer,
+          payee: participantRef,
+          amount: MONEY,
+          feeCeiling: { value: "0.005", currency: "USD" },
+        }),
+        leg({
+          legId: "route-decimal:leg-2",
+          dependsOn: ["route-decimal:leg-1"],
+          payer: participantRef,
+          payee: recipientRef,
+          rail: { class: "bank" as const },
+          amount: MONEY,
+          feeCeiling: { value: "0.010", currency: "USD" },
+        }),
+      ],
+    });
+    const offer: PayswapRouteParticipantOffer = {
+      participant: participantRef,
+      legIds: ["route-decimal:leg-2"],
+      compensation: { value: "0.200", currency: "USD" },
+      evidenceRefs: ["ev-1"],
+      status: "proposed",
+    };
+    const evaluation = evaluatePayswapRoutes({
+      candidates: [composed],
+      offers: [offer],
+      eligibilityAnswers: answersFor(composed),
+      now: NOW,
+    });
+    const v = evaluation.verdicts[0];
+    expect(v.feasible).toBe(true);
+    // 0.005 + 0.010 must be exact "0.015" (never "1.005"), + 0.200 = "0.215"
+    expect(v.cost.feeCeilingTotal).toBe("0.015");
+    expect(v.cost.compensationTotal).toBe("0.200");
+    expect(v.cost.totalIncrementalCost).toBe("0.215");
+  });
+
+  it("stable deterministic ranking when incremental costs are equal: fewer legs first, then routeId lexicographic", () => {
+    const direct = directCandidate({
+      routeId: "route-z-direct",
+      legs: [leg({ legId: "route-z-direct:leg-1", amount: MONEY, feeCeiling: { value: "1.00", currency: "USD" } })],
+    });
+    const composedB = composedCandidate({
+      routeId: "route-b-composed",
+      legs: [
+        leg({ legId: "route-b-composed:leg-1", payer, payee: participantRef, amount: MONEY, feeCeiling: { value: "0.50", currency: "USD" } }),
+        leg({ legId: "route-b-composed:leg-2", dependsOn: ["route-b-composed:leg-1"], payer: participantRef, payee: recipientRef, rail: { class: "bank" as const }, amount: MONEY, feeCeiling: { value: "0.50", currency: "USD" } }),
+      ],
+    });
+    const composedA = composedCandidate({
+      routeId: "route-a-composed",
+      legs: [
+        leg({ legId: "route-a-composed:leg-1", payer, payee: participantRef, amount: MONEY, feeCeiling: { value: "0.50", currency: "USD" } }),
+        leg({ legId: "route-a-composed:leg-2", dependsOn: ["route-a-composed:leg-1"], payer: participantRef, payee: recipientRef, rail: { class: "bank" as const }, amount: MONEY, feeCeiling: { value: "0.50", currency: "USD" } }),
+      ],
+    });
+    const evaluation = evaluatePayswapRoutes({
+      candidates: [composedB, composedA, direct],
+      offers: [],
+      eligibilityAnswers: [...answersFor(composedB), ...answersFor(composedA), ...answersFor(direct)],
+      now: NOW,
+    });
+    // All have totalIncrementalCost === "1.00": direct (1 leg) wins over composed (2 legs), then route-a before route-b
+    expect(evaluation.verdicts.map((v) => v.routeId)).toEqual([
+      "route-z-direct",
+      "route-a-composed",
+      "route-b-composed",
+    ]);
   });
 });

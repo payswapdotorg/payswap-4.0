@@ -3511,6 +3511,7 @@ export {
   payswapRouteEvaluationSchema,
   type PayswapRouteEvaluation,
   type PayswapRouteEvaluationInput,
+  type PayswapRouteFxConversionEvidence,
   type PayswapRouteLegVerdict,
   type PayswapRouteVerdict,
   type PayswapRouteVerdictBlocker,

@@ -908,3 +908,26 @@ outcome）并让 WG4 全链行（compile → check → discover 出 direct basel
   接收方证据的 provider 读回面（如 Paystack transfer-recipient 读）需要官方
   文档检索日期在案（docs 站 Cloudflare-403 在案 —— 检索不可 dated 即不可
   pin，不可编码），随 P8 的 recipients/beneficiaries 面一并交付。
+
+**P5 route-correctness addendum（2026-12-01；TL1 handoff §2 强制修正 —— P6 依赖前置）：**
+
+- **确定性抗碰撞 routeId / legId 法则（`route/routeDiscovery.ts`）**：
+  - 废止 8 字符前缀拼接（`direct:<intentPrefix>` / `composed:<participantPrefix>:<intentPrefix>`）—— 该形状漏掉 `recipientRail` 导致同参与方双轨碰撞，且 UUIDv7 同毫秒前 8 位与同前缀参与方均会碰撞。
+  - 改为完整候选身份元组的 SHA-256 确定性哈希（无时钟、无随机、纯同步 `node:crypto`）：
+    - direct：`direct:<sha256(JSON.stringify(["direct", intentId, senderRail]))>`；
+    - composed：`composed:<sha256(JSON.stringify(["composed", intentId, participantId, senderRail, recipientRail]))>`；
+    - 每条腿 `legId = "<routeId>:leg-<n>"`，跨所有候选全局唯一。
+  - 枚举序维持不变：direct 先于 composed；composed 按 `participantId` 字典序、同参与方按 `(senderRail, recipientRail)` 字典序。
+- **本金移动与增量经济成本分离 + 币种一致性法则（`route/routeEvaluation.ts`）**：
+  - `PayswapRouteVerdictCost` 显式分立六项金融量（全部 exact BigInt 十进制，零浮点）：
+    - `principalAmount`（原意图义务本金 `routeFacts.amount.value`）；
+    - `grossLegVolume`（各腿流量合计，同步保留 `legsTotal` 等值字段以兼容既有消费面）；
+    - `feeCeilingTotal`（证据支撑的费用上限合计）；
+    - `compensationTotal`（参与方显式提案的补偿合计）；
+    - `fxCostTotal`（证据支撑的换汇成本合计，单币种为 `"0.00"`）；
+    - `totalIncrementalCost`（完成路由的增量经济成本 = `feeCeilingTotal + compensationTotal + fxCostTotal`）。
+  - **排序键修正**：feasible 先 → **`totalIncrementalCost` 升序**（永不把多腿 `grossLegVolume` 重复计入本金惩罚组合路由）→ 腿数升序 → `routeId` 字典序。
+  - **币种一致性与 FX 证据 fail-closed**：每腿 `amount`、`feeCeiling` 与覆盖该路由腿的 offer `compensation` 币种均须与 `routeFacts.amount.currency` 一致；币种不同时必须存在显式、未过期的 FX 换汇证据（`fxConversions`），缺席 → `route_currency_mismatch`、过期 → `route_fx_evidence_stale`、非法/冲突 → `route_fx_evidence_invalid`，且外币数值**永不**静默加总进本币成本字段。
+  - **跨候选 offer 隔离**：属于同批内其他候选合法腿的 offer 不得污染无关候选的 `route_offer_unknown_leg`；引用任何候选均不存在的腿或跨路由悬挂的 offer 仍拒绝 `route_offer_unknown_leg`。
+  - **安全边界不变**：原意图受益人/金额/用途不可变、逐腿独立 eligibility 裁决、offer 仍为提案、零 provider 写操作或执行权威。
+
