@@ -18,6 +18,7 @@
  * 6. **无权威外溢**：不评估、不授权、不提交、不写账。
  */
 
+import { createHash } from "node:crypto";
 import type {
   PayswapRouteCandidate,
   PayswapRouteParticipantOffer,
@@ -26,6 +27,20 @@ import type {
 } from "@zcode/shared/payswap";
 import type { PayswapCapabilityRecord } from "../capability/capabilityRegistry.js";
 import type { PayswapFinancialIntent } from "../intent/intentCompiler.js";
+
+/**
+ * 确定性抗碰撞路由标识（无时钟、无随机、无 8 字符截断）：对完整规范 JSON
+ * 元组做 SHA-256，确保不同意图、同前缀参与方与多接收轨永不碰撞。
+ */
+function derivePayswapRouteId(
+  kind: "direct" | "composed",
+  identityTuple: readonly string[],
+): string {
+  const digest = createHash("sha256")
+    .update(JSON.stringify([kind, ...identityTuple]))
+    .digest("hex");
+  return `${kind}:${digest}`;
+}
 
 export interface PayswapRouteDiscoveryInput {
   readonly intent: PayswapFinancialIntent;
@@ -94,7 +109,6 @@ export function discoverPayswapRoutes(
   }
 
   const candidates: PayswapRouteCandidate[] = [];
-  const intentPrefix = intent.intentId.slice(0, 8);
 
   // 1) direct baseline：sender 操作可用 + 接收方覆盖 intent rail class。
   const senderRailClass =
@@ -105,7 +119,7 @@ export function discoverPayswapRoutes(
     senderRailClass !== undefined &&
     recipientCoversClass(input.recipientEvidence, senderRailClass)
   ) {
-    const routeId = `direct:${intentPrefix}`;
+    const routeId = derivePayswapRouteId("direct", [intent.intentId, senderRailClass]);
     candidates.push({
       routeId,
       intentId: intent.intentId,
@@ -153,7 +167,12 @@ export function discoverPayswapRoutes(
     for (const recipientRail of recipientRails) {
       const senderRail = senderRailClass ?? "psp_internal";
       if (senderRail === recipientRail) continue; // 同轨直连 —— 不是 composed
-      const routeId = `composed:${participant.participantId.slice(0, 8)}:${intentPrefix}`;
+      const routeId = derivePayswapRouteId("composed", [
+        intent.intentId,
+        participant.participantId,
+        senderRail,
+        recipientRail,
+      ]);
       candidates.push({
         routeId,
         intentId: intent.intentId,
