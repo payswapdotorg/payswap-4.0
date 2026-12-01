@@ -874,3 +874,37 @@ wave F 的**法则文本**已合并（上文），但三个生产消费面从未
     没有会话 oracle，恒 null = fail-closed）。
   - 波及事实：桥面 resolvedScope 为必携后，「null scope 跨桥」不存在 —— null-scope
     的 intent_unknown 法则住 agent host seam（不发桥请求）与 services fallback 两处。
+
+**P5 wave W 审计追加 —— 缺陷 4（生产 sender 记录丢能力旗，2026-12-01 实测发现）：
+
+wave G 电池首次经**真实装配 + 生产工厂**端到端驱动 compile（此前的 wave F 电池用
+注入 sender 记录，弱断言 `some enabled|available` 被 balances.read 掩盖）——实测
+抓到：`createPayswapProductionIntentResolvers` 把 `detail.evidence` 散在 derive
+输入**顶层**，而 `derivePayswapCapabilityRecord` 读 `input.outcome.evidence` ——
+Stripe 能力旗（collections.read/payment_objects.read 等）**从不进生产 sender
+记录**（compile 恒答 `intent_operation_unsupported`）。已修复（evidence 进
+outcome）并让 WG4 全链行（compile → check → discover 出 direct baseline）在
+真实装配 + 生产工厂 + wave G 注册表下变绿。
+
+**P5 wave G —— 接收方证据注册表（2026-12-01；法则 C 的 wave G 交付）：
+
+- **store**：`desktop main 的进程内不可变注册表`（`recipientEvidenceRegistry.ts`
+  —— intent/capability 注册表同纪律）：`declare` 恰是
+  `payswapVerifiedRecipientEvidenceSchema` 的 strict 校验（证据三元组在場才成
+  记录 —— parties.ts 法则 2），同 recipientId 再声明 typed 拒绝（不可变），
+  `resolve(recipientId)` = 记录或 null（缺席由编译器/引擎裁决，不编造），
+  `listRecipientIds` frozen 审计面。无 IO/时钟/凭据。
+- **生产接半**：`createPayswapProductionIntentResolvers` 增补可选
+  `recipientRegistry` 依赖 —— `resolveRecipientEvidence` 从表现取；注册表缺席
+  → 恒 null（诚实缺席）。`main/index.ts` 构造注册表（与连接装配同生命周期的
+  单写者）并经工厂供给。
+- **编译链结果**：注册表在场的已验证接收方 + 现取 sender 记录 → compile 答
+  **compiled**（不再恒拒）；陈旧证据（verifiedAt 越 freshnessBoundMs）→ 编译器
+  typed 刷新拒绝（编译器裁决，注册表不复制）；check 面答引擎裁决；discover 面
+  答 routes 臂（direct baseline 先行 —— D1 法则）。电池 WG1–WG4 全链证明。
+- **显式边界（诚实记录）**：注册/修订的**用户面**（Settings → recipients）是
+  P8 的交付；落地前生产注册表由 host API 面填充，桌面冷启动为空表 = 编译面
+  诚实的 recipient 拒绝（absence is not fabrication）。**无新 provider 读**：
+  接收方证据的 provider 读回面（如 Paystack transfer-recipient 读）需要官方
+  文档检索日期在案（docs 站 Cloudflare-403 在案 —— 检索不可 dated 即不可
+  pin，不可编码），随 P8 的 recipients/beneficiaries 面一并交付。

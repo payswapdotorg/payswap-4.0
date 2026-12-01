@@ -297,6 +297,7 @@ import {
   installDesktopPayswapApproval,
   installDesktopPayswapConnections,
   createPayswapProductionIntentResolvers,
+  createPayswapRecipientEvidenceRegistry,
   type PayswapDesktopConnectionsInstallation,
 } from "./payswap/index.js";
 import { provisionDesktopCustodianBridge } from "./payswap/custodianClient.js";
@@ -2214,6 +2215,10 @@ app.whenReady().then(async () => {
   // P5 wave W（WW5 缺陷修复）：生产 intent 证据 resolver 工厂经真实装配供给 ——
   // PR #114 交付了工厂但从未接线（intentRuntime 恒 null，桥对三个意图面恒答
   // reader_error）。getAccountService 延迟解引用（装配完成后的首个桥请求才触达）。
+  // P5 wave G：接收方证据注册表（进程内不可变；单写者与连接装配同生命周期）——
+  // 注册/修订的用户面（Settings → recipients）是 P8 的交付，落地前冷启动空表 =
+  // 编译面诚实的 recipient 拒绝（绝不伪造证据）。
+  const payswapRecipientRegistry = createPayswapRecipientEvidenceRegistry();
   let payswapConnectionsInstallation: PayswapDesktopConnectionsInstallation;
   payswapConnectionsInstallation = installDesktopPayswapConnections({
     getMainWindowFrameUrl: () =>
@@ -2228,6 +2233,7 @@ app.whenReady().then(async () => {
       getAccountService: async () =>
         (await payswapConnectionsInstallation.runtime.getRuntime()).accountService,
       now: () => new Date().toISOString(),
+      recipientRegistry: payswapRecipientRegistry,
     }),
     onWarmupError: (error) => {
       logger.warn("[payswap] connection key warmup failed (fail-safe, empty env):", error);
