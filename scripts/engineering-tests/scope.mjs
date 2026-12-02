@@ -31,7 +31,21 @@ async function resolvePushBase(root, head, remote) {
 }
 
 async function firstPushBase(root, head) {
-  // 首次推送没有 remote SHA；只使用已确认的集成分支，缺失时严格报错，不猜测其他分支。
+  // 首次推送没有 remote SHA；基线 = 已确认的集成分支：origin/staging 在场用它
+  // （上游法则原样）；fork 无 staging 时回退到远端真实默认分支（origin/HEAD 符号
+  // 解析 → origin/main）—— 不是猜测任意分支，是仓库自身的实际集成线；三个候选
+  // 全部缺席仍严格报错（不乐观默认）。
+  for (const candidate of ["origin/staging", "origin/HEAD", "origin/main"]) {
+    const resolved = await run(
+      "git",
+      ["rev-parse", "--verify", "--end-of-options", candidate],
+      { cwd: root, allowFailure: true },
+    );
+    if (resolved.code === 0) {
+      const integration = await commit(root, resolved.stdout.toString().trim());
+      return (await git(root, ["merge-base", integration, head])).toString().trim();
+    }
+  }
   const staging = await commit(root, "origin/staging");
   return (await git(root, ["merge-base", staging, head])).toString().trim();
 }
