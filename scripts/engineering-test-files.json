@@ -104,6 +104,7 @@
   "packages/desktop/test/payswap-account-connection-ipc.test.ts",
   "packages/desktop/test/payswap-account-runtime-wiring-intent.test.ts",
   "packages/desktop/test/payswap-protocol-verify-wiring.test.ts",
+  "packages/desktop/test/payswap-p6-production-journey.test.ts",
   "packages/desktop/test/payswap-account-runtime-wiring-opportunity.test.ts",
   "packages/desktop/test/payswap-account-runtime-wiring.test.ts",
   "packages/desktop/test/payswap-custodian-provisioning-fail-closed.test.ts",
