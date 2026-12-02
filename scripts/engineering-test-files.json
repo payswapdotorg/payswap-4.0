@@ -179,6 +179,7 @@
   "packages/services/test/payswap-account-data.test.ts",
   "packages/services/test/payswap-account-runtime.test.ts",
   "packages/services/test/payswap-account-service.test.ts",
+  "packages/services/test/payswap-admission-binding.test.ts",
   "packages/services/test/payswap-agent-helper-forward.test.ts",
   "packages/services/test/payswap-ap2-message-face.test.ts",
   "packages/services/test/payswap-capability-registry.test.ts",

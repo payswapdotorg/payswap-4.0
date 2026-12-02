@@ -1096,6 +1096,28 @@ packages A/B/C；`shared/src/payswap/opportunity.ts` 契约半 +
   `mpp.evmChannels`（chainId + escrow + channelId + authorizedSigner）加入宿主
   装配面；缺省仍全空 fail-closed。
 
+**P6 wave V3 —— 准入绑定（admission binding，2026-12-02；TL2 交接评审 finding A
+的安全纠正；`verifyInboundGate.ts` 的 `admitPayswapVerifiedInboundIntent` +
+`verificationEvidence.ts` 证据记录扩展 + 三协议验证臂 + MPP voucher 验证器
+`cumulativeAmount` 回显）：
+
+- **主体只从注册表重构**：admitted 的 `subject` 一律由宿主验证证据记录
+  （`subjectKind` + 结构化 `subjectClaims`）重构 —— 调用方结局对象上的
+  `outcome.subject` 是不受信输入，任何值（包括伪造主体）都不影响准入结局；
+  证据记录缺 `subjectClaims` 或 `subjectKind` 未知 → fail-closed
+  `inbound_not_verified`。
+- **实质材料随验证快照**：三协议验证臂在 `issue` 时把该协议签名认证过的实质
+  声明存入证据记录（x402：`authorization.value` + `accepted.asset` +
+  `authorization.to`；MPP evm：签名 voucher 的 `cumulativeAmount`；AP2：SD-JWT
+  选择性披露使 closed mandate 的 checkout 条款对验证者不可见 —— v1 无
+  material 声明，显式边界）。admitted 结局携带 `untrustedPayloadDigest` 与
+  `verifiedMaterial` 快照，供下游路由事实与 P7 授权绑定锚定。
+- **草稿映射裁决**：`draft.amount/currency/recipient` 与认证声明**同时存在**
+  且矛盾（amount 非十进制值相等；currency/recipient 大小写无关字符串相等）
+  → typed `inbound_draft_mismatch`；任一侧缺席 = 不矛盾（缺失字段由编译澄清
+  与 P7 exact grant 处理；purpose/description 无协议认证来源 —— v1 边界，
+  绝不投机映射）。
+
 **P6 wave O2 —— 四类机会 + 全维度 WP-C 排序（2026-12-01；handoff §3 的完成半；
 `opportunity/{opportunityContracts,opportunityAssembly,opportunityDiscovery,
 opportunityRanking,opportunityEngine}.ts` 五切片 —— 单文件 ≤ 800 行 + 零依赖
