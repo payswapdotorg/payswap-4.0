@@ -1120,6 +1120,27 @@ packages A/B/C；`shared/src/payswap/opportunity.ts` 契约半 +
   携带供下游对账（记录的边界，不是沉默的洞）；purpose/description 无协议认证
   来源，同理不投机映射。
 
+**P6 wave V7 —— 跨主体机会发现接缝（cross-principal opportunity discovery seam，2026-12-02；TL2 交接
+评审 finding D / P7 首个集成测试；`intentRuntime.ts` 依赖契约扩展 + 跨主体发现电池）：
+
+- **结构缺口**：runtime 的 discoverOpportunities 只聚合同 scope 的已声明 send intent ——
+  desktop 单主体 scope 结构性诚实空集（P6 记录边界）；引擎面本身与 scope 无关（义务是
+  输入）。本波补宿主聚合读取半，不改引擎、不建第二意图存储。
+- **宿主聚合读取半**：`resolveCounterpartyIntents?: () => readonly { intent, scope }[]` ——
+  宿主供给其他主体在其自身 scope 内已声明（compile 产出、注册表持有）的 send intent 及
+  scope 证明。发现是 authority-free 提议：`executable: false` 锁不变、无资金移动、无授权
+  —— per-party 授权 / 执行 / 账本归 P7 正题（roadmap P7 kickoff 优先级原样）。
+- **法则 2 不削弱**：跨 scope 的 intentId 解析（compile/check/discover 入口的 scope 复核）恒
+  intent_unknown —— 聚合只为发现输入，不给调用方他方 intent 的解析权。
+- **聚合过滤法则**：仅 kind = send；仅 scope.principalId ≠ 调用方 principalId（同主体条目由
+  注册表拥有，接缝重复提供 = 忽略）；合并集按 intentId 字典序确定性排序；合并 send 集 < 2
+  → 诚实空（现状法则原样）。
+- **wire 边界（P7 server 模型政策）**：counterparty intent id 进入 consideredIntentIds /
+  机会 obligations 是 server 端多主体模型的可见性政策面；desktop 生产装配不供给本接缝
+  （缺席 = 单主体诚实空，P6 边界原样成立）。
+- **无 schema 变更、无桌面装配变更**（纯 services 层接缝 + 电池；机会 wire 既有 strict
+  schema 原样覆盖）。
+
 **P6 wave V6 —— chain/PSP 比较器证据边界（comparator evidence boundary，2026-12-02；TL2 交接
 评审 finding E 的生产纠正；`opportunity/chainVsPspComparison.ts` + shared `chain-comparison.ts`
 + 比较器电池扩展）：
