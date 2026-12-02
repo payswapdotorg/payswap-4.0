@@ -378,10 +378,12 @@ describe("PaySwap P6 — real desktop production-assembly journey", () => {
     expect(verified.kind, JSON.stringify(verified)).toBe("verified");
 
     const draft = {
-      description: "Pay merchant-p6 100 USD from verified x402 authorization",
+      description:
+        "Pay the verified x402 authorization exactly as authenticated (10000 base units of the accepted asset)",
       kind: "send",
-      amount: "100.00",
+      amount: "10000",
       currency: "USD",
+      recipient: X402_REQ.payTo,
       senderConnectionId: connected.connection.connectionId,
       recipientId: "merchant-p6",
       purpose: { code: "supplier_payment" as const },
@@ -393,6 +395,13 @@ describe("PaySwap P6 — real desktop production-assembly journey", () => {
       draft,
     });
     expect(forgedRefusal).toMatchObject({ kind: "refused", refusal: { code: "inbound_not_verified" } });
+
+    // wave V3 准入绑定对照负行：真验证结局 + 与认证材料矛盾的草稿 → typed 拒绝。
+    const tamperedDraft = host.admitVerifiedIntentDraft({
+      outcome: verified,
+      draft: { ...draft, amount: "100.00" },
+    });
+    expect(tamperedDraft).toMatchObject({ kind: "refused", refusal: { code: "inbound_draft_mismatch" } });
 
     // 正行：真验证结局准入后走真实桥编译 → 裁决 → 路由发现 → 机会发现。
     const admitted = host.admitVerifiedIntentDraft({ outcome: verified, draft });
@@ -416,7 +425,7 @@ describe("PaySwap P6 — real desktop production-assembly journey", () => {
     const evaluation = routes.evaluation as {
       verdicts: Array<{ cost: { principalAmount: string; totalIncrementalCost: string } }>;
     };
-    expect(evaluation.verdicts[0]?.cost.principalAmount).toBe("100.00");
+    expect(evaluation.verdicts[0]?.cost.principalAmount).toBe("10000");
     expect(evaluation.verdicts[0]?.cost.totalIncrementalCost).toBe("0.00");
 
     const opportunities = await client.discoverOpportunities(compiled.intentId, "sess-p6", SCOPE);

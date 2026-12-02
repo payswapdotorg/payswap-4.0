@@ -226,12 +226,14 @@ describe("payswap desktop protocol verifyInbound wiring (P6 wave W2) — the sup
     expect(session.kind).toBe("refused");
     if (session.kind === "refused") expect(session.refusal.code).toBe("protocol_challenge_consumed");
 
-    // 受控意图映射门：真验证结局 → admitted（draft 原样）。
+    // 受控意图映射门：真验证结局 → admitted（draft 原样；wave V3 —— 实质字段与
+    // 认证材料一致，非自由发明）。
     const draft = {
-      description: "pay merchant 100 USD",
+      description: "pay the verified x402 authorization exactly as authenticated",
       kind: "send",
-      amount: "100.00",
+      amount: "10000",
       currency: "USD",
+      recipient: REQUIREMENTS.payTo,
       senderConnectionId: "stripe:conn-1",
       recipientId: "merchant-1",
       purpose: { code: "supplier_payment" as const },

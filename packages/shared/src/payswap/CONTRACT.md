@@ -1112,11 +1112,13 @@ packages A/B/C；`shared/src/payswap/opportunity.ts` 契约半 +
   选择性披露使 closed mandate 的 checkout 条款对验证者不可见 —— v1 无
   material 声明，显式边界）。admitted 结局携带 `untrustedPayloadDigest` 与
   `verifiedMaterial` 快照，供下游路由事实与 P7 授权绑定锚定。
-- **草稿映射裁决**：`draft.amount/currency/recipient` 与认证声明**同时存在**
-  且矛盾（amount 非十进制值相等；currency/recipient 大小写无关字符串相等）
-  → typed `inbound_draft_mismatch`；任一侧缺席 = 不矛盾（缺失字段由编译澄清
-  与 P7 exact grant 处理；purpose/description 无协议认证来源 —— v1 边界，
-  绝不投机映射）。
+- **草稿映射裁决（同词表）**：`draft.amount` 与认证 amount（精确十进制值相等）、
+  `draft.recipient` 与认证 beneficiary（大小写无关标识符相等）**同时存在且矛盾**
+  → typed `inbound_draft_mismatch`；任一侧缺席 = 不矛盾（缺失字段由编译澄清与
+  P7 exact grant 处理）。draft.currency 是 ISO-4217 本地结算币种，认证 asset 是
+  链上资产标识 —— 不同词表，v1 不映射：认证资产由 admitted 的 `verifiedMaterial`
+  携带供下游对账（记录的边界，不是沉默的洞）；purpose/description 无协议认证
+  来源，同理不投机映射。
 
 **P6 wave O2 —— 四类机会 + 全维度 WP-C 排序（2026-12-01；handoff §3 的完成半；
 `opportunity/{opportunityContracts,opportunityAssembly,opportunityDiscovery,

@@ -223,7 +223,7 @@ const X402_BOUND_DRAFT = {
   description: "Pay the x402 accepted requirements exactly as authenticated (10000 base units of the accepted asset)",
   kind: "send" as const,
   amount: "10000",
-  currency: X402_REQ.asset,
+  currency: "USD",
   recipient: X402_REQ.payTo,
   senderConnectionId: "stripe:conn-1",
   recipientId: "merchant-1",
@@ -331,7 +331,7 @@ describe("P6 wave V3 — admission binding: the subject is reconstructed from th
 });
 
 describe("P6 wave V3 — admission binding: the draft's material fields are bound to the authenticated claims", () => {
-  it("x402: the exact-decimal-equal draft is admitted; every altered amount/currency/recipient is refused inbound_draft_mismatch", async () => {
+  it("x402: the exact-decimal-equal draft is admitted; altered amount/recipient are refused inbound_draft_mismatch; draft currency is outside the mapping vocabulary (explicit v1 boundary)", async () => {
     const { host } = makeHostWithTrust();
     await host.issueX402PaymentRequired({ wirePaymentRequired: X402_PAYMENT_REQUIRED });
     const verified = await host.verifyInbound(signX402Payload());
@@ -354,10 +354,12 @@ describe("P6 wave V3 — admission binding: the draft's material fields are boun
       host.admitVerifiedIntentDraft({ outcome: verified, draft: { ...X402_BOUND_DRAFT, amount: "100.00" } }),
     ).toMatchObject({ kind: "refused", refusal: { code: "inbound_draft_mismatch" } });
 
-    // 改币种（认证的是 accepted.asset —— 资产标识，不是人读货币码）→ typed 拒绝。
+    // 词表边界（记录的边界，不是沉默的洞）：draft.currency 是 ISO-4217 本地
+    // 结算币种，x402 认证的 asset 是链上资产标识 —— 不同词表，v1 不映射：任何
+    // ISO 币种草稿都 admitted，认证资产由 verifiedMaterial 携带供下游对账。
     expect(
-      host.admitVerifiedIntentDraft({ outcome: verified, draft: { ...X402_BOUND_DRAFT, currency: "USD" } }),
-    ).toMatchObject({ kind: "refused", refusal: { code: "inbound_draft_mismatch" } });
+      host.admitVerifiedIntentDraft({ outcome: verified, draft: { ...X402_BOUND_DRAFT, currency: "EUR" } }),
+    ).toMatchObject({ kind: "admitted" });
 
     // 改收款人 → typed 拒绝（认证的是签名 authorization.to）。
     expect(

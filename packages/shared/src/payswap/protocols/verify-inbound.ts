@@ -24,10 +24,13 @@
  *    `subjectClaims`）—— 调用方结局对象上的 `subject` 是不受信输入，任何值都不
  *    影响准入；证据记录无法证明主体身份（缺 subjectClaims / 未知 subjectKind）
  *    → fail-closed 拒绝。协议签名认证过的实质材料（amount/asset/beneficiary）
- *    由验证臂在签发时快照进证据记录，准入时与草稿的对应字段做规范映射裁决 ——
- *    矛盾一律 typed 拒绝 `inbound_draft_mismatch`；任一侧缺席 = 不矛盾（缺失
- *    字段由编译澄清与 P7 exact grant 处理；purpose/description 无协议认证来源，
- *    v1 显式边界，绝不投机映射）。
+ *    由验证臂在签发时快照进证据记录；准入时与草稿做同词表规范映射裁决（amount
+ *    = 精确十进制值相等；recipient = 标识符大小写无关相等）—— 矛盾一律 typed
+ *    拒绝 `inbound_draft_mismatch`。draft.currency 是 ISO-4217 本地结算币种，
+ *    认证 asset 是链上资产标识 —— 不同词表，v1 不映射（认证资产由 admitted 的
+ *    verifiedMaterial 携带供下游对账 —— 记录的边界）；任一侧缺席 = 不矛盾
+ *    （缺失字段由编译澄清与 P7 exact grant 处理；purpose/description 同理不
+ *    投机映射）。
  * 6. **无权威外溢**：本文件纯类型；无 IO、无时钟、无随机、无加密原语。
  */
 
@@ -248,7 +251,7 @@ export type PayswapVerifiedInboundIntentAdmission =
       readonly subject: PayswapProtocolVerificationSubject;
       readonly verifiedAt: string;
       /** 证据记录中的已验证载荷摘要（认证事实 —— 供下游路由/授权锚定）。 */
-      readonly untrustedPayloadDigest?: string;
+      readonly untrustedPayloadDigest: string;
       /** 证据记录的认证实质声明快照（协议未认证时缺席）。 */
       readonly verifiedMaterial?: PayswapVerifiedInboundMaterialClaims;
       readonly draft: PayswapIntentCompileParams;
