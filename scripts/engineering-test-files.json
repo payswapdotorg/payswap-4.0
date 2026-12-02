@@ -193,6 +193,7 @@
   "packages/services/test/payswap-intent-runtime.test.ts",
   "packages/services/test/payswap-mpp-message-face.test.ts",
   "packages/services/test/payswap-offer-registry.test.ts",
+  "packages/services/test/payswap-opportunity-consent-semantics.test.ts",
   "packages/services/test/payswap-opportunity-engine.test.ts",
   "packages/services/test/payswap-production-offer-economics.test.ts",
   "packages/services/test/payswap-chain-vs-psp-comparison.test.ts",
