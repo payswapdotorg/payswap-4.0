@@ -1,0 +1,210 @@
+/**
+ * PaySwap reader 桥 stub 半（P2.2 ADR-P2-2 Decision 3 / P5 wave A / P6 wave W2；
+ * 从 account-reader-bridge.ts 抽出以严守 architecture-policy maxFileLines ≤ 800；
+ * 法则全文住 account-reader-bridge.ts —— 本文件只是 stub 实现切片）。
+ */
+
+import { randomUUID } from "node:crypto";
+import type { PayswapConnectionStatusProjection } from "./account-connection.js";
+import type { PayswapAccountOverviewDetail } from "./account-data.js";
+import type { PayswapOpportunityDiscoveryWireData } from "./opportunity.js";
+import type {
+  PayswapIntentCheckData,
+  PayswapIntentCompileData,
+  PayswapIntentCompileParams,
+  PayswapIntentUnknownData,
+  PayswapRouteDiscoveryWireData,
+} from "./operations.js";
+import {
+  PAYSWAP_READER_BRIDGE_DEFAULT_DETAIL_TIMEOUT_MS,
+  PAYSWAP_READER_BRIDGE_DEFAULT_INTENT_TIMEOUT_MS,
+  PAYSWAP_READER_BRIDGE_DEFAULT_TIMEOUT_MS,
+  PAYSWAP_READER_BRIDGE_REQUEST_KIND,
+  PayswapReaderBridgeError,
+  payswapReaderBridgeResponseEnvelopeSchema,
+  payswapReaderBridgeValueSchemaFor,
+  type PayswapReaderBridgePort,
+  type PayswapReaderBridgeRequest,
+  type PayswapResolvedIntentScope,
+} from "./account-reader-bridge.js";
+
+export interface PayswapReaderBridgeClientOptions {
+  port: PayswapReaderBridgePort;
+  /** 每呼叫时限（ms；缺省按 op 缩放 —— overview/intent =
+   * PAYSWAP_READER_BRIDGE_DEFAULT_TIMEOUT_MS，detail =
+   * PAYSWAP_READER_BRIDGE_DEFAULT_DETAIL_TIMEOUT_MS；显式设置对全部 op 全局覆盖）。 */
+  timeoutMs?: number;
+  /** callId 铸造（缺省 randomUUID；测试注入）。 */
+  mintCallId?: () => string;
+}
+
+export interface PayswapReaderBridgeClient {
+  /** broker 概览 reader 面（listConnections 的桥形态）。 */
+  accountOverviewReader(): Promise<PayswapConnectionStatusProjection[]>;
+  /** broker detail reader 面（getOverviewData 的桥形态）。 */
+  accountDetailReader(connectionId: string): Promise<PayswapAccountOverviewDetail>;
+  /** P5 wave A：compile seam 的桥形态（draft + sessionId hint 透传 + wave W 的 host-resolved scope）。 */
+  compileIntent(
+    draft: PayswapIntentCompileParams,
+    sessionId: string,
+    resolvedScope: PayswapResolvedIntentScope,
+  ): Promise<PayswapIntentCompileData>;
+  /** P5 wave A：intent-eligibility seam 的桥形态（intentId + sessionId hint + host-resolved scope）。 */
+  checkIntentEligibility(
+    intentId: string,
+    sessionId: string,
+    resolvedScope: PayswapResolvedIntentScope,
+  ): Promise<PayswapIntentCheckData | PayswapIntentUnknownData>;
+  discoverRoutes(
+    intentId: string,
+    sessionId: string,
+    resolvedScope: PayswapResolvedIntentScope,
+  ): Promise<PayswapRouteDiscoveryWireData>;
+  /**
+   * P6 wave O/O2：multi-intent 机会发现的桥形态（intentId + sessionId hint +
+   * host-resolved scope）。机会恒 `executable: false`。
+   */
+  discoverOpportunities(
+    intentId: string,
+    sessionId: string,
+    resolvedScope: PayswapResolvedIntentScope,
+  ): Promise<PayswapOpportunityDiscoveryWireData>;
+  /** 端口终结：全部挂起 port_closed、退订、后续呼叫立即拒绝。 */
+  dispose(): void;
+}
+
+interface PendingCall {
+  readonly op: PayswapReaderBridgeRequest["op"];
+  readonly timer: ReturnType<typeof setTimeout>;
+  readonly resolve: (value: never) => void;
+  readonly reject: (error: PayswapReaderBridgeError) => void;
+}
+
+export function createPayswapReaderBridgeClient(
+  options: PayswapReaderBridgeClientOptions,
+): PayswapReaderBridgeClient {
+  const mintCallId = options.mintCallId ?? randomUUID;
+  const pending = new Map<string, PendingCall>();
+  let disposed = false;
+
+  const unsubscribe = options.port.subscribe((message) => {
+    const envelope = payswapReaderBridgeResponseEnvelopeSchema.safeParse(message);
+    if (!envelope.success) return; // 非响应消息：静默忽略（法则 4 同款）
+    const response = envelope.data;
+    const entry = pending.get(response.callId);
+    if (!entry) return; // 未知 callId：忽略（迟到的重复响应）
+    pending.delete(response.callId);
+    clearTimeout(entry.timer);
+    if (!response.ok) {
+      entry.reject(new PayswapReaderBridgeError("reader_error", response.message));
+      return;
+    }
+    const value = payswapReaderBridgeValueSchemaFor(response.op).safeParse(response.value);
+    if (!value.success) {
+      entry.reject(
+        new PayswapReaderBridgeError(
+          "malformed_response",
+          "bridge response value failed the per-op law schema",
+        ),
+      );
+      return;
+    }
+    entry.resolve(value.data as never);
+  });
+
+  function call<T>(request: PayswapReaderBridgeRequest): Promise<T> {
+    if (disposed) {
+      return Promise.reject(new PayswapReaderBridgeError("port_closed", "bridge client disposed"));
+    }
+    const callId = request.callId;
+    // 显式 timeoutMs 对全部 op 全局覆盖；缺省按 op 缩放（detail 与 intent 三面
+    // 各自的文档化最坏情形 —— 见常量注释）。
+    const budgetMs =
+      options.timeoutMs ??
+      (request.op === "detail"
+        ? PAYSWAP_READER_BRIDGE_DEFAULT_DETAIL_TIMEOUT_MS
+        : request.op === "compile_intent" ||
+            request.op === "check_intent_eligibility" ||
+            request.op === "discover_routes" ||
+            request.op === "discover_opportunities"
+          ? PAYSWAP_READER_BRIDGE_DEFAULT_INTENT_TIMEOUT_MS
+          : PAYSWAP_READER_BRIDGE_DEFAULT_TIMEOUT_MS);
+    const promise = new Promise<T>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        pending.delete(callId);
+        reject(new PayswapReaderBridgeError("timeout", `bridge call ${request.op} timed out after ${budgetMs}ms`));
+      }, budgetMs);
+      pending.set(callId, {
+        op: request.op,
+        timer,
+        resolve: resolve as (value: never) => void,
+        reject,
+      });
+    });
+    options.port.post(request);
+    return promise;
+  }
+
+  return {
+    accountOverviewReader: () =>
+      call<PayswapConnectionStatusProjection[]>({
+        kind: PAYSWAP_READER_BRIDGE_REQUEST_KIND,
+        callId: mintCallId(),
+        op: "overview",
+      }),
+    accountDetailReader: (connectionId: string) =>
+      call<PayswapAccountOverviewDetail>({
+        kind: PAYSWAP_READER_BRIDGE_REQUEST_KIND,
+        callId: mintCallId(),
+        op: "detail",
+        connectionId,
+      }),
+    compileIntent: (draft: PayswapIntentCompileParams, sessionId: string, resolvedScope: PayswapResolvedIntentScope) =>
+      call<PayswapIntentCompileData>({
+        kind: PAYSWAP_READER_BRIDGE_REQUEST_KIND,
+        callId: mintCallId(),
+        op: "compile_intent",
+        sessionId,
+        resolvedScope,
+        draft,
+      }),
+    checkIntentEligibility: (intentId: string, sessionId: string, resolvedScope: PayswapResolvedIntentScope) =>
+      call<PayswapIntentCheckData | PayswapIntentUnknownData>({
+        kind: PAYSWAP_READER_BRIDGE_REQUEST_KIND,
+        callId: mintCallId(),
+        op: "check_intent_eligibility",
+        sessionId,
+        resolvedScope,
+        intentId,
+      }),
+    discoverRoutes: (intentId: string, sessionId: string, resolvedScope: PayswapResolvedIntentScope) =>
+      call<PayswapRouteDiscoveryWireData>({
+        kind: PAYSWAP_READER_BRIDGE_REQUEST_KIND,
+        callId: mintCallId(),
+        op: "discover_routes",
+        sessionId,
+        resolvedScope,
+        intentId,
+      }),
+    discoverOpportunities: (intentId: string, sessionId: string, resolvedScope: PayswapResolvedIntentScope) =>
+      call<PayswapOpportunityDiscoveryWireData>({
+        kind: PAYSWAP_READER_BRIDGE_REQUEST_KIND,
+        callId: mintCallId(),
+        op: "discover_opportunities",
+        sessionId,
+        resolvedScope,
+        intentId,
+      }),
+    dispose() {
+      disposed = true;
+      unsubscribe();
+      for (const [callId, entry] of pending) {
+        clearTimeout(entry.timer);
+        entry.reject(new PayswapReaderBridgeError("port_closed", "bridge client disposed"));
+        pending.delete(callId);
+      }
+    },
+  };
+}
+
+// ---------------------------------------------------------------------------

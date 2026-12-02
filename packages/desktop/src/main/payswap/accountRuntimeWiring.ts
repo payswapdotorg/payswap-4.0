@@ -46,7 +46,7 @@ import {
   type PayswapReaderBridgePort,
   type PayswapReaderBridgeServer,
 } from "@zcode/shared/payswap";
-import type { PayswapVerifiedRecipientEvidence } from "@zcode/shared/payswap";
+import type { PayswapVerifiedRecipientEvidence, PayswapProtocolTrustContext } from "@zcode/shared/payswap";
 import {
   createPayswapAccountRuntime,
   createPayswapIntentRuntime,
@@ -106,6 +106,12 @@ export interface PayswapDesktopAccountRuntimeOptions {
   intentResolvers?: PayswapDesktopIntentResolvers;
   /** 意图运行时的时钟/铸造/新鲜度覆盖（全缺省 —— 法则 7）。 */
   intentRuntimeOptions?: PayswapDesktopIntentRuntimeOptions;
+  /**
+   * P6 wave V2 —— 协议宿主信任上下文（操作员显式 provision：x402 网络 allowlist /
+   * AP2 签发者锚 / MPP 通道锚）。缺省 = 不传 → 生产缺省 fail-closed 空集（全部
+   * 验证答 unable-to-verify 直到显式 provision）。
+   */
+  protocolTrustContext?: PayswapProtocolTrustContext;
 }
 
 export interface PayswapDesktopAccountRuntime {
@@ -164,10 +170,14 @@ export function createPayswapDesktopAccountRuntime(
   const custodianRequired =
     options.runtimeDependencies?.credentialCustody === "custodian-required";
   const accountNow = options.runtimeDependencies?.now;
-  // 法则 6：协议运行时恰装配一次 —— 与账户运行时的按需重建互不相干。
-  const protocolRuntime = createPayswapProtocolRuntime(
-    accountNow === undefined ? {} : { clock: () => new Date(accountNow()) },
-  );
+  // 法则 6：协议运行时恰装配一次 —— 与账户运行时的按需重建互不相干。P6 wave V2：
+  // 操作员可在装配面显式 provision 信任上下文（缺省不传 = fail-closed 空集）。
+  const protocolRuntime = createPayswapProtocolRuntime({
+    ...(accountNow === undefined ? {} : { clock: () => new Date(accountNow()) }),
+    ...(options.protocolTrustContext === undefined
+      ? {}
+      : { trustContext: options.protocolTrustContext }),
+  });
   // 法则 7：意图运行时恰装配一次（resolvers 在位时；纯内存构造）。resolvers
   // 缺席 → 意图面不接线（桥的诚实 reader_error）—— 不发明缺省 principal。
   const intentResolvers = options.intentResolvers;
@@ -244,6 +254,10 @@ export function createPayswapDesktopAccountRuntime(
                 intentRuntime.checkEligibility(intentId, context.sessionId, context.resolvedScope),
               routeDiscovery: (intentId, context) =>
                 intentRuntime.discoverRoutes(intentId, context.sessionId, context.resolvedScope),
+              // P6 wave O/O2：multi-intent 机会发现 face（同一 intent 运行时 ——
+              // 单注册表；机会恒 executable:false）。
+              intentOpportunityReader: (intentId, context) =>
+                intentRuntime.discoverOpportunities(intentId, context.sessionId, context.resolvedScope),
             }),
       });
     },
