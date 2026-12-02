@@ -385,7 +385,9 @@ export function createPayswapIntentRuntime(
     // wave V7（finding D / P7 首个集成测试）：宿主聚合读取半 —— 其他主体在其自身
     // scope 已声明的 send intent（注册表持有；scope 证明随行）。发现是 authority-free
     // 提议（executable: false 锁不变）；法则 2 不变 —— intentId 解析仍逐 scope 隔离
-    // （上方 scope 复核照旧）。同主体条目由注册表拥有，接缝重复提供 = 忽略。
+    // （上方 scope 复核照旧）。同主体条目由注册表拥有，接缝重复提供 = 忽略。跨主体
+    // 条目按 intentId 去重（CONTRACT V7 聚合过滤法则；注册表全局唯一法则的投影 ——
+    // 宿主枚举重复提供同一条目 = 忽略，keep-first 确定性，不产生重复机会）。
     const counterpartyEntries = (dependencies.resolveCounterpartyIntents?.() ?? [])
       .filter(
         (candidate) =>
@@ -404,7 +406,11 @@ export function createPayswapIntentRuntime(
           },
         },
         scope: candidate.scope,
-      }));
+      }))
+      .filter(
+        (entry, index, all) =>
+          all.findIndex((other) => other.intent.intentId === entry.intent.intentId) === index,
+      );
     const discoveryEntries = [...sendEntries, ...counterpartyEntries].sort((a, b) =>
       a.intent.intentId < b.intent.intentId ? -1 : a.intent.intentId > b.intent.intentId ? 1 : 0,
     );
