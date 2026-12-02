@@ -1120,6 +1120,24 @@ packages A/B/C；`shared/src/payswap/opportunity.ts` 契约半 +
   携带供下游对账（记录的边界，不是沉默的洞）；purpose/description 无协议认证
   来源，同理不投机映射。
 
+**P6 wave V6 —— chain/PSP 比较器证据边界（comparator evidence boundary，2026-12-02；TL2 交接
+评审 finding E 的生产纠正；`opportunity/chainVsPspComparison.ts` + shared `chain-comparison.ts`
++ 比较器电池扩展）：
+
+- **证据裁决 = 仅存在性/新鲜度（presence-only），eligible 恒 provisional**：比较器只检查
+  corridorEvidenceRef / signedAttestationRef（非空 + 快照未过期）/ pspEvidenceRef 的存在与
+  新鲜度 —— 这些引用的真实性不由比较器判定（无密码学验证、无 host authority 解析；纯确定性
+  法则不变：无 IO、无时钟）。verdict 增 typed `evidenceAdjudication`（闭集
+  `presence-checked-provisional`；`authority-validated` 码位预留给 P7/host 证据权威演进），
+  eligible 行另附 standing trade-off 显式声明「资格暂定、依赖上游证据验证」。
+- **psp_evidence_missing fail-closed**：PSP 选项 pspEvidenceRef 缺席/空白 → typed blocker
+  （与 chain_evidence_unsigned 同款镜像）—— PSP 选项不再无证据 eligible。输入契约不变
+  （pspEvidenceRef 保持 optional —— 证据可以缺席，但资格随之缺席）。
+- **schema 最小变更**：blocker 码闭集 += `psp_evidence_missing`；verdict schema +=
+  `evidenceAdjudication`（strict 列）。输出契约一致（verdict 恒过 strict schema）。
+- **验证义务归位**：真实性裁决在 host 证据权威（协议验证栈 / P7 multi-principal 授权栈）；
+  比较器保持纯确定性排序与权衡呈现，不越权判定证据真假。`executable: false` 锁不变。
+
 **P6 wave V5 —— 机会面同意语义与桥接参与方投影（party consent semantics + bridge
 participant projection，2026-12-02；TL2 交接评审 finding C 的生产纠正；
 `opportunity/opportunityAssembly.ts` 单文件切片 + 生产同意语义电池）：
