@@ -29,6 +29,7 @@ export {
   type PayswapIntentCompiler,
   type PayswapIntentEligibilityReader,
   type PayswapLiveStateReader,
+  type PayswapOpportunityDiscovery,
   type PayswapRequestContext,
   type PayswapRouteDiscovery,
 } from "./dispatch.js";

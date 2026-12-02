@@ -180,4 +180,52 @@ describe("protocol entrypoint resolved-scope construction law (P5 wave W, source
     expect(source).toContain("PAYSWAP_LOCAL_DESKTOP_PRINCIPAL_ID");
     expect(source).toContain("payswapIntentUnknown");
   });
+
+  it("P6 wave 3A — the opportunityDiscovery seam carries the exact resolved-scope law and surfaces additively through broker discover_routes without expanding the closed 6-op set", async () => {
+    const text = faceInitializer("opportunityDiscovery");
+    expect(text).toBeDefined();
+    if (!text) return;
+    expect(text).toContain("activePayswapReaderBridgeClient.discoverOpportunities(");
+    expect(text).toContain("context.workspaceKey");
+    expect(text).toContain("payswapIntentUnknown()");
+    expect(text).toContain("PAYSWAP_LOCAL_DESKTOP_PRINCIPAL_ID");
+
+    const { createPayswapBrokerDispatch } = await import("../src/payswap-broker/dispatch.js");
+    const { PAYSWAP_BROKER_OPS } = await import("@zcode/shared/payswap");
+    expect(PAYSWAP_BROKER_OPS).toHaveLength(6);
+
+    const dispatch = createPayswapBrokerDispatch({
+      liveStateReader: () => ({ pluginEnabled: true, financialWorkspace: true }),
+      routeDiscovery: async () => ({
+        kind: "routes",
+        candidates: [{ routeId: "direct:abc" }],
+        evaluation: { verdicts: [] },
+      }),
+      opportunityDiscovery: async (intentId) => ({
+        kind: "opportunities",
+        primaryIntentId: intentId,
+        consideredIntentIds: [intentId],
+        opportunities: [],
+      }),
+    });
+    const res = await dispatch.resolveRequest({
+      op: "discover_routes",
+      seq: 1,
+      sessionId: "sess-p6",
+      workspaceKey: "ws-p6",
+      params: { intentId: "intent-p6-1" },
+    });
+    expect(res.kind).toBe("dispatched");
+    if (res.kind !== "dispatched") return;
+    expect(res.body.data).toMatchObject({
+      kind: "routes",
+      candidates: [{ routeId: "direct:abc" }],
+      opportunities: {
+        kind: "opportunities",
+        primaryIntentId: "intent-p6-1",
+        consideredIntentIds: ["intent-p6-1"],
+        opportunities: [],
+      },
+    });
+  });
 });

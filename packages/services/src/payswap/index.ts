@@ -207,6 +207,11 @@ export {
   type PayswapOpportunityEngineOutcome,
 } from "./opportunity/opportunityEngine.js";
 export {
+  comparePayswapChainVsPspRoutes,
+  type PayswapChainVsPspComparisonInput,
+  type PayswapChainVsPspComparisonResult,
+} from "./opportunity/chainVsPspComparison.js";
+export {
   createPayswapOfferRegistry,
   PayswapOfferLifecycleError,
   payswapOfferLifecycleErrorCode,

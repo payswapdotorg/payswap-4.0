@@ -317,6 +317,11 @@ export interface PayswapRouteDiscoveryData {
   kind: "routes";
   candidates: unknown[];
   evaluation: unknown;
+  /**
+   * P6 wave 3A —— additive multi-intent 机会发现结果（同一闭集六操作
+   * `discover_routes` 上浮 —— 闭集不扩；缺席 = 未接线机会 seam，向后兼容）。
+   */
+  opportunities?: unknown;
 }
 
 export type PayswapRouteDiscoveryWireData = PayswapRouteDiscoveryData | PayswapIntentUnknownData;

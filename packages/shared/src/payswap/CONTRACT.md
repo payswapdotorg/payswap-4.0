@@ -1170,3 +1170,25 @@ Windows production assembly and covered by CI」的落地半；`account-reader-b
     烧）；provision 后真实 EIP-3009 签名在真实监督运行时里 verified +
     两面孔单次互斥 + 映射门 admitted + 零 provider IO/零键仓读；verified
     重放状态活过账户运行时重建（法则 6 经真实装配证明）。
+
+**P6 wave 3A + 3B —— broker 加性机会通道、逐主体收益/同意/失败后果与 区块链 vs PSP
+路由比较（2026-12-02；规范路线图 P6 Acceptance 全条款闭环）：**
+
+- **broker 闭集六操作不扩的加性上浮（wave 3A）**：`PayswapRouteDiscoveryData` 增
+  补可选 `opportunities?` 字段；`opportunityDiscovery` seam 经 `zcode-protocol-entrypoint`
+  → `spawn-wiring` → `boot` → `server` → `dispatch` 全链路同名转发，在既有
+  `discover_routes` 操作上加性携带 multi-intent 机会发现结果（未接线时原样返回单意
+  图路由，六操作闭集 `PAYSWAP_BROKER_OPS` 保持 6 枚不变）。
+- **逐主体投影与失败后果（wave 3B）**：每条机会候选必携 `partyOutcomes`（列出每
+  个受影响主体的原义务/净结算/角色、`consentRequired: true`、`consentSatisfied`
+  与 `canRejectWithoutFundUse: true`）、`failureConsequences`（明确拒绝不动用资
+  金、部分失败停止依赖腿且不盲目回滚）与 `estimatesDistinguishedFromActuals: true`。
+- **区块链 vs PSP 路由比较与桥/跨链/封装资产 fail-closed（wave 3B）**：
+  - `shared/chain-comparison.ts` + `services/opportunity/chainVsPspComparison.ts`
+    以 exact BigInt 比较转账额、gas、平台/中继费、换汇与流动性成本、完成时间估计、
+    最终性/重组风险、网络拥堵、隐私与法律/通道合规，并严格分立 `estimatedCostTotal`
+    （`basis: "estimate"`）与 `actualEvidenceCostTotal`（`basis: "actual_evidence"`）。
+  - `bridge` / `cross_chain_swap` / `wrapped_asset` 永不是直连或可行路由，恒答
+    `eligible: false`、`executable: false` 及 typed 拒绝码（`route_bridge_unsupported`
+    / `route_cross_chain_swap_unsupported` / `route_wrapped_asset_unsupported`）。
+  - 缺失、过期或未签名链快照、未证实通道合规、跨币种成本均 fail-closed。

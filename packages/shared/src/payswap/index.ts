@@ -69,4 +69,5 @@ export * from "./approval-desktop.js";
 export * from "./parties.js";
 export * from "./route.js";
 export * from "./opportunity.js";
+export * from "./chain-comparison.js";
 export * from "./chain.js";

@@ -186,6 +186,7 @@ jobs:
           packages/services/test/payswap-verify-inbound.test.ts
           packages/services/test/payswap-verify-inbound-wave2.test.ts
           packages/services/test/payswap-opportunity-engine.test.ts
+          packages/services/test/payswap-chain-vs-psp-comparison.test.ts
           packages/desktop/test/payswap-account-runtime-wiring-opportunity.test.ts
           packages/desktop/test/payswap-protocol-verify-wiring.test.ts
           packages/desktop/test/payswap-production-intent-resolvers.test.ts
@@ -344,6 +345,7 @@ jobs:
           packages/services/test/payswap-verify-inbound.test.ts
           packages/services/test/payswap-verify-inbound-wave2.test.ts
           packages/services/test/payswap-opportunity-engine.test.ts
+          packages/services/test/payswap-chain-vs-psp-comparison.test.ts
           packages/desktop/test/payswap-account-runtime-wiring-intent.test.ts
           packages/desktop/test/payswap-account-runtime-wiring-opportunity.test.ts
           packages/desktop/test/payswap-protocol-verify-wiring.test.ts

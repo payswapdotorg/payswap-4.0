@@ -16,6 +16,7 @@ import type {
   PayswapAccountDetailReader,
   PayswapAccountOverviewReader,
   PayswapIntentCompiler,
+  PayswapOpportunityDiscovery,
   PayswapRouteDiscovery,
   PayswapIntentEligibilityReader,
   PayswapLiveStateReader,
@@ -104,6 +105,7 @@ export interface PayswapBrokerServerOptions {
    */
   intentCompiler?: PayswapIntentCompiler;
   routeDiscovery?: PayswapRouteDiscovery;
+  opportunityDiscovery?: PayswapOpportunityDiscovery;
   /**
    * §8.1 会话 resolver（Step 5，ADR-8 D8.2）：live 实例请求的 sessionId hint 经此权威
    * 下游解析。**缺省 = fail-closed**（无 resolver → 一切 live 请求 session_unresolvable

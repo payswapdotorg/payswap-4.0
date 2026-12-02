@@ -57,6 +57,7 @@ import {
   type PayswapBrokerResponseBody,
   type PayswapConnectionStatusProjection,
   type PayswapIntentCheckData,
+  type PayswapOpportunityDiscoveryWireData,
   type PayswapRouteDiscoveryWireData,
   type PayswapIntentCompileData,
   type PayswapIntentCompileParams,
@@ -126,6 +127,15 @@ export type PayswapRouteDiscovery = (
   intentId: string,
   context: PayswapRequestContext,
 ) => Promise<PayswapRouteDiscoveryWireData>;
+
+/**
+ * opportunity-discovery seam（P6 wave 3A）：在既有闭集六操作 `discover_routes`
+ * 上加性浮出 multi-intent 机会发现（闭集不扩；缺席 = 仅返回既有单意图路由）。
+ */
+export type PayswapOpportunityDiscovery = (
+  intentId: string,
+  context: PayswapRequestContext,
+) => Promise<PayswapOpportunityDiscoveryWireData>;
 
 /**
  * P5 wave A：context.sessionId 是 §8 已解析 hint 的透传 —— scope 裁决住 host
@@ -200,6 +210,7 @@ export interface PayswapBrokerDispatchOptions {
   /** intent-compiler seam（P5 wave A；缺省 → compile 三码拒绝，诚实 fail-closed）。 */
   intentCompiler?: PayswapIntentCompiler;
   routeDiscovery?: PayswapRouteDiscovery;
+  opportunityDiscovery?: PayswapOpportunityDiscovery;
 }
 
 export interface PayswapBrokerDispatch {
@@ -226,6 +237,7 @@ export function createPayswapBrokerDispatch(
   const intentEligibilityReader = options.intentEligibilityReader;
   const intentCompiler = options.intentCompiler;
   const routeDiscovery = options.routeDiscovery;
+  const opportunityDiscovery = options.opportunityDiscovery;
   return {
     async resolveRequest(request, context) {
       const schema = PAYSWAP_OPERATION_PARAMS_SCHEMAS[request.op as PayswapBrokerOp];
@@ -354,11 +366,19 @@ export function createPayswapBrokerDispatch(
         routeDiscovery !== undefined
       ) {
         let data: PayswapRouteDiscoveryWireData;
+        const intentId = (params.data as { intentId: string }).intentId;
+        const reqContext: PayswapRequestContext = {
+          sessionId: request.sessionId,
+          ...(request.workspaceKey !== undefined ? { workspaceKey: request.workspaceKey } : {}),
+        };
         try {
-          data = await routeDiscovery((params.data as { intentId: string }).intentId, {
-            sessionId: request.sessionId,
-            ...(request.workspaceKey !== undefined ? { workspaceKey: request.workspaceKey } : {}),
-          });
+          data = await routeDiscovery(intentId, reqContext);
+          if (data.kind === "routes" && opportunityDiscovery !== undefined) {
+            const opp = await opportunityDiscovery(intentId, reqContext);
+            if (opp.kind === "opportunities") {
+              data = { ...data, opportunities: opp };
+            }
+          }
         } catch {
           return { kind: "refused", code: "internal_error", retryable: false };
         }
