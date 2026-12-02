@@ -21,6 +21,7 @@ import type {
   PayswapOpportunityEconomics,
   PayswapOpportunityInfeasibilityCode,
   PayswapOpportunityKind,
+  PayswapOpportunityPartyOutcome,
   PayswapOpportunityState,
   PayswapRouteCandidate,
   PayswapRouteLeg,
@@ -141,6 +142,58 @@ export function directLegFor(
     },
   };
 }
+
+function buildPartyOutcomes(
+  obligations: readonly PayswapObligationRef[],
+  settlementRoute: PayswapRouteCandidate | null,
+  currency: string,
+): PayswapOpportunityPartyOutcome[] {
+  const keys = [
+    ...new Set(obligations.flatMap((o) => [o.payerPartyKey, o.beneficiaryPartyKey])),
+  ].sort();
+  return keys.map((partyKey) => {
+    let originalOutflow = "0.00";
+    let originalInflow = "0.00";
+    for (const o of obligations) {
+      if (o.payerPartyKey === partyKey) originalOutflow = addExactDecimal(originalOutflow, o.amount.value);
+      if (o.beneficiaryPartyKey === partyKey) originalInflow = addExactDecimal(originalInflow, o.amount.value);
+    }
+    let netOutflow = "0.00";
+    let netInflow = "0.00";
+    for (const leg of settlementRoute?.legs ?? []) {
+      if (leg.payer.kind === "connected-account" && leg.payer.principalId === partyKey) {
+        netOutflow = addExactDecimal(netOutflow, leg.amount.value);
+      }
+      if (leg.payee.kind === "verified-recipient" && leg.payee.recipientId === partyKey) {
+        netInflow = addExactDecimal(netInflow, leg.amount.value);
+      }
+    }
+    const role: PayswapOpportunityPartyOutcome["role"] =
+      compareExactDecimal(netOutflow, "0.00") > 0
+        ? "net_payer"
+        : compareExactDecimal(netInflow, "0.00") > 0
+          ? "net_beneficiary"
+          : compareExactDecimal(originalOutflow, "0.00") > 0
+            ? "payer"
+            : "beneficiary";
+    return {
+      partyKey,
+      role,
+      originalOutflow: { value: originalOutflow, currency },
+      originalInflow: { value: originalInflow, currency },
+      netSettlementOutflow: { value: netOutflow, currency },
+      netSettlementInflow: { value: netInflow, currency },
+      consentRequired: true,
+      consentSatisfied: false,
+      canRejectWithoutFundUse: true,
+    };
+  });
+}
+
+const DEFAULT_FAILURE_CONSEQUENCES = [
+  "If any affected principal rejects this proposal, no account or funds are used and original intents remain unchanged.",
+  "If any settlement leg fails during P7 coordinated execution, dependent legs halt without blind rollback and original obligations remain intact.",
+] as const;
 
 /** 结算路由机会组装：P5 evaluator 裁决 → 五态 → WP-C 经济学/度量/条件。 */
 export function assembleRouteOpportunity(params: {
@@ -272,6 +325,9 @@ export function assembleRouteOpportunity(params: {
     executable: false,
     settlementMode: "route_legs",
     obligations,
+    partyOutcomes: buildPartyOutcomes(obligations, settlementRoute, verdict.cost.currency),
+    failureConsequences: [...DEFAULT_FAILURE_CONSEQUENCES],
+    estimatesDistinguishedFromActuals: true,
     settlementRoute,
     settlementVerdict: verdict as unknown as Record<string, unknown>,
     baselineRefs: params.inputs.map((b) => ({
@@ -367,6 +423,9 @@ export function assembleZeroTransferOpportunity(params: {
     executable: false,
     settlementMode: "full_offset_zero_transfer",
     obligations,
+    partyOutcomes: buildPartyOutcomes(obligations, null, currency),
+    failureConsequences: [...DEFAULT_FAILURE_CONSEQUENCES],
+    estimatesDistinguishedFromActuals: true,
     settlementRoute: null,
     settlementVerdict: {
       feasible: allEligible,

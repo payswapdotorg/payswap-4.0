@@ -340,6 +340,11 @@ export async function runZCodeProtocolAgent(
               context.workspaceKey === undefined
                 ? Promise.resolve(payswapIntentUnknown())
                 : activePayswapReaderBridgeClient.discoverRoutes(intentId, context.sessionId, { principalId: PAYSWAP_LOCAL_DESKTOP_PRINCIPAL_ID, workspaceKey: context.workspaceKey }),
+            // P6 wave 3A: additive multi-intent opportunity discovery on the same discover_routes op.
+            opportunityDiscovery: (intentId, context) =>
+              context.workspaceKey === undefined
+                ? Promise.resolve(payswapIntentUnknown())
+                : activePayswapReaderBridgeClient.discoverOpportunities(intentId, context.sessionId, { principalId: PAYSWAP_LOCAL_DESKTOP_PRINCIPAL_ID, workspaceKey: context.workspaceKey }),
             // P5 wave E: liveStateReader — per-dispatch read of the CLI config plugin opt-in state.
             liveStateReader: () => readPayswapLiveStateFromConfig(configResult.config),
           }

@@ -160,6 +160,14 @@ describe("P6 wave O engine — bilateral netting discovery", () => {
     expect(opportunity.settlementMode).toBe("route_legs");
     expect(opportunity.metrics.legCount).toBe(1);
     expect(opportunity.metrics.counterpartyCount).toBeGreaterThanOrEqual(2);
+    expect(opportunity.estimatesDistinguishedFromActuals).toBe(true);
+    expect(opportunity.failureConsequences.length).toBeGreaterThanOrEqual(2);
+    expect(opportunity.partyOutcomes).toHaveLength(2);
+    expect(
+      opportunity.partyOutcomes.every(
+        (p) => p.consentRequired === true && p.canRejectWithoutFundUse === true,
+      ),
+    ).toBe(true);
     expect(opportunity.tradeOffs.some((t) => t.includes("saves 4.00 USD"))).toBe(true);
     // wire 形状过 strict schema（含 settlementVerdict record）。
     const parsed = payswapOpportunityDiscoverySchema.safeParse({

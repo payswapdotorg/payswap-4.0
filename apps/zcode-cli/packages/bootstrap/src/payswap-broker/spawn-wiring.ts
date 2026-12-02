@@ -53,6 +53,7 @@ import type {
   PayswapIntentCompiler,
   PayswapIntentEligibilityReader,
   PayswapLiveStateReader,
+  PayswapOpportunityDiscovery,
   PayswapRouteDiscovery,
 } from "./dispatch.js";
 import type {
@@ -109,6 +110,7 @@ export interface PayswapBrokerCoordinatorOptions {
    */
   intentEligibilityReader?: PayswapIntentEligibilityReader;
   routeDiscovery?: PayswapRouteDiscovery;
+  opportunityDiscovery?: PayswapOpportunityDiscovery;
   /**
    * intent-compiler seam（P5 wave A）：compile_intent 的宿主数据面，经 boot/server 同名缝
    * 转发到 dispatch 数据路径（仍在三码门之内）。缺省 → compile 无数据路径（三码拒答，
@@ -232,6 +234,9 @@ export function createPayswapBrokerCoordinator(
         // 的条件 spread 漏转发 —— boot 永远收不到，discover_routes 恒答三码拒绝。
         ...(options.routeDiscovery !== undefined
           ? { routeDiscovery: options.routeDiscovery }
+          : {}),
+        ...(options.opportunityDiscovery !== undefined
+          ? { opportunityDiscovery: options.opportunityDiscovery }
           : {}),
         sessionScopeResolver: sessionScopeFacade,
         ...(options.entityWorkspaceResolver !== undefined

@@ -192,6 +192,7 @@
   "packages/services/test/payswap-mpp-message-face.test.ts",
   "packages/services/test/payswap-offer-registry.test.ts",
   "packages/services/test/payswap-opportunity-engine.test.ts",
+  "packages/services/test/payswap-chain-vs-psp-comparison.test.ts",
   "packages/services/test/payswap-payment-parties.test.ts",
   "packages/services/test/payswap-paypal-data.test.ts",
   "packages/services/test/payswap-paypal-live-conformance.test.ts",

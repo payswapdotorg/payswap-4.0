@@ -142,7 +142,24 @@ export const payswapOpportunityEconomicsSchema = z
   .strict();
 export type PayswapOpportunityEconomics = z.infer<typeof payswapOpportunityEconomicsSchema>;
 
-/** 机会候选（wave O/O2 形状；P6 永远 `executable: false`）。 */
+/** 规范路线图 P6 条款：逐参与主体成本/收益、同意要求与无资金使用拒绝权。 */
+export const payswapOpportunityPartyOutcomeSchema = z
+  .object({
+    partyKey: z.string().min(1),
+    role: z.enum(["payer", "beneficiary", "net_payer", "net_beneficiary", "participant_bridge"]),
+    originalOutflow: payswapMoneySchema,
+    originalInflow: payswapMoneySchema,
+    netSettlementOutflow: payswapMoneySchema,
+    netSettlementInflow: payswapMoneySchema,
+    consentRequired: z.literal(true),
+    consentSatisfied: z.boolean(),
+    /** 任何受影响方均可拒绝而不动用其账户或资金（规范路线图 P6 强条款）。 */
+    canRejectWithoutFundUse: z.literal(true),
+  })
+  .strict();
+export type PayswapOpportunityPartyOutcome = z.infer<typeof payswapOpportunityPartyOutcomeSchema>;
+
+/** 机会候选（wave O/O2/3B 形状；P6 永远 `executable: false`）。 */
 export const payswapOpportunityCandidateSchema = z
   .object({
     opportunityId: z.string().min(1),
@@ -153,6 +170,12 @@ export const payswapOpportunityCandidateSchema = z
     executable: z.literal(false),
     settlementMode: z.enum(["route_legs", "full_offset_zero_transfer"]),
     obligations: z.array(payswapObligationRefSchema).min(2),
+    /** 每个受影响主体的原义务/净结算/同意与无损拒绝权投影。 */
+    partyOutcomes: z.array(payswapOpportunityPartyOutcomeSchema).min(2),
+    /** 显式失败后果声明（不静默回滚、不动用拒绝方资金、原义务不变）。 */
+    failureConsequences: z.array(z.string().min(1)).min(1),
+    /** 显式区分估费与实费的契约标记。 */
+    estimatesDistinguishedFromActuals: z.literal(true),
     settlementRoute: payswapRouteCandidateSchema.nullable(),
     settlementVerdict: z.record(z.string(), z.unknown()),
     baselineRefs: z
