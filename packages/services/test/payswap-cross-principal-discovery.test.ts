@@ -23,6 +23,7 @@ import {
   createPayswapIntentRuntime,
   payswapCapabilityRecordSchema,
   type PayswapCapabilityRecord,
+  type PayswapIntentRegistry,
 } from "@zcode/services/node";
 
 const NOW = "2026-12-02T14:00:00.000Z";
@@ -43,9 +44,13 @@ function capabilityRecord(connectionId: string): PayswapCapabilityRecord {
       {
         operation: "collections.read",
         status: "enabled",
+        // eligibility 法则 4：query 携带约束的每个维度都须有记录内结构化 restriction
+        // （缺席 = eligibility_constraint_unevidenced，不乐观默认）—— directLegFor
+        // 的结算查询恒携带 currency/purpose/recipientKind 三维。
         restrictions: [
           { kind: "currency", allow: ["USD"] },
           { kind: "purpose", allow: ["family_support"] },
+          { kind: "recipientKind", allow: ["verified-recipient"] },
         ],
       },
     ],
@@ -96,15 +101,17 @@ function runtimeDependencies(): RuntimeDependencies {
   };
 }
 
-/** GREEN 把聚合读取半提升为依赖契约字段；RED 经双重断言注入（只量行为差）。 */
+/** wave V7 聚合读取半的条目形态（GREEN 起为依赖契约字段 —— 不再需要双重断言）。 */
+type CounterpartyEntry = {
+  intent: NonNullable<ReturnType<PayswapIntentRegistry["latest"]>>;
+  scope: { principalId: string; workspaceKey: string };
+};
+
 function withCounterpartyReader(
   deps: RuntimeDependencies,
-  reader: () => readonly {
-    intent: unknown;
-    scope: { principalId: string; workspaceKey: string };
-  }[],
+  reader: () => readonly CounterpartyEntry[],
 ): RuntimeDependencies {
-  return { ...deps, resolveCounterpartyIntents: reader } as unknown as RuntimeDependencies;
+  return { ...deps, resolveCounterpartyIntents: reader };
 }
 
 describe("P6 wave V7 — cross-principal opportunity discovery seam (finding D / P7 first integration)", () => {
@@ -127,10 +134,7 @@ describe("P6 wave V7 — cross-principal opportunity discovery seam (finding D /
     const sharedRegistry = createPayswapIntentRegistry();
     // 同一 runtime 实例（scope 索引按实例持有）；聚合读取半在生产形态下由宿主在
     // 创建时供给 —— 读取半闭包经 holder 引用 compile 之后的声明（registry.latest）。
-    let counterpartyEntries: {
-      intent: unknown;
-      scope: { principalId: string; workspaceKey: string };
-    }[] = [];
+    let counterpartyEntries: CounterpartyEntry[] = [];
     const runtime = createPayswapIntentRuntime(
       withCounterpartyReader({ ...runtimeDependencies(), registry: sharedRegistry }, () => counterpartyEntries),
     );
@@ -173,10 +177,7 @@ describe("P6 wave V7 — cross-principal opportunity discovery seam (finding D /
 
   it("same-principal seam entries are ignored (the registry owns same-scope intents) — no duplicated obligations", async () => {
     const sharedRegistry = createPayswapIntentRegistry();
-    let counterpartyEntries: {
-      intent: unknown;
-      scope: { principalId: string; workspaceKey: string };
-    }[] = [];
+    let counterpartyEntries: CounterpartyEntry[] = [];
     const runtime = createPayswapIntentRuntime(
       withCounterpartyReader({ ...runtimeDependencies(), registry: sharedRegistry }, () => counterpartyEntries),
     );

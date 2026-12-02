@@ -1121,7 +1121,7 @@ packages A/B/C；`shared/src/payswap/opportunity.ts` 契约半 +
   来源，同理不投机映射。
 
 **P6 wave V7 —— 跨主体机会发现接缝（cross-principal opportunity discovery seam，2026-12-02；TL2 交接
-评审 finding D / P7 首个集成测试；`intentRuntime.ts` 依赖契约扩展 + 跨主体发现电池）：
+评审 finding D / P7 首个集成测试；`intentRuntime.ts` 依赖契约扩展 + 跨主体发现电池 + P4 restriction 词汇补全）：
 
 - **结构缺口**：runtime 的 discoverOpportunities 只聚合同 scope 的已声明 send intent ——
   desktop 单主体 scope 结构性诚实空集（P6 记录边界）；引擎面本身与 scope 无关（义务是
@@ -1138,8 +1138,17 @@ packages A/B/C；`shared/src/payswap/opportunity.ts` 契约半 +
 - **wire 边界（P7 server 模型政策）**：counterparty intent id 进入 consideredIntentIds /
   机会 obligations 是 server 端多主体模型的可见性政策面；desktop 生产装配不供给本接缝
   （缺席 = 单主体诚实空，P6 边界原样成立）。
-- **无 schema 变更、无桌面装配变更**（纯 services 层接缝 + 电池；机会 wire 既有 strict
-  schema 原样覆盖）。
+- **桌面装配零变更**（纯 services 层接缝 + 电池；机会 wire 既有 strict schema 原样覆盖）。
+- **P4 词汇补全（集成测试暴露的实现缺陷）**：P4 wave 2 法则块把 recipientKind 列为可裁决
+  约束维度（记录有该类 restriction → 按其裁决），但 `PAYSWAP_CAPABILITY_RESTRICTION_KINDS`
+  从未收录该 kind —— 任何 schema 合法能力记录都无法承载 recipientKind restriction，而编译器
+  （intent eligibilityQuery）、P5 composer 腿查询与 P6 引擎结算腿查询恒携带
+  recipientKind=verified-recipient → 真实资格面恒被 `eligibility_constraint_unevidenced` 拒绝
+  （P5/P6 电池因在答案层 stub 资格而从未暴露；生产旅程因 typed 拒绝是诚实答案而未崩溃 ——
+  基线 verdict 恒不可行）。修复 = additive 闭集补全（`recipientKind`，purpose 与 rate-limit
+  之间）；unevidenced 法则原样 —— 记录仍须显式携带该类结构化 restriction 才可裁决（不乐观
+  默认不变）。RED 证据 = V7 电池 fixture 的 schema 合法 restriction 被现状 schema 拒绝
+  （ZodError invalid_value，4/4 行实测失败）。
 
 **P6 wave V6 —— chain/PSP 比较器证据边界（comparator evidence boundary，2026-12-02；TL2 交接
 评审 finding E 的生产纠正；`opportunity/chainVsPspComparison.ts` + shared `chain-comparison.ts`
