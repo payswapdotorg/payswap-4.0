@@ -56,6 +56,7 @@ import {
   type PayswapPspKeyStoreDependencies,
   type PayswapPspSafeStoragePort,
 } from "./pspCredentialKeyStore.js";
+import type { PayswapProtocolTrustContext } from "@zcode/shared/payswap";
 import type { PayswapAccountRuntimeDependencies } from "@zcode/services/node";
 
 /** E2E 观察桥的进程内挂点（仅 shouldEnableE2ETestBridge 为真时存在）。 */
@@ -148,6 +149,11 @@ export interface InstallDesktopPayswapConnectionsOptions {
   intentResolvers?: PayswapDesktopIntentResolvers;
   /** 意图运行时的时钟/铸造/新鲜度覆盖（全缺省 —— accountRuntimeWiring 法则 7）。 */
   intentRuntimeOptions?: PayswapDesktopIntentRuntimeOptions;
+  /**
+   * P6 wave V2 —— 协议宿主信任上下文（操作员显式 provision）。缺省 = 不传 →
+   * 生产缺省 fail-closed 空集（全部验证答 unable-to-verify 直到显式 provision）。
+   */
+  protocolTrustContext?: PayswapProtocolTrustContext;
   /** ipcMain（缺省 = Electron ipcMain；测试注入面）。 */
   ipcMain?: Pick<IpcMain, "handle" | "removeHandler">;
   /** 预热/internal 故障观察面（fail-safe 降级不抛出；此处可见）。 */
@@ -215,6 +221,10 @@ export function installDesktopPayswapConnections(
     ...(options.intentResolvers !== undefined ? { intentResolvers: options.intentResolvers } : {}),
     ...(options.intentRuntimeOptions !== undefined
       ? { intentRuntimeOptions: options.intentRuntimeOptions }
+      : {}),
+    // P6 wave V2：协议宿主信任上下文同名转发（缺省不传 = fail-closed 空集）。
+    ...(options.protocolTrustContext !== undefined
+      ? { protocolTrustContext: options.protocolTrustContext }
       : {}),
   });
   const registration = installPayswapDesktopConnectionIpc({

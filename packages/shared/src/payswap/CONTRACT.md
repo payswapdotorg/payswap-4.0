@@ -1136,3 +1136,37 @@ opportunityRanking,opportunityEngine}.ts` 五切片 —— 单文件 ≤ 800 行
   不等额环残余腿 + 非环诚实缺席 + 参与方辅助 + 条件机会 + 排序 rationale +
   strict wire schema）；`payswap-verify-inbound-wave2.test.ts` 6 用例（AP2
   ES256 全对抗矩阵 + MPP voucher 全对抗矩阵 + 映射门五臂对抗）。
+
+**P6 wave W2 —— 生产装配集成（2026-12-02；handoff §8「integrated into the real
+Windows production assembly and covered by CI」的落地半；`account-reader-bridge.ts`
++ 新 `account-reader-bridge-client.ts` + `accountRuntimeWiring.ts` +
+`desktopPayswapBootstrap.ts` + 两条 desktop 装配电池）：
+
+- **桥面 additive 演化**：reader 桥第六 face `discover_opportunities`（与 wave E
+  加 discover_routes 同一演化模式 —— desktop main 面，**闭集六 broker op 不扩**：
+  plugin 工具面决策仍是 P6 gate PR 项）。请求形状与 route 面同构（intentId +
+  sessionId hint 透传 + resolvedScope 跨桥）；响应值法则 = shared
+  opportunity.ts 的 `payswapOpportunityDiscoverySchema` 直接复用（叶子单一事实
+  源）+ intent_unknown 拒绝臂；intent 60s 预算同款；resolvers 缺席 = 诚实
+  reader_error。**stub 抽出**：桥 client 切片住新
+  `account-reader-bridge-client.ts`（法则全文住主文件 —— 单文件 ≤ 800 行纪律；
+  barrel 双 re-export，消费面 import 不变）。
+- **desktop 装配接线**：`accountRuntimeWiring.serve()` 恰接线第四意图面
+  `intentOpportunityReader`（同一 intent 运行时 —— 单注册表；机会恒
+  `executable: false`）。
+- **协议信任上下文生产面**：`PayswapDesktopAccountRuntimeOptions` +
+  `InstallDesktopPayswapConnectionsOptions` 增补 `protocolTrustContext`（同名
+  转发 —— wave W 的「options 面声明 ≠ 缝被消费」缺陷纪律的反面教材，
+  bootstrap 转发在案）。缺省不传 = 生产缺省 fail-closed 空集（全部验证答
+  unable-to-verify 直到操作员显式 provision）。
+- **装配电池（CI 注册）**：
+  - `payswap-account-runtime-wiring-opportunity.test.ts`（4 用例；RED 4/4 于
+    unmodified base）：真实装配 + 真实桥端到端 —— 同主体双 send → 诚实空
+    （桌面单主体边界）；单 intent 诚实空；跨 scope → intent_unknown；
+    resolvers 缺席 → 诚实 reader_error。strict wire schema 端到端校验。
+  - `payswap-protocol-verify-wiring.test.ts`（3 用例；RED 2/3 于 unmodified
+    base —— 未接线 reader_error 臂在 base 亦真）：生产缺省 fail-closed（真实
+    装配 verifyInbound → unable-to-verify + 映射门拒未验证结局 + 未消费不
+    烧）；provision 后真实 EIP-3009 签名在真实监督运行时里 verified +
+    两面孔单次互斥 + 映射门 admitted + 零 provider IO/零键仓读；verified
+    重放状态活过账户运行时重建（法则 6 经真实装配证明）。

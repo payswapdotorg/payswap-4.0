@@ -54,6 +54,7 @@ export * from "./intent-codes.js";
 export * from "./eligibility-query.js";
 export * from "./eligibility-answer.js";
 export * from "./account-reader-bridge.js";
+export * from "./account-reader-bridge-client.js";
 export * from "./protocols/protocol-facts.js";
 export * from "./protocols/protocol-contract.js";
 export * from "./protocols/verify-inbound.js";
