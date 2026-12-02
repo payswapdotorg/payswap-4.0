@@ -1133,8 +1133,9 @@ packages A/B/C；`shared/src/payswap/opportunity.ts` 契约半 +
 - **法则 2 不削弱**：跨 scope 的 intentId 解析（compile/check/discover 入口的 scope 复核）恒
   intent_unknown —— 聚合只为发现输入，不给调用方他方 intent 的解析权。
 - **聚合过滤法则**：仅 kind = send；仅 scope.principalId ≠ 调用方 principalId（同主体条目由
-  注册表拥有，接缝重复提供 = 忽略）；合并集按 intentId 字典序确定性排序；合并 send 集 < 2
-  → 诚实空（现状法则原样）。
+  注册表拥有，接缝重复提供 = 忽略）；**跨主体条目按 intentId 去重（注册表全局唯一法则的投影
+  —— 宿主枚举重复提供同一条目 = 忽略，不得产生重复机会）**；合并集按 intentId 字典序确定性
+  排序；合并 send 集 < 2 → 诚实空（现状法则原样）。
 - **wire 边界（P7 server 模型政策）**：counterparty intent id 进入 consideredIntentIds /
   机会 obligations 是 server 端多主体模型的可见性政策面；desktop 生产装配不供给本接缝
   （缺席 = 单主体诚实空，P6 边界原样成立）。

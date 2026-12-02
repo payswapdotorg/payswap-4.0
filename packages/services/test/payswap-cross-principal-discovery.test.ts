@@ -216,4 +216,27 @@ describe("P6 wave V7 — cross-principal opportunity discovery seam (finding D /
       (crossScopeOpportunities as unknown as { refusal?: { code?: string } }).refusal?.code,
     ).toBe("intent_unknown");
   });
+
+  it("duplicate counterparty entries are ignored (one entry per intentId - a duplicated host enumeration must not mint duplicate opportunities)", async () => {
+    const sharedRegistry = createPayswapIntentRegistry();
+    let counterpartyEntries: CounterpartyEntry[] = [];
+    const runtime = createPayswapIntentRuntime(
+      withCounterpartyReader({ ...runtimeDependencies(), registry: sharedRegistry }, () => counterpartyEntries),
+    );
+    const compiledA = await runtime.compile(sendDraft("principal-b", "100.00"), "sess-a");
+    if (compiledA.kind !== "compiled") throw new Error(`expected compiled, got ${JSON.stringify(compiledA)}`);
+    const compiledB = await runtime.compile(sendDraft("principal-a", "40.00"), "sess-b");
+    if (compiledB.kind !== "compiled") throw new Error(`expected compiled, got ${JSON.stringify(compiledB)}`);
+    const entry = { intent: sharedRegistry.latest(compiledB.intentId)!, scope: SCOPE_B };
+    // 宿主枚举缺陷形态：同一跨主体条目重复提供 —— 聚合必须去重，不得产生重复机会。
+    counterpartyEntries = [entry, { ...entry }];
+
+    const wire = await runtime.discoverOpportunities(compiledA.intentId, "sess-a");
+    if (wire.kind !== "opportunities") throw new Error(`expected opportunities, got ${JSON.stringify(wire)}`);
+    expect(wire.opportunities).toHaveLength(1);
+    const netting = wire.opportunities.filter(
+      (o) => o.kind === "bilateral_netting" && o.settlementMode === "route_legs",
+    );
+    expect(netting).toHaveLength(1);
+  });
 });
