@@ -1,6 +1,8 @@
 /**
  * PaySwap P6 wave 3B —— 确定性 区块链 vs PSP 路由比较器（规范路线图 P6
  * Acceptance 条款实现；零浮点 BigInt exact 运算、无 IO、无时钟）。
+ * wave V6（TL2 finding E）：证据裁决仅 presence-only —— eligible 恒 provisional
+ * （typed evidenceAdjudication），pspEvidenceRef 缺席 fail-closed（psp_evidence_missing）。
  */
 
 import type {
@@ -70,6 +72,15 @@ export function comparePayswapChainVsPspRoutes(
       }
     }
 
+    // 3.5) PSP 证据 fail-closed（wave V6 finding E）：pspEvidenceRef 缺席/空白 = 无任何
+    // PSP 能力证据 → 不再凭空 eligible（chain_evidence_unsigned 同款镜像）。
+    if (
+      option.railFamily === "psp" &&
+      (option.pspEvidenceRef === undefined || option.pspEvidenceRef.trim().length === 0)
+    ) {
+      blockers.push("psp_evidence_missing");
+    }
+
     // 4) 币种一致性与估费/实费严格分离（exact BigInt，零浮点）。
     let estimatedCostTotal = "0.00";
     let actualEvidenceCostTotal = "0.00";
@@ -119,6 +130,13 @@ export function comparePayswapChainVsPspRoutes(
     if (networkCongestion === "high" || networkCongestion === "degraded") {
       tradeOffs.push(`network congestion is ${networkCongestion}`);
     }
+    // wave V6（finding E）：eligible 资格恒 provisional —— 证据引用仅做存在性/新鲜度
+    // 检查，真实性裁决在上游 host 证据权威；显式声明依赖上游验证。
+    if (blockers.length === 0) {
+      tradeOffs.push(
+        "eligibility is provisional: evidence references are presence-checked only and have not been validated against host evidence authorities",
+      );
+    }
 
     rawVerdicts.push({
       optionId: option.optionId,
@@ -136,6 +154,7 @@ export function comparePayswapChainVsPspRoutes(
       networkCongestion,
       privacy: option.privacy,
       blockerCodes: [...new Set(blockers)],
+      evidenceAdjudication: "presence-checked-provisional",
       tradeOffs,
     });
   }

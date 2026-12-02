@@ -173,19 +173,11 @@ describe("P6 wave V6 — comparator evidence boundary (finding E)", () => {
       now: NOW,
     });
     const byId = Object.fromEntries(result.verdicts.map((v) => [v.optionId, v]));
-    // RED 核心：PSP 无能力证据 → 不再凭空 eligible（typed blocker，chain_evidence_unsigned 镜像）。
+    // PSP 无能力证据 → 不凭空 eligible（typed blocker，chain_evidence_unsigned 镜像）。
     expect(byId["opt-psp-no-evidence"]?.eligible).toBe(false);
-    expect(
-      (byId["opt-psp-no-evidence"]?.blockerCodes as readonly string[] | undefined)?.includes(
-        "psp_evidence_missing",
-      ),
-    ).toBe(true);
+    expect(byId["opt-psp-no-evidence"]?.blockerCodes).toContain("psp_evidence_missing");
     expect(byId["opt-psp-blank-evidence"]?.eligible).toBe(false);
-    expect(
-      (byId["opt-psp-blank-evidence"]?.blockerCodes as readonly string[] | undefined)?.includes(
-        "psp_evidence_missing",
-      ),
-    ).toBe(true);
+    expect(byId["opt-psp-blank-evidence"]?.blockerCodes).toContain("psp_evidence_missing");
   });
 
   it("eligible verdicts are explicitly provisional: presence-only evidence adjudication (typed field + standing trade-off)", () => {
@@ -199,9 +191,7 @@ describe("P6 wave V6 — comparator evidence boundary (finding E)", () => {
     expect(byId["opt-psp-evidenced"]?.eligible).toBe(true);
     expect(byId["opt-chain-fresh"]?.eligible).toBe(true);
     for (const verdict of result.verdicts) {
-      expect(
-        (verdict as unknown as { evidenceAdjudication?: string }).evidenceAdjudication,
-      ).toBe("presence-checked-provisional");
+      expect(verdict.evidenceAdjudication).toBe("presence-checked-provisional");
     }
     for (const verdict of result.verdicts) {
       if (!verdict.eligible) continue;
