@@ -48,6 +48,7 @@ import {
 } from "../eligibility/eligibilityEngine.js";
 import { discoverPayswapRoutes } from "../route/routeDiscovery.js";
 import { evaluatePayswapRoutes } from "../route/routeEvaluation.js";
+import type { PayswapRouteFxConversionEvidence } from "../route/routeEvaluation.js";
 import { discoverPayswapOpportunities } from "../opportunity/opportunityEngine.js";
 import type { PayswapCapabilityRecord } from "../capability/capabilityRegistry.js";
 import {
@@ -62,6 +63,7 @@ import {
   type PayswapOpportunityDiscoveryWireData,
   type PayswapRouteCandidate,
   type PayswapRouteDiscoveryWireData,
+  type PayswapRouteParticipantOffer,
 } from "@zcode/shared/payswap";
 
 /** host 从已解析会话解析出的作用域（§8 已解析事实 —— 永不来自模型输入）。 */
@@ -95,6 +97,15 @@ export interface PayswapIntentRuntimeDependencies {
    * 参与发现 —— honest enumeration）。
    */
   readonly resolveParticipants?: () => readonly PayswapParticipantCapabilityEvidence[];
+  /**
+   * wave V4（TL2 交接评审 finding B）—— 宿主 offer 注册表按 routeId 的读取半
+   * （参与方显式声明的补偿唯一证据源；composer law 5 不变 —— 本模块永不 mint
+   * offers）。discoverRoutes/baseline 按候选 routeId 现取注入 evaluator；缺席 =
+   * 诚实空。
+   */
+  readonly resolveParticipantOffers?: (routeId: string) => readonly PayswapRouteParticipantOffer[];
+  /** wave V4 —— FX 换算证据读取半；机会面输入原样透传（evaluator fail-closed 照旧）。 */
+  readonly resolveFxConversions?: () => readonly PayswapRouteFxConversionEvidence[];
 }
 
 export interface PayswapIntentRuntime {
@@ -314,9 +325,12 @@ export function createPayswapIntentRuntime(
         eligibilityAnswers.push({ legId: leg.legId, answer });
       }
     }
+    const participantOffers = discovery.candidates.flatMap((candidate) =>
+      dependencies.resolveParticipantOffers?.(candidate.routeId) ?? [],
+    );
     const evaluation = evaluatePayswapRoutes({
       candidates: discovery.candidates,
-      offers: discovery.offers,
+      offers: participantOffers,
       eligibilityAnswers,
       now: dependencies.now(),
     });
@@ -417,9 +431,12 @@ export function createPayswapIntentRuntime(
           eligibilityAnswers.push({ legId: leg.legId, answer });
         }
       }
+      const participantOffers = discovery.candidates.flatMap((candidate) =>
+        dependencies.resolveParticipantOffers?.(candidate.routeId) ?? [],
+      );
       const evaluation = evaluatePayswapRoutes({
         candidates: discovery.candidates,
-        offers: discovery.offers,
+        offers: participantOffers,
         eligibilityAnswers,
         now: dependencies.now(),
       });
@@ -438,9 +455,11 @@ export function createPayswapIntentRuntime(
       });
     }
 
+    const fxConversions = dependencies.resolveFxConversions?.() ?? [];
     const outcome = discoverPayswapOpportunities({
       obligations,
       offers: allOffers,
+      fxConversions,
       resolveSettlementEligibility: (query) => {
         // 同步签名下的现取不可能（resolver 是 async）—— 结算腿的 eligibility
         // 在构造前已由 baseline 循环按 connectionId 记忆化；此处直取缓存，

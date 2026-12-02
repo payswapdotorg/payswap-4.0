@@ -23,6 +23,8 @@ import {
   type PayswapCapabilityRecord,
 } from "@zcode/services/node";
 import type { PayswapAccountService } from "@zcode/services/node";
+import type { PayswapRouteFxConversionEvidence } from "@zcode/services/node";
+import type { PayswapParticipantCapabilityEvidence, PayswapRouteParticipantOffer } from "@zcode/shared/payswap";
 import type { PayswapDesktopIntentResolvers } from "./accountRuntimeWiring.js";
 import type { PayswapVerifiedRecipientEvidenceRegistry } from "./recipientEvidenceRegistry.js";
 
@@ -50,6 +52,15 @@ export interface PayswapProductionIntentResolverDependencies {
    * 编译器 typed `recipient_evidence_required`，不伪造证据）。
    */
   readonly recipientRegistry?: PayswapVerifiedRecipientEvidenceRegistry;
+  /**
+   * wave V4（TL2 finding B）—— 生产 offer 注册表按 routeId 的读取半（参与方显式
+   * 声明的补偿唯一证据源；宿主自有注册表实例，工厂只透传读取半）；缺席 = 诚实空。
+   */
+  readonly resolveParticipantOffers?: (routeId: string) => readonly PayswapRouteParticipantOffer[];
+  /** wave V4 —— rail-bridge 参与方证据读取半（证据源在场时供给）；缺席 = 诚实空。 */
+  readonly resolveParticipants?: () => readonly PayswapParticipantCapabilityEvidence[];
+  /** wave V4 —— FX 换算证据读取半（evaluator fail-closed 照旧）；缺席 = 诚实空。 */
+  readonly resolveFxConversions?: () => readonly PayswapRouteFxConversionEvidence[];
 }
 
 /**
@@ -104,5 +115,15 @@ export function createPayswapProductionIntentResolvers(
     // 校验都在声明时完成 —— 读取半是纯查表）；注册表缺席 → 恒 null（诚实缺席）。
     resolveRecipientEvidence: (recipientId) =>
       dependencies.recipientRegistry?.resolve(recipientId) ?? null,
+    // wave V4（TL2 finding B）：证据源在场时透传宿主读取半；缺席 = 诚实空。
+    ...(dependencies.resolveParticipants === undefined
+      ? {}
+      : { resolveParticipants: () => dependencies.resolveParticipants!() }),
+    ...(dependencies.resolveParticipantOffers === undefined
+      ? {}
+      : { resolveParticipantOffers: (routeId: string) => dependencies.resolveParticipantOffers!(routeId) }),
+    ...(dependencies.resolveFxConversions === undefined
+      ? {}
+      : { resolveFxConversions: () => dependencies.resolveFxConversions!() }),
   };
 }
