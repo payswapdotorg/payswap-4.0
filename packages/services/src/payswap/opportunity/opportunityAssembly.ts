@@ -312,10 +312,25 @@ export function assembleRouteOpportunity(params: {
   // evaluator —— 批内其他机会的 route 专属 offers 不污染本机会（归属裁决仍在
   // evaluator；route face 的悬挂腿拒绝法则对直接调用方照旧）。RED 电池实测暴露
   // 的批 offer 中毒缺陷由此修复。
+  // wave T（T-B1）：过期裁决在发现面（now 注入；注册表无时钟法则不变）——
+  // 已过期（或 expiresAt 不可解析 = fail-closed）的 covering offer 不进 evaluator、
+  // 不再 covering、不再计同意/投影，typed participant_offer_expired 条件披露，
+  // 状态落 expired_or_stale（下方阶梯 stale 最优先）。
   const candidateLegIds = new Set(settlementRoute.legs.map((leg) => leg.legId));
-  const routeOffers = params.offers.filter((offer) =>
+  const nowMs = Date.parse(params.now);
+  const wouldCover = params.offers.filter((offer) =>
     offer.legIds.every((legId) => candidateLegIds.has(legId)),
   );
+  const expiredCoveringOffers = wouldCover.filter((offer) => {
+    if (offer.expiresAt === undefined) return false;
+    const expiresMs = Date.parse(offer.expiresAt);
+    return !Number.isFinite(expiresMs) || expiresMs <= nowMs;
+  });
+  const expiredOfferSet = new Set(expiredCoveringOffers);
+  const expiredParticipantIds = new Set(
+    expiredCoveringOffers.map((offer) => offer.participant.participantId),
+  );
+  const routeOffers = wouldCover.filter((offer) => !expiredOfferSet.has(offer));
   const evaluation = evaluatePayswapRoutes({
     candidates: [settlementRoute],
     offers: routeOffers,
@@ -381,6 +396,19 @@ export function assembleRouteOpportunity(params: {
     });
   }
 
+  // wave T（T-B1）：失效的 covering offer = 参与方承诺在时间上失效 —— typed 条件
+  // 显式披露（§3 offer contract「Expiry and freshness」）；提案永不因失效 offer 可行，
+  // 失效方的补偿投影随之撤销（expired ≠ proposed/accepted，投影缺席）。
+  for (const expiredOffer of expiredCoveringOffers) {
+    conditions.push({
+      conditionId: `cond:expired:${expiredOffer.participant.participantId}:${settlementRoute.routeId}`,
+      kind: "participant_offer_expired",
+      description: `Participant '${expiredOffer.participant.participantId}' covering offer expired at '${expiredOffer.expiresAt ?? "unparseable"}' (now '${params.now}'); the commitment is no longer live.`,
+      satisfied: false,
+      subjectRef: expiredOffer.participant.participantId,
+    });
+  }
+
   // wave V5（同意语义）：无 proposed offer 的可用桥接方 = 从未表达同意 —— fail-closed
   // 逐参与方条件 + 状态门。unavailable 参与方由 wave O2 可用性条件治理，不重复门控。
   const participantAvailableOnRoute = (participantId: string): boolean => {
@@ -405,6 +433,7 @@ export function assembleRouteOpportunity(params: {
       const alreadyConditioned = conditions.some(
         (c) => c.kind === "participant_acceptance_required" && c.subjectRef === participantId,
       );
+      if (expiredParticipantIds.has(participantId)) continue; // wave T：expired 条件已披露该参与方的失效事实（不重复 cond:consent）
       if (alreadyConditioned) continue; // V4 的 cond:accept 条件已表达该参与方的未决同意
       const servedLegIds = settlementRoute.legs
         .filter(
@@ -435,6 +464,8 @@ export function assembleRouteOpportunity(params: {
     (c) => c.kind === "evidence_refresh_required" && !c.satisfied,
   );
   const staleVerdictDependency = verdict.blockers.some((b) => b.code === "route_fx_evidence_stale");
+  // wave T（T-B1）：失效 covering offer 是 stale 类时间事实 —— 阶梯最优先。
+  const expiredOfferOutstanding = expiredCoveringOffers.length > 0;
   const participantOfferMissing = participantIdsOnRoute(settlementRoute).some(
     (participantId) =>
       participantAvailableOnRoute(participantId) &&
@@ -448,7 +479,7 @@ export function assembleRouteOpportunity(params: {
     ? "evidence_supported"
     : "mathematically_possible";
   if (evidencePresent) {
-    if (staleVerdictDependency || staleEvidenceOutstanding) {
+    if (staleVerdictDependency || staleEvidenceOutstanding || expiredOfferOutstanding) {
       state = "expired_or_stale";
       if (!verdict.feasible) {
         infeasibility.push("opportunity_settlement_ineligible");

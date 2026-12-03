@@ -59,6 +59,7 @@ export const payswapOpportunityConditionKindCodes = [
   "evidence_refresh_required",
   "participant_compensation_currency_ambiguous",
   "participant_participation_declined",
+  "participant_offer_expired",
 ] as const;
 export type PayswapOpportunityConditionKind =
   (typeof payswapOpportunityConditionKindCodes)[number];
