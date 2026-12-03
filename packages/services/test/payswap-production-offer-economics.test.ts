@@ -342,3 +342,119 @@ describe("wave V4 production offer economics — engine ranking on registry-decl
     expect(outcome.opportunities).toEqual([]);
   });
 });
+
+describe("wave V8 per-party compensation projection — own-currency facts on party rows", () => {
+  function offerForCurrency(participantId: string, legIds: string[], compensation: string, currency: string) {
+    return {
+      participant: participantEvidence(participantId),
+      legIds,
+      compensation: { value: compensation, currency },
+      evidenceRefs: [`offer-evidence-${participantId}`],
+      status: "proposed" as const,
+    };
+  }
+
+  function nettingPair(intentAPrefix: string) {
+    return [
+      obligation(sendIntent({ intentId: `${intentAPrefix}a1`, principalId: "p-1", recipientId: "p-2", value: "100.00" }), "5.00"),
+      obligation(sendIntent({ intentId: `${intentAPrefix}a2`, principalId: "p-2", recipientId: "p-1", value: "40.00" }), "5.00"),
+    ];
+  }
+
+  it("each participant's declared compensation is projected verbatim on its own party row (own currency; proposal fact, not consent)", () => {
+    const pair = nettingPair("i-v8");
+    const first = discoverPayswapOpportunities(engineInput(pair));
+    expect(first.kind).toBe("discovered");
+    if (first.kind !== "discovered") return;
+    const nettingLegId = first.opportunities[0]!.settlementRoute.legs[0]!.legId;
+
+    const registry = createPayswapOfferRegistry();
+    const declared = registry.declare(offerForCurrency("part-v8-1", [nettingLegId], "2.50", "USD"), "route:i-v8a1");
+    const ranked = discoverPayswapOpportunities(engineInput(pair, { offers: [declared] }));
+    expect(ranked.kind).toBe("discovered");
+    if (ranked.kind !== "discovered") return;
+    expect(ranked.opportunities).toHaveLength(1);
+    const opportunity = ranked.opportunities[0]!;
+
+    const participantRow = opportunity.partyOutcomes.find((p) => p.partyKey === "part-v8-1");
+    expect(participantRow).toBeDefined();
+    if (participantRow === undefined) return;
+    // own-currency 逐字投影（§4「its proposed compensation」）—— proposed 也投影（提案事实）。
+    expect(participantRow.projectedCompensation).toEqual({ value: "2.50", currency: "USD" });
+    // 投影不铸同意：proposed → consentSatisfied 仍 false（V5 法则原样）。
+    expect(participantRow.consentSatisfied).toBe(false);
+
+    // 主体行永不携带补偿投影（补偿只属于参与方）。
+    for (const row of opportunity.partyOutcomes) {
+      if (row.partyKey === "part-v8-1") continue;
+      expect("projectedCompensation" in row).toBe(false);
+    }
+
+    // route 级归一化总量照旧（engine 法则原样）：聚合与逐字投影并存，不互替。
+    expect(opportunity.economics?.participantCompensationTotal).toBe("2.50");
+  });
+
+  it("a foreign-currency offer keeps its declared currency on the party row while the route-level total stays normalized (FX evidence required)", () => {
+    const pair = nettingPair("i-v8f");
+    const first = discoverPayswapOpportunities(engineInput(pair));
+    expect(first.kind).toBe("discovered");
+    if (first.kind !== "discovered") return;
+    const nettingLegId = first.opportunities[0]!.settlementRoute.legs[0]!.legId;
+
+    const registry = createPayswapOfferRegistry();
+    const declared = registry.declare(offerForCurrency("part-v8-2", [nettingLegId], "2.30", "EUR"), "route:i-v8fa1");
+    const ranked = discoverPayswapOpportunities(
+      engineInput(pair, {
+        offers: [declared],
+        fxConversions: [
+          { evidenceRef: "fx-v8-eur", fromCurrency: "EUR", toCurrency: "USD", rate: "1.10", observedAt: NOW, expiresAt: "2026-12-02T10:00:00.000Z" },
+        ],
+      }),
+    );
+    expect(ranked.kind).toBe("discovered");
+    if (ranked.kind !== "discovered") return;
+    const opportunity = ranked.opportunities[0]!;
+    const participantRow = opportunity.partyOutcomes.find((p) => p.partyKey === "part-v8-2");
+    expect(participantRow).toBeDefined();
+    if (participantRow === undefined) return;
+    // own currency 逐字：行面保持 EUR 声明事实，绝不静默换成 USD（§3 不可比禁令）。
+    expect(participantRow.projectedCompensation).toEqual({ value: "2.30", currency: "EUR" });
+    // route 级聚合按显式未过期 FX 归一（engine 法则）：2.30 × 1.10 = 2.53 USD。
+    expect(opportunity.economics?.participantCompensationTotal).toBe("2.53");
+  });
+
+  it("a participant whose covering offers span currencies keeps the projection withheld (typed absent + ambiguous-currency condition)", () => {
+    const pair = nettingPair("i-v8m");
+    const first = discoverPayswapOpportunities(engineInput(pair));
+    expect(first.kind).toBe("discovered");
+    if (first.kind !== "discovered") return;
+    const nettingLegId = first.opportunities[0]!.settlementRoute.legs[0]!.legId;
+
+    const usdOffer = offerForCurrency("part-v8-3", [nettingLegId], "1.00", "USD");
+    const eurOffer = offerForCurrency("part-v8-3", [nettingLegId], "1.00", "EUR");
+    const ranked = discoverPayswapOpportunities(
+      engineInput(pair, {
+        offers: [usdOffer, eurOffer],
+        fxConversions: [
+          { evidenceRef: "fx-v8-mixed", fromCurrency: "EUR", toCurrency: "USD", rate: "1.10", observedAt: NOW, expiresAt: "2026-12-02T10:00:00.000Z" },
+        ],
+      }),
+    );
+    expect(ranked.kind).toBe("discovered");
+    if (ranked.kind !== "discovered") return;
+    const opportunity = ranked.opportunities[0]!;
+    const participantRow = opportunity.partyOutcomes.find((p) => p.partyKey === "part-v8-3");
+    expect(participantRow).toBeDefined();
+    if (participantRow === undefined) return;
+    // 不可比 → 投影缺席（永不混合求和——§3 禁令）。
+    expect("projectedCompensation" in participantRow).toBe(false);
+    // typed 条件：显式披露币种歧义（fail-closed 可见，不留沉默洞）。
+    expect(
+      opportunity.conditions.some(
+        (c) => c.kind === "participant_compensation_currency_ambiguous" && c.subjectRef === "part-v8-3",
+      ),
+    ).toBe(true);
+    // route 级聚合照旧由 engine 逐张归一（显式 FX）：1.00 + 1.10 = 2.10 USD。
+    expect(opportunity.economics?.participantCompensationTotal).toBe("2.10");
+  });
+});

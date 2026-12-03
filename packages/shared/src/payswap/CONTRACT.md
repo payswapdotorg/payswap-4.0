@@ -1120,6 +1120,28 @@ packages A/B/C；`shared/src/payswap/opportunity.ts` 契约半 +
   携带供下游对账（记录的边界，不是沉默的洞）；purpose/description 无协议认证
   来源，同理不投机映射。
 
+**P6 wave V8 —— 逐主体补偿投影（per-party compensation projection，2026-12-03；正式 TL1 交接
+§3/§4「each party's proposed compensation / FX or provider costs it bears」的生产纠正；
+`opportunity.ts` party-outcome schema 加性扩展 + `opportunityAssembly.ts` 投影接线 +
+生产经济学/同意电池补行）：
+
+- **逐主体补偿投影（own-currency 事实）**：partyOutcomes 的参与方行可选携带
+  `projectedCompensation`（Money，参与方 covering offer 声明的补偿**逐字原币**——永不换币折叠、
+  永不零缺省；engine 面 FX 归一化照旧只作用于 route 级 `compensationTotal`，两种面并存不互替：
+  行面 = 参与方声明事实，aggregate 面 = 裁决币种归一量）。无 covering offer 的参与方 = 字段
+  缺席（缺席 ≠ 免费服务——§3 zero-default 禁令）；主体行（payer/beneficiary/net_*）永不携带
+  补偿投影（补偿只属于参与方）。
+- **投影是提案事实，不铸同意**：proposed 与 accepted 的补偿同样投影（§4「its proposed
+  compensation」）；投影不改变 V5 同意裁决——`consentSatisfied` 仍由 covering accepted offer
+  逐腿归属裁决，proposed 投影行照旧 `consentSatisfied: false`。
+- **多 offer 归并法则**：同一参与方的多张 covering offer 补偿按**同币种** exact 求和；跨币种
+  并存 → 字段缺席 + typed 条件（币种不可比永不混合求和——§3 禁令原样）。
+- **FX/费用逐主体归因边界（记录的边界，不是沉默洞）**：换汇证据的 `fxCost` 在 route 级
+  `fxCostTotal` 归集；逐主体 FX 成本归因需腿级付款方费用证据，P6 证据面不携带 → 本波不投影
+  逐主体 FX 成本；`feeCeiling` 逐主体归因同理随腿级费用证据面在 P7 授权切片落地。
+- **schema 仅加性**：party-outcome strict object 只增可选字段；既有电池断言全绿不破；
+  `executable: false` 锁、V5 状态门、V6/V7 法则原样。
+
 **P6 wave V7 —— 跨主体机会发现接缝（cross-principal opportunity discovery seam，2026-12-02；TL2 交接
 评审 finding D / P7 首个集成测试；`intentRuntime.ts` 依赖契约扩展 + 跨主体发现电池 + P4 restriction 词汇补全）：
 

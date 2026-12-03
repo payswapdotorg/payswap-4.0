@@ -320,4 +320,21 @@ describe("P6 wave V5 — opportunity consent semantics (finding C)", () => {
     expect(zero.partyOutcomes.every((p) => p.consentSatisfied)).toBe(true);
     expect(zero.partyOutcomes).toHaveLength(2);
   });
+
+  it("a bridge participant without any covering offer carries no projectedCompensation (typed absence — absence is not a free service)", () => {
+    const outcome = discoverPayswapOpportunities(
+      engineInput(assistedPair(), { participants: [bridgeParticipant("bridge-v8-absent")] }),
+    );
+    expect(outcome.kind).toBe("discovered");
+    if (outcome.kind !== "discovered") return;
+    const assisted = outcome.opportunities.find((o) => o.kind === "participant_assisted");
+    expect(assisted).toBeDefined();
+    if (assisted === undefined) return;
+    const bridgeRow = assisted.partyOutcomes.find((p) => p.partyKey === "bridge-v8-absent");
+    expect(bridgeRow).toBeDefined();
+    if (bridgeRow === undefined) return;
+    expect(bridgeRow.consentSatisfied).toBe(false);
+    // typed absence：无 covering offer → 无补偿投影字段（永不 0.00 占位——§3 zero-default 禁令）。
+    expect("projectedCompensation" in bridgeRow).toBe(false);
+  });
 });
