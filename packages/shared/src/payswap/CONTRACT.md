@@ -1120,6 +1120,23 @@ packages A/B/C；`shared/src/payswap/opportunity.ts` 契约半 +
   携带供下游对账（记录的边界，不是沉默的洞）；purpose/description 无协议认证
   来源，同理不投机映射。
 
+**P6 wave V10 —— 比较器边界完成（comparator boundary pins，2026-12-03；正式 TL1 交接 §5
+mandatory rows 的电池完成；无缺陷 —— V6 的 typed 边界经评审已证诚实，本波补齐 §5 要求的
+显式测试行与法则记录）：
+
+- **非空未注册引用行**：pspEvidenceRef 非空但未注册/无法证明归属 → 存在性检查通过 →
+  verdict `eligible` 恒 `presence-checked-provisional`，standing trade-off（「eligibility is
+  provisional: evidence references are presence-checked only …」）在列；`authority-validated`
+  在 verdict strict schema 面 fail-closed（不可表示）—— 未来引入该码位 = 法则变更 + 真实
+  验证者生产者（§5.6 上游依赖显式化）。
+- **跨走廊引用行**：comparator 无法区分引用归属/走廊真实性 —— 结果恒 provisional，
+  `eligible` 永不蕴含已验证（§5 acceptance 原文）；类型契约即执行机制。
+- **上游依赖显式化（记录的边界）**：签发者/完整性/scope/新鲜度/走廊真实性裁决归证据权威
+  （协议验证栈 / P7；PSP attestation 权威不在 P6 范围 —— §10 无走廊就绪声明）；comparator
+  无 IO/无时钟、`executable:false`、pspEvidenceRef 输入仍可选（V6 契约原样）。
+- **生产消费面边界（法则记录）**：comparator 结果尚无生产消费面（desktop 无消费者）——
+  首个消费面（P7+/P8）必须经 shared strict schema 解析，provisional 标记在类型面不可擦除。
+
 **P6 wave V9 —— 机会状态细分与拒绝语义（opportunity state distinctions & refusal semantics，
 2026-12-03；正式 TL1 交接 §4「Define and enforce clear distinctions between …」的生产纠正；
 `opportunity.ts` 状态闭集取代 WP-B 五态 + `opportunityAssembly.ts` 状态阶梯重排 +
