@@ -44,7 +44,9 @@ export const payswapOpportunityStateCodes = [
   "mathematically_possible",
   "evidence_supported",
   "feasible",
-  "awaiting_acceptance",
+  "awaiting_participant_offer",
+  "awaiting_participant_consent",
+  "expired_or_stale",
   "unavailable",
 ] as const;
 export type PayswapOpportunityState = (typeof payswapOpportunityStateCodes)[number];
@@ -56,6 +58,7 @@ export const payswapOpportunityConditionKindCodes = [
   "fx_evidence_required",
   "evidence_refresh_required",
   "participant_compensation_currency_ambiguous",
+  "participant_participation_declined",
 ] as const;
 export type PayswapOpportunityConditionKind =
   (typeof payswapOpportunityConditionKindCodes)[number];
