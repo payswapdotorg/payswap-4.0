@@ -161,3 +161,45 @@ describe("PaySwap P6 wave 3B — chain-vs-PSP comparison & bridge/wrapped-asset 
     expect(result.verdicts.every((v) => v.eligible === false && v.executable === false)).toBe(true);
   });
 });
+
+describe("P6 wave V6 — comparator evidence boundary (finding E)", () => {
+  it("a PSP option without pspEvidenceRef can no longer be marked eligible (psp_evidence_missing, fail-closed)", () => {
+    const result = comparePayswapChainVsPspRoutes({
+      targetCurrency: "USD",
+      options: [
+        pspOption({ optionId: "opt-psp-no-evidence", pspEvidenceRef: undefined }),
+        pspOption({ optionId: "opt-psp-blank-evidence", pspEvidenceRef: "   " }),
+      ],
+      now: NOW,
+    });
+    const byId = Object.fromEntries(result.verdicts.map((v) => [v.optionId, v]));
+    // PSP 无能力证据 → 不凭空 eligible（typed blocker，chain_evidence_unsigned 镜像）。
+    expect(byId["opt-psp-no-evidence"]?.eligible).toBe(false);
+    expect(byId["opt-psp-no-evidence"]?.blockerCodes).toContain("psp_evidence_missing");
+    expect(byId["opt-psp-blank-evidence"]?.eligible).toBe(false);
+    expect(byId["opt-psp-blank-evidence"]?.blockerCodes).toContain("psp_evidence_missing");
+  });
+
+  it("eligible verdicts are explicitly provisional: presence-only evidence adjudication (typed field + standing trade-off)", () => {
+    const result = comparePayswapChainVsPspRoutes({
+      targetCurrency: "USD",
+      options: [pspOption({ optionId: "opt-psp-evidenced" }), freshChainOption({ optionId: "opt-chain-fresh" })],
+      now: NOW,
+    });
+    const byId = Object.fromEntries(result.verdicts.map((v) => [v.optionId, v]));
+    // 有证据的 PSP 与新鲜 chain 快照保持 eligible —— 但资格恒 provisional。
+    expect(byId["opt-psp-evidenced"]?.eligible).toBe(true);
+    expect(byId["opt-chain-fresh"]?.eligible).toBe(true);
+    for (const verdict of result.verdicts) {
+      expect(verdict.evidenceAdjudication).toBe("presence-checked-provisional");
+    }
+    for (const verdict of result.verdicts) {
+      if (!verdict.eligible) continue;
+      expect(verdict.tradeOffs.some((t) => t.includes("presence-checked only"))).toBe(true);
+    }
+    // wire 形状过 strict schema（GREEN 增列后仍通过 —— 输出契约一致性）。
+    for (const verdict of result.verdicts) {
+      expect(payswapChainVsPspVerdictSchema.safeParse(verdict).success).toBe(true);
+    }
+  });
+});

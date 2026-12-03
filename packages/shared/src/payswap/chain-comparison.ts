@@ -28,9 +28,18 @@ export const PAYSWAP_CHAIN_COMPARISON_BLOCKER_CODES = [
   "corridor_eligibility_unevidenced",
   "corridor_ineligible",
   "comparison_currency_mismatch",
+  "psp_evidence_missing",
 ] as const;
 export type PayswapChainComparisonBlockerCode =
   (typeof PAYSWAP_CHAIN_COMPARISON_BLOCKER_CODES)[number];
+
+/** 证据裁决闭集（wave V6 finding E）：比较器仅做存在性/新鲜度检查 —— 真实性裁决
+ * 归 host 证据权威（协议验证栈 / P7）；authority-validated 为后续演进预留码位。 */
+export const PAYSWAP_EVIDENCE_ADJUDICATION_CODES = [
+  "presence-checked-provisional",
+] as const;
+export type PayswapEvidenceAdjudication =
+  (typeof PAYSWAP_EVIDENCE_ADJUDICATION_CODES)[number];
 
 export const payswapCostItemSchema = z
   .object({
@@ -100,6 +109,7 @@ export const payswapChainVsPspVerdictSchema = z
     networkCongestion: z.enum(["not_applicable", "low", "medium", "high", "degraded"]),
     privacy: z.enum(["standard", "public_ledger", "minimize_disclosure"]),
     blockerCodes: z.array(z.enum(PAYSWAP_CHAIN_COMPARISON_BLOCKER_CODES)),
+    evidenceAdjudication: z.enum(PAYSWAP_EVIDENCE_ADJUDICATION_CODES),
     tradeOffs: z.array(z.string().min(1)),
   })
   .strict();
