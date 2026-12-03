@@ -106,6 +106,18 @@ export interface PayswapIntentRuntimeDependencies {
   readonly resolveParticipantOffers?: (routeId: string) => readonly PayswapRouteParticipantOffer[];
   /** wave V4 —— FX 换算证据读取半；机会面输入原样透传（evaluator fail-closed 照旧）。 */
   readonly resolveFxConversions?: () => readonly PayswapRouteFxConversionEvidence[];
+  /**
+   * wave V7（TL2 交接评审 finding D / P7 首个集成测试）—— 跨主体已声明 send intent
+   * 的宿主聚合读取半：返回其他主体在其自身 scope 内已声明（compile 产出、注册表持有）
+   * 的 intent 及 scope 证明。发现是 authority-free 提议（executable: false 锁不变、
+   * 无资金移动、无授权 —— per-party 授权/执行/账本归 P7 正题）；聚合不削弱法则 2
+   * （跨 scope 的 intentId 解析恒 unknown）；缺席 = 单主体诚实空（desktop 生产面维持
+   * P6 记录边界）。
+   */
+  readonly resolveCounterpartyIntents?: () => readonly {
+    readonly intent: PayswapFinancialIntent;
+    readonly scope: PayswapIntentScopeResolution;
+  }[];
 }
 
 export interface PayswapIntentRuntime {
@@ -370,7 +382,39 @@ export function createPayswapIntentRuntime(
     // wave O 发现面只覆盖 opposing send 义务 —— 其余 kind 诚实不参与
     // （consideredIntentIds 仍列出全 scope 的 send 集）。
     const sendEntries = scopeEntries.filter((candidate) => candidate.intent.kind === "send");
-    if (sendEntries.length < 2) {
+    // wave V7（finding D / P7 首个集成测试）：宿主聚合读取半 —— 其他主体在其自身
+    // scope 已声明的 send intent（注册表持有；scope 证明随行）。发现是 authority-free
+    // 提议（executable: false 锁不变）；法则 2 不变 —— intentId 解析仍逐 scope 隔离
+    // （上方 scope 复核照旧）。同主体条目由注册表拥有，接缝重复提供 = 忽略。跨主体
+    // 条目按 intentId 去重（CONTRACT V7 聚合过滤法则；注册表全局唯一法则的投影 ——
+    // 宿主枚举重复提供同一条目 = 忽略，keep-first 确定性，不产生重复机会）。
+    const counterpartyEntries = (dependencies.resolveCounterpartyIntents?.() ?? [])
+      .filter(
+        (candidate) =>
+          candidate.intent.kind === "send" &&
+          candidate.scope.principalId !== scope.principalId,
+      )
+      .map((candidate) => ({
+        intent: candidate.intent,
+        query: {
+          operation: candidate.intent.operation,
+          connectionId: candidate.intent.sender.connectionId,
+          constraints: {
+            currency: candidate.intent.amount.currency,
+            purpose: candidate.intent.purpose.code,
+            recipientKind: "verified-recipient" as const,
+          },
+        },
+        scope: candidate.scope,
+      }))
+      .filter(
+        (entry, index, all) =>
+          all.findIndex((other) => other.intent.intentId === entry.intent.intentId) === index,
+      );
+    const discoveryEntries = [...sendEntries, ...counterpartyEntries].sort((a, b) =>
+      a.intent.intentId < b.intent.intentId ? -1 : a.intent.intentId > b.intent.intentId ? 1 : 0,
+    );
+    if (discoveryEntries.length < 2) {
       return {
         kind: "opportunities",
         primaryIntentId: intentId,
@@ -395,7 +439,7 @@ export function createPayswapIntentRuntime(
     // 逐 intent 的直连 baseline（P5 composer + evaluator —— 同一法则栈）。
     const obligations = [];
     const allOffers = [];
-    for (const candidate of sendEntries) {
+    for (const candidate of discoveryEntries) {
       const senderRecord = await recordFor(candidate.query.connectionId);
       const recipientEvidence = dependencies.resolveRecipientEvidence(
         candidate.intent.recipient.recipientId,
@@ -440,7 +484,7 @@ export function createPayswapIntentRuntime(
         eligibilityAnswers,
         now: dependencies.now(),
       });
-      allOffers.push(...discovery.offers);
+      allOffers.push(...discovery.offers, ...participantOffers);
       // 直连 baseline = 该 intent 的 baseline 标注 verdict（直连执行基准）。
       const baselineVerdict =
         evaluation.verdicts.find((v) => v.baseline && v.feasible) ?? null;
@@ -460,6 +504,7 @@ export function createPayswapIntentRuntime(
       obligations,
       offers: allOffers,
       fxConversions,
+      participants,
       resolveSettlementEligibility: (query) => {
         // 同步签名下的现取不可能（resolver 是 async）—— 结算腿的 eligibility
         // 在构造前已由 baseline 循环按 connectionId 记忆化；此处直取缓存，

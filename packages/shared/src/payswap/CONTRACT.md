@@ -1120,6 +1120,152 @@ packages A/B/C；`shared/src/payswap/opportunity.ts` 契约半 +
   携带供下游对账（记录的边界，不是沉默的洞）；purpose/description 无协议认证
   来源，同理不投机映射。
 
+**P6 wave V12 —— 准入电池补全（admission battery completion，2026-12-03；正式 TL1 交接
+§2/§5）：
+
+- **陈旧证据缺陷（RED）**：准入门原只验证证据记录的对象身份/attestation/协议/digest/
+  主体/草稿映射 —— `verifiedAt` 从不参与裁决：一个 verified 结局可在宿主时钟前进任意久
+  后无限期重复准入（§2 对抗行）。纠正：宿主 `admitVerifiedIntentDraft` 以宿主时钟（唯一
+  时间源法则照旧 —— 调用方不供时）裁决证据新鲜度，默认界
+  `PAYSWAP_ADMISSION_EVIDENCE_FRESHNESS_BOUND_MS = 600_000`（10 分钟）；超界 typed 拒绝
+  `inbound_evidence_stale`（拒绝码闭集扩表新增成员）。新鲜度裁决仅在宿主面接线时钟时
+  生效 —— 裸函数（纯映射核）不带时钟不裁决（P7 gate 接线时间的记录边界，非沉默的洞）。
+- **重复准入语义（记录的边界，P7 保留）**：本波不引入 verify 证据一次性消费（同一新鲜
+  证据在界内可重复准入）—— 材料绑定（amount/recipient 矛盾拒绝）已约束同证据的准入
+  形状；凭证单次消费归 P7 exact grant 授权正题（与 awaiting_authorization 同一保留纪律）。
+- **frozen admitted + 逐字材料 pin**：admitted 结局 Object.freeze（篡改抛错）；x402
+  verifiedMaterial 恰为 EIP-3009 value/asset/to 逐字三元组 —— purpose/description 无认证
+  来源，typed 缺席（不投机映射，V3 边界）。
+
+**P6 wave V11 —— 跨主体 outstanding 投影接缝（cross-principal outstanding projections，
+2026-12-03；正式 TL1 交接 §3/§4/§6）：
+
+- **接缝注入**：resolveParticipants（P4 rail-bridge 参与方证据读取半）+
+  resolveParticipantOffers（V4 offer 注册表读取半）+ resolveCounterpartyIntents（V7 聚合
+  读取半）同时注入时，§6 服务端多主体旅程的 outstanding 阶梯在运行时面逐级钉住：covering
+  offer 缺席（参与方已在结算路由腿上）→ `awaiting_participant_offer`；proposed →
+  `awaiting_participant_consent`（V8 投影按提案事实在列）；accepted → `feasible`（consent
+  全真）；declined → typed `participant_participation_declined` 条件 + 同意未决态 + 投影
+  撤销（V9 拒绝语义照旧）。executable 恒 false 字面量锁不变。
+- **缺陷纠正（RED→GREEN）**：运行时聚合接缝此前有两处缺口 —— ① 未把 resolveParticipants
+  的参与方传入机会发现（引擎 assisted-netting 的 `input.participants` 恒空）—— 跨轨对手
+  义务对在运行时面永远无法形成桥协助结算路由；② 未把 resolveParticipantOffers 的参与方
+  offer 传入机会发现（引擎 offers 输入恒空 —— discovery.offers 恒为空集，composer 法则 5
+  永不 mint offers）—— V8/V9 的 offer/同意/拒绝阶梯在运行时面不可达。GREEN：participants
+  与 offers 随引擎输入透传（一行生产纠正 ×2；引擎 face 法则不变）。
+- **V7 无参与方 pin 的语义**：V7 电池不注入 resolveParticipants —— 路由腿无
+  participant-capability 身份 → offer 缺席阶梯不触发 → feasible pin 诚实成立（不是豁免：
+  参与方身份缺席 = 无补偿诉求面，非「无需补偿」）。
+- **composer 桥归因法则（fixture 依据）**：rail-bridge 参与方仅经 composed 枚举进入
+  路由腿（senderRail ≠ recipientRail 才枚举 composed —— 同轨直连不需要桥，composer 诚实
+  跳过）；电池 fixture 以跨轨接收方证据（mobile_money，非 psp_internal）驱动 composed
+  路由 —— 这不是豁免而是路由拓扑法则。桥协助结算的 opportunity kind 为
+  `participant_assisted`（直连净额腿才是 `bilateral_netting`）。
+- **FX 透传**：resolveFxConversions 原样透传引擎（V9 expired_or_stale 法则在引擎面已钉）
+  —— 接缝不新增裁决。
+
+**P6 wave V10 —— 比较器边界完成（comparator boundary pins，2026-12-03；正式 TL1 交接 §5
+mandatory rows 的电池完成；无缺陷 —— V6 的 typed 边界经评审已证诚实，本波补齐 §5 要求的
+显式测试行与法则记录）：
+
+- **非空未注册引用行**：pspEvidenceRef 非空但未注册/无法证明归属 → 存在性检查通过 →
+  verdict `eligible` 恒 `presence-checked-provisional`，standing trade-off（「eligibility is
+  provisional: evidence references are presence-checked only …」）在列；`authority-validated`
+  在 verdict strict schema 面 fail-closed（不可表示）—— 未来引入该码位 = 法则变更 + 真实
+  验证者生产者（§5.6 上游依赖显式化）。
+- **跨走廊引用行**：comparator 无法区分引用归属/走廊真实性 —— 结果恒 provisional，
+  `eligible` 永不蕴含已验证（§5 acceptance 原文）；类型契约即执行机制。
+- **上游依赖显式化（记录的边界）**：签发者/完整性/scope/新鲜度/走廊真实性裁决归证据权威
+  （协议验证栈 / P7；PSP attestation 权威不在 P6 范围 —— §10 无走廊就绪声明）；comparator
+  无 IO/无时钟、`executable:false`、pspEvidenceRef 输入仍可选（V6 契约原样）。
+- **生产消费面边界（法则记录）**：comparator 结果尚无生产消费面（desktop 无消费者）——
+  首个消费面（P7+/P8）必须经 shared strict schema 解析，provisional 标记在类型面不可擦除。
+
+**P6 wave V9 —— 机会状态细分与拒绝语义（opportunity state distinctions & refusal semantics，
+2026-12-03；正式 TL1 交接 §4「Define and enforce clear distinctions between …」的生产纠正；
+`opportunity.ts` 状态闭集取代 WP-B 五态 + `opportunityAssembly.ts` 状态阶梯重排 +
+`opportunityRanking.ts` 排序序同步 + 生产电池改钉与新增行）：
+
+- **状态闭集（取代原五态，记录在案非静默）**：`mathematically_possible` / `evidence_supported` /
+  `feasible` / `awaiting_participant_offer` / `awaiting_participant_consent` / `expired_or_stale` /
+  `unavailable`。`awaiting_acceptance` 退役——其语义被 offer 缺席与同意未决两态取代（正式交接 §4
+  明文区分「awaiting participant offer」与「awaiting participant consent」）。`awaiting_authorization`
+  为 P7 保留阶段（§7 阶段分立：授权在发现面之后，本面永不产生授权——不设无生产者的枚举成员，
+  法则记录为 P7 依赖）。
+- **阶梯优先级（确定性重排）**：stale/expired（verdict blocker `route_fx_evidence_stale` 或未满足的
+  `evidence_refresh_required` 条件）> 参与方 offer 缺席（可用且服务腿上无任何 covering offer）>
+  参与方同意未决（proposed covering offer / commitmentsOutstanding / 未满足条件 / bridgeConsent
+  未决）> verdict 不可行 → `unavailable`；全过 → `feasible`。expired_or_stale 与 unavailable 永不
+  混用：staleness 是时间事实，unavailable 是证据/可行性事实（§4 分立）。
+- **拒绝语义（T-C1，§4 mandatory test）**：covering offer 被 `decline` → 参与方已明确拒绝参与：
+  新增 typed 条件 `participant_participation_declined`（satisfied:false，subjectRef = participantId），
+  机会状态落 `awaiting_participant_consent`（拒绝是同意事实的否定回答——提案不可行但仍是同意
+  面事实），partyOutcomes 该行 `consentSatisfied: false`、`canRejectWithoutFundUse: true` 原样。
+  修复的缺陷：原实现中 decline 的 covering offer 在非腿引用路由（netting 面）上不触发任何门——
+  机会可标 feasible，违反 §4「A participant's refusal invalidates the affected proposal」。
+  拒绝方的补偿投影随拒绝撤销（declined ≠ proposed/accepted，投影缺席）。
+- **逐行对账法则（T-C3）**：每行 (originalOutflow − originalInflow) == (netSettlementOutflow −
+  netSettlementInflow)（exact，逐行）；全体行净额代数和 = 0（资金守恒）。对账失败 = 装配错误。
+- **排序序同步**：`STATE_ORDER` 随闭集更新（feasible > awaiting_participant_consent >
+  awaiting_participant_offer > expired_or_stale > evidence_supported > mathematically_possible >
+  unavailable）——offer 先于 consent（§7 阶段序），确定性不变。
+- **schema 仅加性/闭集换员**：状态闭集换员（−1 +3）；条件码闭集 +1
+  （`participant_participation_declined`）；既有改钉行逐行更新（consent ×2 / engine ×1 /
+  economics ×2），`executable: false` 锁与 V5/V6/V7/V8 法则原样。
+
+**P6 wave V8 —— 逐主体补偿投影（per-party compensation projection，2026-12-03；正式 TL1 交接
+§3/§4「each party's proposed compensation / FX or provider costs it bears」的生产纠正；
+`opportunity.ts` party-outcome schema 加性扩展 + `opportunityAssembly.ts` 投影接线 +
+生产经济学/同意电池补行）：
+
+- **逐主体补偿投影（own-currency 事实）**：partyOutcomes 的参与方行可选携带
+  `projectedCompensation`（Money，参与方 covering offer 声明的补偿**逐字原币**——永不换币折叠、
+  永不零缺省；engine 面 FX 归一化照旧只作用于 route 级 `compensationTotal`，两种面并存不互替：
+  行面 = 参与方声明事实，aggregate 面 = 裁决币种归一量）。无 covering offer 的参与方 = 字段
+  缺席（缺席 ≠ 免费服务——§3 zero-default 禁令）；主体行（payer/beneficiary/net_*）永不携带
+  补偿投影（补偿只属于参与方）。
+- **投影是提案事实，不铸同意**：proposed 与 accepted 的补偿同样投影（§4「its proposed
+  compensation」）；投影不改变 V5 同意裁决——`consentSatisfied` 仍由 covering accepted offer
+  逐腿归属裁决，proposed 投影行照旧 `consentSatisfied: false`。
+- **多 offer 归并法则**：同一参与方的多张 covering offer 补偿按**同币种** exact 求和；跨币种
+  并存 → 字段缺席 + typed 条件（币种不可比永不混合求和——§3 禁令原样）。
+- **FX/费用逐主体归因边界（记录的边界，不是沉默洞）**：换汇证据的 `fxCost` 在 route 级
+  `fxCostTotal` 归集；逐主体 FX 成本归因需腿级付款方费用证据，P6 证据面不携带 → 本波不投影
+  逐主体 FX 成本；`feeCeiling` 逐主体归因同理随腿级费用证据面在 P7 授权切片落地。
+- **schema 仅加性**：party-outcome strict object 只增可选字段；既有电池断言全绿不破；
+  `executable: false` 锁、V5 状态门、V6/V7 法则原样。
+
+**P6 wave V7 —— 跨主体机会发现接缝（cross-principal opportunity discovery seam，2026-12-02；TL2 交接
+评审 finding D / P7 首个集成测试；`intentRuntime.ts` 依赖契约扩展 + 跨主体发现电池 + P4 restriction 词汇补全）：
+
+- **结构缺口**：runtime 的 discoverOpportunities 只聚合同 scope 的已声明 send intent ——
+  desktop 单主体 scope 结构性诚实空集（P6 记录边界）；引擎面本身与 scope 无关（义务是
+  输入）。本波补宿主聚合读取半，不改引擎、不建第二意图存储。
+- **宿主聚合读取半**：`resolveCounterpartyIntents?: () => readonly { intent, scope }[]` ——
+  宿主供给其他主体在其自身 scope 内已声明（compile 产出、注册表持有）的 send intent 及
+  scope 证明。发现是 authority-free 提议：`executable: false` 锁不变、无资金移动、无授权
+  —— per-party 授权 / 执行 / 账本归 P7 正题（roadmap P7 kickoff 优先级原样）。
+- **法则 2 不削弱**：跨 scope 的 intentId 解析（compile/check/discover 入口的 scope 复核）恒
+  intent_unknown —— 聚合只为发现输入，不给调用方他方 intent 的解析权。
+- **聚合过滤法则**：仅 kind = send；仅 scope.principalId ≠ 调用方 principalId（同主体条目由
+  注册表拥有，接缝重复提供 = 忽略）；**跨主体条目按 intentId 去重（注册表全局唯一法则的投影
+  —— 宿主枚举重复提供同一条目 = 忽略，不得产生重复机会）**；合并集按 intentId 字典序确定性
+  排序；合并 send 集 < 2 → 诚实空（现状法则原样）。
+- **wire 边界（P7 server 模型政策）**：counterparty intent id 进入 consideredIntentIds /
+  机会 obligations 是 server 端多主体模型的可见性政策面；desktop 生产装配不供给本接缝
+  （缺席 = 单主体诚实空，P6 边界原样成立）。
+- **桌面装配零变更**（纯 services 层接缝 + 电池；机会 wire 既有 strict schema 原样覆盖）。
+- **P4 词汇补全（集成测试暴露的实现缺陷）**：P4 wave 2 法则块把 recipientKind 列为可裁决
+  约束维度（记录有该类 restriction → 按其裁决），但 `PAYSWAP_CAPABILITY_RESTRICTION_KINDS`
+  从未收录该 kind —— 任何 schema 合法能力记录都无法承载 recipientKind restriction，而编译器
+  （intent eligibilityQuery）、P5 composer 腿查询与 P6 引擎结算腿查询恒携带
+  recipientKind=verified-recipient → 真实资格面恒被 `eligibility_constraint_unevidenced` 拒绝
+  （P5/P6 电池因在答案层 stub 资格而从未暴露；生产旅程因 typed 拒绝是诚实答案而未崩溃 ——
+  基线 verdict 恒不可行）。修复 = additive 闭集补全（`recipientKind`，purpose 与 rate-limit
+  之间）；unevidenced 法则原样 —— 记录仍须显式携带该类结构化 restriction 才可裁决（不乐观
+  默认不变）。RED 证据 = V7 电池 fixture 的 schema 合法 restriction 被现状 schema 拒绝
+  （ZodError invalid_value，4/4 行实测失败）。
+
 **P6 wave V6 —— chain/PSP 比较器证据边界（comparator evidence boundary，2026-12-02；TL2 交接
 评审 finding E 的生产纠正；`opportunity/chainVsPspComparison.ts` + shared `chain-comparison.ts`
 + 比较器电池扩展）：

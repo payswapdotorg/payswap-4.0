@@ -7,7 +7,7 @@
  * - 结算腿复用 P5 `evaluatePayswapRoutes`（逐腿 eligibility、增量成本分立、FX
  *   证据、币种一致性）—— 不立第二金融权威；
  * - proposed offer 覆盖结算腿 → 显式 `participant_acceptance_required` 条件 +
- *   `awaiting_acceptance`；条件机会的未满足条件永不进 `feasible`；
+ *   `awaiting_participant_consent`（V9 细分：offer 缺席 / 拒绝 / stale 分立）；条件机会的未满足条件永不进 `feasible`；
  * - 恒 `executable: false`（P6 只发现与评估，不执行）；
  * - 全部 exact 十进制（零浮点）。
  */
@@ -245,6 +245,27 @@ function buildPartyOutcomes(
         netInflow = addExactDecimal(netInflow, leg.amount.value);
       }
     }
+    // wave V8（逐主体补偿投影）：covering offer 声明的补偿逐字原币投影（提案事实，
+    // 不铸同意）；无 covering offer = 字段缺席（永不 0.00 占位）；跨币种并存 =
+    // 缺席 + typed 条件（币种不可比永不混合求和 —— CONTRACT V8）。
+    const participantCoveringOffers = coveringOffers.filter(
+      (o) => o.participant.participantId === participantId && o.status !== "declined",
+    );
+    let projectedCompensation: { value: string; currency: string } | undefined;
+    if (participantCoveringOffers.length > 0) {
+      const compensationCurrencies = new Set(
+        participantCoveringOffers.map((o) => o.compensation.currency),
+      );
+      if (compensationCurrencies.size === 1) {
+        projectedCompensation = {
+          value: participantCoveringOffers.reduce(
+            (acc, o) => addExactDecimal(acc, o.compensation.value),
+            "0.00",
+          ),
+          currency: participantCoveringOffers[0]!.compensation.currency,
+        };
+      }
+    }
     rows.push({
       partyKey: participantId,
       role: "participant_bridge",
@@ -255,6 +276,7 @@ function buildPartyOutcomes(
       consentRequired: true,
       consentSatisfied: participantConsentSatisfied(participantId, settlementRoute, coveringOffers),
       canRejectWithoutFundUse: true,
+      ...(projectedCompensation !== undefined ? { projectedCompensation } : {}),
     });
   }
   return rows;
@@ -321,6 +343,44 @@ export function assembleRouteOpportunity(params: {
     }
   }
 
+  // wave V8：同一参与方 covering offers 跨币种 → 逐主体补偿投影缺席 + typed 条件
+  // （币种不可比永不混合求和；显式披露，不留沉默洞）。
+  const offersByParticipant = new Map<string, PayswapRouteParticipantOffer[]>();
+  for (const offer of coveringOffers) {
+    if (offer.status === "declined") continue;
+    const list = offersByParticipant.get(offer.participant.participantId);
+    if (list === undefined) {
+      offersByParticipant.set(offer.participant.participantId, [offer]);
+    } else {
+      list.push(offer);
+    }
+  }
+  for (const [ambiguousParticipantId, participantOfferList] of offersByParticipant) {
+    if (new Set(participantOfferList.map((o) => o.compensation.currency)).size > 1) {
+      conditions.push({
+        conditionId: `cond:comp-currency:${ambiguousParticipantId}:${settlementRoute.routeId}`,
+        kind: "participant_compensation_currency_ambiguous",
+        description: `Participant '${ambiguousParticipantId}' has covering offers in multiple currencies; the per-party compensation projection is withheld because the currencies are not comparable.`,
+        satisfied: false,
+        subjectRef: ambiguousParticipantId,
+      });
+    }
+  }
+
+  // wave V9（拒绝语义）：covering offer 被 decline → 参与方明确拒绝参与 —— typed 条件
+  // 显式披露；提案永不 feasible（§4「A participant's refusal invalidates the affected
+  // proposal」）。declined 的补偿投影随之撤销（V8 投影只认 proposed/accepted）。
+  const declinedCoveringOffers = coveringOffers.filter((o) => o.status === "declined");
+  for (const declinedOffer of declinedCoveringOffers) {
+    conditions.push({
+      conditionId: `cond:declined:${declinedOffer.participant.participantId}:${settlementRoute.routeId}`,
+      kind: "participant_participation_declined",
+      description: `Participant '${declinedOffer.participant.participantId}' declined participation (offer declined); the proposal cannot proceed without their consent.`,
+      satisfied: false,
+      subjectRef: declinedOffer.participant.participantId,
+    });
+  }
+
   // wave V5（同意语义）：无 proposed offer 的可用桥接方 = 从未表达同意 —— fail-closed
   // 逐参与方条件 + 状态门。unavailable 参与方由 wave O2 可用性条件治理，不重复门控。
   const participantAvailableOnRoute = (participantId: string): boolean => {
@@ -369,15 +429,48 @@ export function assembleRouteOpportunity(params: {
   const infeasibility: PayswapOpportunityInfeasibilityCode[] = [];
   const hasUnsatisfiedCondition = conditions.some((c) => !c.satisfied);
 
+  // wave V9（正式交接 §4 状态细分）：stale/expired > 拒绝参与 > offer 缺席 > 同意未决 >
+  // 不可行(unavailable) > feasible。awaiting_acceptance 退役（V9 法则记录在案）。
+  const staleEvidenceOutstanding = conditions.some(
+    (c) => c.kind === "evidence_refresh_required" && !c.satisfied,
+  );
+  const staleVerdictDependency = verdict.blockers.some((b) => b.code === "route_fx_evidence_stale");
+  const participantOfferMissing = participantIdsOnRoute(settlementRoute).some(
+    (participantId) =>
+      participantAvailableOnRoute(participantId) &&
+      !routeOffers.some(
+        (o) =>
+          o.participant.participantId === participantId &&
+          o.legIds.some((id) => settlementRoute.legs.some((l) => l.legId === id)),
+      ),
+  );
   let state: PayswapOpportunityState = evidencePresent
     ? "evidence_supported"
     : "mathematically_possible";
   if (evidencePresent) {
-    if (!verdict.feasible) {
+    if (staleVerdictDependency || staleEvidenceOutstanding) {
+      state = "expired_or_stale";
+      if (!verdict.feasible) {
+        infeasibility.push("opportunity_settlement_ineligible");
+      }
+      if (hasUnsatisfiedCondition && !verdict.commitmentsOutstanding) {
+        infeasibility.push("opportunity_conditions_unsatisfied");
+      }
+    } else if (declinedCoveringOffers.length > 0) {
+      state = "awaiting_participant_consent";
+      if (hasUnsatisfiedCondition && !verdict.commitmentsOutstanding) {
+        infeasibility.push("opportunity_conditions_unsatisfied");
+      }
+    } else if (participantOfferMissing) {
+      state = "awaiting_participant_offer";
+      if (hasUnsatisfiedCondition && !verdict.commitmentsOutstanding) {
+        infeasibility.push("opportunity_conditions_unsatisfied");
+      }
+    } else if (!verdict.feasible) {
       state = "unavailable";
       infeasibility.push("opportunity_settlement_ineligible");
     } else if (verdict.commitmentsOutstanding || hasUnsatisfiedCondition || bridgeConsentUnresolved) {
-      state = "awaiting_acceptance";
+      state = "awaiting_participant_consent";
       if (hasUnsatisfiedCondition && !verdict.commitmentsOutstanding) {
         infeasibility.push("opportunity_conditions_unsatisfied");
       }

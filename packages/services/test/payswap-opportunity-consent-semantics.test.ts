@@ -4,7 +4,8 @@
  *
  * 被测法则：
  * 1. **无 offer 的可用桥接方不得 feasible**：participant-assisted 机会的结算路由含
- *    桥接腿而注册表无任何 offer → state = awaiting_acceptance +
+ *    桥接腿而注册表无任何 offer → state = awaiting_participant_offer（V9 细分：offer 缺席 ≠
+ *    同意未决）+
  *    participant_acceptance_required（subjectRef = participantId）+
  *    opportunity_conditions_unsatisfied —— 参与方从未表达同意，机会不得呈现为可行。
  * 2. **accepted offer 释放 feasible**：覆盖桥接方全部服务腿的 accepted offer →
@@ -12,7 +13,7 @@
  *    每一行 consentSatisfied true」不变量成立。
  * 3. **proposed offer 把未决同意归因到桥接方**：bridge 行存在且 consentSatisfied
  *    false；净流只投影腿（补偿不是结算腿 —— 经 economics 呈现）；state
- *    awaiting_acceptance。
+ *    awaiting_participant_consent。
  * 4. **主体行同意一致**：无参与方的 feasible netting → 每行 consentSatisfied true
  *    （恒假占位缺陷被纠正）；无参与方 → 无 participant_bridge 行。
  * 5. **全抵消零转移面**：等额互欠机会同样全行 consentSatisfied true。
@@ -171,7 +172,7 @@ describe("P6 wave V5 — opportunity consent semantics (finding C)", () => {
     if (assisted === undefined) return;
 
     // RED 核心：无 offer 的可用桥接方 = 从未表达同意 → 机会不得 feasible（fail-closed）。
-    expect(assisted.state).toBe("awaiting_acceptance");
+    expect(assisted.state).toBe("awaiting_participant_offer");
     expect(
       assisted.conditions.some(
         (c) => c.kind === "participant_acceptance_required" && c.subjectRef === "bridge-v5" && c.satisfied === false,
@@ -261,7 +262,7 @@ describe("P6 wave V5 — opportunity consent semantics (finding C)", () => {
     expect(proposed).toBeDefined();
     if (proposed === undefined) return;
 
-    expect(proposed.state).toBe("awaiting_acceptance");
+    expect(proposed.state).toBe("awaiting_participant_consent");
     expect(
       proposed.conditions.some(
         (c) => c.kind === "participant_acceptance_required" && c.subjectRef === "bridge-v5",
@@ -319,5 +320,22 @@ describe("P6 wave V5 — opportunity consent semantics (finding C)", () => {
     expect(zero.state).toBe("feasible");
     expect(zero.partyOutcomes.every((p) => p.consentSatisfied)).toBe(true);
     expect(zero.partyOutcomes).toHaveLength(2);
+  });
+
+  it("a bridge participant without any covering offer carries no projectedCompensation (typed absence — absence is not a free service)", () => {
+    const outcome = discoverPayswapOpportunities(
+      engineInput(assistedPair(), { participants: [bridgeParticipant("bridge-v8-absent")] }),
+    );
+    expect(outcome.kind).toBe("discovered");
+    if (outcome.kind !== "discovered") return;
+    const assisted = outcome.opportunities.find((o) => o.kind === "participant_assisted");
+    expect(assisted).toBeDefined();
+    if (assisted === undefined) return;
+    const bridgeRow = assisted.partyOutcomes.find((p) => p.partyKey === "bridge-v8-absent");
+    expect(bridgeRow).toBeDefined();
+    if (bridgeRow === undefined) return;
+    expect(bridgeRow.consentSatisfied).toBe(false);
+    // typed absence：无 covering offer → 无补偿投影字段（永不 0.00 占位——§3 zero-default 禁令）。
+    expect("projectedCompensation" in bridgeRow).toBe(false);
   });
 });

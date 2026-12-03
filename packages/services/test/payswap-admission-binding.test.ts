@@ -532,3 +532,65 @@ describe("P6 wave V3 — preservation & fail-closed", () => {
     expect(admission).toMatchObject({ kind: "refused", refusal: { code: "inbound_not_verified" } });
   });
 });
+
+// ---------------------------------------------------------------------------
+// wave V12 —— 准入电池补全（正式交接 §2 陈旧证据 + §5 typed 边界）：宿主时钟裁决
+// 验证证据新鲜度；admitted 结局冻结不可变；认证材料快照恰好逐字（无投机字段）。
+// ---------------------------------------------------------------------------
+
+describe("P6 wave V12 — admission battery completion (formal handoff §2 staleness, §5 typed boundary)", () => {
+  it("RED: a verification evidence record that is stale at admission time is refused (typed inbound_evidence_stale) — the host clock adjudicates freshness", async () => {
+    const { host, clock } = makeHostWithTrust();
+    await host.issueX402PaymentRequired({ wirePaymentRequired: X402_PAYMENT_REQUIRED });
+    const verified = await host.verifyInbound(signX402Payload());
+    expect(verified.kind, JSON.stringify(verified)).toBe("verified");
+    if (verified.kind !== "verified") return;
+
+    // 守卫：签发即时准入是新鲜的（证明拒绝由陈旧性驱动，而非结局形状）。
+    const fresh = host.admitVerifiedIntentDraft({ outcome: verified, draft: X402_BOUND_DRAFT });
+    expect(fresh.kind, JSON.stringify(fresh)).toBe("admitted");
+
+    // §2：宿主时钟前进 2 小时（默认新鲜度界 10 分钟）→ 同一 verified 结局再准入 →
+    // 陈旧证据必须 typed 拒绝（不得仅凭对象身份无限期准入）。
+    clock.set(new Date(NOW_MS + 2 * 60 * 60 * 1000));
+    const stale = host.admitVerifiedIntentDraft({ outcome: verified, draft: X402_BOUND_DRAFT });
+    expect(stale.kind, JSON.stringify(stale)).toBe("refused");
+    if (stale.kind !== "refused") return;
+    expect(stale.refusal.code).toBe("inbound_evidence_stale");
+  });
+
+  it("the admitted outcome is frozen: mutation attempts throw and Object.isFrozen holds (typed boundary, §5)", async () => {
+    const { host } = makeHostWithTrust();
+    await host.issueX402PaymentRequired({ wirePaymentRequired: X402_PAYMENT_REQUIRED });
+    const verified = await host.verifyInbound(signX402Payload());
+    expect(verified.kind, JSON.stringify(verified)).toBe("verified");
+    if (verified.kind !== "verified") return;
+
+    const admitted = host.admitVerifiedIntentDraft({ outcome: verified, draft: X402_BOUND_DRAFT });
+    expect(admitted.kind, JSON.stringify(admitted)).toBe("admitted");
+    if (admitted.kind !== "admitted") return;
+    expect(Object.isFrozen(admitted)).toBe(true);
+    expect(() => {
+      (admitted as { subject?: unknown }).subject = { kind: "x402-payer", address: "0x" + "ff".repeat(20) };
+    }).toThrow();
+  });
+
+  it("x402 admitted material is exactly the authenticated snapshot — no speculative purpose/description fields (typed unverified-field representation)", async () => {
+    const { host } = makeHostWithTrust();
+    await host.issueX402PaymentRequired({ wirePaymentRequired: X402_PAYMENT_REQUIRED });
+    const verified = await host.verifyInbound(signX402Payload());
+    expect(verified.kind, JSON.stringify(verified)).toBe("verified");
+    if (verified.kind !== "verified") return;
+
+    const admitted = host.admitVerifiedIntentDraft({ outcome: verified, draft: X402_BOUND_DRAFT });
+    expect(admitted.kind, JSON.stringify(admitted)).toBe("admitted");
+    if (admitted.kind !== "admitted") return;
+    // purpose/description 无协议认证来源，不投机映射（V3 记录的边界）——
+    // 认证材料快照逐字等于 EIP-3009 value/asset/to 三元组。
+    expect(admitted.verifiedMaterial).toEqual({
+      amount: "10000",
+      asset: X402_REQ.asset,
+      beneficiary: X402_REQ.payTo,
+    });
+  });
+});

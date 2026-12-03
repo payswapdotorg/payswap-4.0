@@ -56,6 +56,7 @@ export const PAYSWAP_CAPABILITY_RESTRICTION_KINDS = [
   "product",
   "entitlement",
   "purpose",
+  "recipientKind",
   "rate-limit",
   "other",
 ] as const;

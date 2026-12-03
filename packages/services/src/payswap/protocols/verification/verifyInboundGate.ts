@@ -383,17 +383,27 @@ async function verifyMppCredential(
   };
 }
 
+/** wave V12（正式交接 §2）：admission 证据新鲜度默认界（10 分钟）。宿主面接线
+ * 宿主时钟裁决；裸映射核（不带时钟）不裁决 —— 记录的边界，非沉默的洞。 */
+export const PAYSWAP_ADMISSION_EVIDENCE_FRESHNESS_BOUND_MS = 600_000;
+
 /**
  * 受控意图映射门（handoff §4；wave V3 准入绑定）：只有本宿主验证注册表真签发、
  * 对象身份未伪造、摘要与协议匹配的 `verified` 结局才允许进入意图映射路径；
  * admitted 的主体一律由证据记录重构（调用方 subject 不受信），草稿实质字段与
- * 认证材料矛盾 → typed `inbound_draft_mismatch`。
+ * 认证材料矛盾 → typed `inbound_draft_mismatch`；wave V12：宿主时钟裁决证据
+ * 新鲜度（超界 → typed `inbound_evidence_stale`）。
  */
 export function admitPayswapVerifiedInboundIntent(
   verificationRegistry: PayswapProtocolVerificationRegistry,
   input: {
     readonly outcome: unknown;
     readonly draft: PayswapIntentCompileParams;
+  },
+  options?: {
+    /** 宿主时钟现值（唯一时间源 —— 调用方供时仅限宿主自身接线）。 */
+    readonly now?: Date;
+    readonly freshnessBoundMs?: number;
   },
 ): PayswapVerifiedInboundIntentAdmission {
   const candidate = input.outcome as Partial<PayswapProtocolHostVerificationOutcome> | null | undefined;
@@ -429,6 +439,25 @@ export function admitPayswapVerifiedInboundIntent(
           "The supplied verificationEvidenceRef is not an authentic verification record issued by this host for the presented protocol payload.",
       },
     };
+  }
+
+  // wave V12（正式交接 §2 陈旧证据缺陷）：证据新鲜度由宿主时钟裁决 —— options.now
+  // 缺席（裸映射核，无时钟）不裁决；超界 typed 拒绝 inbound_evidence_stale ——
+  // 一个 verified 结局不得仅凭对象身份在宿主时钟前进任意久后无限期重复准入。
+  const admissionOptions = options ?? {};
+  if (admissionOptions.now !== undefined) {
+    const verifiedAtMs = Date.parse(evidence.verifiedAt);
+    const boundMs =
+      admissionOptions.freshnessBoundMs ?? PAYSWAP_ADMISSION_EVIDENCE_FRESHNESS_BOUND_MS;
+    if (!Number.isFinite(verifiedAtMs) || admissionOptions.now.getTime() - verifiedAtMs > boundMs) {
+      return {
+        kind: "refused",
+        refusal: {
+          code: "inbound_evidence_stale",
+          message: `The verification evidence record was verified at '${evidence.verifiedAt}', which is outside the admission freshness bound (${boundMs} ms); fail-closed.`,
+        },
+      };
+    }
   }
 
   // wave V3 准入绑定：主体一律由宿主验证证据记录重构 —— 调用方结局对象上的
