@@ -1147,17 +1147,20 @@ packages A/B/C；`shared/src/payswap/opportunity.ts` 契约半 +
   `awaiting_participant_consent`（V8 投影按提案事实在列）；accepted → `feasible`（consent
   全真）；declined → typed `participant_participation_declined` 条件 + 同意未决态 + 投影
   撤销（V9 拒绝语义照旧）。executable 恒 false 字面量锁不变。
-- **缺陷纠正（RED→GREEN）**：运行时聚合接缝此前未把 resolveParticipants 的参与方传入
-  机会发现（引擎 assisted-netting 的 `input.participants` 恒空）—— 跨轨对手义务对在
-  运行时面永远无法形成桥协助结算路由（诚实空但错误，§6 服务端旅程缺口）。GREEN：
-  participants 随引擎输入透传（一行生产纠正；引擎 face 法则不变）。
+- **缺陷纠正（RED→GREEN）**：运行时聚合接缝此前有两处缺口 —— ① 未把 resolveParticipants
+  的参与方传入机会发现（引擎 assisted-netting 的 `input.participants` 恒空）—— 跨轨对手
+  义务对在运行时面永远无法形成桥协助结算路由；② 未把 resolveParticipantOffers 的参与方
+  offer 传入机会发现（引擎 offers 输入恒空 —— discovery.offers 恒为空集，composer 法则 5
+  永不 mint offers）—— V8/V9 的 offer/同意/拒绝阶梯在运行时面不可达。GREEN：participants
+  与 offers 随引擎输入透传（一行生产纠正 ×2；引擎 face 法则不变）。
 - **V7 无参与方 pin 的语义**：V7 电池不注入 resolveParticipants —— 路由腿无
   participant-capability 身份 → offer 缺席阶梯不触发 → feasible pin 诚实成立（不是豁免：
   参与方身份缺席 = 无补偿诉求面，非「无需补偿」）。
 - **composer 桥归因法则（fixture 依据）**：rail-bridge 参与方仅经 composed 枚举进入
   路由腿（senderRail ≠ recipientRail 才枚举 composed —— 同轨直连不需要桥，composer 诚实
   跳过）；电池 fixture 以跨轨接收方证据（mobile_money，非 psp_internal）驱动 composed
-  路由 —— 这不是豁免而是路由拓扑法则。
+  路由 —— 这不是豁免而是路由拓扑法则。桥协助结算的 opportunity kind 为
+  `participant_assisted`（直连净额腿才是 `bilateral_netting`）。
 - **FX 透传**：resolveFxConversions 原样透传引擎（V9 expired_or_stale 法则在引擎面已钉）
   —— 接缝不新增裁决。
 

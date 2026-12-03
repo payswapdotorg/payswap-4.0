@@ -50,6 +50,7 @@ import { createPayswapProtocolTrustContext } from "./verification/trustContext.j
 import { createPayswapProtocolVerificationRegistry } from "./verification/verificationEvidence.js";
 import {
   admitPayswapVerifiedInboundIntent,
+  PAYSWAP_ADMISSION_EVIDENCE_FRESHNESS_BOUND_MS,
   runPayswapVerifyInbound,
 } from "./verification/verifyInboundGate.js";
 
@@ -466,7 +467,12 @@ export function createPayswapProtocolHost(
     },
 
     admitVerifiedIntentDraft(input) {
-      return admitPayswapVerifiedInboundIntent(verificationRegistry, input);
+      // wave V12：宿主时钟裁决验证证据新鲜度（默认界 10 分钟）—— 唯一时间源
+      // 法则照旧：时钟由宿主供给，调用方无法影响陈旧性裁决。
+      return admitPayswapVerifiedInboundIntent(verificationRegistry, input, {
+        now: clock(),
+        freshnessBoundMs: PAYSWAP_ADMISSION_EVIDENCE_FRESHNESS_BOUND_MS,
+      });
     },
   };
 }

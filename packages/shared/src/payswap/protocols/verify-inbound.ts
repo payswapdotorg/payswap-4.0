@@ -217,13 +217,15 @@ export type PayswapProtocolHostVerificationOutcome =
 // ---------------------------------------------------------------------------
 
 /**
- * 受控意图映射门的拒绝码闭集（wave V3）：未验证（inbound_not_verified）与草稿
- * 实质映射矛盾（inbound_draft_mismatch）—— 新增码必须先扩表（与 refusal
- * vocabulary 同一纪律），成员资格永不复制。
+ * 受控意图映射门的拒绝码闭集（wave V3；wave V12 增列陈旧证据）：未验证
+ * （inbound_not_verified）、草稿实质映射矛盾（inbound_draft_mismatch）与陈旧
+ * 证据（inbound_evidence_stale）—— 新增码必须先扩表（与 refusal vocabulary
+ * 同一纪律），成员资格永不复制。
  */
 export const PAYSWAP_INBOUND_INTENT_ADMISSION_REFUSAL_CODES = [
   "inbound_not_verified",
   "inbound_draft_mismatch",
+  "inbound_evidence_stale",
 ] as const;
 export type PayswapInboundIntentAdmissionRefusalCode =
   (typeof PAYSWAP_INBOUND_INTENT_ADMISSION_REFUSAL_CODES)[number];

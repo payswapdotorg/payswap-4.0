@@ -300,12 +300,21 @@ describe("P6 wave V11 — cross-principal outstanding projections (formal handof
     const sharedRegistry = createPayswapIntentRegistry();
     let counterpartyEntries: CounterpartyEntry[] = [];
     const offers: PayswapRouteParticipantOffer[] = [];
+    // 注册表诚实模拟：offer 声明按 routeId 归属 —— 同一声明对象只对首次探取
+    // 浮出一次（生产 read-half 按 routeId 过滤，同一对象不会重复进入引擎输入；
+    // 两个 intent 的候选探取不得重复计数同一声明）。
+    const surfacedOffers = new Set<PayswapRouteParticipantOffer>();
     const runtime = createPayswapIntentRuntime({
       ...runtimeDependencies(),
       registry: sharedRegistry,
       resolveRecipientEvidence: crossRailRecipientEvidence,
       resolveParticipants: () => [participantEvidence("bridge-v11")],
-      resolveParticipantOffers: () => offers,
+      resolveParticipantOffers: () =>
+        offers.filter((o) => {
+          if (surfacedOffers.has(o)) return false;
+          surfacedOffers.add(o);
+          return true;
+        }),
       resolveCounterpartyIntents: () => counterpartyEntries,
     });
     const compiledA = await runtime.compile(sendDraft("principal-b", "100.00"), "sess-a");
@@ -317,7 +326,7 @@ describe("P6 wave V11 — cross-principal outstanding projections (formal handof
     const noOffer = await runtime.discoverOpportunities(compiledA.intentId, "sess-a");
     if (noOffer.kind !== "opportunities") throw new Error(`expected opportunities, got ${JSON.stringify(noOffer)}`);
     const nettingNoOffer = noOffer.opportunities.filter(
-      (o) => o.kind === "bilateral_netting" && o.settlementMode === "route_legs",
+      (o) => (o.kind === "bilateral_netting" || o.kind === "participant_assisted") && o.settlementMode === "route_legs",
     );
     expect(nettingNoOffer).toHaveLength(1);
     const base = nettingNoOffer[0]!;
@@ -334,7 +343,7 @@ describe("P6 wave V11 — cross-principal outstanding projections (formal handof
     const proposed = await runtime.discoverOpportunities(compiledA.intentId, "sess-a");
     if (proposed.kind !== "opportunities") throw new Error(`expected opportunities, got ${JSON.stringify(proposed)}`);
     const nettingProposed = proposed.opportunities.filter(
-      (o) => o.kind === "bilateral_netting" && o.settlementMode === "route_legs",
+      (o) => (o.kind === "bilateral_netting" || o.kind === "participant_assisted") && o.settlementMode === "route_legs",
     );
     expect(nettingProposed).toHaveLength(1);
     const proposedRow = nettingProposed[0]!;
@@ -350,7 +359,7 @@ describe("P6 wave V11 — cross-principal outstanding projections (formal handof
     const accepted = await runtime.discoverOpportunities(compiledA.intentId, "sess-a");
     if (accepted.kind !== "opportunities") throw new Error(`expected opportunities, got ${JSON.stringify(accepted)}`);
     const nettingAccepted = accepted.opportunities.filter(
-      (o) => o.kind === "bilateral_netting" && o.settlementMode === "route_legs",
+      (o) => (o.kind === "bilateral_netting" || o.kind === "participant_assisted") && o.settlementMode === "route_legs",
     );
     expect(nettingAccepted).toHaveLength(1);
     const acceptedRow = nettingAccepted[0]!;
@@ -365,12 +374,19 @@ describe("P6 wave V11 — cross-principal outstanding projections (formal handof
     const sharedRegistry = createPayswapIntentRegistry();
     let counterpartyEntries: CounterpartyEntry[] = [];
     const offers: PayswapRouteParticipantOffer[] = [];
+    // 注册表诚实模拟（同上 —— 同一声明对象只浮出一次）。
+    const surfacedOffers = new Set<PayswapRouteParticipantOffer>();
     const runtime = createPayswapIntentRuntime({
       ...runtimeDependencies(),
       registry: sharedRegistry,
       resolveRecipientEvidence: crossRailRecipientEvidence,
       resolveParticipants: () => [participantEvidence("bridge-v11-d")],
-      resolveParticipantOffers: () => offers,
+      resolveParticipantOffers: () =>
+        offers.filter((o) => {
+          if (surfacedOffers.has(o)) return false;
+          surfacedOffers.add(o);
+          return true;
+        }),
       resolveCounterpartyIntents: () => counterpartyEntries,
     });
     const compiledA = await runtime.compile(sendDraft("principal-b", "100.00"), "sess-a");
@@ -382,7 +398,7 @@ describe("P6 wave V11 — cross-principal outstanding projections (formal handof
     const baseWire = await runtime.discoverOpportunities(compiledA.intentId, "sess-a");
     if (baseWire.kind !== "opportunities") throw new Error(`expected opportunities, got ${JSON.stringify(baseWire)}`);
     const nettingBase = baseWire.opportunities.filter(
-      (o) => o.kind === "bilateral_netting" && o.settlementMode === "route_legs",
+      (o) => (o.kind === "bilateral_netting" || o.kind === "participant_assisted") && o.settlementMode === "route_legs",
     );
     expect(nettingBase).toHaveLength(1);
     const route = nettingBase[0]!.settlementRoute;
@@ -393,7 +409,7 @@ describe("P6 wave V11 — cross-principal outstanding projections (formal handof
     const declined = await runtime.discoverOpportunities(compiledA.intentId, "sess-a");
     if (declined.kind !== "opportunities") throw new Error(`expected opportunities, got ${JSON.stringify(declined)}`);
     const nettingDeclined = declined.opportunities.filter(
-      (o) => o.kind === "bilateral_netting" && o.settlementMode === "route_legs",
+      (o) => (o.kind === "bilateral_netting" || o.kind === "participant_assisted") && o.settlementMode === "route_legs",
     );
     expect(nettingDeclined).toHaveLength(1);
     const declinedRow = nettingDeclined[0]!;

@@ -484,7 +484,7 @@ export function createPayswapIntentRuntime(
         eligibilityAnswers,
         now: dependencies.now(),
       });
-      allOffers.push(...discovery.offers);
+      allOffers.push(...discovery.offers, ...participantOffers);
       // 直连 baseline = 该 intent 的 baseline 标注 verdict（直连执行基准）。
       const baselineVerdict =
         evaluation.verdicts.find((v) => v.baseline && v.feasible) ?? null;
@@ -504,6 +504,7 @@ export function createPayswapIntentRuntime(
       obligations,
       offers: allOffers,
       fxConversions,
+      participants,
       resolveSettlementEligibility: (query) => {
         // 同步签名下的现取不可能（resolver 是 async）—— 结算腿的 eligibility
         // 在构造前已由 baseline 循环按 connectionId 记忆化；此处直取缓存，
