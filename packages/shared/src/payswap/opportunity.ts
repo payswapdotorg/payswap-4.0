@@ -55,6 +55,7 @@ export const payswapOpportunityConditionKindCodes = [
   "counterparty_commitment_required",
   "fx_evidence_required",
   "evidence_refresh_required",
+  "participant_compensation_currency_ambiguous",
 ] as const;
 export type PayswapOpportunityConditionKind =
   (typeof payswapOpportunityConditionKindCodes)[number];
@@ -155,6 +156,7 @@ export const payswapOpportunityPartyOutcomeSchema = z
     consentSatisfied: z.boolean(),
     /** 任何受影响方均可拒绝而不动用其账户或资金（规范路线图 P6 强条款）。 */
     canRejectWithoutFundUse: z.literal(true),
+    projectedCompensation: payswapMoneySchema.optional(),
   })
   .strict();
 export type PayswapOpportunityPartyOutcome = z.infer<typeof payswapOpportunityPartyOutcomeSchema>;

@@ -245,6 +245,27 @@ function buildPartyOutcomes(
         netInflow = addExactDecimal(netInflow, leg.amount.value);
       }
     }
+    // wave V8（逐主体补偿投影）：covering offer 声明的补偿逐字原币投影（提案事实，
+    // 不铸同意）；无 covering offer = 字段缺席（永不 0.00 占位）；跨币种并存 =
+    // 缺席 + typed 条件（币种不可比永不混合求和 —— CONTRACT V8）。
+    const participantCoveringOffers = coveringOffers.filter(
+      (o) => o.participant.participantId === participantId,
+    );
+    let projectedCompensation: { value: string; currency: string } | undefined;
+    if (participantCoveringOffers.length > 0) {
+      const compensationCurrencies = new Set(
+        participantCoveringOffers.map((o) => o.compensation.currency),
+      );
+      if (compensationCurrencies.size === 1) {
+        projectedCompensation = {
+          value: participantCoveringOffers.reduce(
+            (acc, o) => addExactDecimal(acc, o.compensation.value),
+            "0.00",
+          ),
+          currency: participantCoveringOffers[0]!.compensation.currency,
+        };
+      }
+    }
     rows.push({
       partyKey: participantId,
       role: "participant_bridge",
@@ -255,6 +276,7 @@ function buildPartyOutcomes(
       consentRequired: true,
       consentSatisfied: participantConsentSatisfied(participantId, settlementRoute, coveringOffers),
       canRejectWithoutFundUse: true,
+      ...(projectedCompensation !== undefined ? { projectedCompensation } : {}),
     });
   }
   return rows;
@@ -317,6 +339,29 @@ export function assembleRouteOpportunity(params: {
         description: `Participant '${offer.participant.participantId}' must explicitly accept proposed compensation ${offer.compensation.value} ${offer.compensation.currency}`,
         satisfied: false,
         subjectRef: offer.participant.participantId,
+      });
+    }
+  }
+
+  // wave V8：同一参与方 covering offers 跨币种 → 逐主体补偿投影缺席 + typed 条件
+  // （币种不可比永不混合求和；显式披露，不留沉默洞）。
+  const offersByParticipant = new Map<string, PayswapRouteParticipantOffer[]>();
+  for (const offer of coveringOffers) {
+    const list = offersByParticipant.get(offer.participant.participantId);
+    if (list === undefined) {
+      offersByParticipant.set(offer.participant.participantId, [offer]);
+    } else {
+      list.push(offer);
+    }
+  }
+  for (const [ambiguousParticipantId, participantOfferList] of offersByParticipant) {
+    if (new Set(participantOfferList.map((o) => o.compensation.currency)).size > 1) {
+      conditions.push({
+        conditionId: `cond:comp-currency:${ambiguousParticipantId}:${settlementRoute.routeId}`,
+        kind: "participant_compensation_currency_ambiguous",
+        description: `Participant '${ambiguousParticipantId}' has covering offers in multiple currencies; the per-party compensation projection is withheld because the currencies are not comparable.`,
+        satisfied: false,
+        subjectRef: ambiguousParticipantId,
       });
     }
   }
