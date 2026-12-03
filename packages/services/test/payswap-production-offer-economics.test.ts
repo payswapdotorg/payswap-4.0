@@ -14,7 +14,7 @@
  *    注册表 declare 的真实 offer 驱动 discoverPayswapOpportunities —— 排序以
  *    实际供给的补偿条款裁决（更便宜补偿的净额机会排前），每机会
  *    economics.participantCompensationTotal 逐字反映注册表条款，proposed 覆盖
- *    → awaiting_acceptance + participant_acceptance_required。
+ *    → awaiting_participant_consent + participant_acceptance_required（V9 细分）。
  * 4. **诚实零**：无 offer → compensationTotal "0.00"、state feasible、无参与方
  *    条件（零是诚实事实，不是占位）。
  * 5. **跨币种诚实缺席**：FX 证据不改 builder 边界 —— 跨币种对手对仍诚实缺席。
@@ -297,14 +297,14 @@ describe("wave V4 production offer economics — engine ranking on registry-decl
     expect(firstRanked!.obligations.map((o) => o.intentId)).toContain("i-a1");
     expect(firstRanked!.economics?.participantCompensationTotal).toBe("2.50");
     expect(firstRanked!.economics?.grossSavings).toBe("7.50");
-    expect(firstRanked!.state).toBe("awaiting_acceptance");
+    expect(firstRanked!.state).toBe("awaiting_participant_consent");
     expect(
       firstRanked!.conditions.some((c) => c.kind === "participant_acceptance_required" && c.subjectRef === "part-v4-1"),
     ).toBe(true);
     expect(secondRanked!.obligations.map((o) => o.intentId)).toContain("i-b1");
     expect(secondRanked!.economics?.participantCompensationTotal).toBe("8.00");
     expect(secondRanked!.economics?.grossSavings).toBe("2.00");
-    expect(secondRanked!.state).toBe("awaiting_acceptance");
+    expect(secondRanked!.state).toBe("awaiting_participant_consent");
   });
 
   it("without offers the economics answer honest zero and feasible (zero is a fact, not a placeholder)", () => {
@@ -343,23 +343,24 @@ describe("wave V4 production offer economics — engine ranking on registry-decl
   });
 });
 
-describe("wave V8 per-party compensation projection — own-currency facts on party rows", () => {
-  function offerForCurrency(participantId: string, legIds: string[], compensation: string, currency: string) {
-    return {
-      participant: participantEvidence(participantId),
-      legIds,
-      compensation: { value: compensation, currency },
-      evidenceRefs: [`offer-evidence-${participantId}`],
-      status: "proposed" as const,
-    };
-  }
+function offerForCurrency(participantId: string, legIds: string[], compensation: string, currency: string) {
+  return {
+    participant: participantEvidence(participantId),
+    legIds,
+    compensation: { value: compensation, currency },
+    evidenceRefs: [`offer-evidence-${participantId}`],
+    status: "proposed" as const,
+  };
+}
 
-  function nettingPair(intentAPrefix: string) {
-    return [
-      obligation(sendIntent({ intentId: `${intentAPrefix}a1`, principalId: "p-1", recipientId: "p-2", value: "100.00" }), "5.00"),
-      obligation(sendIntent({ intentId: `${intentAPrefix}a2`, principalId: "p-2", recipientId: "p-1", value: "40.00" }), "5.00"),
-    ];
-  }
+function nettingPair(intentAPrefix: string) {
+  return [
+    obligation(sendIntent({ intentId: `${intentAPrefix}a1`, principalId: "p-1", recipientId: "p-2", value: "100.00" }), "5.00"),
+    obligation(sendIntent({ intentId: `${intentAPrefix}a2`, principalId: "p-2", recipientId: "p-1", value: "40.00" }), "5.00"),
+  ];
+}
+
+describe("wave V8 per-party compensation projection — own-currency facts on party rows", () => {
 
   it("each participant's declared compensation is projected verbatim on its own party row (own currency; proposal fact, not consent)", () => {
     const pair = nettingPair("i-v8");
@@ -456,5 +457,97 @@ describe("wave V8 per-party compensation projection — own-currency facts on pa
     ).toBe(true);
     // route 级聚合照旧由 engine 逐张归一（显式 FX）：1.00 + 1.10 = 2.10 USD。
     expect(opportunity.economics?.participantCompensationTotal).toBe("2.10");
+  });
+});
+
+describe("wave V9 state distinctions — formal handoff §4 (offer/consent/stale separated)", () => {
+  function exactMinor(s: string): bigint {
+    const m = /^(-?)(\d+)(?:\.(\d+))?$/.exec(s)!;
+    const frac = (m[3] ?? "").padEnd(2, "0").slice(0, 2);
+    return BigInt((m[1] ?? "") + m[2] + frac);
+  }
+
+  it("an expired FX evidence dependency lands expired_or_stale (not unavailable)", () => {
+    const pair = nettingPair("i-v9s");
+    const first = discoverPayswapOpportunities(engineInput(pair));
+    expect(first.kind).toBe("discovered");
+    if (first.kind !== "discovered") return;
+    const nettingLegId = first.opportunities[0]!.settlementRoute.legs[0]!.legId;
+
+    const registry = createPayswapOfferRegistry();
+    const declared = registry.declare(offerForCurrency("part-v9-1", [nettingLegId], "2.30", "EUR"), "route:i-v9sa1");
+    const ranked = discoverPayswapOpportunities(
+      engineInput(pair, {
+        offers: [declared],
+        fxConversions: [
+          // observed 08:00，expired 08:30 < NOW 09:00 → route_fx_evidence_stale（时间事实）。
+          { evidenceRef: "fx-v9-stale", fromCurrency: "EUR", toCurrency: "USD", rate: "1.10", observedAt: "2026-12-02T08:00:00.000Z", expiresAt: "2026-12-02T08:30:00.000Z" },
+        ],
+      }),
+    );
+    expect(ranked.kind).toBe("discovered");
+    if (ranked.kind !== "discovered") return;
+    expect(ranked.opportunities).toHaveLength(1);
+    const opportunity = ranked.opportunities[0]!;
+    // §4：expired/stale 与 unavailable 分立 —— staleness 是时间事实，须落在专态上。
+    expect(opportunity.state).toBe("expired_or_stale");
+    expect(opportunity.state).not.toBe("unavailable");
+    expect(opportunity.infeasibilityCodes).toContain("opportunity_settlement_ineligible");
+  });
+
+  it("a declined covering offer invalidates the proposal: consent-outstanding state + refused party row (T-C1)", () => {
+    const pair = nettingPair("i-v9r");
+    const first = discoverPayswapOpportunities(engineInput(pair));
+    expect(first.kind).toBe("discovered");
+    if (first.kind !== "discovered") return;
+    const nettingLegId = first.opportunities[0]!.settlementRoute.legs[0]!.legId;
+
+    const registry = createPayswapOfferRegistry();
+    registry.declare(offerForCurrency("part-v9-2", [nettingLegId], "2.50", "USD"), "route:i-v9ra1");
+    const declined = registry.decline("part-v9-2", "route:i-v9ra1", NOW);
+    expect(declined.status).toBe("declined");
+
+    const ranked = discoverPayswapOpportunities(engineInput(pair, { offers: [declined] }));
+    expect(ranked.kind).toBe("discovered");
+    if (ranked.kind !== "discovered") return;
+    expect(ranked.opportunities).toHaveLength(1);
+    const opportunity = ranked.opportunities[0]!;
+    // §4 mandatory：参与方拒绝使提案失效 —— 永不 feasible；拒绝是同意面的否定回答。
+    expect(opportunity.state).toBe("awaiting_participant_consent");
+    expect(
+      opportunity.conditions.some(
+        (c) => c.kind === "participant_participation_declined" && c.subjectRef === "part-v9-2" && c.satisfied === false,
+      ),
+    ).toBe(true);
+    const row = opportunity.partyOutcomes.find((p) => p.partyKey === "part-v9-2");
+    expect(row).toBeDefined();
+    if (row === undefined) return;
+    expect(row.consentSatisfied).toBe(false);
+    expect(row.canRejectWithoutFundUse).toBe(true);
+    // 拒绝方的补偿投影随拒绝撤销（declined ≠ proposed/accepted，投影缺席）。
+    expect("projectedCompensation" in row).toBe(false);
+  });
+
+  it("party outcomes reconcile: per-row net position equals original net position, zero-sum across parties (T-C3)", () => {
+    const pair = nettingPair("i-v9c");
+    const outcome = discoverPayswapOpportunities(engineInput(pair));
+    expect(outcome.kind).toBe("discovered");
+    if (outcome.kind !== "discovered") return;
+    const opportunity = outcome.opportunities[0]!;
+    expect(opportunity.partyOutcomes.length).toBeGreaterThanOrEqual(2);
+
+    let originalNetSum = 0n;
+    let settlementNetSum = 0n;
+    for (const row of opportunity.partyOutcomes) {
+      const originalNet = exactMinor(row.originalOutflow.value) - exactMinor(row.originalInflow.value);
+      const settlementNet = exactMinor(row.netSettlementOutflow.value) - exactMinor(row.netSettlementInflow.value);
+      // 逐行对账：净结算位置 == 原义务净位置（exact）。
+      expect(originalNet).toBe(settlementNet);
+      originalNetSum += originalNet;
+      settlementNetSum += settlementNet;
+    }
+    // 资金守恒：全体行净额代数和 = 0。
+    expect(originalNetSum).toBe(0n);
+    expect(settlementNetSum).toBe(0n);
   });
 });

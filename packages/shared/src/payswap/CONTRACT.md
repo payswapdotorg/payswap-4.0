@@ -1120,6 +1120,38 @@ packages A/B/C；`shared/src/payswap/opportunity.ts` 契约半 +
   携带供下游对账（记录的边界，不是沉默的洞）；purpose/description 无协议认证
   来源，同理不投机映射。
 
+**P6 wave V9 —— 机会状态细分与拒绝语义（opportunity state distinctions & refusal semantics，
+2026-12-03；正式 TL1 交接 §4「Define and enforce clear distinctions between …」的生产纠正；
+`opportunity.ts` 状态闭集取代 WP-B 五态 + `opportunityAssembly.ts` 状态阶梯重排 +
+`opportunityRanking.ts` 排序序同步 + 生产电池改钉与新增行）：
+
+- **状态闭集（取代原五态，记录在案非静默）**：`mathematically_possible` / `evidence_supported` /
+  `feasible` / `awaiting_participant_offer` / `awaiting_participant_consent` / `expired_or_stale` /
+  `unavailable`。`awaiting_acceptance` 退役——其语义被 offer 缺席与同意未决两态取代（正式交接 §4
+  明文区分「awaiting participant offer」与「awaiting participant consent」）。`awaiting_authorization`
+  为 P7 保留阶段（§7 阶段分立：授权在发现面之后，本面永不产生授权——不设无生产者的枚举成员，
+  法则记录为 P7 依赖）。
+- **阶梯优先级（确定性重排）**：stale/expired（verdict blocker `route_fx_evidence_stale` 或未满足的
+  `evidence_refresh_required` 条件）> 参与方 offer 缺席（可用且服务腿上无任何 covering offer）>
+  参与方同意未决（proposed covering offer / commitmentsOutstanding / 未满足条件 / bridgeConsent
+  未决）> verdict 不可行 → `unavailable`；全过 → `feasible`。expired_or_stale 与 unavailable 永不
+  混用：staleness 是时间事实，unavailable 是证据/可行性事实（§4 分立）。
+- **拒绝语义（T-C1，§4 mandatory test）**：covering offer 被 `decline` → 参与方已明确拒绝参与：
+  新增 typed 条件 `participant_participation_declined`（satisfied:false，subjectRef = participantId），
+  机会状态落 `awaiting_participant_consent`（拒绝是同意事实的否定回答——提案不可行但仍是同意
+  面事实），partyOutcomes 该行 `consentSatisfied: false`、`canRejectWithoutFundUse: true` 原样。
+  修复的缺陷：原实现中 decline 的 covering offer 在非腿引用路由（netting 面）上不触发任何门——
+  机会可标 feasible，违反 §4「A participant's refusal invalidates the affected proposal」。
+  拒绝方的补偿投影随拒绝撤销（declined ≠ proposed/accepted，投影缺席）。
+- **逐行对账法则（T-C3）**：每行 (originalOutflow − originalInflow) == (netSettlementOutflow −
+  netSettlementInflow)（exact，逐行）；全体行净额代数和 = 0（资金守恒）。对账失败 = 装配错误。
+- **排序序同步**：`STATE_ORDER` 随闭集更新（feasible > awaiting_participant_consent >
+  awaiting_participant_offer > expired_or_stale > evidence_supported > mathematically_possible >
+  unavailable）——offer 先于 consent（§7 阶段序），确定性不变。
+- **schema 仅加性/闭集换员**：状态闭集换员（−1 +3）；条件码闭集 +1
+  （`participant_participation_declined`）；既有改钉行逐行更新（consent ×2 / engine ×1 /
+  economics ×2），`executable: false` 锁与 V5/V6/V7/V8 法则原样。
+
 **P6 wave V8 —— 逐主体补偿投影（per-party compensation projection，2026-12-03；正式 TL1 交接
 §3/§4「each party's proposed compensation / FX or provider costs it bears」的生产纠正；
 `opportunity.ts` party-outcome schema 加性扩展 + `opportunityAssembly.ts` 投影接线 +
