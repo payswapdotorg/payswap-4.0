@@ -161,3 +161,80 @@ describe("PaySwap P6 wave 3B — chain-vs-PSP comparison & bridge/wrapped-asset 
     expect(result.verdicts.every((v) => v.eligible === false && v.executable === false)).toBe(true);
   });
 });
+
+describe("P6 wave V6 — comparator evidence boundary (finding E)", () => {
+  it("a PSP option without pspEvidenceRef can no longer be marked eligible (psp_evidence_missing, fail-closed)", () => {
+    const result = comparePayswapChainVsPspRoutes({
+      targetCurrency: "USD",
+      options: [
+        pspOption({ optionId: "opt-psp-no-evidence", pspEvidenceRef: undefined }),
+        pspOption({ optionId: "opt-psp-blank-evidence", pspEvidenceRef: "   " }),
+      ],
+      now: NOW,
+    });
+    const byId = Object.fromEntries(result.verdicts.map((v) => [v.optionId, v]));
+    // PSP 无能力证据 → 不凭空 eligible（typed blocker，chain_evidence_unsigned 镜像）。
+    expect(byId["opt-psp-no-evidence"]?.eligible).toBe(false);
+    expect(byId["opt-psp-no-evidence"]?.blockerCodes).toContain("psp_evidence_missing");
+    expect(byId["opt-psp-blank-evidence"]?.eligible).toBe(false);
+    expect(byId["opt-psp-blank-evidence"]?.blockerCodes).toContain("psp_evidence_missing");
+  });
+
+  it("eligible verdicts are explicitly provisional: presence-only evidence adjudication (typed field + standing trade-off)", () => {
+    const result = comparePayswapChainVsPspRoutes({
+      targetCurrency: "USD",
+      options: [pspOption({ optionId: "opt-psp-evidenced" }), freshChainOption({ optionId: "opt-chain-fresh" })],
+      now: NOW,
+    });
+    const byId = Object.fromEntries(result.verdicts.map((v) => [v.optionId, v]));
+    // 有证据的 PSP 与新鲜 chain 快照保持 eligible —— 但资格恒 provisional。
+    expect(byId["opt-psp-evidenced"]?.eligible).toBe(true);
+    expect(byId["opt-chain-fresh"]?.eligible).toBe(true);
+    for (const verdict of result.verdicts) {
+      expect(verdict.evidenceAdjudication).toBe("presence-checked-provisional");
+    }
+    for (const verdict of result.verdicts) {
+      if (!verdict.eligible) continue;
+      expect(verdict.tradeOffs.some((t) => t.includes("presence-checked only"))).toBe(true);
+    }
+    // wire 形状过 strict schema（GREEN 增列后仍通过 —— 输出契约一致性）。
+    for (const verdict of result.verdicts) {
+      expect(payswapChainVsPspVerdictSchema.safeParse(verdict).success).toBe(true);
+    }
+  });
+});
+
+describe("P6 wave V10 — comparator boundary pins (formal handoff §5 mandatory rows)", () => {
+  it("a non-empty but unregistered PSP evidence reference stays presence-checked-provisional — authority-validated is unrepresentable", () => {
+    const result = comparePayswapChainVsPspRoutes({
+      targetCurrency: "USD",
+      options: [pspOption({ optionId: "opt-psp-unregistered-ref", pspEvidenceRef: "psp-ref-unregistered-xyz" })],
+      now: NOW,
+    });
+    expect(result.verdicts).toHaveLength(1);
+    const verdict = result.verdicts[0]!;
+    // §5 row 1：非空引用 ≠ 已认证 —— 存在性检查通过 → provisional，standing trade-off 在列。
+    expect(verdict.evidenceAdjudication).toBe("presence-checked-provisional");
+    expect(verdict.tradeOffs.some((t) => t.includes("eligibility is provisional"))).toBe(true);
+    // 闭集执行：伪造 authority-validated 的裁决在 strict schema 面 fail-closed（不可表示）。
+    const forged = { ...verdict, evidenceAdjudication: "authority-validated" };
+    expect(payswapChainVsPspVerdictSchema.safeParse(forged).success).toBe(false);
+  });
+
+  it("a PSP evidence reference whose corridor/participant match cannot be proven stays provisional at the comparator face (validation is upstream)", () => {
+    const result = comparePayswapChainVsPspRoutes({
+      targetCurrency: "USD",
+      options: [
+        pspOption({ optionId: "opt-psp-other-corridor-ref", pspEvidenceRef: "psp-ref-other-corridor" }),
+      ],
+      now: NOW,
+    });
+    expect(result.verdicts).toHaveLength(1);
+    const verdict = result.verdicts[0]!;
+    // §5：comparator 仅存在性/新鲜度检查 —— 引用归属与走廊真实性裁决属上游证据权威；
+    // 结果恒 provisional，eligible 永不蕴含已验证；wire 形状照旧过 strict schema。
+    expect(verdict.evidenceAdjudication).toBe("presence-checked-provisional");
+    expect(verdict.tradeOffs.some((t) => t.includes("eligibility is provisional"))).toBe(true);
+    expect(payswapChainVsPspVerdictSchema.safeParse(verdict).success).toBe(true);
+  });
+});

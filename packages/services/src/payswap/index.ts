@@ -184,6 +184,7 @@ export {
   type PayswapProtocolVerificationEvidence,
   type PayswapProtocolVerificationRegistry,
 } from "./protocols/verification/verificationEvidence.js";
+export { admitPayswapVerifiedInboundIntent } from "./protocols/verification/verifyInboundGate.js";
 export {
   evaluatePayswapRoutes,
   type PayswapRouteEvaluation,

@@ -7,9 +7,10 @@
  * - AP2 mandate.checkout.1：ES256（node:crypto P-256）+ 受信任签发者锚 + exp/nbf + 单次消费；
  * - MPP evm+session voucher/close：EIP-712 EVM Payment Channel v1 + 低 s 检查 + 单次消费；
  *   MPP stripe SPT → unsupported（provider write）；未 provision 轨 → unable-to-verify。
- * - `admitVerifiedIntentDraft`：仅接受本宿主 `verificationRegistry` 签发且对象身份
- *   通过校验的 `verified` 结局 —— 任何未验证/克隆/跨宿主伪造结果一律 typed 拒绝
- *   `inbound_not_verified`。
+ * - `admitVerifiedIntentDraft`（wave V3 准入绑定）：仅接受本宿主 `verificationRegistry`
+ *   签发且对象身份通过校验的 `verified` 结局 —— 任何未验证/克隆/跨宿主伪造结果一律
+ *   typed 拒绝 `inbound_not_verified`；主体一律由证据记录重构（调用方 subject 不受信），
+ *   草稿实质字段与认证材料矛盾 → typed 拒绝 `inbound_draft_mismatch`。
  */
 
 import {
@@ -17,15 +18,20 @@ import {
   type PayswapIntentCompileParams,
   type PayswapProtocolHostVerificationOutcome,
   type PayswapProtocolInboundValidated,
+  type PayswapProtocolVerificationSubject,
   type PayswapProtocolTrustContext,
   type PayswapVerifiedInboundIntentAdmission,
+  type PayswapVerifiedInboundMaterialClaims,
   type PayswapX402RequirementsBinding,
 } from "@zcode/shared/payswap";
 import type { PayswapProtocolChallengeRegistry } from "../challengeRegistry.js";
 import { verifyPayswapX402Eip3009Authorization } from "./x402Eip3009Verifier.js";
 import { verifyPayswapAp2Mandate } from "./ap2MandateVerifier.js";
 import { verifyPayswapMppEvmSessionVoucher } from "./mppEvmVerifier.js";
-import type { PayswapProtocolVerificationRegistry } from "./verificationEvidence.js";
+import type {
+  PayswapProtocolVerificationEvidence,
+  PayswapProtocolVerificationRegistry,
+} from "./verificationEvidence.js";
 
 const MAX_DATE_MS = 8_640_000_000_000_000;
 
@@ -161,6 +167,13 @@ async function verifyX402Payment(
     subjectKind: "x402-payer",
     subjectAddress: result.payerAddress,
     verifiedAt: now.toISOString(),
+    // wave V3 准入绑定：主体与协议签名认证过的实质材料随验证快照入证据记录。
+    subjectClaims: { address: result.payerAddress },
+    material: {
+      amount: x402Binding.authorization.value,
+      asset: x402Binding.accepted.asset,
+      beneficiary: x402Binding.authorization.to,
+    },
   });
   return {
     kind: "verified",
@@ -221,6 +234,9 @@ function verifyAp2Mandate(
     subjectKind: "ap2-issuer",
     subjectAddress: `${result.issuer}:${result.mandateRef}`,
     verifiedAt: now.toISOString(),
+    // wave V3 准入绑定：主体重构声明。AP2 的 checkout 条款在 SD-JWT 选择性披露下
+    // 对验证者不可见 —— v1 无 material 声明（显式边界，shared CONTRACT「P6 wave V3」）。
+    subjectClaims: { issuer: result.issuer, mandateRef: result.mandateRef },
   });
   return {
     kind: "verified",
@@ -336,6 +352,9 @@ async function verifyMppCredential(
       subjectKind: "mpp-evm-payer",
       subjectAddress: `${voucherCheck.signerAddress}:${voucherCheck.channelId}`,
       verifiedAt: now.toISOString(),
+      // wave V3 准入绑定：主体与签名 voucher 认证的累计金额随验证快照入证据记录。
+      subjectClaims: { address: voucherCheck.signerAddress, channelId: voucherCheck.channelId },
+      material: { amount: voucherCheck.cumulativeAmount },
     });
     return {
       kind: "verified",
@@ -364,15 +383,27 @@ async function verifyMppCredential(
   };
 }
 
+/** wave V12（正式交接 §2）：admission 证据新鲜度默认界（10 分钟）。宿主面接线
+ * 宿主时钟裁决；裸映射核（不带时钟）不裁决 —— 记录的边界，非沉默的洞。 */
+export const PAYSWAP_ADMISSION_EVIDENCE_FRESHNESS_BOUND_MS = 600_000;
+
 /**
- * 受控意图映射门（handoff §4）：只有本宿主验证注册表真签发、对象身份未伪造、
- * 摘要与协议匹配的 `verified` 结局才允许进入意图映射路径。
+ * 受控意图映射门（handoff §4；wave V3 准入绑定）：只有本宿主验证注册表真签发、
+ * 对象身份未伪造、摘要与协议匹配的 `verified` 结局才允许进入意图映射路径；
+ * admitted 的主体一律由证据记录重构（调用方 subject 不受信），草稿实质字段与
+ * 认证材料矛盾 → typed `inbound_draft_mismatch`；wave V12：宿主时钟裁决证据
+ * 新鲜度（超界 → typed `inbound_evidence_stale`）。
  */
 export function admitPayswapVerifiedInboundIntent(
   verificationRegistry: PayswapProtocolVerificationRegistry,
   input: {
     readonly outcome: unknown;
     readonly draft: PayswapIntentCompileParams;
+  },
+  options?: {
+    /** 宿主时钟现值（唯一时间源 —— 调用方供时仅限宿主自身接线）。 */
+    readonly now?: Date;
+    readonly freshnessBoundMs?: number;
   },
 ): PayswapVerifiedInboundIntentAdmission {
   const candidate = input.outcome as Partial<PayswapProtocolHostVerificationOutcome> | null | undefined;
@@ -409,13 +440,148 @@ export function admitPayswapVerifiedInboundIntent(
       },
     };
   }
+
+  // wave V12（正式交接 §2 陈旧证据缺陷）：证据新鲜度由宿主时钟裁决 —— options.now
+  // 缺席（裸映射核，无时钟）不裁决；超界 typed 拒绝 inbound_evidence_stale ——
+  // 一个 verified 结局不得仅凭对象身份在宿主时钟前进任意久后无限期重复准入。
+  const admissionOptions = options ?? {};
+  if (admissionOptions.now !== undefined) {
+    const verifiedAtMs = Date.parse(evidence.verifiedAt);
+    const boundMs =
+      admissionOptions.freshnessBoundMs ?? PAYSWAP_ADMISSION_EVIDENCE_FRESHNESS_BOUND_MS;
+    if (!Number.isFinite(verifiedAtMs) || admissionOptions.now.getTime() - verifiedAtMs > boundMs) {
+      return {
+        kind: "refused",
+        refusal: {
+          code: "inbound_evidence_stale",
+          message: `The verification evidence record was verified at '${evidence.verifiedAt}', which is outside the admission freshness bound (${boundMs} ms); fail-closed.`,
+        },
+      };
+    }
+  }
+
+  // wave V3 准入绑定：主体一律由宿主验证证据记录重构 —— 调用方结局对象上的
+  // subject 是不受信输入，任何值（包括伪造主体）都不影响准入结局；证据记录无法
+  // 证明主体身份（缺 subjectClaims / 未知 subjectKind）→ fail-closed。
+  const subject = reconstructPayswapAdmissionSubject(evidence);
+  if (subject === null) {
+    return {
+      kind: "refused",
+      refusal: {
+        code: "inbound_not_verified",
+        message: `The verification record of this host cannot prove the authenticated subject identity (subjectKind '${evidence.subjectKind}' without structured subject claims); fail-closed.`,
+      },
+    };
+  }
+
+  // wave V3 映射裁决：草稿实质字段与认证材料同时存在且矛盾 → typed 拒绝
+  // `inbound_draft_mismatch`；任一侧缺席 = 不矛盾（缺失字段由编译澄清与 P7 exact
+  // grant 处理）。映射只覆盖同词表字段：amount（精确十进制）与 recipient（标识
+  // 符）—— draft.currency 是 ISO-4217 本地结算币种，认证 asset 是链上资产标识，
+  // 两者不同词表，v1 不映射（认证资产由 admitted 的 verifiedMaterial 携带供下游
+  // 对账 —— 记录的边界，不是沉默的洞）；purpose/description 同理不投机映射。
+  const mismatch = firstPayswapDraftMaterialMismatch(evidence.material, input.draft);
+  if (mismatch !== null) {
+    return {
+      kind: "refused",
+      refusal: {
+        code: "inbound_draft_mismatch",
+        message: `The intent draft's ${mismatch.field} '${mismatch.claimedValue}' contradicts the authenticated protocol claim '${mismatch.authenticatedValue}' on the verified evidence record.`,
+      },
+    };
+  }
+
   return Object.freeze({
     kind: "admitted" as const,
-    protocolId: candidate.protocolId,
+    protocolId: evidence.protocolId,
     versionPin: evidence.versionPin,
     verificationEvidenceRef: evidence.verificationEvidenceRef,
-    subject: candidate.subject!,
+    subject,
     verifiedAt: evidence.verifiedAt,
+    untrustedPayloadDigest: evidence.untrustedPayloadDigest,
+    ...(evidence.material !== undefined ? { verifiedMaterial: evidence.material } : {}),
     draft: input.draft,
   });
+}
+
+/** 由宿主验证证据记录重构认证主体（wave V3）—— 无法证明主体身份 → null（fail-closed）。 */
+function reconstructPayswapAdmissionSubject(
+  evidence: PayswapProtocolVerificationEvidence,
+): PayswapProtocolVerificationSubject | null {
+  const claims = evidence.subjectClaims;
+  if (claims === undefined) return null;
+  switch (evidence.subjectKind) {
+    case "x402-payer":
+      return claims.address !== undefined ? { kind: "x402-payer", address: claims.address } : null;
+    case "ap2-issuer":
+      return claims.issuer !== undefined && claims.mandateRef !== undefined
+        ? { kind: "ap2-issuer", issuer: claims.issuer, mandateRef: claims.mandateRef }
+        : null;
+    case "mpp-evm-payer":
+      return claims.address !== undefined && claims.channelId !== undefined
+        ? { kind: "mpp-evm-payer", address: claims.address, channelId: claims.channelId }
+        : null;
+    default:
+      return null;
+  }
+}
+
+/** 精确十进制解析（符号 + 无标度数字 + 小数位数）—— 非十进制字符串 = null。 */
+function parseExactDecimalUnscaled(input: string): { unscaled: bigint; scale: number } | null {
+  if (!/^[+-]?\d+(\.\d+)?$/.test(input)) return null;
+  const negative = input.startsWith("-");
+  const unsigned = input.replace(/^[+-]/, "");
+  const dotAt = unsigned.indexOf(".");
+  const intPart = dotAt === -1 ? unsigned : unsigned.slice(0, dotAt);
+  const fracPart = dotAt === -1 ? "" : unsigned.slice(dotAt + 1);
+  const digits = BigInt(intPart + fracPart);
+  return { unscaled: negative ? -digits : digits, scale: fracPart.length };
+}
+
+/** 十进制值相等（"10000" === "10000.00"）；任一侧非十进制 → false（矛盾）。 */
+function canonicalDecimalEqual(a: string, b: string): boolean {
+  const left = parseExactDecimalUnscaled(a);
+  const right = parseExactDecimalUnscaled(b);
+  if (left === null || right === null) return false;
+  const scale = Math.max(left.scale, right.scale);
+  return (
+    left.unscaled * 10n ** BigInt(scale - left.scale) ===
+    right.unscaled * 10n ** BigInt(scale - right.scale)
+  );
+}
+
+function caseInsensitiveIdentifierEqual(a: string, b: string): boolean {
+  return a.toLowerCase() === b.toLowerCase();
+}
+
+interface PayswapDraftMaterialMismatch {
+  readonly field: "amount" | "recipient";
+  readonly authenticatedValue: string;
+  readonly claimedValue: string;
+}
+
+function firstPayswapDraftMaterialMismatch(
+  material: PayswapVerifiedInboundMaterialClaims | undefined,
+  draft: PayswapIntentCompileParams,
+): PayswapDraftMaterialMismatch | null {
+  if (material === undefined) return null;
+  if (
+    draft.amount !== undefined &&
+    material.amount !== undefined &&
+    !canonicalDecimalEqual(draft.amount, material.amount)
+  ) {
+    return { field: "amount", authenticatedValue: material.amount, claimedValue: draft.amount };
+  }
+  if (
+    draft.recipient !== undefined &&
+    material.beneficiary !== undefined &&
+    !caseInsensitiveIdentifierEqual(draft.recipient, material.beneficiary)
+  ) {
+    return {
+      field: "recipient",
+      authenticatedValue: material.beneficiary,
+      claimedValue: draft.recipient,
+    };
+  }
+  return null;
 }

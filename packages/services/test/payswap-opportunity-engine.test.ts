@@ -13,7 +13,7 @@
  *    unavailable 伪候选）。
  * 4. **五态分类**：证据缺席 → 不产；eligibility 缺席 → unavailable（fail-closed
  *    route_eligibility_missing 经 settlement verdict）；全 eligible → feasible；
- *    proposed offer → awaiting_acceptance。
+ *    proposed offer → awaiting_participant_consent。
  * 5. **经济学**：savings 正/负都诚实呈现；负 savings →
  *    opportunity_not_beneficial；跨币种 baseline 不可比 → economics null。
  * 6. **排序确定性**：state 优先序 → savings 降序 → opportunityId 字典序；重复
@@ -205,7 +205,7 @@ describe("P6 wave O engine — bilateral netting discovery", () => {
     if (noEvidence.kind === "discovered") expect(noEvidence.opportunities).toHaveLength(0);
   });
 
-  it("eligibility absence on the settlement leg is fail-closed (unavailable via route_eligibility_missing), and proposed offers make it awaiting_acceptance", () => {
+  it("eligibility absence on the settlement leg is fail-closed (unavailable via route_eligibility_missing), and proposed offers make it awaiting_participant_consent", () => {
     const a = obligation(sendIntent({ intentId: "intent-a", principalId: "principal-a", recipientId: "principal-b", value: "100.00" }), "2.00");
     const b = obligation(sendIntent({ intentId: "intent-b", principalId: "principal-b", recipientId: "principal-a", value: "40.00" }), "2.00");
     const ineligible = discoverPayswapOpportunities(engineInput([a, b], {
@@ -278,8 +278,8 @@ describe("P6 wave O engine — bilateral netting discovery", () => {
     if (expensive.kind === "discovered") {
       expect(expensive.opportunities[0]?.economics?.grossSavings).toBe("-4.00");
       expect(expensive.opportunities[0]?.infeasibilityCodes).toContain("opportunity_not_beneficial");
-      // 有 proposed offer 覆盖结算腿 → awaiting_acceptance（不是 feasible）。
-      expect(expensive.opportunities[0]?.state).toBe("awaiting_acceptance");
+      // 有 proposed offer 覆盖结算腿 → awaiting_participant_consent（不是 feasible）。
+      expect(expensive.opportunities[0]?.state).toBe("awaiting_participant_consent");
     }
     // baseline 缺席（直连不可行）→ economics null（诚实不可比）。
     const noBaseline = discoverPayswapOpportunities(engineInput([

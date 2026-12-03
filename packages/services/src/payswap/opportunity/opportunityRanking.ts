@@ -20,10 +20,12 @@ import type {
 
 const STATE_ORDER: Record<string, number> = {
   feasible: 0,
-  awaiting_acceptance: 1,
-  evidence_supported: 2,
-  mathematically_possible: 3,
-  unavailable: 4,
+  awaiting_participant_consent: 1,
+  awaiting_participant_offer: 2,
+  expired_or_stale: 3,
+  evidence_supported: 4,
+  mathematically_possible: 5,
+  unavailable: 6,
 };
 
 export function splitExactDecimal(s: string): { units: bigint; scale: number } | null {
