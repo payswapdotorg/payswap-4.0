@@ -143,15 +143,59 @@ export function directLegFor(
   };
 }
 
+/** wave V5：结算路由上的桥接参与方身份（leg payer/payee 的 participant-capability 引用）。 */
+function participantIdsOnRoute(route: PayswapRouteCandidate | null): string[] {
+  const ids: string[] = [];
+  for (const leg of route?.legs ?? []) {
+    if (leg.payer.kind === "participant-capability") ids.push(leg.payer.participantId);
+    if (leg.payee.kind === "participant-capability") ids.push(leg.payee.participantId);
+  }
+  return [...new Set(ids)].sort();
+}
+
+/** wave V5：参与方同意裁决 —— 服务腿的参与方：其服务的每一条腿须有 attributed
+ * accepted offer 覆盖；仅持有 offer 的参与方：全部 covering offers 均 accepted 方为
+ * 同意。无任何 accepted 证据 = 未同意（行恒诚实 false；可用性豁免只在状态门处理）。 */
+function participantConsentSatisfied(
+  participantId: string,
+  route: PayswapRouteCandidate | null,
+  coveringOffers: readonly PayswapRouteParticipantOffer[],
+): boolean {
+  const mine = coveringOffers.filter((offer) => offer.participant.participantId === participantId);
+  const servedLegs = (route?.legs ?? []).filter(
+    (leg) =>
+      (leg.payer.kind === "participant-capability" && leg.payer.participantId === participantId) ||
+      (leg.payee.kind === "participant-capability" && leg.payee.participantId === participantId),
+  );
+  if (servedLegs.length === 0) {
+    return mine.length > 0 && mine.every((offer) => offer.status === "accepted");
+  }
+  return servedLegs.every((leg) =>
+    mine.some((offer) => offer.status === "accepted" && offer.legIds.includes(leg.legId)),
+  );
+}
+
 function buildPartyOutcomes(
   obligations: readonly PayswapObligationRef[],
   settlementRoute: PayswapRouteCandidate | null,
   currency: string,
+  coveringOffers: readonly PayswapRouteParticipantOffer[],
 ): PayswapOpportunityPartyOutcome[] {
-  const keys = [
+  const obligationKeys = [
     ...new Set(obligations.flatMap((o) => [o.payerPartyKey, o.beneficiaryPartyKey])),
   ].sort();
-  return keys.map((partyKey) => {
+  // wave V5：受影响桥接方（结算路由 participant-capability 腿 ∪ covering offers 的
+  // participant）以 schema 既有 participant_bridge 角色进入投影 —— 不再不可见。
+  const participantKeys = [
+    ...new Set([
+      ...participantIdsOnRoute(settlementRoute),
+      ...coveringOffers.map((offer) => offer.participant.participantId),
+    ]),
+  ]
+    .filter((key) => !obligationKeys.includes(key))
+    .sort();
+  const rows: PayswapOpportunityPartyOutcome[] = [];
+  for (const partyKey of obligationKeys) {
     let originalOutflow = "0.00";
     let originalInflow = "0.00";
     for (const o of obligations) {
@@ -176,7 +220,7 @@ function buildPartyOutcomes(
           : compareExactDecimal(originalOutflow, "0.00") > 0
             ? "payer"
             : "beneficiary";
-    return {
+    rows.push({
       partyKey,
       role,
       originalOutflow: { value: originalOutflow, currency },
@@ -184,10 +228,36 @@ function buildPartyOutcomes(
       netSettlementOutflow: { value: netOutflow, currency },
       netSettlementInflow: { value: netInflow, currency },
       consentRequired: true,
-      consentSatisfied: false,
+      // wave V5：主体行不再恒假 —— 机会面上无归属于主体的未决同意（intent 声明即
+      // 发现面委托；执行授权属 P7）。feasible ⇒ 全行 true（单向一致性法则）。
+      consentSatisfied: true,
       canRejectWithoutFundUse: true,
-    };
-  });
+    });
+  }
+  for (const participantId of participantKeys) {
+    let netOutflow = "0.00";
+    let netInflow = "0.00";
+    for (const leg of settlementRoute?.legs ?? []) {
+      if (leg.payer.kind === "participant-capability" && leg.payer.participantId === participantId) {
+        netOutflow = addExactDecimal(netOutflow, leg.amount.value);
+      }
+      if (leg.payee.kind === "participant-capability" && leg.payee.participantId === participantId) {
+        netInflow = addExactDecimal(netInflow, leg.amount.value);
+      }
+    }
+    rows.push({
+      partyKey: participantId,
+      role: "participant_bridge",
+      originalOutflow: { value: "0.00", currency },
+      originalInflow: { value: "0.00", currency },
+      netSettlementOutflow: { value: netOutflow, currency },
+      netSettlementInflow: { value: netInflow, currency },
+      consentRequired: true,
+      consentSatisfied: participantConsentSatisfied(participantId, settlementRoute, coveringOffers),
+      canRejectWithoutFundUse: true,
+    });
+  }
+  return rows;
 }
 
 const DEFAULT_FAILURE_CONSEQUENCES = [
@@ -251,6 +321,48 @@ export function assembleRouteOpportunity(params: {
     }
   }
 
+  // wave V5（同意语义）：无 proposed offer 的可用桥接方 = 从未表达同意 —— fail-closed
+  // 逐参与方条件 + 状态门。unavailable 参与方由 wave O2 可用性条件治理，不重复门控。
+  const participantAvailableOnRoute = (participantId: string): boolean => {
+    for (const leg of settlementRoute.legs) {
+      for (const ref of [leg.payer, leg.payee]) {
+        if (ref.kind === "participant-capability" && ref.participantId === participantId) {
+          if (ref.availability.status === "available") return true;
+        }
+      }
+    }
+    return false;
+  };
+  const bridgeConsentUnresolved = participantIdsOnRoute(settlementRoute).some(
+    (participantId) =>
+      participantAvailableOnRoute(participantId) &&
+      !participantConsentSatisfied(participantId, settlementRoute, routeOffers),
+  );
+  if (bridgeConsentUnresolved) {
+    for (const participantId of participantIdsOnRoute(settlementRoute)) {
+      if (!participantAvailableOnRoute(participantId)) continue;
+      if (participantConsentSatisfied(participantId, settlementRoute, routeOffers)) continue;
+      const alreadyConditioned = conditions.some(
+        (c) => c.kind === "participant_acceptance_required" && c.subjectRef === participantId,
+      );
+      if (alreadyConditioned) continue; // V4 的 cond:accept 条件已表达该参与方的未决同意
+      const servedLegIds = settlementRoute.legs
+        .filter(
+          (leg) =>
+            (leg.payer.kind === "participant-capability" && leg.payer.participantId === participantId) ||
+            (leg.payee.kind === "participant-capability" && leg.payee.participantId === participantId),
+        )
+        .map((leg) => leg.legId);
+      conditions.push({
+        conditionId: `cond:consent:${participantId}:${settlementRoute.routeId}`,
+        kind: "participant_acceptance_required",
+        description: `Participant '${participantId}' serves settlement legs [${servedLegIds.join(", ")}] and must explicitly consent to participation; no offer (hence no compensation terms) exists for their service`,
+        satisfied: false,
+        subjectRef: participantId,
+      });
+    }
+  }
+
   const evidencePresent = params.inputs.every(
     (b) => b.senderRecord !== null && b.recipientEvidence !== null,
   );
@@ -264,7 +376,7 @@ export function assembleRouteOpportunity(params: {
     if (!verdict.feasible) {
       state = "unavailable";
       infeasibility.push("opportunity_settlement_ineligible");
-    } else if (verdict.commitmentsOutstanding || hasUnsatisfiedCondition) {
+    } else if (verdict.commitmentsOutstanding || hasUnsatisfiedCondition || bridgeConsentUnresolved) {
       state = "awaiting_acceptance";
       if (hasUnsatisfiedCondition && !verdict.commitmentsOutstanding) {
         infeasibility.push("opportunity_conditions_unsatisfied");
@@ -333,7 +445,7 @@ export function assembleRouteOpportunity(params: {
     executable: false,
     settlementMode: "route_legs",
     obligations,
-    partyOutcomes: buildPartyOutcomes(obligations, settlementRoute, verdict.cost.currency),
+    partyOutcomes: buildPartyOutcomes(obligations, settlementRoute, verdict.cost.currency, routeOffers),
     failureConsequences: [...DEFAULT_FAILURE_CONSEQUENCES],
     estimatesDistinguishedFromActuals: true,
     settlementRoute,
@@ -431,7 +543,7 @@ export function assembleZeroTransferOpportunity(params: {
     executable: false,
     settlementMode: "full_offset_zero_transfer",
     obligations,
-    partyOutcomes: buildPartyOutcomes(obligations, null, currency),
+    partyOutcomes: buildPartyOutcomes(obligations, null, currency, []),
     failureConsequences: [...DEFAULT_FAILURE_CONSEQUENCES],
     estimatesDistinguishedFromActuals: true,
     settlementRoute: null,

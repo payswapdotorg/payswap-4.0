@@ -1120,6 +1120,41 @@ packages A/B/C；`shared/src/payswap/opportunity.ts` 契约半 +
   携带供下游对账（记录的边界，不是沉默的洞）；purpose/description 无协议认证
   来源，同理不投机映射。
 
+**P6 wave V5 —— 机会面同意语义与桥接参与方投影（party consent semantics + bridge
+participant projection，2026-12-02；TL2 交接评审 finding C 的生产纠正；
+`opportunity/opportunityAssembly.ts` 单文件切片 + 生产同意语义电池）：
+
+- **同意语义一致性（finding C 核心缺陷）**：partyOutcomes 的 `consentSatisfied` 不再是恒假
+  占位 —— 主体行（payer/beneficiary/net_*）= 机会面上无归属于该主体的未决同意事项（主体的
+  intent 声明即发现面委托；执行授权属 P7）。状态一致性法则（单向）：`state === "feasible"`
+  ⇒ **每一** partyOutcomes 行 `consentSatisfied === true`；反向不要求（fx/证据类条件的
+  awaiting 可与全真行共存）。由此「机会标 feasible 而行说同意未决」的矛盾不再可表达。
+- **桥接参与方进入 partyOutcomes**：结算路由上以 participant-capability 引用出现（leg
+  payer/payee）的参与方 ∪ covering offers 的 participant —— 一律获得
+  `role: "participant_bridge"` 行（schema 既有角色，本波前从未使用）。原义务流 0.00（不在
+  obligations 里）；净结算流 = 其服务腿的逐腿金额（桥接进出对抵，净额 0.00 是诚实事实）。
+  补偿不是结算腿 —— participant 的 proposed/accepted 补偿经
+  economics.participantCompensationTotal 与条件描述呈现，不把 proposal 铸成结算事实
+  （no-fabrication）。
+- **同意裁决规则**：服务腿的可用（availability "available"）参与方 —— 其服务的**每一条**腿
+  须有 attributed accepted offer 覆盖，否则 `consentSatisfied: false` 且状态门触发；仅持有
+  offer 的参与方 —— 其全部 covering offers 均 accepted 方为同意。proposed offer → 未决
+  （V4 accept 条件照旧）；无任何 offer 的可用桥接方 = 从未表达同意（fail-closed，不是
+  feasible）。
+- **状态门扩展**：`assembleRouteOpportunity` 五态机在 verdict.commitmentsOutstanding /
+  hasUnsatisfiedCondition 之外增加桥接同意门 —— evidencePresent ∧ verdict feasible ∧ 存在
+  可用参与方未决同意 ⇒ `awaiting_acceptance` + 逐参与方 `participant_acceptance_required`
+  条件（subjectRef = participantId；无 offer 的桥接腿描述明确「无补偿条款存在，须显式同意
+  参与」）+ `opportunity_conditions_unsatisfied`（当无其他 outstanding 时）。
+- **不可用桥接方不在同意门内**：conditional 机会（wave O2）的 unavailable 参与方由其
+  `evidence_refresh_required` 可用性条件治理 —— 同意在可用之后才成为可问之事；其行仍诚实
+  `consentSatisfied: false`，但状态门不重复计数（避免双重门控）。
+- **schema 零改动**：`participant_bridge` 角色与 consent 字段均为既有；metrics 的
+  counterpartyCount 口径不变（义务对手方 —— 桥接方不是 intent 对手，仅是受影响方投影）。
+- **桌面装配零改动**：纯 services 层机会面修正；生产同意语义电池
+  `payswap-opportunity-consent-semantics.test.ts` 经公开发现面
+  （discoverPayswapOpportunities）以 participants + 两阶段 legId 读取钉死全部规则。
+
 **P6 wave V4 —— 生产机会经济学接线（production offer economics wiring，2026-12-02；TL2 交接
 评审 finding B 的生产纠正；`intentRuntime.ts` 依赖契约扩展 + `accountRuntimeWiring.ts` 装配
 透传 + `intentEvidenceResolvers.ts` 生产工厂 seam + 生产经济学电池）：
