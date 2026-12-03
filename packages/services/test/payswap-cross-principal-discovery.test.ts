@@ -423,3 +423,139 @@ describe("P6 wave V11 — cross-principal outstanding projections (formal handof
     ).toBeUndefined();
   });
 });
+
+// ---------------------------------------------------------------------------
+// wave T —— 正式交接 §3 mandatory production rows（round-A audit 第 4 节 T-B1/
+// T-B5；shared CONTRACT「P6 wave T」）：expired offer 在生产发现面失效（typed 披露
+// + stale 阶梯态 + 投影撤销）；两个等价机会的确定性排序（production face）。
+// ---------------------------------------------------------------------------
+
+function offerWithExpiry(
+  participantId: string,
+  legIds: readonly string[],
+  compensation: string,
+  status: "proposed" | "accepted" | "declined",
+  expiresAt?: string,
+): PayswapRouteParticipantOffer {
+  return {
+    ...offerFor(participantId, legIds, compensation, status),
+    ...(expiresAt !== undefined ? { expiresAt } : {}),
+  };
+}
+
+describe("P6 wave T — production expired-offer filter and deterministic tie (formal handoff §3)", () => {
+  it("T-B1 an expired covering offer is filtered by production discovery: typed participant_offer_expired disclosure, expired_or_stale state, projection and consent withdrawn", async () => {
+    const sharedRegistry = createPayswapIntentRegistry();
+    let counterpartyEntries: CounterpartyEntry[] = [];
+    const offers: PayswapRouteParticipantOffer[] = [];
+    const surfacedOffers = new Set<PayswapRouteParticipantOffer>();
+    const runtime = createPayswapIntentRuntime({
+      ...runtimeDependencies(),
+      registry: sharedRegistry,
+      resolveRecipientEvidence: crossRailRecipientEvidence,
+      resolveParticipants: () => [participantEvidence("bridge-t1")],
+      resolveParticipantOffers: () =>
+        offers.filter((o) => {
+          if (surfacedOffers.has(o)) return false;
+          surfacedOffers.add(o);
+          return true;
+        }),
+      resolveCounterpartyIntents: () => counterpartyEntries,
+    });
+    const compiledA = await runtime.compile(sendDraft("principal-b", "100.00"), "sess-a");
+    if (compiledA.kind !== "compiled") throw new Error(`expected compiled, got ${JSON.stringify(compiledA)}`);
+    const compiledB = await runtime.compile(sendDraft("principal-a", "40.00"), "sess-b");
+    if (compiledB.kind !== "compiled") throw new Error(`expected compiled, got ${JSON.stringify(compiledB)}`);
+    counterpartyEntries = [{ intent: sharedRegistry.latest(compiledB.intentId)!, scope: SCOPE_B }];
+
+    const baseWire = await runtime.discoverOpportunities(compiledA.intentId, "sess-a");
+    if (baseWire.kind !== "opportunities") throw new Error(`expected opportunities, got ${JSON.stringify(baseWire)}`);
+    const nettingBase = baseWire.opportunities.filter(
+      (o) => (o.kind === "bilateral_netting" || o.kind === "participant_assisted") && o.settlementMode === "route_legs",
+    );
+    expect(nettingBase).toHaveLength(1);
+    const route = nettingBase[0]!.settlementRoute;
+    if (route === null) throw new Error("expected a settlement route");
+    const legIds = route.legs.map((l) => l.legId);
+
+    // 已过期（NOW 之前）的 proposed covering offer —— 生产发现必须失效它。
+    offers.push(offerWithExpiry("bridge-t1", legIds, "1.50", "proposed", "2026-12-01T00:00:00.000Z"));
+    const expired = await runtime.discoverOpportunities(compiledA.intentId, "sess-a");
+    if (expired.kind !== "opportunities") throw new Error(`expected opportunities, got ${JSON.stringify(expired)}`);
+    const nettingExpired = expired.opportunities.filter(
+      (o) => (o.kind === "bilateral_netting" || o.kind === "participant_assisted") && o.settlementMode === "route_legs",
+    );
+    expect(nettingExpired).toHaveLength(1);
+    const expiredRow = nettingExpired[0]!;
+    // V9 阶梯 stale 最优先：失效的承诺是时间事实 —— expired_or_stale（不是
+    // awaiting_participant_consent，也不得 feasible）。
+    expect(expiredRow.state).toBe("expired_or_stale");
+    expect(expiredRow.executable).toBe(false);
+    // typed 披露（§3 offer contract「Expiry and freshness」—— 失效显式呈现）。
+    const expiredCondition = expiredRow.conditions.find((c) => c.kind === "participant_offer_expired");
+    expect(expiredCondition).toBeDefined();
+    expect(expiredCondition?.satisfied).toBe(false);
+    expect(expiredCondition?.subjectRef).toBe("bridge-t1");
+    // V8 投影随失效撤销（失效 offer 不再是活的覆盖）；同意未决。
+    expect(
+      expiredRow.partyOutcomes.find((p) => p.partyKey === "bridge-t1")?.projectedCompensation,
+    ).toBeUndefined();
+    expect(expiredRow.partyOutcomes.find((p) => p.partyKey === "bridge-t1")?.consentSatisfied).toBe(false);
+
+    // 未过期控制：同一 offer 形状（无 expiresAt）照旧 awaiting_participant_consent + 投影在列。
+    offers.length = 0;
+    surfacedOffers.clear();
+    offers.push(offerFor("bridge-t1", legIds, "1.50", "proposed"));
+    const live = await runtime.discoverOpportunities(compiledA.intentId, "sess-a");
+    if (live.kind !== "opportunities") throw new Error(`expected opportunities, got ${JSON.stringify(live)}`);
+    const nettingLive = live.opportunities.filter(
+      (o) => (o.kind === "bilateral_netting" || o.kind === "participant_assisted") && o.settlementMode === "route_legs",
+    );
+    expect(nettingLive).toHaveLength(1);
+    expect(nettingLive[0]!.state).toBe("awaiting_participant_consent");
+    expect(
+      nettingLive[0]!.partyOutcomes.find((p) => p.partyKey === "bridge-t1")?.projectedCompensation,
+    ).toEqual({ value: "1.50", currency: "USD" });
+  });
+
+  it("T-B5 two equivalent opportunities rank deterministically through the production face (order independent of participant enumeration order, stable across identical runtimes)", async () => {
+    // 两个等价 rail_bridge（除 participantId 外逐字相同）→ 两个等价的
+    // participant_assisted 机会 —— 排序键全部相同，tie 落 opportunityId 字典序；
+    // 参与方枚举序（[t1,t2] vs [t2,t1]）不得影响产出。
+    const build = async (participantOrder: readonly ["bridge-t1", "bridge-t2"] | readonly ["bridge-t2", "bridge-t1"]) => {
+      const sharedRegistry = createPayswapIntentRegistry();
+      let counterpartyEntries: CounterpartyEntry[] = [];
+      const runtime = createPayswapIntentRuntime({
+        ...runtimeDependencies(),
+        registry: sharedRegistry,
+        resolveRecipientEvidence: crossRailRecipientEvidence,
+        resolveParticipants: () => participantOrder.map((id) => participantEvidence(id)),
+        resolveCounterpartyIntents: () => counterpartyEntries,
+      });
+      const compiledA = await runtime.compile(sendDraft("principal-b", "100.00"), "sess-a");
+      if (compiledA.kind !== "compiled") throw new Error(`expected compiled, got ${JSON.stringify(compiledA)}`);
+      const compiledB = await runtime.compile(sendDraft("principal-a", "40.00"), "sess-b");
+      if (compiledB.kind !== "compiled") throw new Error(`expected compiled, got ${JSON.stringify(compiledB)}`);
+      counterpartyEntries = [{ intent: sharedRegistry.latest(compiledB.intentId)!, scope: SCOPE_B }];
+      const wire = await runtime.discoverOpportunities(compiledA.intentId, "sess-a");
+      if (wire.kind !== "opportunities") throw new Error(`expected opportunities, got ${JSON.stringify(wire)}`);
+      return wire;
+    };
+
+    const wireOne = await build(["bridge-t1", "bridge-t2"]);
+    const wireTwo = await build(["bridge-t2", "bridge-t1"]);
+    const assistedOne = wireOne.opportunities.filter((o) => o.kind === "participant_assisted");
+    expect(assistedOne).toHaveLength(2);
+    // 等价性：两个机会排序键全同（无 offers → 同一阶梯态；economics/metrics 同形）。
+    expect(assistedOne.map((o) => o.state)).toEqual([
+      "awaiting_participant_offer",
+      "awaiting_participant_offer",
+    ]);
+    // 确定性 tie-break：输出按 opportunityId 升序（全序，无并列歧义）。
+    const ids = assistedOne.map((o) => o.opportunityId);
+    expect([...ids].sort()).toEqual(ids);
+    // 参与方枚举序不影响产出（composer 对参与方排序；排序对候选集确定性），
+    // 且跨实例同输入逐字同输出。
+    expect(wireTwo).toEqual(wireOne);
+  });
+});
