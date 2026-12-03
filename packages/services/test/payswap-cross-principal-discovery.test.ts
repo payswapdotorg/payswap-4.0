@@ -18,6 +18,10 @@
  */
 
 import { describe, expect, it } from "vitest";
+import type {
+  PayswapParticipantCapabilityEvidence,
+  PayswapRouteParticipantOffer,
+} from "@zcode/shared/payswap";
 import {
   createPayswapIntentRegistry,
   createPayswapIntentRuntime,
@@ -238,5 +242,168 @@ describe("P6 wave V7 — cross-principal opportunity discovery seam (finding D /
       (o) => o.kind === "bilateral_netting" && o.settlementMode === "route_legs",
     );
     expect(netting).toHaveLength(1);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// wave V11 —— 跨主体 outstanding 投影接缝（正式交接 §3/§4/§6）：resolveParticipants
+// + resolveParticipantOffers 注入后，服务端多主体旅程的 outstanding 阶梯在运行时面
+// 逐级钉住 —— offer 缺席 → 提案在列 → 接受 → feasible；declined 拒绝参与（V9 法则）。
+// ---------------------------------------------------------------------------
+
+function participantEvidence(participantId: string): PayswapParticipantCapabilityEvidence {
+  return {
+    kind: "participant-capability",
+    participantId,
+    financialRole: "rail_bridge",
+    verifiedCapability: {
+      evidenceRef: `ev-part-${participantId}`,
+      source: "provider-read-back",
+      verifiedAt: NOW,
+    },
+    authority: { scope: "route-legs" },
+    availability: { status: "available", evidenceRef: `ev-avail-${participantId}`, observedAt: NOW },
+    freshnessBoundMs: 3_600_000,
+  };
+}
+
+function offerFor(
+  participantId: string,
+  legIds: readonly string[],
+  compensation: string,
+  status: "proposed" | "accepted" | "declined",
+): PayswapRouteParticipantOffer {
+  return {
+    participant: participantEvidence(participantId),
+    legIds: [...legIds],
+    compensation: { value: compensation, currency: "USD" },
+    evidenceRefs: [`ev-offer-${participantId}`],
+    status,
+    ...(status === "proposed" ? {} : { decidedAt: NOW }),
+  };
+}
+
+/** wave V11 fixture：跨轨接收方证据（mobile_money，非 psp_internal）—— composer 的
+ * 同轨直连跳过法则使桥参与方仅出现在 composed 路由腿上（跨轨才需要桥）。 */
+function crossRailRecipientEvidence(recipientId: string) {
+  return {
+    kind: "verified-recipient" as const,
+    recipientId,
+    identity: { evidenceRef: `ev-${recipientId}`, source: "provider-read-back" as const, verifiedAt: NOW },
+    acceptances: [{ rail: { class: "mobile_money" as const } }],
+    freshnessBoundMs: 3_600_000,
+  };
+}
+
+describe("P6 wave V11 — cross-principal outstanding projections (formal handoff §3/§4/§6)", () => {
+  it("with bridge participants resolved, the outstanding journey walks the ladder: no covering offer → awaiting_participant_offer; proposed → awaiting_participant_consent; accepted → feasible (projection visible, executable false throughout)", async () => {
+    const sharedRegistry = createPayswapIntentRegistry();
+    let counterpartyEntries: CounterpartyEntry[] = [];
+    const offers: PayswapRouteParticipantOffer[] = [];
+    const runtime = createPayswapIntentRuntime({
+      ...runtimeDependencies(),
+      registry: sharedRegistry,
+      resolveRecipientEvidence: crossRailRecipientEvidence,
+      resolveParticipants: () => [participantEvidence("bridge-v11")],
+      resolveParticipantOffers: () => offers,
+      resolveCounterpartyIntents: () => counterpartyEntries,
+    });
+    const compiledA = await runtime.compile(sendDraft("principal-b", "100.00"), "sess-a");
+    if (compiledA.kind !== "compiled") throw new Error(`expected compiled, got ${JSON.stringify(compiledA)}`);
+    const compiledB = await runtime.compile(sendDraft("principal-a", "40.00"), "sess-b");
+    if (compiledB.kind !== "compiled") throw new Error(`expected compiled, got ${JSON.stringify(compiledB)}`);
+    counterpartyEntries = [{ intent: sharedRegistry.latest(compiledB.intentId)!, scope: SCOPE_B }];
+
+    const noOffer = await runtime.discoverOpportunities(compiledA.intentId, "sess-a");
+    if (noOffer.kind !== "opportunities") throw new Error(`expected opportunities, got ${JSON.stringify(noOffer)}`);
+    const nettingNoOffer = noOffer.opportunities.filter(
+      (o) => o.kind === "bilateral_netting" && o.settlementMode === "route_legs",
+    );
+    expect(nettingNoOffer).toHaveLength(1);
+    const base = nettingNoOffer[0]!;
+    // 桥参与方已被 composer 归因到结算路由腿（resolveParticipants 注入）→
+    // covering offer 缺席 = §6 offer-missing 阶梯态（V9 阶梯）。
+    expect(base.state).toBe("awaiting_participant_offer");
+    expect(base.executable).toBe(false);
+    const route = base.settlementRoute;
+    if (route === null) throw new Error("expected a settlement route");
+    const legIds = route.legs.map((l) => l.legId);
+    expect(legIds.length).toBeGreaterThan(0);
+
+    offers.push(offerFor("bridge-v11", legIds, "1.50", "proposed"));
+    const proposed = await runtime.discoverOpportunities(compiledA.intentId, "sess-a");
+    if (proposed.kind !== "opportunities") throw new Error(`expected opportunities, got ${JSON.stringify(proposed)}`);
+    const nettingProposed = proposed.opportunities.filter(
+      (o) => o.kind === "bilateral_netting" && o.settlementMode === "route_legs",
+    );
+    expect(nettingProposed).toHaveLength(1);
+    const proposedRow = nettingProposed[0]!;
+    expect(proposedRow.state).toBe("awaiting_participant_consent");
+    expect(proposedRow.executable).toBe(false);
+    // V8 投影：提案事实（proposed 即投影）—— 桥参与方行携带 own-currency 投影。
+    const proposedBridge = proposedRow.partyOutcomes.find((p) => p.partyKey === "bridge-v11");
+    expect(proposedBridge?.role).toBe("participant_bridge");
+    expect(proposedBridge?.projectedCompensation).toEqual({ value: "1.50", currency: "USD" });
+
+    offers.length = 0;
+    offers.push(offerFor("bridge-v11", legIds, "1.50", "accepted"));
+    const accepted = await runtime.discoverOpportunities(compiledA.intentId, "sess-a");
+    if (accepted.kind !== "opportunities") throw new Error(`expected opportunities, got ${JSON.stringify(accepted)}`);
+    const nettingAccepted = accepted.opportunities.filter(
+      (o) => o.kind === "bilateral_netting" && o.settlementMode === "route_legs",
+    );
+    expect(nettingAccepted).toHaveLength(1);
+    const acceptedRow = nettingAccepted[0]!;
+    expect(acceptedRow.state).toBe("feasible");
+    expect(acceptedRow.partyOutcomes.every((p) => p.consentSatisfied)).toBe(true);
+    expect(acceptedRow.executable).toBe(false); // P6 字面量锁不变
+    const acceptedBridge = acceptedRow.partyOutcomes.find((p) => p.partyKey === "bridge-v11");
+    expect(acceptedBridge?.projectedCompensation).toEqual({ value: "1.50", currency: "USD" });
+  });
+
+  it("a declined covering offer invalidates the affected cross-principal proposal: typed participant_participation_declined condition, consent-outstanding state, withdrawn projection", async () => {
+    const sharedRegistry = createPayswapIntentRegistry();
+    let counterpartyEntries: CounterpartyEntry[] = [];
+    const offers: PayswapRouteParticipantOffer[] = [];
+    const runtime = createPayswapIntentRuntime({
+      ...runtimeDependencies(),
+      registry: sharedRegistry,
+      resolveRecipientEvidence: crossRailRecipientEvidence,
+      resolveParticipants: () => [participantEvidence("bridge-v11-d")],
+      resolveParticipantOffers: () => offers,
+      resolveCounterpartyIntents: () => counterpartyEntries,
+    });
+    const compiledA = await runtime.compile(sendDraft("principal-b", "100.00"), "sess-a");
+    if (compiledA.kind !== "compiled") throw new Error(`expected compiled, got ${JSON.stringify(compiledA)}`);
+    const compiledB = await runtime.compile(sendDraft("principal-a", "40.00"), "sess-b");
+    if (compiledB.kind !== "compiled") throw new Error(`expected compiled, got ${JSON.stringify(compiledB)}`);
+    counterpartyEntries = [{ intent: sharedRegistry.latest(compiledB.intentId)!, scope: SCOPE_B }];
+
+    const baseWire = await runtime.discoverOpportunities(compiledA.intentId, "sess-a");
+    if (baseWire.kind !== "opportunities") throw new Error(`expected opportunities, got ${JSON.stringify(baseWire)}`);
+    const nettingBase = baseWire.opportunities.filter(
+      (o) => o.kind === "bilateral_netting" && o.settlementMode === "route_legs",
+    );
+    expect(nettingBase).toHaveLength(1);
+    const route = nettingBase[0]!.settlementRoute;
+    if (route === null) throw new Error("expected a settlement route");
+    const legIds = route.legs.map((l) => l.legId);
+
+    offers.push(offerFor("bridge-v11-d", legIds, "1.50", "declined"));
+    const declined = await runtime.discoverOpportunities(compiledA.intentId, "sess-a");
+    if (declined.kind !== "opportunities") throw new Error(`expected opportunities, got ${JSON.stringify(declined)}`);
+    const nettingDeclined = declined.opportunities.filter(
+      (o) => o.kind === "bilateral_netting" && o.settlementMode === "route_legs",
+    );
+    expect(nettingDeclined).toHaveLength(1);
+    const declinedRow = nettingDeclined[0]!;
+    // V9 拒绝语义：拒绝的 covering offer 使受影响提案失效 —— typed 条件在列、
+    // 状态不落到 feasible、V8 投影撤销。
+    expect(declinedRow.conditions.some((c) => c.kind === "participant_participation_declined")).toBe(true);
+    expect(declinedRow.state).toBe("awaiting_participant_consent");
+    expect(declinedRow.executable).toBe(false);
+    expect(
+      declinedRow.partyOutcomes.find((p) => p.partyKey === "bridge-v11-d")?.projectedCompensation,
+    ).toBeUndefined();
   });
 });

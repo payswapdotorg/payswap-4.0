@@ -1120,6 +1120,47 @@ packages A/B/C；`shared/src/payswap/opportunity.ts` 契约半 +
   携带供下游对账（记录的边界，不是沉默的洞）；purpose/description 无协议认证
   来源，同理不投机映射。
 
+**P6 wave V12 —— 准入电池补全（admission battery completion，2026-12-03；正式 TL1 交接
+§2/§5）：
+
+- **陈旧证据缺陷（RED）**：准入门原只验证证据记录的对象身份/attestation/协议/digest/
+  主体/草稿映射 —— `verifiedAt` 从不参与裁决：一个 verified 结局可在宿主时钟前进任意久
+  后无限期重复准入（§2 对抗行）。纠正：宿主 `admitVerifiedIntentDraft` 以宿主时钟（唯一
+  时间源法则照旧 —— 调用方不供时）裁决证据新鲜度，默认界
+  `PAYSWAP_ADMISSION_EVIDENCE_FRESHNESS_BOUND_MS = 600_000`（10 分钟）；超界 typed 拒绝
+  `inbound_evidence_stale`（拒绝码闭集扩表新增成员）。新鲜度裁决仅在宿主面接线时钟时
+  生效 —— 裸函数（纯映射核）不带时钟不裁决（P7 gate 接线时间的记录边界，非沉默的洞）。
+- **重复准入语义（记录的边界，P7 保留）**：本波不引入 verify 证据一次性消费（同一新鲜
+  证据在界内可重复准入）—— 材料绑定（amount/recipient 矛盾拒绝）已约束同证据的准入
+  形状；凭证单次消费归 P7 exact grant 授权正题（与 awaiting_authorization 同一保留纪律）。
+- **frozen admitted + 逐字材料 pin**：admitted 结局 Object.freeze（篡改抛错）；x402
+  verifiedMaterial 恰为 EIP-3009 value/asset/to 逐字三元组 —— purpose/description 无认证
+  来源，typed 缺席（不投机映射，V3 边界）。
+
+**P6 wave V11 —— 跨主体 outstanding 投影接缝（cross-principal outstanding projections，
+2026-12-03；正式 TL1 交接 §3/§4/§6）：
+
+- **接缝注入**：resolveParticipants（P4 rail-bridge 参与方证据读取半）+
+  resolveParticipantOffers（V4 offer 注册表读取半）+ resolveCounterpartyIntents（V7 聚合
+  读取半）同时注入时，§6 服务端多主体旅程的 outstanding 阶梯在运行时面逐级钉住：covering
+  offer 缺席（参与方已在结算路由腿上）→ `awaiting_participant_offer`；proposed →
+  `awaiting_participant_consent`（V8 投影按提案事实在列）；accepted → `feasible`（consent
+  全真）；declined → typed `participant_participation_declined` 条件 + 同意未决态 + 投影
+  撤销（V9 拒绝语义照旧）。executable 恒 false 字面量锁不变。
+- **缺陷纠正（RED→GREEN）**：运行时聚合接缝此前未把 resolveParticipants 的参与方传入
+  机会发现（引擎 assisted-netting 的 `input.participants` 恒空）—— 跨轨对手义务对在
+  运行时面永远无法形成桥协助结算路由（诚实空但错误，§6 服务端旅程缺口）。GREEN：
+  participants 随引擎输入透传（一行生产纠正；引擎 face 法则不变）。
+- **V7 无参与方 pin 的语义**：V7 电池不注入 resolveParticipants —— 路由腿无
+  participant-capability 身份 → offer 缺席阶梯不触发 → feasible pin 诚实成立（不是豁免：
+  参与方身份缺席 = 无补偿诉求面，非「无需补偿」）。
+- **composer 桥归因法则（fixture 依据）**：rail-bridge 参与方仅经 composed 枚举进入
+  路由腿（senderRail ≠ recipientRail 才枚举 composed —— 同轨直连不需要桥，composer 诚实
+  跳过）；电池 fixture 以跨轨接收方证据（mobile_money，非 psp_internal）驱动 composed
+  路由 —— 这不是豁免而是路由拓扑法则。
+- **FX 透传**：resolveFxConversions 原样透传引擎（V9 expired_or_stale 法则在引擎面已钉）
+  —— 接缝不新增裁决。
+
 **P6 wave V10 —— 比较器边界完成（comparator boundary pins，2026-12-03；正式 TL1 交接 §5
 mandatory rows 的电池完成；无缺陷 —— V6 的 typed 边界经评审已证诚实，本波补齐 §5 要求的
 显式测试行与法则记录）：
