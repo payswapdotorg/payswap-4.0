@@ -14,7 +14,7 @@
 
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
-import type { PayswapProtocolId } from "@zcode/shared/payswap";
+import type { PayswapProtocolId, PayswapVerifiedInboundMaterialClaims } from "@zcode/shared/payswap";
 
 const verificationClaimSchema = z
   .object({
@@ -24,8 +24,36 @@ const verificationClaimSchema = z
     subjectKind: z.string().min(1),
     subjectAddress: z.string().min(1),
     verifiedAt: z.string().datetime({ offset: true }),
+    // wave V3 准入绑定：结构化主体声明（admission 由本记录重构主体）。
+    subjectClaims: z
+      .object({
+        address: z.string().min(1).optional(),
+        issuer: z.string().min(1).optional(),
+        mandateRef: z.string().min(1).optional(),
+        channelId: z.string().min(1).optional(),
+      })
+      .strict()
+      .optional(),
+    // wave V3 准入绑定：协议签名认证过的实质材料声明（per-protocol 快照）。
+    material: z
+      .object({
+        amount: z.string().min(1).optional(),
+        asset: z.string().min(1).optional(),
+        beneficiary: z.string().min(1).optional(),
+      })
+      .strict()
+      .optional(),
   })
   .strict();
+
+/** 结构化主体声明（wave V3）：per-subjectKind 的认证主体字段 —— admission 由
+ * 本记录重构主体，永不采信调用方结局对象上的 subject。 */
+export interface PayswapProtocolVerificationSubjectClaims {
+  readonly address?: string;
+  readonly issuer?: string;
+  readonly mandateRef?: string;
+  readonly channelId?: string;
+}
 
 export interface PayswapProtocolVerificationClaim {
   readonly protocolId: PayswapProtocolId;
@@ -34,6 +62,8 @@ export interface PayswapProtocolVerificationClaim {
   readonly subjectKind: string;
   readonly subjectAddress: string;
   readonly verifiedAt: string;
+  readonly subjectClaims?: PayswapProtocolVerificationSubjectClaims;
+  readonly material?: PayswapVerifiedInboundMaterialClaims;
 }
 
 /** 宿主签发的验证证据记录（frozen；对象身份即签发记录）。 */
@@ -47,6 +77,8 @@ export interface PayswapProtocolVerificationEvidence {
   readonly subjectKind: string;
   readonly subjectAddress: string;
   readonly verifiedAt: string;
+  readonly subjectClaims?: PayswapProtocolVerificationSubjectClaims;
+  readonly material?: PayswapVerifiedInboundMaterialClaims;
 }
 
 export interface PayswapProtocolVerificationEvidenceVerifier {
@@ -86,6 +118,8 @@ export function createPayswapProtocolVerificationRegistry(): PayswapProtocolVeri
       subjectKind: claim.subjectKind,
       subjectAddress: claim.subjectAddress,
       verifiedAt: claim.verifiedAt,
+      subjectClaims: claim.subjectClaims,
+      material: claim.material,
     });
     issued.add(evidence);
     byRef.set(evidence.verificationEvidenceRef, evidence);

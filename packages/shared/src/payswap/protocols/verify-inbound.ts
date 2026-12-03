@@ -17,9 +17,20 @@
  *    来自宿主装配（操作员供给），永不来自 wire 载荷或适配器。生产缺省全部为
  *    空集 —— 未 provision 信任材料的协议能力 fail-closed 答 unable-to-verify，
  *    绝不实现投机验证路径（handoff §4「Protocol-specific work」）。
- * 5. **受控意图映射门**：只有经宿主验证注册表真验证通过的 `verified` 结局才
- *    能进入信任意图映射路径（`admitVerifiedIntentDraft`）；任何未验证/伪造/
- *    跨宿主复制的结果一律 typed 拒绝 `inbound_not_verified`。
+ * 5. **受控意图映射门（wave V3 准入绑定）**：只有经宿主验证注册表真验证通过的
+ *    `verified` 结局才能进入信任意图映射路径（`admitVerifiedIntentDraft`）；任何
+ *    未验证/伪造/跨宿主复制的结果一律 typed 拒绝 `inbound_not_verified`。admitted
+ *    的 `subject` 一律由宿主验证证据记录重构（`subjectKind` + 结构化
+ *    `subjectClaims`）—— 调用方结局对象上的 `subject` 是不受信输入，任何值都不
+ *    影响准入；证据记录无法证明主体身份（缺 subjectClaims / 未知 subjectKind）
+ *    → fail-closed 拒绝。协议签名认证过的实质材料（amount/asset/beneficiary）
+ *    由验证臂在签发时快照进证据记录；准入时与草稿做同词表规范映射裁决（amount
+ *    = 精确十进制值相等；recipient = 标识符大小写无关相等）—— 矛盾一律 typed
+ *    拒绝 `inbound_draft_mismatch`。draft.currency 是 ISO-4217 本地结算币种，
+ *    认证 asset 是链上资产标识 —— 不同词表，v1 不映射（认证资产由 admitted 的
+ *    verifiedMaterial 携带供下游对账 —— 记录的边界）；任一侧缺席 = 不矛盾
+ *    （缺失字段由编译澄清与 P7 exact grant 处理；purpose/description 同理不
+ *    投机映射）。
  * 6. **无权威外溢**：本文件纯类型；无 IO、无时钟、无随机、无加密原语。
  */
 
@@ -205,20 +216,50 @@ export type PayswapProtocolHostVerificationOutcome =
 // 受控意图映射门结局（handoff §4：只有宿主验证通过的结果才能进入意图映射）
 // ---------------------------------------------------------------------------
 
+/**
+ * 受控意图映射门的拒绝码闭集（wave V3）：未验证（inbound_not_verified）与草稿
+ * 实质映射矛盾（inbound_draft_mismatch）—— 新增码必须先扩表（与 refusal
+ * vocabulary 同一纪律），成员资格永不复制。
+ */
+export const PAYSWAP_INBOUND_INTENT_ADMISSION_REFUSAL_CODES = [
+  "inbound_not_verified",
+  "inbound_draft_mismatch",
+] as const;
+export type PayswapInboundIntentAdmissionRefusalCode =
+  (typeof PAYSWAP_INBOUND_INTENT_ADMISSION_REFUSAL_CODES)[number];
+
+/**
+ * 协议签名认证过的实质材料声明（wave V3）：验证臂在证据签发时按协议快照 ——
+ * x402：EIP-3009 `authorization.value` + host-issued `accepted.asset` +
+ * `authorization.to`；MPP evm：签名 voucher 的 `cumulativeAmount`；AP2：SD-JWT
+ * 选择性披露使 closed mandate 的 checkout 条款对验证者不可见 —— v1 无 material
+ * 声明（显式边界）。协议不认证的字段缺席；缺席 ≠ 未声明，不参与映射裁决。
+ */
+export interface PayswapVerifiedInboundMaterialClaims {
+  readonly amount?: string;
+  readonly asset?: string;
+  readonly beneficiary?: string;
+}
+
 export type PayswapVerifiedInboundIntentAdmission =
   | {
       readonly kind: "admitted";
       readonly protocolId: PayswapProtocolId;
       readonly versionPin: string;
       readonly verificationEvidenceRef: string;
+      /** 由宿主验证证据记录重构的主体（wave V3 —— 永不来自调用方结局对象）。 */
       readonly subject: PayswapProtocolVerificationSubject;
       readonly verifiedAt: string;
+      /** 证据记录中的已验证载荷摘要（认证事实 —— 供下游路由/授权锚定）。 */
+      readonly untrustedPayloadDigest: string;
+      /** 证据记录的认证实质声明快照（协议未认证时缺席）。 */
+      readonly verifiedMaterial?: PayswapVerifiedInboundMaterialClaims;
       readonly draft: PayswapIntentCompileParams;
     }
   | {
       readonly kind: "refused";
       readonly refusal: {
-        readonly code: "inbound_not_verified";
+        readonly code: PayswapInboundIntentAdmissionRefusalCode;
         readonly message: string;
       };
     };

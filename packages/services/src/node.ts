@@ -3528,6 +3528,7 @@ export {
   verifyPayswapMppEvmSessionVoucher,
   mppEvmSessionVoucherDigest,
   createPayswapProtocolVerificationRegistry,
+  admitPayswapVerifiedInboundIntent,
   type PayswapProtocolTrustContextInput,
   type PayswapX402Eip3009VerificationOutcome,
   type PayswapAp2VerificationOutcome,

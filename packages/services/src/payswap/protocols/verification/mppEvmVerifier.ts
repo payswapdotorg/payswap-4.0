@@ -25,7 +25,13 @@ const SECP256K1_HALF_N =
   0x7fffffffffffffffffffffffffffffff5d576e7357a4501ddfe92f46681b20a0n;
 
 export type PayswapMppEvmVoucherVerificationOutcome =
-  | { readonly kind: "verified"; readonly signerAddress: string; readonly channelId: string }
+  | {
+      readonly kind: "verified";
+      readonly signerAddress: string;
+      readonly channelId: string;
+      /** 签名 voucher 携带的累计金额（wave V3 —— 认证材料快照给证据记录）。 */
+      readonly cumulativeAmount: string;
+    }
   | {
       readonly kind: "invalid";
       readonly reasonCode: "signature_invalid" | "payload_malformed";
@@ -247,6 +253,7 @@ export function verifyPayswapMppEvmSessionVoucher(input: {
       kind: "verified",
       signerAddress: recoveredAddress,
       channelId: voucherChannelId.toLowerCase(),
+      cumulativeAmount: voucherCumulativeAmount,
     };
   } catch {
     return {
