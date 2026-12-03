@@ -47,6 +47,7 @@ import {
   type PayswapReaderBridgeServer,
 } from "@zcode/shared/payswap";
 import type { PayswapVerifiedRecipientEvidence, PayswapProtocolTrustContext } from "@zcode/shared/payswap";
+import type { PayswapParticipantCapabilityEvidence, PayswapRouteParticipantOffer } from "@zcode/shared/payswap";
 import {
   createPayswapAccountRuntime,
   createPayswapIntentRuntime,
@@ -55,6 +56,7 @@ import {
   type PayswapAccountRuntimeDependencies,
   type PayswapCapabilityRecord,
   type PayswapProtocolRuntime,
+  type PayswapRouteFxConversionEvidence,
 } from "@zcode/services/node";
 import { randomBytes } from "node:crypto";
 import {
@@ -79,6 +81,15 @@ export interface PayswapDesktopIntentResolvers {
   resolvePrincipal(sessionId: string): PayswapDesktopIntentScopeResolution | null;
   resolveSenderCapability(senderConnectionId: string): PayswapCapabilityRecord | null | Promise<PayswapCapabilityRecord | null>;
   resolveRecipientEvidence(recipientId: string): PayswapVerifiedRecipientEvidence | null;
+  /** wave V4 —— rail-bridge 参与方证据读取半（P4 wave 4）；缺席 = 诚实空。 */
+  resolveParticipants?: () => readonly PayswapParticipantCapabilityEvidence[];
+  /**
+   * wave V4（TL2 finding B）—— 宿主 offer 注册表按 routeId 的读取半（参与方
+   * 显式声明的补偿唯一证据源）；缺席 = 诚实空。
+   */
+  resolveParticipantOffers?: (routeId: string) => readonly PayswapRouteParticipantOffer[];
+  /** wave V4 —— FX 换算证据读取半；缺席 = 诚实空。 */
+  resolveFxConversions?: () => readonly PayswapRouteFxConversionEvidence[];
 }
 
 export interface PayswapDesktopIntentRuntimeOptions {
@@ -190,6 +201,12 @@ export function createPayswapDesktopAccountRuntime(
             intentResolvers.resolveSenderCapability(senderConnectionId),
           resolveRecipientEvidence: (recipientId) =>
             intentResolvers.resolveRecipientEvidence(recipientId),
+          // wave V4（TL2 finding B）—— 装配透传：参与方/offer 注册表/FX 证据读取半
+          // （resolver 面缺席时 = 诚实空 —— 不发明证据）。
+          resolveParticipants: () => intentResolvers.resolveParticipants?.() ?? [],
+          resolveParticipantOffers: (routeId) =>
+            intentResolvers.resolveParticipantOffers?.(routeId) ?? [],
+          resolveFxConversions: () => intentResolvers.resolveFxConversions?.() ?? [],
           now: options.intentRuntimeOptions?.now ?? (() => new Date().toISOString()),
           idMinter: options.intentRuntimeOptions?.idMinter ?? mintPayswapIntentId,
           ...(options.intentRuntimeOptions?.stalenessMs !== undefined

@@ -216,9 +216,17 @@ export function assembleRouteOpportunity(params: {
     legId: leg.legId,
     answer: params.resolveEligibility(leg.eligibilityQuery),
   }));
+  // wave V4（引擎层 offer 合法子集选择）：只把 legIds 全覆盖于本候选的 offers 进
+  // evaluator —— 批内其他机会的 route 专属 offers 不污染本机会（归属裁决仍在
+  // evaluator；route face 的悬挂腿拒绝法则对直接调用方照旧）。RED 电池实测暴露
+  // 的批 offer 中毒缺陷由此修复。
+  const candidateLegIds = new Set(settlementRoute.legs.map((leg) => leg.legId));
+  const routeOffers = params.offers.filter((offer) =>
+    offer.legIds.every((legId) => candidateLegIds.has(legId)),
+  );
   const evaluation = evaluatePayswapRoutes({
     candidates: [settlementRoute],
-    offers: params.offers,
+    offers: routeOffers,
     eligibilityAnswers: answersForSettlement,
     fxConversions: params.fxConversions,
     now: params.now,
@@ -226,7 +234,7 @@ export function assembleRouteOpportunity(params: {
   const verdict: PayswapRouteVerdict = evaluation.verdicts[0]!;
 
   const conditions: PayswapOpportunityCondition[] = [...(params.extraConditions ?? [])];
-  const coveringOffers = params.offers.filter((o) =>
+  const coveringOffers = routeOffers.filter((o) =>
     o.legIds.some((id) => settlementRoute.legs.some((l) => l.legId === id)),
   );
   let unacceptedCommitments = 0;

@@ -1120,6 +1120,44 @@ packages A/B/C；`shared/src/payswap/opportunity.ts` 契约半 +
   携带供下游对账（记录的边界，不是沉默的洞）；purpose/description 无协议认证
   来源，同理不投机映射。
 
+**P6 wave V4 —— 生产机会经济学接线（production offer economics wiring，2026-12-02；TL2 交接
+评审 finding B 的生产纠正；`intentRuntime.ts` 依赖契约扩展 + `accountRuntimeWiring.ts` 装配
+透传 + `intentEvidenceResolvers.ts` 生产工厂 seam + 生产经济学电池）：
+
+- **offer 是补偿的唯一证据源**：participant compensation 只来自参与方显式声明的 wave F 注册
+  表 offer（participant 证据 + legIds + compensation Money + evidenceRefs + 三态 status）。
+  composer law 5 不变 —— routeDiscovery 永不 mint offers；参与方能力证据本身不含补偿字段，
+  从它推断补偿 = 编造，禁止。
+- **route face 生产接线**：intent 运行时依赖契约新增 `resolveParticipantOffers(routeId)`（宿
+  主自有 offer 注册表按 routeId 的读取半）。discoverRoutes 与逐 intent baseline 裁决按候选
+  routeId 现取 offer 注入 evaluator —— evaluator 的 offer 归属守卫照旧（同批其他候选合法腿
+  的 offer 不污染本候选；悬挂腿 typed `route_offer_unknown_leg`）。调用契约：reader 恰被以
+  本次发现的真实候选 routeId 咨询。生产效果：discover_routes 的 evaluation 从此携带真实
+  proposed compensation（compensationTotal 逐字反映注册表条款）与 commitmentsOutstanding /
+  awaiting 语义 —— 不再默认为零。
+- **FX 证据接线**：intent 运行时依赖契约新增 `resolveFxConversions()`；机会面输入原样透传
+  （evaluator 的新鲜度/币种 fail-closed 法则照旧）。跨币种对手对在 builder 层仍诚实缺席
+  （FX 换算需显式证据法则 —— 本波不改该 builder 边界）。
+- **引擎层 offer 合法子集选择**：机会组装对每个机会的结算路由只把 legIds 全覆盖于该候选
+  的 offers 进 evaluator（引擎做合法子集选择，不改写归属裁决）；evaluator 的归属守卫对直
+  接调用方（route face）照旧 —— 悬挂腿/部分覆盖 offer 仍 typed `route_offer_unknown_leg`。
+  由此多机会发现可携带批内各机会的 route 专属注册表 offers，互不污染（本波 RED 电池实测
+  暴露的批 offer 中毒缺陷：路由专属 offer 在另一机会的单候选评估里被视为外来腿而拒 ——
+  GREEN 修复）。
+- **费用上限/完成度/可靠性 = 诚实缺席**：生产证据中的 feeCap restriction 携带无币种位数、
+  latency/reliability 无任何证据源 —— 无币种位数不能成为 typed Money（wave V3 同款词表
+  纪律），义务输入的 `feeCeiling`/`estimatedCompletionMs`/`reliabilityBps` 保持缺席（不编
+  造）；providerFeeTotal 生产诚实 0.00，直到币种化费用证据出现；metrics 相应省略估计字段。
+- **机会面边界（P7）**：四类机会 builder 全部要求 opposing party keys —— 单主体 scope 结构
+  性诚实空集（handoff finding D 的 P7 multi-principal 范围）。引擎 input contract 已支持
+  offers/fxConversions；本波以生产 offer 注册表 declare、经 resolver 边界驱动引擎，证明真实
+  机会以实际供给的补偿条款排序（不是默认零）—— 生产经济学电池；机会面对 engine-minted
+  结算路由的 offer 声明面与 multi-principal 机会触发随 P7 落地。
+- **装配透传**：`PayswapDesktopIntentResolvers` 增可选 `resolveParticipants`/
+  `resolveParticipantOffers`/`resolveFxConversions`（生产工厂按证据源在场与否供给；缺席 =
+  诚实空）；desktop 装配不再丢弃 resolveParticipants —— 生产 discovery 首次可见 rail-bridge
+  参与方。
+
 **P6 wave O2 —— 四类机会 + 全维度 WP-C 排序（2026-12-01；handoff §3 的完成半；
 `opportunity/{opportunityContracts,opportunityAssembly,opportunityDiscovery,
 opportunityRanking,opportunityEngine}.ts` 五切片 —— 单文件 ≤ 800 行 + 零依赖
