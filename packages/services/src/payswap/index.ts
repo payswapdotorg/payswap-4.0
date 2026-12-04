@@ -287,3 +287,8 @@ export {
   type PayswapJourneyProvenance,
   type PayswapMultiPrincipalJourney,
 } from "./journey/serverJourney.js";
+export {
+  createPayswapWorkspaceOverview,
+  type PayswapWorkspaceOverview,
+  type PayswapWorkspaceOverviewDependencies,
+} from "./workspace/workspaceOverview.js";

@@ -1,0 +1,108 @@
+/**
+ * PaySwap P8 wave A —— 统一工作区概览读缝的版本化闭契约 wire 形状（shared
+ * CONTRACT「P8 wave A」；roadmap register P8 kickoff priority (1)；v1）。
+ *
+ * 法则（normative）：
+ * - 行闭集 {detail, expired, revoked, refused, failed}；refused 行的 refusal 是
+ *   账户服务 typed refusal 的逐字透传（payswapAccountRefusalSchema 原样 —— 跨进程
+ *   值共用同一校验法则）；failed 是组合面自身的 fail-closed 词表，恰两码。
+ * - detail 行 capability 恰一（摘要判别式 —— 证据内部结构永不重上 wire）；data =
+ *   账户服务四类别结果记录（payswapReadonlyCategoryResultSchemas 逐类别校验 ——
+ *   strict + redaction-by-construction 继承；unavailable/refused 永不塌缩成空/零）。
+ * - 根恰 {schemaVersion, generatedAt, rows}；无跨连接合计/换算/合并 —— 行是唯一
+ *   投影单元（无综合法则）。
+ */
+
+import { z } from "zod";
+import {
+  payswapAccountRefusalSchema,
+  payswapConnectionStatusProjectionSchema,
+} from "./account-connection.js";
+import { payswapReadonlyCategoryResultSchemas } from "./account-data.js";
+import { payswapIsoDateTimeSchema } from "./parties.js";
+
+export const PAYSWAP_WORKSPACE_OVERVIEW_SCHEMA_VERSION = 1;
+
+/** 组合面自身的 fail-closed 行词表（恰两码 —— refused 行透传账户服务词表，不在此列）。 */
+export const PAYSWAP_WORKSPACE_ROW_FAILED_CODES = [
+  "workspace_overview_row_failed",
+  "workspace_overview_capability_absent",
+] as const;
+export type PayswapWorkspaceRowFailedCode = (typeof PAYSWAP_WORKSPACE_ROW_FAILED_CODES)[number];
+
+/** capability 摘要判别式（恰一 —— evidence | capability-gap；内部结构永不重上 wire）。 */
+const payswapWorkspaceCapabilitySummarySchema = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("evidence") }).strict(),
+  z
+    .object({
+      kind: z.literal("capability-gap"),
+      code: z.literal("capability_evidence_not_exposed"),
+    })
+    .strict(),
+]);
+
+const payswapWorkspaceDetailRowSchema = z
+  .object({
+    outcome: z.literal("detail"),
+    connection: payswapConnectionStatusProjectionSchema,
+    capability: payswapWorkspaceCapabilitySummarySchema,
+    data: z
+      .object({
+        balance: payswapReadonlyCategoryResultSchemas.balance,
+        payment_objects: payswapReadonlyCategoryResultSchemas.payment_objects,
+        customers: payswapReadonlyCategoryResultSchemas.customers,
+        disputes: payswapReadonlyCategoryResultSchemas.disputes,
+      })
+      .strict(),
+  })
+  .strict();
+
+const payswapWorkspaceExpiredRowSchema = z
+  .object({
+    outcome: z.literal("expired"),
+    connection: payswapConnectionStatusProjectionSchema,
+  })
+  .strict();
+
+const payswapWorkspaceRevokedRowSchema = z
+  .object({
+    outcome: z.literal("revoked"),
+    connection: payswapConnectionStatusProjectionSchema,
+  })
+  .strict();
+
+const payswapWorkspaceRefusedRowSchema = z
+  .object({
+    outcome: z.literal("refused"),
+    connectionId: z.string().min(1),
+    refusal: payswapAccountRefusalSchema,
+  })
+  .strict();
+
+const payswapWorkspaceFailedRowSchema = z
+  .object({
+    outcome: z.literal("failed"),
+    connectionId: z.string().min(1),
+    code: z.enum(PAYSWAP_WORKSPACE_ROW_FAILED_CODES),
+    message: z.string().min(1),
+  })
+  .strict();
+
+export const payswapWorkspaceOverviewRowSchema = z.discriminatedUnion("outcome", [
+  payswapWorkspaceDetailRowSchema,
+  payswapWorkspaceExpiredRowSchema,
+  payswapWorkspaceRevokedRowSchema,
+  payswapWorkspaceRefusedRowSchema,
+  payswapWorkspaceFailedRowSchema,
+]);
+export type PayswapWorkspaceOverviewRow = z.infer<typeof payswapWorkspaceOverviewRowSchema>;
+
+/** 统一工作区概览 wire（v1 —— 根恰三键；无综合法则原样）。 */
+export const payswapWorkspaceOverviewSchema = z
+  .object({
+    schemaVersion: z.literal(PAYSWAP_WORKSPACE_OVERVIEW_SCHEMA_VERSION),
+    generatedAt: payswapIsoDateTimeSchema,
+    rows: z.array(payswapWorkspaceOverviewRowSchema).max(128),
+  })
+  .strict();
+export type PayswapWorkspaceOverviewWire = z.infer<typeof payswapWorkspaceOverviewSchema>;

@@ -3652,3 +3652,14 @@ export {
   type PayswapParticipantGrantAssemblyRefusalCode,
   type PayswapParticipantGrantAssemblyVerdict,
 } from "#src/payswap/index.js";
+
+
+// PaySwap P8 wave A: the unified workspace overview read seam (one versioned
+// closed read contract over the existing P2/P3 evidence-backed account read
+// paths; narrow port face with no credential port; row isolation; no synthesis;
+// assembly = validation; read-only — zero provider writes).
+export {
+  createPayswapWorkspaceOverview,
+  type PayswapWorkspaceOverview,
+  type PayswapWorkspaceOverviewDependencies,
+} from "#src/payswap/index.js";
