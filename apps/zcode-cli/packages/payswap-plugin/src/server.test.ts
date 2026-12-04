@@ -218,12 +218,22 @@ describe("P8 wave A2 — the account overview tool advertises the workspace view
 
   it("A2-T1: the inputSchema advertises exactly {connectionId, workspace} with workspace = {connectionIds}, both closed (additionalProperties:false)", async () => {
     const { tool } = await overviewTool();
-    const schema = tool?.inputSchema as { properties?: Record<string, { properties?: Record<string, unknown> }>; additionalProperties?: boolean };
+    const schema = tool?.inputSchema as {
+      properties?: Record<string, unknown>;
+      additionalProperties?: boolean;
+    };
     expect(Object.keys(schema?.properties ?? {}).sort()).toEqual(["connectionId", "workspace"]);
     expect(schema?.additionalProperties).toBe(false);
-    const workspace = schema?.properties?.workspace;
+    const workspace = schema?.properties?.workspace as
+      | {
+          anyOf?: Array<{ properties?: Record<string, unknown>; additionalProperties?: boolean }>;
+          properties?: Record<string, unknown>;
+          additionalProperties?: boolean;
+        }
+      | undefined;
     expect(workspace).toBeDefined();
-    const workspaceObject = (workspace as { anyOf?: Array<{ properties?: Record<string, unknown>; additionalProperties?: boolean }> })?.anyOf?.find((arm) => arm.properties) ?? workspace;
+    const workspaceObject =
+      workspace?.anyOf?.find((arm) => arm.properties !== undefined) ?? workspace;
     expect(Object.keys(workspaceObject?.properties ?? {})).toEqual(["connectionIds"]);
     expect(workspaceObject?.additionalProperties).toBe(false);
   });
