@@ -50,6 +50,7 @@ export * from "./credential-security.js";
 export * from "./account-connection.js";
 export * from "./account-connection-rpc.js";
 export * from "./account-data.js";
+export * from "./workspace-overview.js";
 export * from "./intent-codes.js";
 export * from "./eligibility-query.js";
 export * from "./eligibility-answer.js";

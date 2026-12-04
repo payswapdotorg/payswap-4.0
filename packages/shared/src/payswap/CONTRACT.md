@@ -1120,6 +1120,40 @@ packages A/B/C；`shared/src/payswap/opportunity.ts` 契约半 +
   携带供下游对账（记录的边界，不是沉默的洞）；purpose/description 无协议认证
   来源，同理不投机映射。
 
+**P8 wave A —— 统一工作区概览读缝（2026-12-04；roadmap register P8「unified workspace read
+seam」kickoff priority (1)；ADR-P2-1 / doc 05 §5–§6 只读法则原样）。** P8 首个 wave：把既有
+P2/P3 证据背书读路径聚合为**一个版本化闭契约读面**（services 组合面；broker op + MCP tool
++ 面板接线随 wave A2 的版本化闭契约 + broker admission 测试 —— provider 契约 §9：永不任意
+provider API 代理）。法则（normative；违反即实现缺陷）：
+- **端口窄面（结构性无秘密）**：依赖恰 { listConnections, readOverview, now } —— 无凭据
+  端口、无 provider 端口；一切读路径复用账户服务（P2/P3 法则原样 ——
+  redaction-by-construction、auth-failed 类别短路、连接状态机写纪律都留在账户服务内，
+  本面零重建）。
+- **无 ID 聚合模式**：rows = listConnections 的全部连接（host 顺序）；仅 connected 连接
+  触发 readOverview —— expired/revoked 是状态行（永不触达非 connected 凭据；revoked 永不
+  携带 stale connected —— doc 05 §5 原样）。
+- **显式 ID 模式**：逐 listed id 顺序调 readOverview（状态机归账户服务；行序 = listed
+  顺序；unknown_connection 原样透传为 refused 行）。
+- **行隔离**：逐行独立 —— 一行的失败（端口 throw → typed failed 行）永不影响其他行；
+  账户服务的 auth-failed 类别短路只在单连接内部，原样保留在 detail 行的 data 记录里。
+- **能力恰一法则**：detail 行 capability 恰一 —— evidence → {kind:"evidence"}、
+  capabilityRefusal → {kind:"capability-gap", code}；两者双缺席 = 装配缺陷 → failed 行
+  workspace_overview_capability_absent（永不伪造能力面 —— evidence, never claims 的对偶
+  原样）；capability 只是摘要 —— 证据内部结构（capabilities/requirements）永不重上 wire。
+- **数据原样透传**：detail 行 data = 账户服务四类别结果记录逐字复制（零重整形 —— 类别
+  结局已 strict schema + redaction-by-construction；本面永不把 unavailable/refused 塌缩
+  成空/零）。
+- **无综合法则**：wire 恰 {schemaVersion: 1, generatedAt, rows}；无跨连接合计、无汇率
+  换算、无类别合并 —— 行是唯一投影单元；行闭集 {detail, expired, revoked, refused,
+  failed}（failed 是本面自身的 fail-closed 词表，恰两码 workspace_overview_row_failed /
+  workspace_overview_capability_absent；refused 行的 refusal 是账户服务 typed refusal
+  的逐字透传）。
+- **装配 = 校验**：输出经 payswapWorkspaceOverviewSchema.parse 后返回（wire 面畸形即
+  typed 抛错，不产半成品）；generatedAt 来自注入 now。
+- **边界原样**：只读 —— 零 provider 写、零执行/授权面（§10 不变；execution_not_provisioned
+  仍是执行面的诚实回答）；live activation 单独 operator 门控；Windows 唯一 MVP 验收
+  目标。
+
 **P7 wave E —— §6 服务端多主体旅程 + 参与方 grant 正向路径（2026-12-04；formal handoff §6
 「two independently authenticated principals through a host-owned server context; per-
 principal intent storage + provenance; host aggregation supplies only permitted intents;

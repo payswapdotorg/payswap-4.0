@@ -204,6 +204,7 @@
   "packages/services/test/payswap-p7c-execution-saga.test.ts",
   "packages/services/test/payswap-p7d-evidence-ledger.test.ts",
   "packages/services/test/payswap-p7e-server-journey.test.ts",
+  "packages/services/test/payswap-p8a-workspace-overview.test.ts",
   "packages/services/test/payswap-payment-parties.test.ts",
   "packages/services/test/payswap-paypal-data.test.ts",
   "packages/services/test/payswap-paypal-live-conformance.test.ts",
