@@ -106,3 +106,28 @@ export const payswapWorkspaceOverviewSchema = z
   })
   .strict();
 export type PayswapWorkspaceOverviewWire = z.infer<typeof payswapWorkspaceOverviewSchema>;
+
+// ---------------------------------------------------------------------------
+// P8 wave A2 —— 请求侧输入法则（shared CONTRACT「P8 wave A2」输入法则；broker op params
+// 与 reader 桥请求共用同一 schema —— 永不复制）
+// ---------------------------------------------------------------------------
+
+/**
+ * 工作区概览显式 ID 清单上限：每个 listed id 恰产一行，故必 ≤ wire 行上限（128）。取 32
+ * —— 逐连接顺序读（每连接 = 验证读 + 四类别读）下 32 已远超真实连接规模，同时把单次
+ * 请求的 provider 读次数钉在有界上界。
+ */
+export const PAYSWAP_WORKSPACE_OVERVIEW_MAX_EXPLICIT_CONNECTIONS = 32;
+
+/**
+ * 显式 ID 清单法则：非空清单（缺席 = 聚合模式；空清单既非聚合也非显式 → 拒）、每项
+ * 非空字符串、长度 ≤ 上限、**无重复**（行与 listed id 1:1 —— 重复是歧义输入，拒绝而
+ * 非静默去重）。
+ */
+export const payswapWorkspaceConnectionIdsSchema = z
+  .array(z.string().min(1))
+  .min(1)
+  .max(PAYSWAP_WORKSPACE_OVERVIEW_MAX_EXPLICIT_CONNECTIONS)
+  .refine((ids) => new Set(ids).size === ids.length, {
+    message: "connectionIds must not contain duplicates",
+  });

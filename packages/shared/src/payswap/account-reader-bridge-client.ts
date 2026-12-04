@@ -8,6 +8,7 @@ import { randomUUID } from "node:crypto";
 import type { PayswapConnectionStatusProjection } from "./account-connection.js";
 import type { PayswapAccountOverviewDetail } from "./account-data.js";
 import type { PayswapOpportunityDiscoveryWireData } from "./opportunity.js";
+import type { PayswapWorkspaceOverviewWire } from "./workspace-overview.js";
 import type {
   PayswapIntentCheckData,
   PayswapIntentCompileData,
@@ -19,6 +20,7 @@ import {
   PAYSWAP_READER_BRIDGE_DEFAULT_DETAIL_TIMEOUT_MS,
   PAYSWAP_READER_BRIDGE_DEFAULT_INTENT_TIMEOUT_MS,
   PAYSWAP_READER_BRIDGE_DEFAULT_TIMEOUT_MS,
+  PAYSWAP_READER_BRIDGE_DEFAULT_WORKSPACE_TIMEOUT_MS,
   PAYSWAP_READER_BRIDGE_REQUEST_KIND,
   PayswapReaderBridgeError,
   payswapReaderBridgeResponseEnvelopeSchema,
@@ -69,6 +71,15 @@ export interface PayswapReaderBridgeClient {
     sessionId: string,
     resolvedScope: PayswapResolvedIntentScope,
   ): Promise<PayswapOpportunityDiscoveryWireData>;
+  /**
+   * P8 wave A2：统一工作区概览的桥形态（sessionId hint + host-resolved scope；
+   * `connectionIds` 缺席 = 聚合模式）。值过 wave A wire schema（再校一次）。
+   */
+  workspaceOverview(
+    connectionIds: readonly string[] | undefined,
+    sessionId: string,
+    resolvedScope: PayswapResolvedIntentScope,
+  ): Promise<PayswapWorkspaceOverviewWire>;
   /** 端口终结：全部挂起 port_closed、退订、后续呼叫立即拒绝。 */
   dispose(): void;
 }
@@ -118,17 +129,19 @@ export function createPayswapReaderBridgeClient(
     }
     const callId = request.callId;
     // 显式 timeoutMs 对全部 op 全局覆盖；缺省按 op 缩放（detail 与 intent 三面
-    // 各自的文档化最坏情形 —— 见常量注释）。
+    // 各自的文档化最坏情形 —— 见常量注释；workspace 面 = 有界缩放缺省）。
     const budgetMs =
       options.timeoutMs ??
       (request.op === "detail"
         ? PAYSWAP_READER_BRIDGE_DEFAULT_DETAIL_TIMEOUT_MS
-        : request.op === "compile_intent" ||
-            request.op === "check_intent_eligibility" ||
-            request.op === "discover_routes" ||
-            request.op === "discover_opportunities"
-          ? PAYSWAP_READER_BRIDGE_DEFAULT_INTENT_TIMEOUT_MS
-          : PAYSWAP_READER_BRIDGE_DEFAULT_TIMEOUT_MS);
+        : request.op === "workspace_overview"
+          ? PAYSWAP_READER_BRIDGE_DEFAULT_WORKSPACE_TIMEOUT_MS
+          : request.op === "compile_intent" ||
+              request.op === "check_intent_eligibility" ||
+              request.op === "discover_routes" ||
+              request.op === "discover_opportunities"
+            ? PAYSWAP_READER_BRIDGE_DEFAULT_INTENT_TIMEOUT_MS
+            : PAYSWAP_READER_BRIDGE_DEFAULT_TIMEOUT_MS);
     const promise = new Promise<T>((resolve, reject) => {
       const timer = setTimeout(() => {
         pending.delete(callId);
@@ -194,6 +207,16 @@ export function createPayswapReaderBridgeClient(
         sessionId,
         resolvedScope,
         intentId,
+      }),
+    // 聚合模式不携带 connectionIds 键（absent = 全部连接）—— 与服务端 optional 法则同形。
+    workspaceOverview: (connectionIds, sessionId, resolvedScope) =>
+      call<PayswapWorkspaceOverviewWire>({
+        kind: PAYSWAP_READER_BRIDGE_REQUEST_KIND,
+        callId: mintCallId(),
+        op: "workspace_overview",
+        sessionId,
+        resolvedScope,
+        ...(connectionIds === undefined ? {} : { connectionIds }),
       }),
     dispose() {
       disposed = true;

@@ -227,3 +227,8 @@ check_intent_eligibility 的生产编排半）。法则（normative；违反即�
   intentResolvers 在位时恰装配一次意图运行时并接线桥双缝；resolvers 缺席 = 桥的
   诚实 reader_error（配置事实）。真实证据源（能力注册表 / verified-recipient
   证据的读取半）随连接流切片落地；本切片只装配接线半与运行时法则。
+
+P8 wave A2（workspace/ 组合面的生产消费）：createPayswapWorkspaceOverview（wave A 法则
+原样）自此由 desktop main 的受监督账户运行时经 reader 桥 face 消费（法则住 shared
+CONTRACT「P8 wave A2」与 desktop-payswap CONTRACT 法则 8 —— scope 门与逐调用现绑定
+在那两面；本组合面自身不变，零重整形）。

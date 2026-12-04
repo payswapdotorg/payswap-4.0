@@ -39,10 +39,20 @@
  *    是 principal）；intentId 缺省铸造 = RFC 9562 UUIDv7（48-bit unix-ms +
  *    随机位，满足编译器的 UUIDV7_REGEX 形状法则）；时钟缺省 = 真实时钟（法则 6
  *    同款）；intent 注册表进程本地、不随账户运行时重建而重建（单写者，D3）。
+ * 8. **统一工作区概览 face 恰经本运行时（P8 wave A2）**：桥的 `workspace_overview` face
+ *    把 services 的 `createPayswapWorkspaceOverview`（wave A 读面，原样）绑到**现行**
+ *    受监督账户运行时 —— 每次调用经 ensureRuntime() 现取（键可用性变化后的重建运行
+ *    时即被拾取，法则 1 原样）；零凭据逻辑重建，只有 connected 连接触达凭据（wave A
+ *    法则原样）。**scope 门**：face 只在 `resolvedScope.principalId` 等于
+ *    `PAYSWAP_LOCAL_DESKTOP_PRINCIPAL_ID` 时应答 —— 它是本地连接仓的唯一属主（原生
+ *    桌面拓扑里连接记录是用户级全局的；多主体模型属 server 部署）；其它主体 → face
+ *    抛出 → 桥 reader_error → dispatch internal_error（fail-closed、零行、零披露；
+ *    账户服务永不被触达）。desktop 永不铸造 principal —— 只比对（P5 wave F 法则 A）。
  */
 
 import {
   servePayswapReaderBridge,
+  PAYSWAP_LOCAL_DESKTOP_PRINCIPAL_ID,
   type PayswapReaderBridgePort,
   type PayswapReaderBridgeServer,
 } from "@zcode/shared/payswap";
@@ -52,6 +62,7 @@ import {
   createPayswapAccountRuntime,
   createPayswapIntentRuntime,
   createPayswapProtocolRuntime,
+  createPayswapWorkspaceOverview,
   type PayswapAccountRuntime,
   type PayswapAccountRuntimeDependencies,
   type PayswapCapabilityRecord,
@@ -258,6 +269,21 @@ export function createPayswapDesktopAccountRuntime(
         accountDetailReader: async (connectionId: string) => {
           const runtime = await ensureRuntime();
           return runtime.accountDetailReader(connectionId);
+        },
+        // 法则 8（P8 wave A2）：统一工作区概览 face —— 先过 scope 门（属主比对；非属主
+        // 在触达任何 store/凭据之前抛出），再把 wave A 读面绑到现行运行时（逐调用现取）。
+        workspaceOverviewReader: async (input, context) => {
+          if (context.resolvedScope.principalId !== PAYSWAP_LOCAL_DESKTOP_PRINCIPAL_ID) {
+            throw new Error(
+              "payswap workspace overview: the resolved principal does not own the desktop connection store",
+            );
+          }
+          const runtime = await ensureRuntime();
+          return createPayswapWorkspaceOverview({
+            listConnections: () => runtime.accountOverviewReader(),
+            readOverview: (connectionId) => runtime.accountDetailReader(connectionId),
+            now: accountNow ?? (() => new Date().toISOString()),
+          }).overview(input);
         },
         ...(intentRuntime === null
           ? {}

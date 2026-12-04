@@ -1,6 +1,9 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
-import { payswapIntentCompileParamsSchema } from "@zcode/shared/payswap";
+import {
+  payswapAccountOverviewParamsSchema,
+  payswapIntentCompileParamsSchema,
+} from "@zcode/shared/payswap";
 import {
   PANEL_MIME_TYPE,
   SURFACES,
@@ -183,14 +186,16 @@ export function createPayswapServer(options: PayswapServerOptions = {}): McpServ
         "infer them from balances, payment objects, customers or disputes, and never " +
         "treat them as evidence that any operation is available). A category that is " +
         "`refused` or `unavailable` was not read — never report it as zero or empty. " +
+        "For several accounts pass the `workspace` view instead (`workspace: {}`): the unified " +
+        "workspace overview — one typed row per connected account. A row that is `refused`, " +
+        "`unavailable` or `failed` was not read — never report it as zero or empty; rows are " +
+        "per account with no cross-connection totals and no currency conversion; expired and " +
+        "revoked rows carry no data. " +
         "Read-only. " + REFUSAL_NOTE,
-      inputSchema: {
-        connectionId: z
-          .string()
-          .min(1)
-          .optional()
-          .describe("Restrict to one connection, if known; required for the detail when several accounts are connected."),
-      },
+      // P8 wave A2：inputSchema = shared per-op params schema **本体**（§7.1 1:1 结构映射
+      // —— 不是手写复本）：互斥 / 重复 / 上限 / 未知键的输入法则在工具面即生效，字段
+      // 描述随 shared schema 进 JSON schema（单一事实源，永不漂移）。
+      inputSchema: payswapAccountOverviewParamsSchema,
       annotations: { readOnlyHint: true },
     },
     toolHandler(TOOL_NAMES[5]) as never,

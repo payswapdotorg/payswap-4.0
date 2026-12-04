@@ -1154,6 +1154,66 @@ provider API 代理）。法则（normative；违反即实现缺陷）：
   仍是执行面的诚实回答）；live activation 单独 operator 门控；Windows 唯一 MVP 验收
   目标。
 
+**P8 wave A2 —— 统一工作区概览的生产接线（2026-12-04；formal TL1 handoff §3「P8-A2 —
+immediate implementation package」/ §2 Finding D；P8 wave A 读缝原样消费，零重整形）。**
+把 wave A 的 services 读面接到**真实桌面生产通路**（闭集 op → broker dispatch → reader
+桥 → desktop main 受监督账户运行时 → MCP tool）。法则（normative；违反即实现缺陷）：
+- **闭集不扩（N21 原样）**：工作区概览骑在既有闭集 op `get_account_overview` 上的
+  **additive、版本化臂** —— 永无第七个 op（P6 wave 3A 的 `opportunities` 加性浮出同款
+  纪律）。params v2 = v1 键不动 + additive 可选键 `workspace: { connectionIds?: string[] }`
+  （strict）。`workspace` 缺席 = v1 行为逐字不变。
+- **输入法则（单一事实源 = shared `payswapAccountOverviewParamsSchema`；broker admission
+  测试逐行证明）**：
+  - `workspace` 与 `connectionId` **互斥** —— 同时出现即 `request_invalid`（两个视图
+    语义不可叠加；永不静默取其一）。
+  - `connectionIds` 每项是非空字符串；清单长度 ≤
+    `PAYSWAP_WORKSPACE_OVERVIEW_MAX_EXPLICIT_CONNECTIONS`（32 —— wire 行上限 128 的
+    子集：每个 listed id 恰产一行）；越界即 `request_invalid`。
+  - **重复 id = `request_invalid`**（文档化政策）：行与 listed id 1:1，同一 id 恰出现
+    一次；重复是歧义输入，拒绝而非静默去重。
+  - **模型永不自定访问范围**：params 里任何 principal / workspace / scope 键都是未知
+    键 → `request_invalid`（strict schema 的结构性保证）。
+- **三码法则优先（§7.3 原样）**：workspace 臂只在 live 状态**实读**为 enabled +
+  opted-in 时被咨询；disabled / 未 opt-in → 三码拒绝，reader 永不触达（数据永不绕过
+  opt-in 门）。
+- **scope 法则（host 解析，永不下放 —— P5 wave F 法则 A 原样）**：workspace 臂**要求**
+  host 解析的 scope `{ principalId: PAYSWAP_LOCAL_DESKTOP_PRINCIPAL_ID, workspaceKey:
+  §8 解析 outcome }` 跨桥（resolved-not-asserted）。无解析 outcome（disable 撤销臂）
+  → 臂不可达（dispatch 先行拒绝）。桥请求携带 `sessionId` hint（透传、不裁决）+
+  `resolvedScope` + 可选 `connectionIds`。
+- **桌面 scope 门（原生桌面拓扑的 ownership 法则）**：desktop main 的桥 face 只在
+  `resolvedScope.principalId` 等于本地桌面主体时应答 —— 它是本地连接仓的**唯一属主**
+  （原生桌面拓扑里连接记录是用户级全局的：不存在 per-workspace / per-principal 的连接
+  仓；P7 wave E 的多主体模型属 server 部署）。其它任何主体 → face 抛出 → 桥
+  `reader_error` → dispatch `internal_error`（fail-closed、typed、零行、零披露；账户
+  服务永不被触达）。本 face 的工作区隔离 = broker §8.1/§8.2 的 session → instance →
+  workspace 绑定 + host 解析 scope 跨桥 + strict params；desktop 没有会话 oracle，
+  永不猜（absence is not disclosure）。
+- **账户服务仍是权威（零重复）**：desktop face 把 `createPayswapWorkspaceOverview`
+  （wave A 服务，原样）经 `ensureRuntime()` 绑到受监督账户运行时的 listConnections /
+  getOverviewData（每次调用现绑定 —— 键可用性变化后的重建运行时即被拾取，
+  accountRuntimeWiring 法则 1 原样）；凭据/连接状态逻辑零重建；只有 connected 连接
+  触达凭据（wave A 法则原样）。
+- **broker 层 S2 保持**：无 ID 聚合且 rows 为空 → `not_connected`（「空清单是 S2 的唯一
+  真话」原样）；显式 ID 模式照答 wire（所求 id 的 refused 行就是 typed 真话 —— wave A
+  法则原样）。
+- **wire 形状**：响应 data = `{kind:"overview", connections, workspace}`；`workspace` =
+  `PayswapWorkspaceOverviewWire` 逐字（桥两端各校一次）；`connections` = 携带投影的行
+  （detail / expired / revoked 行）按行序的投影 —— 显式模式永不列出调用方未请求的连接
+  （absence is not disclosure）；workspace 臂永不附带 `account`。
+- **桥法则（account-reader-bridge 法则 1–7 原样）**：新 op `workspace_overview` 加入闭集
+  请求集；face 缺席 → 诚实 `reader_error`（配置事实可见，不伪装 timeout）；face 抛出 →
+  `reader_error`；畸形值永不上端口；stub 再校一次；每呼叫有界时限 =
+  `PAYSWAP_READER_BRIDGE_DEFAULT_WORKSPACE_TIMEOUT_MS`。
+- **MCP tool（§7.1 1:1 结构映射）**：`payswap_get_account_overview` 的 inputSchema 宣告
+  `workspace`（additive；v1 键不动）；描述明示：workspace 视图是多账户聚合面；行是
+  typed 的 —— refused / unavailable / failed 行不是零或空；无跨连接合计、无汇率换算；
+  `readOnlyHint` 原样。永不任意 provider API 代理（闭集版本化契约之外无面）。
+- **失败语义**：reader 抛出 → `internal_error`（桥接失败类，§6.3）；永不答半成品或
+  捏造的工作区。
+- **边界原样**：只读 —— 零写操作、零执行/授权面；面板数据管线（Class A workspace 面板
+  经本 tool 取数）随 A2 的面板半交付（同一闭契约，不另开数据通路）。
+
 **P7 wave E —— §6 服务端多主体旅程 + 参与方 grant 正向路径（2026-12-04；formal handoff §6
 「two independently authenticated principals through a host-owned server context; per-
 principal intent storage + provenance; host aggregation supplies only permitted intents;

@@ -45,6 +45,13 @@
  * instance_unknown 桥接错误 —— 绑定完成后按 financial_mode_disabled 业务拒绝回答
  * （注册表撤销是权威，无需 reader 佐证）；exit/superseded tombstone 仍走
  * instance_unknown（server.ts §5.5 步 (4)）。
+ *
+ * P8 wave A2（shared CONTRACT「P8 wave A2」）：`get_account_overview` 的 **workspace 臂**
+ * —— additive 可选键 `workspace` 选中统一工作区概览（闭集不扩：无第七个 op；`workspace`
+ * 缺席 = v1 行为逐字不变）。三码法则优先原样；臂要求 host 解析的 workspaceKey 跨桥
+ * （无解析 outcome → 臂不可达，答三码终态拒绝）；无 ID 聚合且 rows 为空 → `not_connected`
+ * （S2 唯一真话原样）；显式 ID 模式照答 wire。响应 `{kind:"overview", connections,
+ * workspace}` —— workspace 逐字、connections = 携带投影的行、永不附带 `account`。
  */
 
 import {
@@ -59,6 +66,7 @@ import {
   type PayswapIntentCheckData,
   type PayswapOpportunityDiscoveryWireData,
   type PayswapRouteDiscoveryWireData,
+  type PayswapWorkspaceOverviewWire,
   type PayswapIntentCompileData,
   type PayswapIntentCompileParams,
 } from "@zcode/shared/payswap";
@@ -138,6 +146,18 @@ export type PayswapOpportunityDiscovery = (
 ) => Promise<PayswapOpportunityDiscoveryWireData>;
 
 /**
+ * workspace-overview seam（P8 wave A2）：`get_account_overview` 的 workspace 臂的 host
+ * 侧数据源 —— 输入 = 显式 id 清单（缺省 = 聚合模式）+ §8 已解析 context（透传；
+ * scope 裁决住 desktop face —— 那里做属主门）；输出 = wave A wire 逐字。仅当三码
+ * 法则已判定 enabled + opted-in 且状态**实读**时被咨询；seam 缺席 = 无数据路径
+ * （三码终态拒绝，诚实 fail-closed）；抛错 → internal_error（§6.3）。
+ */
+export type PayswapWorkspaceOverviewReader = (
+  input: { connectionIds?: readonly string[] },
+  context: PayswapRequestContext,
+) => Promise<PayswapWorkspaceOverviewWire>;
+
+/**
  * P5 wave A：context.sessionId 是 §8 已解析 hint 的透传 —— scope 裁决住 host
  * 装配侧（intent runtime），broker 只透传（解析-not-声明纪律）。
  */
@@ -211,6 +231,8 @@ export interface PayswapBrokerDispatchOptions {
   intentCompiler?: PayswapIntentCompiler;
   routeDiscovery?: PayswapRouteDiscovery;
   opportunityDiscovery?: PayswapOpportunityDiscovery;
+  /** workspace-overview seam（P8 wave A2；缺省 → workspace 臂无数据路径，诚实 fail-closed）。 */
+  workspaceOverviewReader?: PayswapWorkspaceOverviewReader;
 }
 
 export interface PayswapBrokerDispatch {
@@ -238,6 +260,7 @@ export function createPayswapBrokerDispatch(
   const intentCompiler = options.intentCompiler;
   const routeDiscovery = options.routeDiscovery;
   const opportunityDiscovery = options.opportunityDiscovery;
+  const workspaceOverviewReader = options.workspaceOverviewReader;
   return {
     async resolveRequest(request, context) {
       const schema = PAYSWAP_OPERATION_PARAMS_SCHEMAS[request.op as PayswapBrokerOp];
@@ -272,6 +295,56 @@ export function createPayswapBrokerDispatch(
           : !state.financialWorkspace
             ? "not_opted_in"
             : "not_connected";
+      }
+      // P8 wave A2：workspace 臂 —— params 已过 per-op strict schema（互斥 / 重复 / 上限
+      // 都已在此前拒为 request_invalid）。臂要求 seam 在位 + host 解析的 workspaceKey
+      // （无解析 outcome = 臂不可达 —— 永不从 params 采纳 scope）。workspace 请求
+      // **永不落入下方的 v1 清单路径**（所求视图不可被另一个视图顶替）：任一前提缺席
+      // = 无数据路径，答三码终态拒绝。
+      const requestedWorkspace = (params.data as { workspace?: { connectionIds?: string[] } })
+        .workspace;
+      if (requestedWorkspace !== undefined) {
+        if (
+          code !== "not_connected" ||
+          !stateWasRead ||
+          workspaceOverviewReader === undefined ||
+          request.workspaceKey === undefined
+        ) {
+          return {
+            kind: "dispatched",
+            body: { ok: true, seq: request.seq, data: payswapBusinessRefusal(code) },
+          };
+        }
+        const connectionIds = requestedWorkspace.connectionIds;
+        let workspace: PayswapWorkspaceOverviewWire;
+        try {
+          workspace = await workspaceOverviewReader(
+            connectionIds === undefined ? {} : { connectionIds },
+            {
+              sessionId: request.sessionId,
+              workspaceKey: request.workspaceKey,
+            },
+          );
+        } catch {
+          return { kind: "refused", code: "internal_error", retryable: false };
+        }
+        // S2 保持：无 ID 聚合而 rows 为空 = 本作用域无已连接账户（唯一真话）。
+        if (connectionIds === undefined && workspace.rows.length === 0) {
+          return {
+            kind: "dispatched",
+            body: { ok: true, seq: request.seq, data: payswapBusinessRefusal(code) },
+          };
+        }
+        // connections = 携带投影的行按行序（refused/failed 行无投影；显式模式永不
+        // 列出调用方未请求的连接）。workspace 臂永不附带 account。
+        const data: PayswapAccountOverviewData = {
+          kind: "overview",
+          connections: workspace.rows.flatMap((row) =>
+            "connection" in row ? [row.connection] : [],
+          ),
+          workspace,
+        };
+        return { kind: "dispatched", body: { ok: true, seq: request.seq, data } };
       }
       // P2.2 slice 3 数据路径：三码法则已判定 enabled + opted-in（not_connected 终态
       // 且状态**实读**）时，get_account_overview 咨询注入的概览 reader。数据永不
