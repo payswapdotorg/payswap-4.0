@@ -34,6 +34,7 @@ import {
   payswapWorkspaceOverviewSchema,
   type PayswapAccountOverviewDetail,
   type PayswapConnectionStatusProjection,
+  type PayswapWorkspaceOverviewRow,
 } from "@zcode/shared/payswap";
 import { createPayswapWorkspaceOverview } from "@zcode/services/node";
 
@@ -158,6 +159,17 @@ function freshFace(rows: ReadonlyArray<FakeRow>) {
   return { face, calls: service.calls };
 }
 
+/** 行身份映射（行是 discriminated union —— refused/failed 行携带顶层 connectionId，
+ * detail/expired/revoked 行经 connection 投影携带）。 */
+function rowIdentity(row: PayswapWorkspaceOverviewRow): string {
+  if (row.outcome === "refused" || row.outcome === "failed") {
+    if (row.connectionId === undefined) throw new Error("refused/failed rows carry a top-level connectionId");
+    return row.connectionId;
+  }
+  if (row.connection === undefined) throw new Error("detail/state rows carry a connection projection");
+  return row.connection.connectionId;
+}
+
 describe("P8 wave A — the unified workspace overview read seam", () => {
   it("W1: no-ID aggregation — rows are every connection in host order, only connected connections are read, expired/revoked rows are state-only", async () => {
     const { face, calls } = freshFace([
@@ -176,7 +188,7 @@ describe("P8 wave A — the unified workspace overview read seam", () => {
     const wire = await face.overview({});
     expect(wire.schemaVersion).toBe(1);
     expect(wire.generatedAt).toBe(NOW);
-    expect(wire.rows.map((row) => row.connectionId)).toEqual(["conn-1", "conn-2", "conn-3"]);
+    expect(wire.rows.map(rowIdentity)).toEqual(["conn-1", "conn-2", "conn-3"]);
     // 只有 connected 连接触发读 —— 非连接凭据永不触达。
     expect(calls).toEqual(["conn-1"]);
     const expiredRow = wire.rows[1]!;
@@ -205,7 +217,7 @@ describe("P8 wave A — the unified workspace overview read seam", () => {
     ]);
     const wire = await face.overview({ connectionIds: ["conn-1", "conn-2"] });
     // 行序 = listed 顺序；每个 listed id 都过账户服务状态机（expired 也读 —— 服务裁决）。
-    expect(wire.rows.map((row) => row.connectionId)).toEqual(["conn-1", "conn-2"]);
+    expect(wire.rows.map(rowIdentity)).toEqual(["conn-1", "conn-2"]);
     expect(calls).toEqual(["conn-1", "conn-2"]);
     expect(wire.rows[0]!.outcome).toBe("expired");
     expect(wire.rows[1]!.outcome).toBe("detail");
