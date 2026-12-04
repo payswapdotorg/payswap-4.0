@@ -20,6 +20,8 @@ import {
   payswapTupleDigest,
   type PayswapApprovedGrantMintInput,
   type PayswapAuthorizationTuple,
+  buildPayswapInternalParticipantAccountRef,
+  buildPayswapInternalParticipantEvidenceRef,
 } from "@zcode/shared/payswap";
 import { addExactDecimal, compareExactDecimal } from "../opportunity/opportunityRanking.js";
 
@@ -178,12 +180,24 @@ export const PAYSWAP_PARTICIPANT_GRANT_ASSEMBLY_REFUSAL_CODES = [
   "grant_assembly_duplicate_leg",
   "grant_assembly_currency_mismatch",
   "grant_assembly_expiry_invalid",
+  "grant_assembly_capability_evidence_required",
 ] as const;
 export type PayswapParticipantGrantAssemblyRefusalCode =
   (typeof PAYSWAP_PARTICIPANT_GRANT_ASSEMBLY_REFUSAL_CODES)[number];
 
 export interface PayswapParticipantGrantAssemblyInput {
   readonly participantId: string;
+  /**
+   * P8 hotfix（Finding E）：参与方**自己的**权威能力证据绑定（verifiedCapability
+   * 快照 —— 参与方能力证据注册表的记录面）。必带：补偿 grant 永不无名装配；绑定
+   * 上铸造命令（审计/对账的证据锚），tuple 里的 source/recipient 引用是内部伪
+   * 标识（isPayswapInternalParticipantRef）—— 永不冒充真实连接/证据。
+   */
+  readonly capabilityEvidence: {
+    readonly evidenceRef: string;
+    readonly source: string;
+    readonly verifiedAt: string;
+  };
   readonly routeId: string;
   readonly legs: ReadonlyArray<{
     readonly legId: string;
@@ -255,16 +269,33 @@ export function assemblePayswapParticipantGrantMint(
   for (const leg of input.legs) {
     legsTotal = addExactDecimal(legsTotal, leg.amount);
   }
+  // P8 hotfix（Finding E）：能力证据必带且形状合法（参与方自己的 verifiedCapability
+  // 快照 —— 非空 ref / 非空源 / 可解析时间）。
+  const capability = input.capabilityEvidence;
+  if (
+    typeof capability?.evidenceRef !== "string" ||
+    capability.evidenceRef.length === 0 ||
+    typeof capability?.source !== "string" ||
+    capability.source.length === 0 ||
+    typeof capability?.verifiedAt !== "string" ||
+    Number.isNaN(Date.parse(capability.verifiedAt))
+  ) {
+    return participantRefuse(
+      "grant_assembly_capability_evidence_required",
+      "a participant grant must bind the participant's own authoritative capability evidence (verifiedCapability snapshot: evidenceRef, source, verifiedAt)",
+    );
+  }
   const keyBasis = { intentId: input.routeId, intentRevision: 1, factsDigest: PARTICIPANT_KEY_FACTS_DIGEST };
   const tuple: PayswapAuthorizationTuple = {
     principal: input.participantId,
+    // 内部伪标识（专用命名空间）—— 永不冒充已连接账户 ID / 已验证证据引用（Finding E）。
     source: {
-      connectionId: `participant:${input.participantId}`,
-      accountId: `participant:${input.participantId}`,
+      connectionId: buildPayswapInternalParticipantAccountRef(input.participantId),
+      accountId: buildPayswapInternalParticipantAccountRef(input.participantId),
     },
     recipient: {
       recipientId: input.legs[0]!.recipientId,
-      evidenceRef: `ev-${input.legs[0]!.recipientId}`,
+      evidenceRef: buildPayswapInternalParticipantEvidenceRef(input.legs[0]!.recipientId),
     },
     amount: { value: legsTotal, currency },
     purpose: "participant_compensation",
@@ -289,6 +320,13 @@ export function assemblePayswapParticipantGrantMint(
       principal: input.participantId,
       workspaceId: input.workspaceId,
       issuedAt: input.issuedAt,
+      // Finding E：权威能力证据绑定上铸造命令（审计/对账的证据锚 —— tuple 里的
+      // source/recipient 是内部伪标识，永不作真实引用解析）。
+      participantCapabilityEvidence: {
+        evidenceRef: capability.evidenceRef,
+        source: capability.source,
+        verifiedAt: capability.verifiedAt,
+      },
     },
   };
 }

@@ -212,6 +212,38 @@ export const payswapParticipantCapabilityEvidenceSchema = z
 export type PayswapParticipantCapabilityEvidence = z.infer<typeof payswapParticipantCapabilityEvidenceSchema>;
 
 // ---------------------------------------------------------------------------
+// P8 hotfix（正式交接 §2 Finding E）—— 参与方补偿 grant 的**内部伪标识**词表。
+// 法则（normative）：这些引用是 PaySwap 内部装配的合成键，**永不**是已连接 PSP
+// 账户 ID 或已验证收款方证据引用 —— 专用命名空间（`payswap-internal:participant:`）
+// 使其在类型面与词表面都不可冒充真实引用；生产 provider adapter / UI / 审计导出 /
+// 对账服务必须经 `isPayswapInternalParticipantRef` 拒绝把它们当真实引用解析
+// （fail-closed）。真实收款方证据词表（`ev-…` 等）与内部词表永不共享前缀。
+// ---------------------------------------------------------------------------
+
+export const PAYSWAP_INTERNAL_PARTICIPANT_REF_PREFIX = "payswap-internal:participant:";
+
+/** 参与方补偿 grant 的 source 伪连接/伪账户引用（恰成形 —— 组件非空）。 */
+export function buildPayswapInternalParticipantAccountRef(participantId: string): string {
+  if (participantId.length === 0) {
+    throw new Error("participantId must be non-empty");
+  }
+  return `${PAYSWAP_INTERNAL_PARTICIPANT_REF_PREFIX}account:${participantId}`;
+}
+
+/** 参与方补偿 grant 的 recipient 伪证据引用（恰成形 —— 组件非空）。 */
+export function buildPayswapInternalParticipantEvidenceRef(recipientId: string): string {
+  if (recipientId.length === 0) {
+    throw new Error("recipientId must be non-empty");
+  }
+  return `${PAYSWAP_INTERNAL_PARTICIPANT_REF_PREFIX}recipient-evidence:${recipientId}`;
+}
+
+/** 内部伪标识判别谓词 —— 一切生产解析面（凭据键/证据解析/对账）用它拒绝冒充。 */
+export function isPayswapInternalParticipantRef(value: string): boolean {
+  return value.startsWith(PAYSWAP_INTERNAL_PARTICIPANT_REF_PREFIX);
+}
+
+// ---------------------------------------------------------------------------
 // purpose（闭集 code + 可选 free text；裁决只看 code —— wave 4 编译器/约束裁决消费）
 // ---------------------------------------------------------------------------
 

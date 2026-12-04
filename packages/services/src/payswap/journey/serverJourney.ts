@@ -283,8 +283,20 @@ export function createPayswapMultiPrincipalJourney(
         mints.push({ principalId, legIds: legs.map((leg) => leg.legId), mint: assembled.mint });
       }
       for (const [participantId, legs] of participantLegs) {
+        // P8 hotfix（Finding E）：参与方 grant 必绑参与者自己的权威能力证据 —— 从
+        // 注册表读取半现取；缺席/不完整 = 装配前提不满足（typed 拒绝，零铸造）。
+        const participantEvidence = (dependencies.resolveParticipants?.() ?? [])
+          .find((entry) => entry.participantId === participantId)?.verifiedCapability;
+        if (participantEvidence === undefined) {
+          return { kind: "refused", code: "grant_assembly_capability_evidence_required" };
+        }
         const assembled = assemblePayswapParticipantGrantMint({
           participantId,
+          capabilityEvidence: {
+            evidenceRef: participantEvidence.evidenceRef,
+            source: participantEvidence.source,
+            verifiedAt: participantEvidence.verifiedAt,
+          },
           routeId: route.routeId,
           legs: legs.map((leg) => ({
             legId: leg.legId,

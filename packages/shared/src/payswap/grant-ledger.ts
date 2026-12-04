@@ -102,6 +102,17 @@ export interface PayswapApprovedGrantMintInput {
   workspaceId: string;
   approvedRole?: string;
   issuedAt: number;
+  /**
+   * P8 hotfix（Finding E）：参与方补偿 grant 的权威能力证据绑定（参与方自己的
+   * verifiedCapability 快照）。意图授权 grant 缺席（不适用）；参与方 grant 必带
+   * （装配面强制）。审计/对账面据此读参与方授权的证据锚 —— 永不解析 tuple 里的
+   * 内部伪标识（isPayswapInternalParticipantRef）。
+   */
+  participantCapabilityEvidence?: {
+    evidenceRef: string;
+    source: string;
+    verifiedAt: string;
+  };
 }
 
 /** per-instance 品牌键（模块私有符号 —— 运行时 nonce 验证的落点）。 */
