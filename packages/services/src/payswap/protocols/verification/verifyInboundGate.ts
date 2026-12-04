@@ -14,6 +14,7 @@
  */
 
 import {
+  canonicalJsonStringify,
   payswapCanonicalDigest,
   type PayswapIntentCompileParams,
   type PayswapProtocolHostVerificationOutcome,
@@ -491,6 +492,37 @@ export function admitPayswapVerifiedInboundIntent(
     };
   }
 
+  // P8 hotfix（正式交接 §2 Finding A）—— 一次性准入消费：绑定 = 主体（重构值）+
+  // 认证材料快照 + 草稿映射键。首次 → admitted；逐字相同的 exact 重试 → admitted
+  // replayAdmitted:true（同一 admissionId —— 幂等，零新授权）；任一实质差异 →
+  // typed inbound_evidence_replayed。消费先于 admitted 返回（check-and-set 单步），
+  // 并发准入恰一首次成功。
+  const consumption = verificationRegistry.consume({
+    evidence,
+    binding: {
+      subjectKey: canonicalJsonStringify(subject),
+      materialKey:
+        evidence.material === undefined ? "" : canonicalJsonStringify(evidence.material),
+      draftKey: canonicalPayswapAdmissionDraftKey(input.draft),
+    },
+  });
+  if (consumption.kind === "refused") {
+    return {
+      kind: "refused",
+      refusal:
+        consumption.code === "inbound_not_verified"
+          ? {
+              code: "inbound_not_verified",
+              message:
+                "The presented verification evidence failed the host object-identity check at admission consumption; forged or cloned outcomes cannot consume a record.",
+            }
+          : {
+              code: "inbound_evidence_replayed",
+              message:
+                "This verification evidence has already admitted an intent with different authenticated material; one verified inbound message authorizes at most one immutable PaySwap intent binding (fail-closed).",
+            },
+    };
+  }
   return Object.freeze({
     kind: "admitted" as const,
     protocolId: evidence.protocolId,
@@ -500,7 +532,37 @@ export function admitPayswapVerifiedInboundIntent(
     verifiedAt: evidence.verifiedAt,
     untrustedPayloadDigest: evidence.untrustedPayloadDigest,
     ...(evidence.material !== undefined ? { verifiedMaterial: evidence.material } : {}),
+    admissionId: consumption.admissionId,
+    replayAdmitted: consumption.replay,
     draft: input.draft,
+  });
+}
+
+/**
+ * P8 hotfix（Finding A）：准入消费绑定的草稿键 —— **恰镜像映射词表**
+ * （firstPayswapDraftMaterialMutation 比较器的同两个字段）：amount（精确十进制
+ * 规范化 —— "10000" ≡ "10000.00"）与 recipient（大小写折叠）。映射词表之外的
+ * 草稿字段（currency/purpose/kind/operation/recipientId/描述）**不进键** ——
+ * wave V3 法则原样：它们不与认证材料裁决，改变它们不是「另一个意图绑定」，
+ * 而是同一绑定的 exact 重试臂（幂等 admitted，零新授权）。认证资产/ISO 币种
+ * 不同词表，不做等价推断（V3 边界原样）。
+ */
+function canonicalPayswapAdmissionDraftKey(draft: PayswapIntentCompileParams): string {
+  const amountCanonical = (() => {
+    if (draft.amount === undefined) return null;
+    const parsed = parseExactDecimalUnscaled(draft.amount);
+    if (parsed === null) return draft.amount;
+    // 约去尾零（规范化到最低项）："10000" 与 "10000.00" 同值同键（十进制等值法则镜像）。
+    let { unscaled, scale } = parsed;
+    while (scale > 0 && unscaled % 10n === 0n) {
+      unscaled /= 10n;
+      scale -= 1;
+    }
+    return `${unscaled}e${scale}`;
+  })();
+  return canonicalJsonStringify({
+    amount: amountCanonical,
+    recipient: draft.recipient?.toLowerCase() ?? null,
   });
 }
 

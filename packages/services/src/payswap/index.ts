@@ -185,6 +185,7 @@ export {
   type PayswapProtocolVerificationRegistry,
 } from "./protocols/verification/verificationEvidence.js";
 export { admitPayswapVerifiedInboundIntent } from "./protocols/verification/verifyInboundGate.js";
+export { PAYSWAP_ADMISSION_EVIDENCE_FRESHNESS_BOUND_MS } from "./protocols/verification/verifyInboundGate.js";
 export {
   evaluatePayswapRoutes,
   type PayswapRouteEvaluation,

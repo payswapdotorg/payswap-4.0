@@ -12,7 +12,7 @@
  * 4. **不持久化**：进程生命周期内有效；无 IO、无账本语义。
  */
 
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
 import type { PayswapProtocolId, PayswapVerifiedInboundMaterialClaims } from "@zcode/shared/payswap";
 
@@ -85,6 +85,21 @@ export interface PayswapProtocolVerificationEvidenceVerifier {
   readonly verify: (evidence: PayswapProtocolVerificationEvidence) => boolean;
 }
 
+/** 准入消费的绑定输入（P8 hotfix —— Finding A 的一次性准入法则）：主体 + 认证
+ * 材料 + 草稿映射的规范化键（由调用面 admission 构造；注册表只做 check-and-set）。 */
+export interface PayswapVerificationConsumptionBinding {
+  readonly subjectKey: string;
+  readonly materialKey: string;
+  readonly draftKey: string;
+}
+
+/** consume 的闭集结局：consumed（首次）/ identical-replay（exact 重试，幂等）/
+ * refused（绑定不一致 → inbound_evidence_replayed；对象身份失败 → inbound_not_verified）。 */
+export type PayswapVerificationConsumptionResult =
+  | { readonly kind: "consumed"; readonly admissionId: string; readonly replay: false }
+  | { readonly kind: "consumed"; readonly admissionId: string; readonly replay: true }
+  | { readonly kind: "refused"; readonly code: "inbound_evidence_replayed" | "inbound_not_verified" };
+
 export interface PayswapProtocolVerificationRegistry {
   /** 签发（宿主内部调用；适配器与 agent 拿不到）。重复 ref = 宿主编程错误。 */
   issue(claim: PayswapProtocolVerificationClaim): PayswapProtocolVerificationEvidence;
@@ -92,6 +107,20 @@ export interface PayswapProtocolVerificationRegistry {
   readonly verifier: PayswapProtocolVerificationEvidenceVerifier;
   /** 宿主内部按引用取回。 */
   lookup(verificationEvidenceRef: string): PayswapProtocolVerificationEvidence | null;
+  /**
+   * P8 hotfix（正式交接 §2 Finding A）—— 一次性准入消费（check-and-set，同步单步
+   * = 进程内原子；生产多实例的持久唯一性边界随 P8-D 的 node:sqlite 账本迁移，届时
+   * 本注册表的消费记录转为账本唯一约束的投影 —— 记录的边界，不是沉默的洞）：
+   * - 对象身份失败 → refused inbound_not_verified（伪造/克隆永不能消费）；
+   * - ref 未消费 → 记录绑定，consumed replay:false，admissionId = 绑定的确定性摘要；
+   * - ref 已消费且绑定逐字相同 → consumed replay:true（exact 重试幂等 —— 同一
+   *   admissionId，零新授权，调用面不得据此铸造第二个意图）；
+   * - ref 已消费且绑定任一实质差异 → refused inbound_evidence_replayed（fail-closed）。
+   */
+  consume(input: {
+    readonly evidence: PayswapProtocolVerificationEvidence;
+    readonly binding: PayswapVerificationConsumptionBinding;
+  }): PayswapVerificationConsumptionResult;
 }
 
 export function createPayswapProtocolVerificationRegistry(): PayswapProtocolVerificationRegistry {
@@ -136,11 +165,64 @@ export function createPayswapProtocolVerificationRegistry(): PayswapProtocolVeri
     },
   };
 
+  // 消费记录：ref → { binding, admissionId }（check-and-set 的状态半；进程内单写者）。
+  const consumed = new Map<
+    string,
+    { readonly binding: PayswapVerificationConsumptionBinding; readonly admissionId: string }
+  >();
+
+  function admissionIdFor(
+    verificationEvidenceRef: string,
+    binding: PayswapVerificationConsumptionBinding,
+  ): string {
+    return createHash("sha256")
+      .update(
+        `${verificationEvidenceRef}|${binding.subjectKey}|${binding.materialKey}|${binding.draftKey}`,
+        "utf8",
+      )
+      .digest("hex");
+  }
+
+  function consume(input: {
+    evidence: PayswapProtocolVerificationEvidence;
+    binding: PayswapVerificationConsumptionBinding;
+  }): PayswapVerificationConsumptionResult {
+    // 对象身份判据与 verifier.verify 同一法：伪造/克隆的结局对象永不能消费任何记录。
+    if (
+      typeof input.evidence !== "object" ||
+      input.evidence === null ||
+      !issued.has(input.evidence) ||
+      byRef.get(input.evidence.verificationEvidenceRef) !== input.evidence ||
+      input.evidence.hostAttestationId !==
+        byRef.get(input.evidence.verificationEvidenceRef)?.hostAttestationId
+    ) {
+      return { kind: "refused", code: "inbound_not_verified" };
+    }
+    const ref = input.evidence.verificationEvidenceRef;
+    const existing = consumed.get(ref);
+    const admissionId = admissionIdFor(ref, input.binding);
+    if (existing === undefined) {
+      const binding = Object.freeze({ ...input.binding });
+      consumed.set(ref, { binding, admissionId });
+      return { kind: "consumed", admissionId, replay: false };
+    }
+    const identical =
+      existing.binding.subjectKey === input.binding.subjectKey &&
+      existing.binding.materialKey === input.binding.materialKey &&
+      existing.binding.draftKey === input.binding.draftKey;
+    if (identical) {
+      // exact 重试：同一 admissionId、零新授权（幂等臂 —— 不重置、不覆盖、不扩展绑定）。
+      return { kind: "consumed", admissionId: existing.admissionId, replay: true };
+    }
+    return { kind: "refused", code: "inbound_evidence_replayed" };
+  }
+
   return {
     issue,
     verifier,
     lookup(verificationEvidenceRef) {
       return byRef.get(verificationEvidenceRef) ?? null;
     },
+    consume,
   };
 }

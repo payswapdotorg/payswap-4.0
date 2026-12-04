@@ -226,6 +226,7 @@ export const PAYSWAP_INBOUND_INTENT_ADMISSION_REFUSAL_CODES = [
   "inbound_not_verified",
   "inbound_draft_mismatch",
   "inbound_evidence_stale",
+  "inbound_evidence_replayed",
 ] as const;
 export type PayswapInboundIntentAdmissionRefusalCode =
   (typeof PAYSWAP_INBOUND_INTENT_ADMISSION_REFUSAL_CODES)[number];
@@ -256,6 +257,17 @@ export type PayswapVerifiedInboundIntentAdmission =
       readonly untrustedPayloadDigest: string;
       /** 证据记录的认证实质声明快照（协议未认证时缺席）。 */
       readonly verifiedMaterial?: PayswapVerifiedInboundMaterialClaims;
+      /**
+       * P8 hotfix（正式交接 §2 Finding A）：本证据记录的一次性准入消费凭证 —— 同一
+       * （ref, 主体, 认证材料, 草稿映射）绑定的确定性摘要；exact 重试返回同一 id。
+       * 下游（P8-B 编译面）以此锚定「一条认证消息至多一个意图」。
+       */
+      readonly admissionId: string;
+      /**
+       * exact 重试臂：同一绑定再次准入时 true（幂等 —— 同一 admissionId、零新授权；
+       * 任何实质差异都已是 typed inbound_evidence_replayed 拒绝，永不抵达此处）。
+       */
+      readonly replayAdmitted: boolean;
       readonly draft: PayswapIntentCompileParams;
     }
   | {

@@ -232,3 +232,4 @@ P8 wave A2（workspace/ 组合面的生产消费）：createPayswapWorkspaceOver
 原样）自此由 desktop main 的受监督账户运行时经 reader 桥 face 消费（法则住 shared
 CONTRACT「P8 wave A2」与 desktop-payswap CONTRACT 法则 8 —— scope 门与逐调用现绑定
 在那两面；本组合面自身不变，零重整形）。
+P8 hotfix（protocols/ 一次性准入消费，2026-12-04）：verification registry 增 `consume`（check-and-set + 确定性 admissionId；法则全文住 shared CONTRACT「P8 hotfix —— 一次性准入消费」）；verifyInboundGate 的 admission 在映射裁决后消费 —— 消费先于 admitted 返回；registry 仍是纯内存、进程生命周期内有效（P8-D 账本迁移时转投影）。

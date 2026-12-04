@@ -191,6 +191,7 @@
   "packages/services/test/payswap-custodian-fail-closed.test.ts",
   "packages/services/test/payswap-cross-principal-discovery.test.ts",
   "packages/services/test/payswap-eligibility-engine.test.ts",
+  "packages/services/test/payswap-inbound-admission-consume.test.ts",
   "packages/services/test/payswap-intent-compiler.test.ts",
   "packages/services/test/payswap-intent-runtime.test.ts",
   "packages/services/test/payswap-mpp-message-face.test.ts",
