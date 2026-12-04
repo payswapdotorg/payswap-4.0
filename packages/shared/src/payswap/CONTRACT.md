@@ -1120,6 +1120,30 @@ packages A/B/C；`shared/src/payswap/opportunity.ts` 契约半 +
   携带供下游对账（记录的边界，不是沉默的洞）；purpose/description 无协议认证
   来源，同理不投机映射。
 
+**P7 wave B —— 单一 host 侧执行权威与执行资格门（2026-12-04；formal handoff §7 stage 7
+「No component other than the host-owned execution authority may attempt execution」+
+execution-safety checklist；P7 kickoff 指令 2026-12-04）：
+- 单一执行权威：createPayswapExecutionAuthority({ ledger }) 是唯一可尝试执行的代码路径，
+  只暴露 evaluateExecution —— 无 execute/authorize 面（结构无外溢：机会/排序/比较器面
+  永不获得执行或授权面，agents/排名不能授予权威）。判定纯确定性：无 IO、无凭据、
+  无时钟（now 注入）。
+- 固定序前置链（fail-closed，只报首个失守阶段 —— 阶段非蕴含是一级验收属性：前一
+  阶段失守绝不暗示后一阶段已裁决）：evidence → decision → consent → grants → legs；
+  typed 拒绝码闭集 execution_evidence_missing / execution_decision_missing /
+  execution_consent_outstanding / execution_grant_missing（携带 P1.7 reason：no_grant /
+  grant_expired / grant_consumed / tuple_deviation）/ execution_leg_ineligible。
+- 各阶段自行复导绿：永不信任 candidate.state（发现侧摘要）—— state 陈旧而事实全绿
+  照常走完链条；executable:false 字面量锁是发现侧纪律，gate 不解锁任何执行能力。
+- grants 阶段为**非消费前置**：只读 ledger.records() 推导 —— 对结算路由每个 payer
+  （connected-account principal）要求 (principal, intentId, intentRevision, factsDigest)
+  匹配、未消费、未过期的 grant；无义务对应的 payer fail-closed（补偿腿授权是 P7-C
+  行）。消费仅发生在执行边界的 P1.7 authorizeOperation（P7-C）—— gate 永不燃烧授权。
+- 完整绿链 → typed execution_not_provisioned（stagesPassed 全五阶段）：P7 无
+  provider-write 端口；live gate 由 operator 单独控制（§10）—— 架构端到端证明
+  不等于资金可动。
+- 证据新鲜度复用 V12 法则 payswapPartyEvidenceFreshness（fresh/stale；不可解析 =
+  stale，fail-closed）。
+
 **P7 wave A —— 意图绑定授权 grant 与生产装配面（2026-12-04；formal handoff §7
 「Authorization is bound to the principal, intent, amount, currency, recipient,
 route and applicable terms」+ execution-safety checklist；P7 kickoff 指令 2026-12-04）：

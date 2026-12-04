@@ -227,3 +227,14 @@ export {
   type PayswapIntentGrantAssemblyVerdict,
   type PayswapIntentBindingRef,
 } from "./authorization/grantAssembly.js";
+
+export {
+  createPayswapExecutionAuthority,
+  PAYSWAP_EXECUTION_REFUSAL_CODES,
+  type PayswapExecutionAuthority,
+  type PayswapExecutionAttemptInput,
+  type PayswapExecutionEvidenceInput,
+  type PayswapExecutionRefusalCode,
+  type PayswapExecutionStage,
+  type PayswapExecutionVerdict,
+} from "./authorization/executionAuthority.js";

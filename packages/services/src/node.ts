@@ -3576,3 +3576,19 @@ export {
   type PayswapIntentGrantAssemblyVerdict,
   type PayswapIntentBindingRef,
 } from "#src/payswap/index.js";
+
+
+// PaySwap P7 wave B: the single host-owned execution authority + execution-eligibility
+// gate (fixed-order fail-closed precondition chain; the gate never consumes grants -
+// enforcement stays at the P1.7 authorizeOperation seam; a fully green chain answers
+// typed execution_not_provisioned - no provider-write port in P7).
+export {
+  createPayswapExecutionAuthority,
+  PAYSWAP_EXECUTION_REFUSAL_CODES,
+  type PayswapExecutionAuthority,
+  type PayswapExecutionAttemptInput,
+  type PayswapExecutionEvidenceInput,
+  type PayswapExecutionRefusalCode,
+  type PayswapExecutionStage,
+  type PayswapExecutionVerdict,
+} from "#src/payswap/index.js";
