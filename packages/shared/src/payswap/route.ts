@@ -58,6 +58,17 @@ export const payswapRouteParticipantOfferSchema = z
     evidenceRefs: z.array(z.string().min(1)).min(1),
     status: z.enum(["proposed", "accepted", "declined"]),
     decidedAt: payswapIsoDateTimeSchema.optional(),
+    /** wave T (T-B1): explicit expiry instant (handoff sec.3 offer contract "Expiry and
+     * freshness"); absent = no explicit expiry. Adjudicated at the discovery face with the
+     * injected now (registry stays clock-less); expired or unparseable = fail-closed
+     * (typed participant_offer_expired condition + expired_or_stale ladder state). */
+    expiresAt: payswapIsoDateTimeSchema.optional(),
+    /** wave T (T-B3): participant-declared service capacity ceiling (handoff sec.3
+     * "Capacity or availability constraints"); absent = undeclared. The evaluator
+     * adjudicates covering offers: covered-leg total above the ceiling, or covered legs
+     * denominated in another currency, answer the typed
+     * route_participant_capacity_insufficient blocker (never pretend full coverage). */
+    capacityLimit: payswapMoneySchema.optional(),
   })
   .strict();
 export type PayswapRouteParticipantOffer = z.infer<typeof payswapRouteParticipantOfferSchema>;

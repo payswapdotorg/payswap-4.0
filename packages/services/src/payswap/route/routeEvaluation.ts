@@ -405,6 +405,41 @@ export function evaluatePayswapRoutes(input: PayswapRouteEvaluationInput): Paysw
       }
     }
 
+
+    // wave T (T-B3): covering-offer capacity adjudication (handoff sec.3 offer contract
+    // "Capacity or availability constraints"). Covered-leg total (exact decimal) above the
+    // declared ceiling answers the typed route_participant_capacity_insufficient blocker —
+    // insufficient capacity never pretends full coverage; covered legs denominated in a
+    // currency other than the ceiling answer the same code fail-closed (capacity is not
+    // comparable across currencies without explicit FX evidence — no invented conversion).
+    // Total equal to the ceiling is acceptable (boundary unchanged). Compensation still
+    // counts as proposal fact in the cost (same split as declined: disclosure vs feasibility).
+    for (const offer of coveringOffers) {
+      if (offer.capacityLimit === undefined) continue;
+      const coveredLegs = route.legs.filter((leg) => offer.legIds.includes(leg.legId));
+      const mismatchedLeg = coveredLegs.find(
+        (leg) => leg.amount.currency !== offer.capacityLimit!.currency,
+      );
+      if (mismatchedLeg !== undefined) {
+        blockers.push({
+          code: "route_participant_capacity_insufficient",
+          note: `offer from participant '${offer.participant.participantId}' declares capacityLimit in '${offer.capacityLimit.currency}' but covers leg '${mismatchedLeg.legId}' denominated in '${mismatchedLeg.amount.currency}'; capacity is not comparable across currencies without explicit FX evidence — fail-closed`,
+        });
+        continue;
+      }
+      let coveredTotal = "0.00";
+      for (const leg of coveredLegs) {
+        coveredTotal = addDecimal(coveredTotal, leg.amount.value);
+      }
+      if (compareDecimal(coveredTotal, offer.capacityLimit.value) > 0) {
+        blockers.push({
+          code: "route_participant_capacity_insufficient",
+          note: `offer from participant '${offer.participant.participantId}' declares capacityLimit ${offer.capacityLimit.value} ${offer.capacityLimit.currency} but covers legs totaling ${coveredTotal} ${offer.capacityLimit.currency}; insufficient capacity — the offer cannot fully cover its legs`,
+        });
+      }
+    }
+
+
     // 2) 币种一致性与成本 exact 求和（本金、总腿流量、费用、补偿、FX 成本显式分立；
     //    外币未经有效新鲜 FX 证据永不静默并入本币成本）。
     let grossLegVolume = "0.00";

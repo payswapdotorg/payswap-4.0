@@ -576,3 +576,142 @@ describe("P6 wave O2 — WP-C ranking and trade-off rationale", () => {
     expect(nettings[0]?.rankingRationale).toContain("vs next candidate");
   });
 });
+
+// ---------------------------------------------------------------------------
+// P6 wave T —— 正式交接 §3 mandatory production rows（round-A audit 第 4 节 T-B2/
+// T-B3/T-B4；shared CONTRACT「P6 wave T」）：corridor 失配隔离、capacity 上限、
+// reliability 诚实缺席。全部经公开发现面（discoverPayswapOpportunities）驱动。
+// ---------------------------------------------------------------------------
+
+describe("P6 wave T — formal handoff §3 mandatory rows: corridor mismatch, insufficient capacity, missing reliability", () => {
+  it("T-B2 an offer whose corridor does not match never covers another corridor's opportunity (legIds attribution is corridor-scoped)", () => {
+    // corridor-1：p1↔p2 的净额对；corridor-2：p3↔p4 的净额对（同币种、同形状 ——
+    // 唯一差别是身份元组 → routeId/legId 不同）。
+    const c1a = obligation(sendIntent({ intentId: "t2-c1-a", principalId: "p1", recipientId: "p2", value: "100.00" }), "2.00");
+    const c1b = obligation(sendIntent({ intentId: "t2-c1-b", principalId: "p2", recipientId: "p1", value: "40.00" }), "2.00");
+    const c2a = obligation(sendIntent({ intentId: "t2-c2-a", principalId: "p3", recipientId: "p4", value: "100.00" }), "2.00");
+    const c2b = obligation(sendIntent({ intentId: "t2-c2-b", principalId: "p4", recipientId: "p3", value: "40.00" }), "2.00");
+
+    // 两阶段：先取 corridor-1 的确定性结算 legId，再以覆盖该腿的 proposed offer 做控制组。
+    const first = discoverPayswapOpportunities(engineInput([c1a, c1b]));
+    expect(first.kind).toBe("discovered");
+    if (first.kind !== "discovered") return;
+    const corridorOneRoute = first.opportunities[0]!.settlementRoute!;
+    const corridorOneLegId = corridorOneRoute.legs[0]!.legId;
+
+    const corridorOneOffer = {
+      participant: bridgeParticipant("part-t2"),
+      legIds: [corridorOneLegId],
+      compensation: { value: "1.00", currency: "USD" },
+      evidenceRefs: ["ev-t2"],
+      status: "proposed" as const,
+    };
+
+    // 控制组：corridor-1 的机会被该 offer 覆盖 → awaiting_participant_consent。
+    const control = discoverPayswapOpportunities(engineInput([c1a, c1b], { offers: [corridorOneOffer] }));
+    expect(control.kind).toBe("discovered");
+    if (control.kind === "discovered") {
+      const controlRow = control.opportunities.find(
+        (o) => o.settlementRoute?.routeId === corridorOneRoute.routeId,
+      );
+      expect(controlRow?.state).toBe("awaiting_participant_consent");
+    }
+
+    // 对抗行：同一 offer 进入 corridor-2 的发现批 —— legIds 属于 corridor-1 的路由，
+    // 永不覆盖 corridor-2 的机会（无 participant_bridge 行、无补偿、无同意条件、
+    // corridor-2 机会保持 feasible）。
+    const crossCorridor = discoverPayswapOpportunities(engineInput([c2a, c2b], { offers: [corridorOneOffer] }));
+    expect(crossCorridor.kind).toBe("discovered");
+    if (crossCorridor.kind !== "discovered") return;
+    expect(crossCorridor.opportunities).toHaveLength(1);
+    const corridorTwo = crossCorridor.opportunities[0]!;
+    expect(corridorTwo.state).toBe("feasible");
+    expect(corridorTwo.partyOutcomes.every((p) => p.role !== "participant_bridge")).toBe(true);
+    expect(corridorTwo.conditions.every((c) => c.subjectRef !== "part-t2")).toBe(true);
+    expect(corridorTwo.economics?.participantCompensationTotal).toBe("0.00");
+  });
+
+  it("T-B3 a participant with insufficient capacity never presents as fully covering: typed capacity blocker, infeasible, unavailable", () => {
+    const a = obligation(sendIntent({ intentId: "t3-a", principalId: "p-a", recipientId: "p-b", value: "100.00" }), "2.00");
+    const b = obligation(sendIntent({ intentId: "t3-b", principalId: "p-b", recipientId: "p-a", value: "40.00" }), "2.00");
+    const first = discoverPayswapOpportunities(engineInput([a, b]));
+    expect(first.kind).toBe("discovered");
+    if (first.kind !== "discovered") return;
+    const legId = first.opportunities[0]!.settlementRoute!.legs[0]!.legId;
+
+    const offerWithCapacity = (capacity: string) => ({
+      participant: bridgeParticipant("part-t3"),
+      legIds: [legId],
+      compensation: { value: "1.00", currency: "USD" },
+      evidenceRefs: ["ev-t3"],
+      status: "proposed" as const,
+      capacityLimit: { value: capacity, currency: "USD" },
+    });
+
+    // 对抗行：capacity 50.00 < 覆盖腿合计 60.00 → typed blocker + 永不可行。
+    const insufficient = discoverPayswapOpportunities(engineInput([a, b], { offers: [offerWithCapacity("50.00")] }));
+    expect(insufficient.kind).toBe("discovered");
+    if (insufficient.kind !== "discovered") return;
+    const insufficientRow = insufficient.opportunities[0]!;
+    expect(insufficientRow.state).toBe("unavailable");
+    expect(insufficientRow.executable).toBe(false);
+    expect(insufficientRow.infeasibilityCodes).toContain("opportunity_settlement_ineligible");
+    const verdictBlockers = insufficientRow.settlementVerdict.blockers as Array<{ code?: string }>;
+    expect(verdictBlockers.some((x) => x.code === "route_participant_capacity_insufficient")).toBe(true);
+
+    // 边界：capacity 恰等于覆盖腿合计 → 不是不足（== 上限可承兑）。
+    const exact = discoverPayswapOpportunities(engineInput([a, b], { offers: [offerWithCapacity("60.00")] }));
+    expect(exact.kind).toBe("discovered");
+    if (exact.kind === "discovered") {
+      const exactBlockers = exact.opportunities[0]!.settlementVerdict.blockers as Array<{ code?: string }>;
+      expect(exactBlockers.some((x) => x.code === "route_participant_capacity_insufficient")).toBe(false);
+      expect(exact.opportunities[0]!.state).toBe("awaiting_participant_consent");
+    }
+
+    // 充足 capacity → 无 blocker，正常 awaiting 语义。
+    const sufficient = discoverPayswapOpportunities(engineInput([a, b], { offers: [offerWithCapacity("100.00")] }));
+    expect(sufficient.kind).toBe("discovered");
+    if (sufficient.kind === "discovered") {
+      expect(sufficient.opportunities[0]!.state).toBe("awaiting_participant_consent");
+    }
+  });
+
+  it("T-B4 a missing reliability record stays honestly absent (null, never zero) and never ranks as zero", () => {
+    const a = obligation(sendIntent({ intentId: "t4-a", principalId: "p-a", recipientId: "p-b", value: "100.00" }), "2.00");
+    const b = obligation(sendIntent({ intentId: "t4-b", principalId: "p-b", recipientId: "p-a", value: "40.00" }), "2.00");
+
+    // 无任何 reliability 证据 → metrics.reliabilityBps === null（诚实缺席，不是 0）。
+    const absent = discoverPayswapOpportunities(engineInput([a, b]));
+    expect(absent.kind).toBe("discovered");
+    if (absent.kind !== "discovered") return;
+    expect(absent.opportunities[0]!.metrics.reliabilityBps).toBeNull();
+
+    // 部分在场：一个义务携带 reliabilityBps、另一个缺席 → 聚合只在场值上取最小
+    // （缺席不拖零 —— min 只作用于在场值）。
+    const partial = discoverPayswapOpportunities(engineInput([{ ...a, reliabilityBps: 9_000 }, b]));
+    expect(partial.kind).toBe("discovered");
+    if (partial.kind === "discovered") {
+      expect(partial.opportunities[0]!.metrics.reliabilityBps).toBe(9_000);
+    }
+
+    // 排序面：economics 全同的两个净额机会，一个带 reliability 记录、一个缺席 ——
+    // 缺席者不因「0 可靠性」被压到带记录者之后（比较被跳过，tie 落 opportunityId）。
+    const withRel = [
+      { ...obligation(sendIntent({ intentId: "t4-w1", principalId: "p1", recipientId: "p2", value: "100.00" }), "2.00"), reliabilityBps: 9_000 },
+      obligation(sendIntent({ intentId: "t4-w2", principalId: "p2", recipientId: "p1", value: "40.00" }), "2.00"),
+    ];
+    const withoutRel = [
+      obligation(sendIntent({ intentId: "t4-n1", principalId: "p3", recipientId: "p4", value: "100.00" }), "2.00"),
+      obligation(sendIntent({ intentId: "t4-n2", principalId: "p4", recipientId: "p3", value: "40.00" }), "2.00"),
+    ];
+    const ranked = discoverPayswapOpportunities(engineInput([...withRel, ...withoutRel]));
+    expect(ranked.kind).toBe("discovered");
+    if (ranked.kind !== "discovered") return;
+    const nettings = ranked.opportunities.filter((o) => o.kind === "bilateral_netting");
+    expect(nettings).toHaveLength(2);
+    const ids = nettings.map((o) => o.opportunityId);
+    expect([...ids].sort()).toEqual(ids);
+    const absentRow = nettings.find((o) => o.metrics.reliabilityBps === null);
+    expect(absentRow).toBeDefined();
+  });
+});

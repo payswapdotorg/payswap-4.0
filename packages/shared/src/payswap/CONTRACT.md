@@ -1120,6 +1120,45 @@ packages A/B/C；`shared/src/payswap/opportunity.ts` 契约半 +
   携带供下游对账（记录的边界，不是沉默的洞）；purpose/description 无协议认证
   来源，同理不投机映射。
 
+**P6 wave T —— 正式交接 §3 mandatory production rows 补全（round-A audit 第 4 节 T-B1–T-B5；
+2026-12-03；`shared/src/payswap/route.ts` offer 契约加性扩展 +
+`services/src/payswap/opportunity/opportunityAssembly.ts` 过期裁决 +
+`services/src/payswap/route/routeEvaluation.ts` capacity 裁决 + 引擎/跨主体电池补行）：
+
+- **T-B1 expired offer（缺陷纠正 RED→GREEN）**：offer 契约加性可选 `expiresAt`
+  （ISO 8601；缺席 = 无显式过期 —— §3 offer contract「Expiry and freshness」）。发现
+  组装面以注入的 `now` 裁决：covering 候选中已过期（或 `expiresAt` 不可解析 =
+  fail-closed）的 offer 从 evaluator 输入 / covering / 同意裁决 / V8 投影中剔除，
+  typed 条件 `participant_offer_expired`（条件码闭集 +1，satisfied:false，
+  subjectRef = participantId）显式披露，状态落 `expired_or_stale`（V9 阶梯 stale 最优先
+  —— 失效承诺是时间事实，不是同意未决也不是 offer 缺席）；失效参与方不再重复触发
+  cond:consent（expired 条件已披露同一事实）。注册表无时钟法则不变 —— expiry 只在
+  发现面裁决，registry 生命周期面（declare/accept/decline）零改动。RED 证据：现状
+  忽略 expiresAt，失效 offer 照旧 covering → awaiting_participant_consent + 投影在列。
+- **T-B3 insufficient capacity（缺陷纠正 RED→GREEN）**：offer 契约加性可选
+  `capacityLimit`（Money；§3 offer contract「Capacity or availability constraints」）。
+  evaluator 对每张 covering offer：其覆盖腿合计（exact 十进制）超出 capacityLimit →
+  typed blocker `route_participant_capacity_insufficient`，候选不可行（insufficient
+  capacity 永不假装可全额覆盖）；覆盖腿币种与 capacityLimit 币种不一致 → 同码
+  fail-closed（capacity 不可比需显式 FX 证据 —— 不发明换算）。边界：合计 == 上限 →
+  可承兑（无 blocker）。补偿仍作为提案事实计入成本（与 declined 同款：披露归披露，
+  可行性归可行性）。
+- **T-B2 corridor mismatch（pin，无缺陷）**：V4 legIds 归属法则已保证 corridor 失配
+  offer（legIds 属于其他走廊的路由）永不覆盖本走廊机会 —— 本波以引擎面行钉死
+  （控制组：本走廊 offer → awaiting_participant_consent；对抗组：同 offer 进入另一
+  走廊发现批 → feasible、无 participant_bridge 行、无补偿、无同意条件）。
+- **T-B4 missing reliability（pin，无缺陷）**：无 reliability 证据的义务输入 →
+  metrics.reliabilityBps === null（诚实缺席，永不 0）；部分在场 → 聚合只在场值取
+  min（缺席不拖零）；排序面缺席 vs 在场 → 比较被跳过（tie 落 opportunityId）——
+  缺席永不按 0 可靠性受罚。
+- **T-B5 deterministic tie（pin，无缺陷）**：两个等价 participant_assisted 机会（除
+  参与方身份外逐字相同）在生产发现面按 opportunityId 字典序全序排列，参与方枚举序
+  不影响产出（composer 参与方排序 + 排序确定性），双实例同输入逐字同输出。
+- **schema 仅加性**：offer strict object 只增可选字段（expiresAt / capacityLimit）；
+  条件码闭集 +1（participant_offer_expired）；既有电池断言不破；`executable: false`
+  锁与 V3–V12 法则原样。电池：引擎电池 3 行（T-B2/T-B3/T-B4）+ 跨主体电池 2 行
+  （T-B1/T-B5）；RED = T-B1 + T-B3 于 unmodified main（其余三行 = 现状正确行为的 pin）。
+
 **P6 wave V12 —— 准入电池补全（admission battery completion，2026-12-03；正式 TL1 交接
 §2/§5）：
 
