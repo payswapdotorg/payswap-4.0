@@ -238,3 +238,20 @@ export {
   type PayswapExecutionStage,
   type PayswapExecutionVerdict,
 } from "./authorization/executionAuthority.js";
+
+export {
+  findGreenPayswapExecutionGrant,
+  type PayswapGreenGrantSearch,
+} from "./authorization/executionAuthority.js";
+export {
+  createPayswapExecutionSaga,
+  type PayswapExecutedLegRecord,
+  type PayswapExecutionSaga,
+  type PayswapExecutionSagaDependencies,
+  type PayswapExecutionSagaVerdict,
+} from "./execution/executionSaga.js";
+export {
+  type PayswapExecutionLegOutcome,
+  type PayswapExecutionLegPort,
+  type PayswapExecutionLegSubmission,
+} from "./execution/executionPort.js";

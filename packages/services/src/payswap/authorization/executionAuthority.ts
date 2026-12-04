@@ -25,6 +25,7 @@
 import {
   payswapPartyEvidenceFreshness,
   type PayswapGrantLedger,
+  type PayswapGrantRecord,
   type PayswapGrantRefusalReason,
   type PayswapOpportunityCandidate,
 } from "@zcode/shared/payswap";
@@ -58,26 +59,28 @@ export interface PayswapExecutionAttemptInput {
   readonly workspaceId?: string;
 }
 
+export type PayswapExecutionRefusalDetail =
+  | { readonly disposition: "absent" | "stale"; readonly evidenceRef?: string }
+  | { readonly intentId: string; readonly intentRevision: number; readonly note?: string }
+  | { readonly partyKey: string }
+  | {
+      readonly intentId: string;
+      readonly payerPartyKey: string;
+      readonly reason: PayswapGrantRefusalReason;
+    }
+  | {
+      readonly routeId?: string;
+      readonly legId?: string;
+      readonly eligibility?: string;
+      readonly note?: string;
+    };
+
 export type PayswapExecutionVerdict =
   | {
       readonly kind: "refused";
       readonly code: PayswapExecutionRefusalCode;
       readonly stage: PayswapExecutionStage;
-      readonly detail?:
-        | { readonly disposition: "absent" | "stale"; readonly evidenceRef?: string }
-        | { readonly intentId: string; readonly intentRevision: number; readonly note?: string }
-        | { readonly partyKey: string }
-        | {
-            readonly intentId: string;
-            readonly payerPartyKey: string;
-            readonly reason: PayswapGrantRefusalReason;
-          }
-        | {
-            readonly routeId?: string;
-            readonly legId?: string;
-            readonly eligibility?: string;
-            readonly note?: string;
-          };
+      readonly detail?: PayswapExecutionRefusalDetail;
     }
   | {
       readonly kind: "execution_not_provisioned";
@@ -154,52 +157,24 @@ export function createPayswapExecutionAuthority(deps: {
             reason: "no_grant",
           });
         }
-        const matching = deps.ledger
-          .records()
-          .filter(
-            (record) =>
-              record.principal === payer &&
-              record.tuple.intent !== undefined &&
-              record.tuple.intent.intentId === obligation.intentId &&
-              record.tuple.intent.intentRevision === obligation.intentRevision &&
-              (input.workspaceId === undefined || record.workspaceId === input.workspaceId),
-          );
-        if (matching.length === 0) {
+        const search = findGreenPayswapExecutionGrant({
+          records: deps.ledger.records(),
+          payer,
+          obligation: {
+            intentId: obligation.intentId,
+            intentRevision: obligation.intentRevision,
+            factsDigest: obligation.factsDigest,
+          },
+          nowMs,
+          ...(input.workspaceId !== undefined ? { workspaceId: input.workspaceId } : {}),
+        });
+        if (search.kind !== "green") {
           return refused("execution_grant_missing", "grants", {
             intentId: obligation.intentId,
             payerPartyKey: payer,
-            reason: "no_grant",
+            reason: search.reason,
           });
         }
-        const green = matching.find(
-          (record) =>
-            record.consumedAt === undefined &&
-            record.expiresAt > nowMs &&
-            record.tuple.intent !== undefined &&
-            record.tuple.intent.factsDigest === obligation.factsDigest,
-        );
-        if (green !== undefined) continue;
-        let reason: PayswapGrantRefusalReason = "no_grant";
-        for (const record of matching) {
-          const recordIntent = record.tuple.intent;
-          if (record.consumedAt !== undefined) {
-            reason = "grant_consumed";
-            break;
-          }
-          if (record.expiresAt <= nowMs) {
-            reason = "grant_expired";
-            break;
-          }
-          if (recordIntent === undefined || recordIntent.factsDigest !== obligation.factsDigest) {
-            reason = "tuple_deviation";
-            break;
-          }
-        }
-        return refused("execution_grant_missing", "grants", {
-          intentId: obligation.intentId,
-          payerPartyKey: payer,
-          reason,
-        });
       }
 
       // ---- Stage 5: legs（逐腿重导绿 —— 先命名失守腿，再查整体 feasible）----
@@ -239,21 +214,54 @@ export function createPayswapExecutionAuthority(deps: {
 function refused(
   code: PayswapExecutionRefusalCode,
   stage: PayswapExecutionStage,
-  detail:
-    | { readonly disposition: "absent" | "stale"; readonly evidenceRef?: string }
-    | { readonly intentId: string; readonly intentRevision: number; readonly note?: string }
-    | { readonly partyKey: string }
-    | {
-        readonly intentId: string;
-        readonly payerPartyKey: string;
-        readonly reason: PayswapGrantRefusalReason;
-      }
-    | {
-        readonly routeId?: string;
-        readonly legId?: string;
-        readonly eligibility?: string;
-        readonly note?: string;
-      },
+  detail: PayswapExecutionRefusalDetail,
 ): PayswapExecutionVerdict {
   return { kind: "refused", code, stage, detail };
+}
+
+/** P7-B/C 共享的 grant 匹配单一实现（gate 与 saga 永不漂移）：(principal, intentId,
+ * intentRevision[, workspace]) 匹配 + 未消费 + 未过期 + factsDigest 一致 = green；
+ * 否则给出确定性 P1.7 reason（no_grant / grant_expired / grant_consumed /
+ * tuple_deviation）。 */
+export type PayswapGreenGrantSearch =
+  | { readonly kind: "green"; readonly record: PayswapGrantRecord }
+  | { readonly kind: "refused"; readonly reason: PayswapGrantRefusalReason };
+
+export function findGreenPayswapExecutionGrant(params: {
+  records: ReadonlyArray<PayswapGrantRecord>;
+  payer: string;
+  obligation: {
+    readonly intentId: string;
+    readonly intentRevision: number;
+    readonly factsDigest: string;
+  };
+  nowMs: number;
+  workspaceId?: string;
+}): PayswapGreenGrantSearch {
+  const matching = params.records.filter(
+    (record) =>
+      record.principal === params.payer &&
+      record.tuple.intent !== undefined &&
+      record.tuple.intent.intentId === params.obligation.intentId &&
+      record.tuple.intent.intentRevision === params.obligation.intentRevision &&
+      (params.workspaceId === undefined || record.workspaceId === params.workspaceId),
+  );
+  if (matching.length === 0) return { kind: "refused", reason: "no_grant" };
+  const green = matching.find(
+    (record) =>
+      record.consumedAt === undefined &&
+      record.expiresAt > params.nowMs &&
+      record.tuple.intent !== undefined &&
+      record.tuple.intent.factsDigest === params.obligation.factsDigest,
+  );
+  if (green !== undefined) return { kind: "green", record: green };
+  for (const record of matching) {
+    const recordIntent = record.tuple.intent;
+    if (record.consumedAt !== undefined) return { kind: "refused", reason: "grant_consumed" };
+    if (record.expiresAt <= params.nowMs) return { kind: "refused", reason: "grant_expired" };
+    if (recordIntent === undefined || recordIntent.factsDigest !== params.obligation.factsDigest) {
+      return { kind: "refused", reason: "tuple_deviation" };
+    }
+  }
+  return { kind: "refused", reason: "no_grant" };
 }

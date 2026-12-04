@@ -17,11 +17,14 @@
  *    永不回滚（no blind rollback）；unknown ≠ failed（保持 unknown 待 P7-D
  *    read-back）；typed halt 报告 completed/failed/unknown/notAttempted
  *    （+ grantRefusal）。
+ * 6. **无 grant 的 participant payer fail-closed**：halt 在其首腿前，义务 payer
+ *    的腿照常执行（C13）。
  *
  * 全部经公开面驱动：发现（discoverPayswapOpportunities 三方环）→ 路由裁决
  * （evaluatePayswapRoutes）→ 授权铸造（assemblePayswapIntentGrantMint + 配对
  * minter → ledger）→ 资格门（createPayswapExecutionAuthority）→ saga
  * （createPayswapExecutionSaga + 内存假端口）。假端口 double 定义在本电池内。
+ * executeRoute 是 Promise 面 —— 各行 await（GREEN 接口定型；断言与 RED 一致）。
  */
 
 import { describe, expect, it } from "vitest";
@@ -294,9 +297,13 @@ function freshFixture(program?: (legId: string) => "submitted" | "failed" | "unk
 }
 
 describe("P7 wave C — the coordinated execution saga over a host-owned fake provider port", () => {
-  it("C1: a fully green chain executes ordered legs with tuple-carried keys and per-payer authorization", () => {
+  it("C1: a fully green chain executes ordered legs with tuple-carried keys and per-payer authorization", async () => {
     const fx = freshFixture();
-    const outcome = fx.saga.executeRoute(sagaInput(fx.candidate, fx.verdict));
+    // 资格门本体在同一输入下保持 execution_not_provisioned（gate 闭集永无 executed 形态）。
+    expect(fx.authority.evaluateExecution(sagaInput(fx.candidate, fx.verdict))).toMatchObject({
+      kind: "execution_not_provisioned",
+    });
+    const outcome = await fx.saga.executeRoute(sagaInput(fx.candidate, fx.verdict));
     expect(outcome.kind).toBe("executed");
     if (outcome.kind !== "executed") return;
     expect(outcome.legs.length).toBe(2);
@@ -311,15 +318,11 @@ describe("P7 wave C — the coordinated execution saga over a host-owned fake pr
       expect(record.idempotencyKey).toBe(tupleLeg?.idempotencyKey);
       expect(record.authorizationId).toBe(payerRecord.authorizationId);
     }
-    // 同一输入下资格门本体保持不变（gate 闭集永无 executed 形态）。
-    expect(fx.authority.evaluateExecution(sagaInput(fx.candidate, fx.verdict))).toMatchObject({
-      kind: "execution_not_provisioned",
-    });
   });
 
-  it("C2: authorization is atomic and exactly-once per payer — grants consumed by the operation, zero ledger refusals", () => {
+  it("C2: authorization is atomic and exactly-once per payer — grants consumed by the operation, zero ledger refusals", async () => {
     const fx = freshFixture();
-    const outcome = fx.saga.executeRoute(sagaInput(fx.candidate, fx.verdict));
+    const outcome = await fx.saga.executeRoute(sagaInput(fx.candidate, fx.verdict));
     expect(outcome.kind).toBe("executed");
     for (const [, record] of fx.grantRecords) {
       expect(record.consumedAt).toBeDefined();
@@ -330,10 +333,10 @@ describe("P7 wave C — the coordinated execution saga over a host-owned fake pr
 
   it("C3: retry = same key — a second run is refused at the grants stage and the port sees no second financial effect", async () => {
     const fx = freshFixture();
-    const first = fx.saga.executeRoute(sagaInput(fx.candidate, fx.verdict));
+    const first = await fx.saga.executeRoute(sagaInput(fx.candidate, fx.verdict));
     expect(first.kind).toBe("executed");
     const submissionsAfterFirst = fx.submissions.length;
-    const second = fx.saga.executeRoute(sagaInput(fx.candidate, fx.verdict));
+    const second = await fx.saga.executeRoute(sagaInput(fx.candidate, fx.verdict));
     expect(second).toMatchObject({
       kind: "refused",
       code: "execution_grant_missing",
@@ -348,7 +351,7 @@ describe("P7 wave C — the coordinated execution saga over a host-owned fake pr
     expect(fx.submissions.length).toBe(submissionsAfterFirst);
   });
 
-  it("C4: a failed leg halts its transitive dependents — they are never attempted and their grants are never burned", () => {
+  it("C4: a failed leg halts its transitive dependents — they are never attempted and their grants are never burned", async () => {
     const candidate = withDependentSecondLeg(discoverCycleCandidate());
     const verdict = routeVerdictFor(candidate);
     const handle = createPayswapGrantLedger({ now: () => NOW_MS });
@@ -356,7 +359,7 @@ describe("P7 wave C — the coordinated execution saga over a host-owned fake pr
     const authority = createPayswapExecutionAuthority({ ledger: handle.ledger });
     const { port, submissions } = createInMemoryExecutionLegPort((legId) => (legId.endsWith(":leg-1") ? "failed" : "submitted"));
     const saga = createPayswapExecutionSaga({ authority, ledger: handle.ledger, port });
-    const outcome = saga.executeRoute(sagaInput(candidate, verdict));
+    const outcome = await saga.executeRoute(sagaInput(candidate, verdict));
     expect(outcome).toMatchObject({ kind: "halted" });
     if (outcome.kind !== "halted") return;
     expect(outcome.failed.map((l) => l.legId)).toEqual([verdict.legs[0]!.legId]);
@@ -370,7 +373,7 @@ describe("P7 wave C — the coordinated execution saga over a host-owned fake pr
     expect(submissions.length).toBe(1);
   });
 
-  it("C5: an unknown leg halts like a failure, stays unknown (never retried), and bars dependents", () => {
+  it("C5: an unknown leg halts like a failure, stays unknown (never retried), and bars dependents", async () => {
     const candidate = withDependentSecondLeg(discoverCycleCandidate());
     const verdict = routeVerdictFor(candidate);
     const handle = createPayswapGrantLedger({ now: () => NOW_MS });
@@ -378,7 +381,7 @@ describe("P7 wave C — the coordinated execution saga over a host-owned fake pr
     const authority = createPayswapExecutionAuthority({ ledger: handle.ledger });
     const { port, submissions } = createInMemoryExecutionLegPort((legId) => (legId.endsWith(":leg-1") ? "unknown" : "submitted"));
     const saga = createPayswapExecutionSaga({ authority, ledger: handle.ledger, port });
-    const outcome = saga.executeRoute(sagaInput(candidate, verdict));
+    const outcome = await saga.executeRoute(sagaInput(candidate, verdict));
     expect(outcome).toMatchObject({ kind: "halted" });
     if (outcome.kind !== "halted") return;
     expect(outcome.unknown.map((l) => l.legId)).toEqual([verdict.legs[0]!.legId]);
@@ -387,9 +390,9 @@ describe("P7 wave C — the coordinated execution saga over a host-owned fake pr
     expect(grantRecords.get("p-2")!.consumedAt).toBeUndefined();
   });
 
-  it("C6: independent legs continue after a failure — no blind rollback of completed legs", () => {
+  it("C6: independent legs continue after a failure — no blind rollback of completed legs", async () => {
     const fx = freshFixture((legId) => (legId.endsWith(":leg-1") ? "failed" : "submitted"));
-    const outcome = fx.saga.executeRoute(sagaInput(fx.candidate, fx.verdict));
+    const outcome = await fx.saga.executeRoute(sagaInput(fx.candidate, fx.verdict));
     expect(outcome).toMatchObject({ kind: "halted" });
     if (outcome.kind !== "halted") return;
     expect(outcome.failed.map((l) => l.legId)).toEqual([fx.verdict.legs[0]!.legId]);
@@ -398,9 +401,9 @@ describe("P7 wave C — the coordinated execution saga over a host-owned fake pr
     expect(fx.submissions.length).toBe(2);
   });
 
-  it("C7: every submission carries its own payer's authorizationId — one user's grant never submits another party's leg", () => {
+  it("C7: every submission carries its own payer's authorizationId — one user's grant never submits another party's leg", async () => {
     const fx = freshFixture();
-    const outcome = fx.saga.executeRoute(sagaInput(fx.candidate, fx.verdict));
+    const outcome = await fx.saga.executeRoute(sagaInput(fx.candidate, fx.verdict));
     expect(outcome.kind).toBe("executed");
     const p1 = fx.grantRecords.get("p-1")!;
     const p2 = fx.grantRecords.get("p-2")!;
@@ -411,7 +414,7 @@ describe("P7 wave C — the coordinated execution saga over a host-owned fake pr
     }
   });
 
-  it("C8: a saga-time grant refusal halts before any submission — the port is never touched without authorization", () => {
+  it("C8: a saga-time grant refusal halts before any submission — the port is never touched without authorization", async () => {
     const fx = freshFixture();
     const p2 = fx.grantRecords.get("p-2")!;
     const consume = fx.handle.ledger.authorizeOperation({
@@ -421,7 +424,7 @@ describe("P7 wave C — the coordinated execution saga over a host-owned fake pr
       operationId: "op-p7c-pre-consume",
     });
     expect(consume.status).toBe("authorized");
-    const outcome = fx.saga.executeRoute(sagaInput(fx.candidate, fx.verdict));
+    const outcome = await fx.saga.executeRoute(sagaInput(fx.candidate, fx.verdict));
     expect(outcome).toMatchObject({
       kind: "refused",
       code: "execution_grant_missing",
@@ -431,24 +434,24 @@ describe("P7 wave C — the coordinated execution saga over a host-owned fake pr
     expect(fx.submissions.length).toBe(0);
   });
 
-  it("C9: ordering is deterministic — the same fixture yields the same submission order", () => {
+  it("C9: ordering is deterministic — the same fixture yields the same submission order", async () => {
     const first = freshFixture();
     const second = freshFixture();
-    const firstOutcome = first.saga.executeRoute(sagaInput(first.candidate, first.verdict));
-    const secondOutcome = second.saga.executeRoute(sagaInput(second.candidate, second.verdict));
+    const firstOutcome = await first.saga.executeRoute(sagaInput(first.candidate, first.verdict));
+    const secondOutcome = await second.saga.executeRoute(sagaInput(second.candidate, second.verdict));
     expect(firstOutcome.kind).toBe("executed");
     expect(secondOutcome.kind).toBe("executed");
     expect(first.submissions.map((s) => s.legId)).toEqual(second.submissions.map((s) => s.legId));
   });
 
-  it("C11: the halt report is exactly the four buckets (grantRefusal only when a grant refused)", () => {
+  it("C11: the halt report is exactly the four buckets (grantRefusal only when a grant refused)", async () => {
     const fx = freshFixture((legId) => (legId.endsWith(":leg-1") ? "failed" : "submitted"));
-    const outcome = fx.saga.executeRoute(sagaInput(fx.candidate, fx.verdict));
+    const outcome = await fx.saga.executeRoute(sagaInput(fx.candidate, fx.verdict));
     expect(outcome.kind).toBe("halted");
     expect(Object.keys(outcome).sort()).toEqual(["completed", "failed", "kind", "notAttempted", "unknown"]);
   });
 
-  it("C12: a dependency cycle in the settlement route is a typed refusal, never an execution attempt", () => {
+  it("C12: a dependency cycle in the settlement route is a typed refusal, never an execution attempt", async () => {
     const candidate = discoverCycleCandidate();
     const route = candidate.settlementRoute;
     if (route === null) throw new Error("no settlement route");
@@ -467,7 +470,7 @@ describe("P7 wave C — the coordinated execution saga over a host-owned fake pr
     const authority = createPayswapExecutionAuthority({ ledger: handle.ledger });
     const { port, submissions } = createInMemoryExecutionLegPort();
     const saga = createPayswapExecutionSaga({ authority, ledger: handle.ledger, port });
-    const outcome = saga.executeRoute(sagaInput(cyclic, verdict));
+    const outcome = await saga.executeRoute(sagaInput(cyclic, verdict));
     expect(outcome).toMatchObject({
       kind: "refused",
       code: "execution_leg_ineligible",
@@ -477,7 +480,7 @@ describe("P7 wave C — the coordinated execution saga over a host-owned fake pr
     expect(submissions.length).toBe(0);
   });
 
-  it("C13: a participant-kind payer is fail-closed without their own grant — halt before their leg, obligation legs still run", () => {
+  it("C13: a participant-kind payer is fail-closed without their own grant — halt before their leg, obligation legs still run", async () => {
     const candidate = discoverCycleCandidate();
     const route = candidate.settlementRoute;
     if (route === null) throw new Error("no settlement route");
@@ -493,7 +496,7 @@ describe("P7 wave C — the coordinated execution saga over a host-owned fake pr
     const authority = createPayswapExecutionAuthority({ ledger: handle.ledger });
     const { port, submissions } = createInMemoryExecutionLegPort();
     const saga = createPayswapExecutionSaga({ authority, ledger: handle.ledger, port });
-    const outcome = saga.executeRoute(sagaInput(participantPayerCandidate, verdict));
+    const outcome = await saga.executeRoute(sagaInput(participantPayerCandidate, verdict));
     expect(outcome).toMatchObject({ kind: "halted" });
     if (outcome.kind !== "halted") return;
     expect(outcome.grantRefusal).toMatchObject({ payerPartyKey: "bridge-p7c", reason: "no_grant" });

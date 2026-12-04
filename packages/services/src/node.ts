@@ -3592,3 +3592,20 @@ export {
   type PayswapExecutionStage,
   type PayswapExecutionVerdict,
 } from "#src/payswap/index.js";
+
+
+// PaySwap P7 wave C: the coordinated execution saga over a host-owned port (consumes
+// the P7-B gate first; lazy exactly-once per-payer authorization; tuple-carried
+// idempotency keys; halt semantics without blind rollback; no production port in P7).
+export {
+  createPayswapExecutionSaga,
+  findGreenPayswapExecutionGrant,
+  type PayswapExecutedLegRecord,
+  type PayswapExecutionSaga,
+  type PayswapExecutionSagaDependencies,
+  type PayswapExecutionSagaVerdict,
+  type PayswapExecutionLegOutcome,
+  type PayswapExecutionLegPort,
+  type PayswapExecutionLegSubmission,
+  type PayswapGreenGrantSearch,
+} from "#src/payswap/index.js";
