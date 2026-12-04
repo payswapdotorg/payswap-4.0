@@ -1764,3 +1764,13 @@ Windows production assembly and covered by CI」的落地半；`account-reader-b
     `eligible: false`、`executable: false` 及 typed 拒绝码（`route_bridge_unsupported`
     / `route_cross_chain_swap_unsupported` / `route_wrapped_asset_unsupported`）。
   - 缺失、过期或未签名链快照、未证实通道合规、跨币种成本均 fail-closed。
+
+**P8 hotfix —— 一次性准入消费（2026-12-04；正式 TL1 交接 §2 Finding A「verified inbound evidence is still reusable」）。** 受控意图映射门的拒绝码闭集增列 `inbound_evidence_replayed`（成员资格永不复制）；`PayswapVerifiedInboundIntentAdmission` 的 admitted 臂增补 `admissionId`（绑定确定性摘要）与 `replayAdmitted`（exact 重试臂）。法则（normative）：
+- **一条真实验证过的入站协议消息至多授权一个不可变 PaySwap 意图绑定**：admission 在映射裁决通过后原子消费证据记录（check-and-set 单步 —— 注册表 consume；并发准入恰一首次成功）。
+- **绑定 = {证据 ref, 重构主体, 认证材料快照, 映射词表草稿键}**：草稿键恰镜像 `firstPayswapDraftMaterialMismatch` 的词表（amount 十进制规范化到最低项 + recipient 大小写折叠）；映射词表之外的草稿字段（currency/purpose/kind/operation/recipientId/描述）不进键 —— V3 法则原样（它们从不与认证材料裁决）。
+- **exact 重试臂**：绑定逐字相同 → admitted `replayAdmitted:true`，**同一** admissionId —— 幂等、零新授权；调用面不得据此铸造第二个意图（P8-B 编译面以 admissionId 锚定）。
+- **实质差异 → typed `inbound_evidence_replayed`**（fail-closed）；与认证材料矛盾的草稿先于消费被 `inbound_draft_mismatch` 拒绝（等价闭拒绝先行 —— 消费状态零记录）。
+- **对象身份在消费面同样执法**：伪造/克隆结局永不消费记录（`inbound_not_verified`）。
+- **陈旧先于消费**：`inbound_evidence_stale` 臂不记录任何消费状态。
+- **重启 fail-closed**：全新进程注册表无记录 → `inbound_not_verified`（证据不可寻得即不可消费）。持久唯一性/多实例事务边界随 P8-D 的 node:sqlite 账本迁移 —— 届时消费记录转为账本唯一约束的投影（记录的边界，不是沉默的洞）。
+- 电池：packages/services/test/payswap-inbound-admission-consume.test.ts（R1–R10 强制行全录）。
