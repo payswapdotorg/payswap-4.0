@@ -1120,6 +1120,30 @@ packages A/B/C；`shared/src/payswap/opportunity.ts` 契约半 +
   携带供下游对账（记录的边界，不是沉默的洞）；purpose/description 无协议认证
   来源，同理不投机映射。
 
+**P7 wave C —— 协调执行引擎（saga，host 拥有的假 provider 端口）（2026-12-04；formal
+handoff §7 stage 8「Execution runs only through the coordinated engine, per-leg
+authorized」+ execution-safety checklist；P7 kickoff 指令 2026-12-04）：
+- **saga 先消费 P7-B 资格门**：createPayswapExecutionSaga({ authority, ledger, port })
+  的 executeRoute 先调用 evaluateExecution —— refused 原样透传（端口零触达、零消费）；
+  execution_not_provisioned（链全绿）是唯一执行放行信号（gate 闭集永无 executed 形态 ——
+  gate 不解锁任何执行能力；执行面只存在于注入端口的 saga）。
+- **端口接口 host 拥有**：PayswapExecutionLegPort.submitLeg(submission) →
+  submitted | failed | unknown；P7 无生产实现 —— 测试用内存 double；生产接线面缺席至
+  operator 受控 live gate（§10）。
+- **顺序法则**：拓扑（dependsOn）+ legId 确定性并列；依赖环 → typed 拒绝
+  （execution_leg_ineligible / note dependency_cycle，零提交）。
+- **授权 law**：每 payer 在其首腿提交前才 authorizeOperation（懒惰、原子消费、恰好
+  一次，operationId 入账）—— 未尝试腿的 grant 永不提前燃烧；幂等键取自该 grant
+  tuple 的 route.legs（绝不重算）；提交携带 authorizationId —— 一用户的 grant 永不
+  提交另一方的腿；saga 期 grant 拒绝（TOCTOU）→ 在该 payer 首腿前 halt，端口零触达。
+- **重试 = 同键**：端口按 idempotencyKey 去重 —— 同键重复提交可观察为同键、同一
+  后果，绝非第二次资金效果；执行后再 run → gate 在 grants 阶段拒绝（grant_consumed）。
+- **部分失败 halt**：失败/未知腿的传递依赖腿永不尝试；独立腿继续；已完成腿永不
+  回滚（no blind rollback）；unknown ≠ failed —— 保持 unknown 待 P7-D read-back；
+  typed halt 报告 completed / failed / unknown / notAttempted（+ grantRefusal）。
+- **grant 匹配单一实现**：findGreenPayswapExecutionGrant（P7-B gate 与 P7-C saga
+  共用同一匹配法则 —— 永不漂移；gate 行为不变，B1–B15 全绿保护）。
+
 **P7 wave B —— 单一 host 侧执行权威与执行资格门（2026-12-04；formal handoff §7 stage 7
 「No component other than the host-owned execution authority may attempt execution」+
 execution-safety checklist；P7 kickoff 指令 2026-12-04）：
