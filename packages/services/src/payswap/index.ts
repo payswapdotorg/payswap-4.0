@@ -272,3 +272,18 @@ export {
   type PayswapReconciledLeg,
   type PayswapReconciliationOutcome,
 } from "./execution/readBack.js";
+export {
+  assemblePayswapParticipantGrantMint,
+  type PayswapParticipantGrantAssemblyInput,
+  type PayswapParticipantGrantAssemblyRefusalCode,
+  type PayswapParticipantGrantAssemblyVerdict,
+} from "./authorization/grantAssembly.js";
+export {
+  createPayswapMultiPrincipalJourney,
+  type PayswapJourneyDeclarationVerdict,
+  type PayswapJourneyGrantIssued,
+  type PayswapJourneyIssuanceRefusalCode,
+  type PayswapJourneyIssuanceVerdict,
+  type PayswapJourneyProvenance,
+  type PayswapMultiPrincipalJourney,
+} from "./journey/serverJourney.js";
