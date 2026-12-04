@@ -156,3 +156,146 @@ export function assemblePayswapIntentGrantMint(
 function refuse(code: PayswapGrantAssemblyRefusalCode, message: string): PayswapIntentGrantAssemblyVerdict {
   return { kind: "refused", code, message };
 }
+
+// ---------------------------------------------------------------------------
+// P7 wave E —— 参与方 grant 装配面（补偿桥接腿的独立授权 —— C13 fail-closed 的
+// 正向孪生）。法则（normative）：
+// - **补偿 grant 永不是意图授权**：tuple 无 intent 绑定（P1.7 可选域缺席态）——
+//   参与方 grant 只授权其自己的桥接腿，永不借意图绑定越权。
+// - **键由同一派生法则派生**（payswapLegIdempotencyKey）：路由作用域伪绑定
+//   {intentId: routeId, intentRevision: 1, factsDigest: "participant-compensation-bridge"}
+//   —— 重试稳定、跨路由/腿不碰撞、与意图绑定键空间不混。
+// - **participantId / routeId 必填**（grant_assembly_participant_required /
+//   grant_assembly_route_required）；腿集闭合法则与主体面同款（非空 / 无重复 /
+//   单币种 / 绑定金额即腿合计，exact 十进制）；expiry 法则同款。
+// - 装配 ≠ 铸造（§1.3 原样）：产出 mint 命令；铸造只经配对 minter → ledger。
+// ---------------------------------------------------------------------------
+
+export const PAYSWAP_PARTICIPANT_GRANT_ASSEMBLY_REFUSAL_CODES = [
+  "grant_assembly_participant_required",
+  "grant_assembly_route_required",
+  "grant_assembly_empty_route",
+  "grant_assembly_duplicate_leg",
+  "grant_assembly_currency_mismatch",
+  "grant_assembly_expiry_invalid",
+] as const;
+export type PayswapParticipantGrantAssemblyRefusalCode =
+  (typeof PAYSWAP_PARTICIPANT_GRANT_ASSEMBLY_REFUSAL_CODES)[number];
+
+export interface PayswapParticipantGrantAssemblyInput {
+  readonly participantId: string;
+  readonly routeId: string;
+  readonly legs: ReadonlyArray<{
+    readonly legId: string;
+    readonly provider: string;
+    readonly recipientId: string;
+    readonly amount: string;
+    readonly currency: string;
+  }>;
+  readonly fees: { readonly maxTotalFees: string };
+  readonly workspaceId: string;
+  readonly issuedAt: number;
+  readonly expiresAt: number;
+}
+
+export type PayswapParticipantGrantAssemblyVerdict =
+  | { readonly kind: "assembled"; readonly mint: PayswapApprovedGrantMintInput }
+  | {
+      readonly kind: "refused";
+      readonly code: PayswapParticipantGrantAssemblyRefusalCode;
+      readonly message: string;
+    };
+
+const PARTICIPANT_KEY_FACTS_DIGEST = "participant-compensation-bridge";
+
+export function assemblePayswapParticipantGrantMint(
+  input: PayswapParticipantGrantAssemblyInput,
+): PayswapParticipantGrantAssemblyVerdict {
+  if (typeof input.participantId !== "string" || input.participantId.length === 0) {
+    return participantRefuse(
+      "grant_assembly_participant_required",
+      "a participant grant must name its own participantId",
+    );
+  }
+  if (typeof input.routeId !== "string" || input.routeId.length === 0) {
+    return participantRefuse(
+      "grant_assembly_route_required",
+      "a participant grant must name the route its legs serve",
+    );
+  }
+  if (!Number.isFinite(input.expiresAt) || input.expiresAt <= input.issuedAt) {
+    return participantRefuse(
+      "grant_assembly_expiry_invalid",
+      "expiresAt must be a finite epoch-ms value strictly after issuedAt",
+    );
+  }
+  if (input.legs.length === 0) {
+    return participantRefuse("grant_assembly_empty_route", "the participant grant must bind at least one bridge leg");
+  }
+  const seenLegIds = new Set<string>();
+  for (const leg of input.legs) {
+    if (seenLegIds.has(leg.legId)) {
+      return participantRefuse(
+        "grant_assembly_duplicate_leg",
+        `leg '${leg.legId}' appears more than once in the participant grant route`,
+      );
+    }
+    seenLegIds.add(leg.legId);
+  }
+  const currency = input.legs[0]!.currency;
+  for (const leg of input.legs) {
+    if (leg.currency !== currency) {
+      return participantRefuse(
+        "grant_assembly_currency_mismatch",
+        `leg '${leg.legId}' is denominated in '${leg.currency}' but the grant is '${currency}'; a participant grant binds one currency (fail-closed)`,
+      );
+    }
+  }
+  let legsTotal = "0.00";
+  for (const leg of input.legs) {
+    legsTotal = addExactDecimal(legsTotal, leg.amount);
+  }
+  const keyBasis = { intentId: input.routeId, intentRevision: 1, factsDigest: PARTICIPANT_KEY_FACTS_DIGEST };
+  const tuple: PayswapAuthorizationTuple = {
+    principal: input.participantId,
+    source: {
+      connectionId: `participant:${input.participantId}`,
+      accountId: `participant:${input.participantId}`,
+    },
+    recipient: {
+      recipientId: input.legs[0]!.recipientId,
+      evidenceRef: `ev-${input.legs[0]!.recipientId}`,
+    },
+    amount: { value: legsTotal, currency },
+    purpose: "participant_compensation",
+    route: {
+      legs: input.legs.map((leg) => ({
+        legId: leg.legId,
+        provider: leg.provider,
+        recipientId: leg.recipientId,
+        amount: leg.amount,
+        currency: leg.currency,
+        idempotencyKey: payswapLegIdempotencyKey(keyBasis, leg.legId),
+      })),
+    },
+    fees: { ...input.fees },
+    expiresAt: input.expiresAt,
+  };
+  return {
+    kind: "assembled",
+    mint: {
+      tuple,
+      tupleDigest: payswapTupleDigest(tuple),
+      principal: input.participantId,
+      workspaceId: input.workspaceId,
+      issuedAt: input.issuedAt,
+    },
+  };
+}
+
+function participantRefuse(
+  code: PayswapParticipantGrantAssemblyRefusalCode,
+  message: string,
+): PayswapParticipantGrantAssemblyVerdict {
+  return { kind: "refused", code, message };
+}

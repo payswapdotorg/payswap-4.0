@@ -3631,3 +3631,24 @@ export {
   type PayswapReconciliationOutcome,
   type PayswapReconciliationVerdict,
 } from "#src/payswap/index.js";
+
+
+// PaySwap P7 wave E: the server-side multi-principal journey (host-owned server
+// context; per-principal intent storage + provenance; aggregation supplies only
+// permitted intents; consent != authorization issuance gate; independent
+// per-principal grants; zero provider writes; desktop-supplied principal IDs
+// cannot impersonate) + the participant grant assembly face (compensation grants
+// never bind an intent; route-scoped key derivation).
+export {
+  assemblePayswapParticipantGrantMint,
+  createPayswapMultiPrincipalJourney,
+  type PayswapJourneyDeclarationVerdict,
+  type PayswapJourneyGrantIssued,
+  type PayswapJourneyIssuanceRefusalCode,
+  type PayswapJourneyIssuanceVerdict,
+  type PayswapJourneyProvenance,
+  type PayswapMultiPrincipalJourney,
+  type PayswapParticipantGrantAssemblyInput,
+  type PayswapParticipantGrantAssemblyRefusalCode,
+  type PayswapParticipantGrantAssemblyVerdict,
+} from "#src/payswap/index.js";
