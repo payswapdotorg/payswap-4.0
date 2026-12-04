@@ -195,3 +195,85 @@ describe("compile tool inputSchema rides the v2 wire schema (P5 wave W+, defect 
     expect(description).toMatch(/verified-recipient|verified recipient evidence/);
   });
 });
+
+// ---------------------------------------------------------------------------
+// P8 wave A2（shared CONTRACT「P8 wave A2」MCP tool 法则；§7.1 1:1 结构映射）：
+// payswap_get_account_overview 宣告 additive 的 `workspace` 视图键 —— v1 键不动、仍只读、
+// 描述讲清 workspace 视图的读法（行是 typed 的 —— refused/unavailable/failed 不是零或空；
+// 无跨连接合计、无汇率换算）。工具的 inputSchema 就是 shared per-op params schema 本体
+// （不是手写复本）：输入法则（互斥 / 重复 / 上限 / 未知键）在工具面即生效。
+// RED（base 94655db5）：T1/T2 以断言失败呈现（无 workspace 键 / 描述不提 workspace）；
+// T3 以「非法组合未被工具面拒绝」呈现；T4 是保存钉（base 与 GREEN 都过）。
+// ---------------------------------------------------------------------------
+
+describe("P8 wave A2 — the account overview tool advertises the workspace view (1:1 with the shared per-op params schema)", () => {
+  async function overviewTool(env: Record<string, string> = { [FINANCIAL_WORKSPACE_ENV]: "false" }) {
+    const { client, server } = await connectClient(env);
+    closer = async () => {
+      await client.close();
+      await server.close();
+    };
+    return { client, tool: (await client.listTools()).tools.find((entry) => entry.name === "payswap_get_account_overview") };
+  }
+
+  it("A2-T1: the inputSchema advertises exactly {connectionId, workspace} with workspace = {connectionIds}, both closed (additionalProperties:false)", async () => {
+    const { tool } = await overviewTool();
+    const schema = tool?.inputSchema as { properties?: Record<string, { properties?: Record<string, unknown> }>; additionalProperties?: boolean };
+    expect(Object.keys(schema?.properties ?? {}).sort()).toEqual(["connectionId", "workspace"]);
+    expect(schema?.additionalProperties).toBe(false);
+    const workspace = schema?.properties?.workspace;
+    expect(workspace).toBeDefined();
+    const workspaceObject = (workspace as { anyOf?: Array<{ properties?: Record<string, unknown>; additionalProperties?: boolean }> })?.anyOf?.find((arm) => arm.properties) ?? workspace;
+    expect(Object.keys(workspaceObject?.properties ?? {})).toEqual(["connectionIds"]);
+    expect(workspaceObject?.additionalProperties).toBe(false);
+  });
+
+  it("A2-T2: the description teaches the workspace view — the multi-account aggregate, typed rows (refused/unavailable/failed are never zero or empty), and no cross-connection totals or conversion", async () => {
+    const { tool } = await overviewTool();
+    const description = tool?.description ?? "";
+    expect(description).toMatch(/`workspace`/);
+    expect(description).toMatch(/workspace/i);
+    expect(description).toMatch(/never\s+infer|never infer/i);
+    expect(description).toMatch(/failed/);
+    expect(description).toMatch(/no (cross-connection )?totals|never (sum|total|add up)/i);
+    expect(description).toMatch(/no (currency )?conversion|never convert/i);
+    // 既有读法教学原样保留（P3 修订行不回退）。
+    expect(description).toMatch(/`refused` or `unavailable` was not read — never report it as zero or empty/);
+    expect(tool?.annotations?.readOnlyHint).toBe(true);
+  });
+
+  it("A2-T3: the tool face enforces the shared params law itself — the exclusive pair, duplicate ids, an over-limit list and scope-naming keys are refused before any broker call", async () => {
+    const { client } = await overviewTool();
+    const atLimit = Array.from({ length: 32 }, (_, index) => `conn-${index}`);
+    for (const arguments_ of [
+      { connectionId: "conn-a", workspace: {} },
+      { workspace: { connectionIds: ["conn-a", "conn-a"] } },
+      { workspace: { connectionIds: [...atLimit, "conn-32"] } },
+      { workspace: { connectionIds: [""] } },
+      { workspace: { principalId: "p-1" } },
+      { workspace: {}, workspaceKey: "ws-other" },
+    ]) {
+      const outcome = await client
+        .callTool({ name: "payswap_get_account_overview", arguments: arguments_ })
+        .then(
+          (result) => result,
+          (error: unknown) => ({ isError: true as const, validationRefusal: error }),
+        );
+      expect(outcome.isError, JSON.stringify(arguments_)).toBe(true);
+    }
+  });
+
+  it("A2-T4 (preservation pin: green at base and GREEN) — a valid workspace request reaches the handler and answers the typed state refusal, never a protocol error", async () => {
+    // S2（已 opt-in、无账户）→ not_connected（该视图的 v1 同类状态拒绝）。
+    const { client } = await overviewTool({ [FINANCIAL_WORKSPACE_ENV]: "true" });
+    for (const arguments_ of [{ workspace: {} }, { workspace: { connectionIds: ["conn-a"] } }]) {
+      const result = await client.callTool({ name: "payswap_get_account_overview", arguments: arguments_ });
+      expect(result.isError, JSON.stringify(arguments_)).toBeFalsy();
+      const text = (result.content as Array<{ type: string; text?: string }>).find((entry) => entry.type === "text")?.text;
+      expect(JSON.parse(text as string)).toEqual({
+        kind: "refused",
+        refusal: { code: "not_connected", message: expect.any(String) },
+      });
+    }
+  });
+});

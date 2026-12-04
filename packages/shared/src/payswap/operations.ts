@@ -37,6 +37,8 @@ import {
 import type { PayswapEligibilityAnswer } from "./eligibility-answer.js";
 import type { PayswapEligibilityQuery } from "./eligibility-query.js";
 import type { PayswapIntentRefusalCode } from "./intent-codes.js";
+import { payswapWorkspaceConnectionIdsSchema } from "./workspace-overview.js";
+import type { PayswapWorkspaceOverviewWire } from "./workspace-overview.js";
 
 // ---------------------------------------------------------------------------
 // per-op params schema（§6.1(3)/§7.1 —— Wave 1 工具面 1:1）
@@ -91,11 +93,44 @@ const executionStatusParams = z
   })
   .strict();
 
-const accountOverviewParams = z
+/**
+ * `get_account_overview` params（§6.1(3)/§7.1 per-op strict schema）：v1 单键
+ * `connectionId`（P2.2 slice 3）不动 + P8 wave A2 的 **additive 可选键** `workspace`
+ * （统一工作区视图 —— 闭集 op 上的版本化臂，闭集不扩/N21 原样）。法则（shared
+ * CONTRACT「P8 wave A2」）：`workspace` 与 `connectionId` **互斥**（同时出现 =
+ * request_invalid，永不静默取其一）；`connectionIds` 法则单一事实源 =
+ * `payswapWorkspaceConnectionIdsSchema`（非空清单 / 每项非空 / ≤ 32 / 无重复）；params
+ * 里任何 principal / workspace / scope 键都是未知键 → request_invalid（模型永不自定
+ * 访问范围 —— strict schema 的结构性保证）。P8-A2 起导出为
+ * `payswapAccountOverviewParamsSchema`：dispatch 与 MCP tool 面的输入形状单一事实源。
+ */
+export const payswapAccountOverviewParamsSchema = z
   .object({
-    connectionId: z.string().min(1).optional(),
+    connectionId: z
+      .string()
+      .min(1)
+      .optional()
+      .describe(
+        "Restrict to one connection, if known; required for the detail when several accounts are connected.",
+      ),
+    workspace: z
+      .object({
+        connectionIds: payswapWorkspaceConnectionIdsSchema.optional().describe(
+          "Explicit connection ids to read, in the requested order (1–32, no duplicates). " +
+            "Omit to aggregate every connected account.",
+        ),
+      })
+      .strict()
+      .optional()
+      .describe(
+        "Select the unified workspace overview: one typed row per connected account " +
+          "(detail / expired / revoked / refused / failed). Mutually exclusive with connectionId.",
+      ),
   })
-  .strict();
+  .strict()
+  .refine((params) => !(params.connectionId !== undefined && params.workspace !== undefined), {
+    message: "connectionId and workspace are mutually exclusive",
+  });
 
 /** 闭集 dispatch 表的 per-op params（§7.1 的六个操作，无第七个）。 */
 export const PAYSWAP_OPERATION_PARAMS_SCHEMAS: Readonly<
@@ -106,7 +141,7 @@ export const PAYSWAP_OPERATION_PARAMS_SCHEMAS: Readonly<
   discover_routes: intentIdParams,
   request_authorization: intentIdParams,
   get_execution_status: executionStatusParams,
-  get_account_overview: accountOverviewParams,
+  get_account_overview: payswapAccountOverviewParamsSchema,
 };
 
 /**
@@ -199,6 +234,11 @@ export interface PayswapAccountOverviewData {
   connections: readonly PayswapConnectionStatusProjection[];
   /** ADR-P2-1：connectionId 收窄时的 detail 回答（法则住 account-data.ts）。 */
   account?: PayswapAccountOverviewDetail;
+  /**
+   * P8 wave A2：`workspace` 视图请求时的统一工作区概览 wire（services wave A 读面的
+   * 逐字透传 —— 法则住 workspace-overview.ts）；此臂永不附带 `account`。
+   */
+  workspace?: PayswapWorkspaceOverviewWire;
 }
 
 /** 与 payswap-plugin/src/contract.ts 的 snapshotRefusal 同文（单一事实源注释；见文件头）。 */

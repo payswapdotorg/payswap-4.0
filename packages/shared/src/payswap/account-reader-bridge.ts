@@ -52,6 +52,11 @@
  * - 缺席判据：spawn env 标记 `ZCODE_PAYSWAP_READER_BRIDGE`（`ZCODE_PAYSWAP_READER_BRIDGE_ENV`）
  *   是窗口 host 对中继在活的 spawn 时快照断言 —— 标记缺席（headless CLI / 桥未建）
  *   = reader 缺席 = fail-closed 缺省；标记在活后的中继故障 = 桥法则 3 的 throw 语义。
+ *
+ * P8 wave A2（shared CONTRACT「P8 wave A2」）：`workspace_overview` op 以同一法则与同一条桥
+ * 触达 desktop main 的统一工作区概览 face —— 它是**首个携带 host 解析 scope 的账户读
+ * 面**（resolved-not-asserted：desktop main 没有会话 oracle，scope 由 agent host 解析后
+ * 跨桥；桥不改写不裁决）；值法则 = `payswapWorkspaceOverviewSchema`（wave A wire 逐字）。
  */
 
 import { z } from "zod";
@@ -75,6 +80,11 @@ import {
   type PayswapIntentUnknownData,
   type PayswapRouteDiscoveryWireData,
 } from "./operations.js";
+import {
+  payswapWorkspaceConnectionIdsSchema,
+  payswapWorkspaceOverviewSchema,
+  type PayswapWorkspaceOverviewWire,
+} from "./workspace-overview.js";
 
 // ---------------------------------------------------------------------------
 // 消息闭集（法则 1）
@@ -91,6 +101,7 @@ const opSchema = z.enum([
   "check_intent_eligibility",
   "discover_routes",
   "discover_opportunities",
+  "workspace_overview",
 ]);
 const sessionIdSchema = z.string().min(1);
 
@@ -162,32 +173,43 @@ export type PayswapReaderBridgeRequest =
       readonly sessionId: string;
       readonly resolvedScope: PayswapResolvedIntentScope;
       readonly intentId: string;
+    }
+  | {
+      /**
+       * P8 wave A2：统一工作区概览请求 —— sessionId hint 透传 + host 解析 scope 跨桥
+       * （桥不裁决）；`connectionIds` 缺席 = 聚合模式（全部连接），在场 = 显式模式
+       * （法则单一事实源 `payswapWorkspaceConnectionIdsSchema`）。
+       */
+      readonly kind: typeof PAYSWAP_READER_BRIDGE_REQUEST_KIND;
+      readonly callId: string;
+      readonly op: "workspace_overview";
+      readonly sessionId: string;
+      readonly resolvedScope: PayswapResolvedIntentScope;
+      readonly connectionIds?: readonly string[];
     };
+
+/** 响应信封携带的 op 闭集（与请求 op 同集 —— 中继不读，两端各校）。 */
+type PayswapReaderBridgeOp =
+  | "overview"
+  | "detail"
+  | "compile_intent"
+  | "check_intent_eligibility"
+  | "discover_routes"
+  | "discover_opportunities"
+  | "workspace_overview";
 
 export type PayswapReaderBridgeResponse =
   | {
       readonly kind: typeof PAYSWAP_READER_BRIDGE_RESPONSE_KIND;
       readonly callId: string;
-      readonly op:
-        | "overview"
-        | "detail"
-        | "compile_intent"
-        | "check_intent_eligibility"
-        | "discover_routes"
-        | "discover_opportunities";
+      readonly op: PayswapReaderBridgeOp;
       readonly ok: true;
       readonly value: unknown;
     }
   | {
       readonly kind: typeof PAYSWAP_READER_BRIDGE_RESPONSE_KIND;
       readonly callId: string;
-      readonly op:
-        | "overview"
-        | "detail"
-        | "compile_intent"
-        | "check_intent_eligibility"
-        | "discover_routes"
-        | "discover_opportunities";
+      readonly op: PayswapReaderBridgeOp;
       readonly ok: false;
       readonly code: "reader_error";
       readonly message: string;
@@ -283,6 +305,18 @@ export const payswapReaderBridgeRequestSchema = z.discriminatedUnion("op", [
       sessionId: sessionIdSchema,
       resolvedScope: payswapResolvedIntentScopeSchema,
       intentId: z.string().min(1),
+    })
+    .strict(),
+  // P8 wave A2：ids 法则单一事实源内嵌（dispatch 已先过同一 schema；违例 = 请求非法 →
+  // 服务端静默忽略 —— 法则 4 同款，生产通路永不见此分支）。
+  z
+    .object({
+      kind: z.literal(PAYSWAP_READER_BRIDGE_REQUEST_KIND),
+      callId: callIdSchema,
+      op: z.literal("workspace_overview"),
+      sessionId: sessionIdSchema,
+      resolvedScope: payswapResolvedIntentScopeSchema,
+      connectionIds: payswapWorkspaceConnectionIdsSchema.optional(),
     })
     .strict(),
 ]);
@@ -481,6 +515,14 @@ export const PAYSWAP_READER_BRIDGE_DEFAULT_DETAIL_TIMEOUT_MS = 60_000;
  */
 export const PAYSWAP_READER_BRIDGE_DEFAULT_INTENT_TIMEOUT_MS = 60_000;
 
+/**
+ * workspace 面的缩放缺省（ms；P8 wave A2）—— 该面逐连接顺序读（每连接 = detail 面的
+ * 文档化最坏情形 60 s），没有单一的算术上界可覆盖任意连接数；取有界的 5 分钟：覆盖
+ * 5 条连接的最坏情形或远多于此的正常时延。更慢的聚合以诚实 `timeout` 收场（只读、
+ * 幂等 —— 调用方可经显式 `connectionIds` 收窄重读），永不挂死。
+ */
+export const PAYSWAP_READER_BRIDGE_DEFAULT_WORKSPACE_TIMEOUT_MS = 300_000;
+
 export function payswapReaderBridgeValueSchemaFor(
   op: PayswapReaderBridgeRequest["op"],
 ): z.ZodType {
@@ -497,6 +539,9 @@ export function payswapReaderBridgeValueSchemaFor(
       return z.object({}).passthrough();
     case "discover_opportunities":
       return payswapReaderBridgeOpportunityValueSchema;
+    case "workspace_overview":
+      // P8 wave A2：值法则 = wave A wire（两端口各校一次 —— 法则 4 + stub 再校）。
+      return payswapWorkspaceOverviewSchema;
   }
 }
 
@@ -540,6 +585,16 @@ export interface PayswapReaderBridgeServerOptions {
     intentId: string,
     context: { sessionId: string; resolvedScope: PayswapResolvedIntentScope },
   ): Promise<PayswapOpportunityDiscoveryWireData>;
+  /**
+   * P8 wave A2：统一工作区概览 face（生产装配 = desktop main 把 wave A 读面绑到受监督
+   * 账户运行时；缺席语义同上 —— 诚实 reader_error）。context 携带跨桥的 host 解析
+   * scope —— face 自己做属主门（desktop-payswap CONTRACT 法则 8）；`connectionIds`
+   * 缺席 = 聚合模式。值过 wave A wire schema 后才上端口（法则 4）。
+   */
+  workspaceOverviewReader?(
+    input: { connectionIds?: readonly string[] },
+    context: { sessionId: string; resolvedScope: PayswapResolvedIntentScope },
+  ): Promise<PayswapWorkspaceOverviewWire>;
 }
 
 export interface PayswapReaderBridgeServer {
@@ -618,6 +673,28 @@ export function servePayswapReaderBridge(
               sessionId: parsed.sessionId,
               resolvedScope: parsed.resolvedScope,
             });
+          } else if (parsed.op === "workspace_overview") {
+            if (options.workspaceOverviewReader === undefined) {
+              // 法则 4 同款：workspace face 未接线是配置事实 —— 诚实 reader_error。
+              options.port.post({
+                kind: PAYSWAP_READER_BRIDGE_RESPONSE_KIND,
+                callId: parsed.callId,
+                op: parsed.op,
+                ok: false,
+                code: "reader_error",
+                message: "workspace overview face is not wired on this bridge server",
+              });
+              return;
+            }
+            value = await options.workspaceOverviewReader(
+              parsed.connectionIds === undefined
+                ? {}
+                : { connectionIds: parsed.connectionIds },
+              {
+                sessionId: parsed.sessionId,
+                resolvedScope: parsed.resolvedScope,
+              },
+            );
           } else {
             if (options.intentOpportunityReader === undefined) {
               options.port.post({

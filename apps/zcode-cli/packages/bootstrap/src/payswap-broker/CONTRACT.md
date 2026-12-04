@@ -93,3 +93,16 @@ elicitation UI 与 discover_routes 消费随后续 P5 切片；六操作闭集�
   （requireSession 模式的 §8 端口）+ `ZCodeProtocolAgentServer.payswapSessionScopeResolver`
   窄端口 —— 入口（zcode-protocol-entrypoint.ts）构造 server 后绑进协调器；create-app
   的自有协调器用 `createSingleSessionScopeResolver`（app 面单会话）。
+
+P8 wave A2 落地（shared CONTRACT「P8 wave A2」）：get_account_overview 的 **workspace 臂**
+—— params v2 = v1 connectionId 不动 + additive 可选键 workspace（{connectionIds?}，
+strict；互斥 / 每项非空 / ≤ 32 / 无重复的输入法则单一事实源 = shared
+payswapAccountOverviewParamsSchema + payswapWorkspaceConnectionIdsSchema；违例 =
+request_invalid；params 里任何 principal/workspace/scope 键都是未知键）。闭集不扩
+（N21：仍恰六 op）。三码法则优先原样；臂要求 host 解析的 workspaceKey（无解析
+outcome → 臂不可达，答三码终态拒绝；workspace 请求永不落入 v1 清单路径被另一视图
+顶替）；无 ID 聚合且 rows 为空 → not_connected（S2 保持）；显式 ID 照答 wire。响应
+{kind:"overview", connections, workspace}（workspace = wave A wire 逐字；connections =
+携带投影的行按行序；永不附带 account）。注入面 workspaceOverviewReader（dispatch →
+boot → server → coordinator → 协议入口绑定逐跳转发，A2-5 转发链电池钉住）；seam
+缺席 = 无数据路径（诚实 fail-closed）。reader 抛错 → internal_error。

@@ -61,6 +61,7 @@ import type {
   PayswapLiveStateReader,
   PayswapOpportunityDiscovery,
   PayswapRouteDiscovery,
+  PayswapWorkspaceOverviewReader,
 } from "./dispatch.js";
 import type {
   PayswapEntityWorkspaceResolver,
@@ -117,6 +118,12 @@ export interface PayswapBrokerBootOptions {
   intentCompiler?: PayswapIntentCompiler;
   routeDiscovery?: PayswapRouteDiscovery;
   opportunityDiscovery?: PayswapOpportunityDiscovery;
+  /**
+   * workspace-overview seam（P8 wave A2）：`get_account_overview` 的 workspace 臂的宿主
+   * 数据面，同名转发进 server options；见 dispatch.ts。缺省 → 无数据路径（三码终态
+   * 拒绝，诚实 fail-closed）。
+   */
+  workspaceOverviewReader?: PayswapWorkspaceOverviewReader;
   /** §8.1 会话 resolver（Step 5；缺省 → fail-closed session_unresolvable，见 server.ts）。 */
   sessionScopeResolver?: PayswapSessionScopeResolver;
   /** §8.3 实体工作区 resolver（Step 5；Wave 2 生产不接线，§13）。 */
@@ -298,6 +305,7 @@ export async function bootPayswapBroker(options: PayswapBrokerBootOptions): Prom
     intentCompiler: options.intentCompiler,
     routeDiscovery: options.routeDiscovery,
     opportunityDiscovery: options.opportunityDiscovery,
+    workspaceOverviewReader: options.workspaceOverviewReader,
     sessionScopeResolver: options.sessionScopeResolver,
     entityWorkspaceResolver: options.entityWorkspaceResolver,
     seenRecords: options.seenRecords,

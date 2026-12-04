@@ -18,6 +18,7 @@ import type {
   PayswapIntentCompiler,
   PayswapOpportunityDiscovery,
   PayswapRouteDiscovery,
+  PayswapWorkspaceOverviewReader,
   PayswapIntentEligibilityReader,
   PayswapLiveStateReader,
 } from "./dispatch.js";
@@ -106,6 +107,8 @@ export interface PayswapBrokerServerOptions {
   intentCompiler?: PayswapIntentCompiler;
   routeDiscovery?: PayswapRouteDiscovery;
   opportunityDiscovery?: PayswapOpportunityDiscovery;
+  /** workspace-overview seam（P8 wave A2；boot 同名透传；见 dispatch.ts）。 */
+  workspaceOverviewReader?: PayswapWorkspaceOverviewReader;
   /**
    * §8.1 会话 resolver（Step 5，ADR-8 D8.2）：live 实例请求的 sessionId hint 经此权威
    * 下游解析。**缺省 = fail-closed**（无 resolver → 一切 live 请求 session_unresolvable

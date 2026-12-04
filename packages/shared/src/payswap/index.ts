@@ -51,6 +51,9 @@ export * from "./account-connection.js";
 export * from "./account-connection-rpc.js";
 export * from "./account-data.js";
 export * from "./workspace-overview.js";
+// P8 wave A2：本地桌面主体标识的单一事实源自 bootstrap 迁入（desktop 桥 face 的 scope 门
+// 要做隔离比对 —— bootstrap 包不可被 desktop 依赖）。
+export * from "./local-principal.js";
 export * from "./intent-codes.js";
 export * from "./eligibility-query.js";
 export * from "./eligibility-answer.js";

@@ -177,3 +177,17 @@ CONTRACT「P3 协议适配器边界」+ services CONTRACT「P3 协议宿主边�
 - 装配级证明：`packages/desktop/test/payswap-protocol-runtime-wiring.test.ts`
   （真实 `installDesktopPayswapConnections` → 受监督运行时 → 协议宿主；重建
   不重置重放状态；无签发者；custodian-required 组合；保全）。
+
+P8 wave A2 增补（accountRuntimeWiring 法则 8 —— 统一工作区概览 face）：桥的
+workspace_overview face 把 services 的 createPayswapWorkspaceOverview（wave A 读面，
+原样）绑到**现行**受监督账户运行时 —— 每次调用经 ensureRuntime() 现取（键可用性变化
+后的重建运行时即被拾取）；凭据/连接状态逻辑零重建；只有 connected 连接触达凭据。
+**scope 门**：face 只在 resolvedScope.principalId === PAYSWAP_LOCAL_DESKTOP_PRINCIPAL_ID
+（shared local-principal.ts 单一事实源）时应答 —— 它是本地连接仓的唯一属主（原生桌面
+拓扑里连接记录是用户级全局的；多主体模型属 server 部署）；其它主体在触达任何
+store/凭据之前抛出 → 桥 reader_error → dispatch internal_error（fail-closed、零行、
+零披露）。desktop 永不铸造 principal —— 只比对（P5 wave F 法则 A）。装配级/旅程级
+证明：packages/desktop/test/payswap-p8a2-production-journey.test.ts（真实
+installDesktopPayswapConnections → 真实桥 → scope 门 → wave A 服务 → 真实账户服务：
+聚合/显式/scope 门/401 翻转持久化/真实 ENOTDIR 写失败的行隔离/桥上秘密扫描/空工作区/
+重建拾取）。

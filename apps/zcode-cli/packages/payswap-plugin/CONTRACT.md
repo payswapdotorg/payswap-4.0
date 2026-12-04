@@ -51,3 +51,11 @@ refusal 码与表面纪律见 [src/contract.ts](src/contract.ts) 与 P0 附录
 - **插件名** `payswap` 取自 `.zcode-plugin/plugin.json`；运行时 MCP server 名为
   `plugin:payswap:gateway`（workspace isolation）。三处版本（package.json / manifest /
   bootstrap 定义）保持一致，由 bootstrap 单测机械校验。
+
+P8 wave A2 增补：payswap_get_account_overview 的 inputSchema = shared
+payswapAccountOverviewParamsSchema **本体**（§7.1 1:1 结构映射 —— 不是手写复本）：
+v1 connectionId 键不动 + additive workspace 视图键（{connectionIds?}）；互斥 / 重复 /
+上限 / 未知键的输入法则在工具面即生效（broker admission 之外的第二道同源防线）；字段
+描述随 shared schema 进 JSON schema（单一事实源）。工具描述明示 workspace 视图的读法：
+行是 typed 的（refused/unavailable/failed 不是零或空）；无跨连接合计、无汇率换算；
+expired/revoked 行无数据。readOnlyHint 原样。
