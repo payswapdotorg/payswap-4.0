@@ -42,6 +42,7 @@ import type {
   PayswapExecutionLegPort,
   PayswapExecutionLegSubmission,
 } from "./executionPort.js";
+import type { PayswapExecutionEvidenceLedger } from "./evidenceLedger.js";
 
 export interface PayswapExecutedLegRecord {
   readonly legId: string;
@@ -84,6 +85,9 @@ export interface PayswapExecutionSagaDependencies {
   readonly authority: PayswapExecutionAuthority;
   readonly ledger: PayswapGrantLedger;
   readonly port: PayswapExecutionLegPort;
+  /** 可选证据账本（P7 wave D）：在位时消费/提交/结局事实按序入账；
+   * 缺席时行为与 P7-C 完全一致（B/C 电池全绿保护）。 */
+  readonly evidence?: PayswapExecutionEvidenceLedger;
 }
 
 /**
@@ -253,6 +257,14 @@ export function createPayswapExecutionSaga(
         }
         authorizedAuthorizationIds.add(grant.authorizationId);
         authorizedGrants.set(payerKey, grant);
+        // P7-D 证据：消费事实入账（锚定根事件 —— 同 (operationId, authorizationId)）。
+        deps.evidence?.append({
+          kind: "authorization-consumed",
+          at: input.now,
+          operationId,
+          authorizationId: grant.authorizationId,
+          payerPartyKey: payerKey,
+        });
         return true;
       };
 
@@ -353,6 +365,18 @@ export function createPayswapExecutionSaga(
           authorizationId: authorizedGrant.authorizationId,
           operationId,
         };
+        // P7-D 证据：提交事实入账（await 之前 —— 提交 ≠ 结局是合法中间态）。
+        deps.evidence?.append({
+          kind: "leg-submitted",
+          at: input.now,
+          operationId,
+          legId,
+          idempotencyKey: submission.idempotencyKey,
+          authorizationId: submission.authorizationId,
+          payerPartyKey: payer.id,
+          providerOperation: submission.providerOperation,
+          amount: submission.amount,
+        });
         let outcome: Awaited<ReturnType<PayswapExecutionLegPort["submitLeg"]>>;
         try {
           outcome = await deps.port.submitLeg(submission);
@@ -370,6 +394,19 @@ export function createPayswapExecutionSaga(
           ...(outcome.kind === "failed" ? { reason: outcome.reason } : {}),
           ...(outcome.kind === "unknown" && outcome.note !== undefined ? { note: outcome.note } : {}),
         };
+        // P7-D 证据：结局事实入账（结局词汇闭集无 settled —— providerRef 不是结算）。
+        deps.evidence?.append({
+          kind: "leg-outcome",
+          at: input.now,
+          operationId,
+          legId,
+          idempotencyKey: submission.idempotencyKey,
+          authorizationId: submission.authorizationId,
+          outcome: record.outcome,
+          ...(record.providerRef !== undefined ? { providerRef: record.providerRef } : {}),
+          ...(record.reason !== undefined ? { reason: record.reason } : {}),
+          ...(record.note !== undefined ? { note: record.note } : {}),
+        });
         if (outcome.kind === "submitted") {
           completed.push(record);
         } else if (outcome.kind === "failed") {
