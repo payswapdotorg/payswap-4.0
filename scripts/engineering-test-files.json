@@ -200,6 +200,7 @@
   "packages/services/test/payswap-chain-vs-psp-comparison.test.ts",
   "packages/services/test/payswap-p7a-intent-binding.test.ts",
   "packages/services/test/payswap-p7a-grant-assembly.test.ts",
+  "packages/services/test/payswap-p7b-execution-authority.test.ts",
   "packages/services/test/payswap-payment-parties.test.ts",
   "packages/services/test/payswap-paypal-data.test.ts",
   "packages/services/test/payswap-paypal-live-conformance.test.ts",
