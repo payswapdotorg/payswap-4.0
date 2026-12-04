@@ -1120,6 +1120,51 @@ packages A/B/C；`shared/src/payswap/opportunity.ts` 契约半 +
   携带供下游对账（记录的边界，不是沉默的洞）；purpose/description 无协议认证
   来源，同理不投机映射。
 
+**P7 wave E —— §6 服务端多主体旅程 + 参与方 grant 正向路径（2026-12-04；formal handoff §6
+「two independently authenticated principals through a host-owned server context; per-
+principal intent storage + provenance; host aggregation supplies only permitted intents;
+genuine multi-party opportunity with per-party outcomes and per-party outstanding
+offers/consents/authorizations; independent per-principal grants; zero provider writes;
+desktop-supplied principal IDs cannot impersonate」+ §7 发行/授权法则；P7 kickoff 指令
+2026-12-04；C13 参与方 fail-closed 的正向孪生）：
+
+- **单一 host 侧旅程组合面（services journey/serverJourney.ts）**：
+  createPayswapMultiPrincipalJourney 返回面恰 { declareIntent, discoverJointOpportunities,
+  issueGrants } —— 结构无端口、无执行/授权面（零 provider 写；§10 原样；执行只属注入
+  端口的 saga）。主体永远 host 解析（resolvePrincipal(sessionId) —— D4 法则原样）；
+  旅程级 provenance 索引只由 declareIntent 供给（每个已声明 intent 记录 principalId +
+  scope + sessionId + declaredAt）—— 聚合永不携带任意外部数据。
+- **desktop 供出的身份不可冒充**：declareIntent 先过连接所有权
+  （resolvePrincipalConnections(principalId) host 闭集）—— 草稿的 senderConnectionId
+  不属于会话解析主体 → typed `journey_connection_not_owned`（不编译、不落库、零残留）；
+  编译产物的 principalId 恒等于会话解析主体 —— 草稿永不供主体身份。
+- **聚合只供给被允许的 intent**：旅程的 counterparty 读取半只枚举 provenance 索引内的
+  registry 编译产物（scope 证明随行）—— V7 过滤法则（同主体忽略 / 非 send 忽略 /
+  逐 intentId 去重）在组合面原样成立。
+- **阶梯与逐方投影原样透传**：resolveParticipants/resolveParticipantOffers 注入后，
+  outstanding 阶梯（awaiting_participant_offer → awaiting_participant_consent →
+  feasible）与逐方行（桥参与方 projectedCompensation）在旅程面逐级可见 —— V8/V9/
+  T-B1 法则不变；executable: false 锁全程不变。
+- **consent ≠ authorization（发行门）**：issueGrants 先过发行门 —— opportunity 非
+  feasible 或任一 party consentSatisfied false → typed `journey_consent_outstanding`、
+  零铸造（§7 阶段非蕴含：同意不铸授权）。
+- **独立逐主体 grant**：feasible 后对每个有结算腿的 payer（route 腿 payer =
+  connected-account）经 P7-A 装配面铸造其净结算腿 grant（intent 绑定 = 其义务、
+  workspaceId = 服务端 workspace 身份 —— gate workspace 过滤法则的消费面、source =
+  该主体自己的 host 注册连接）；grant A 永不绑定 B 的意图（逐 tuple 断言）。
+- **参与方 grant 装配面（grantAssembly.ts 扩展）**：assemblePayswapParticipantGrantMint
+  —— participantId 必填（`grant_assembly_participant_required`）；tuple 无 intent 绑定
+  （补偿 grant 永不是意图授权 —— P1.7 可选域缺席态）；腿幂等键由同一派生法则
+  （payswapLegIdempotencyKey）按路由作用域伪绑定 {intentId: routeId, intentRevision: 1,
+  factsDigest: "participant-compensation-bridge"} 派生（重试稳定、跨路由/腿不碰撞、
+  与意图绑定键空间不混）；覆盖腿合计 == 绑定金额（exact 十进制）；拒绝码闭集
+  grant_assembly_participant_required / _empty_route / _duplicate_leg /
+  _currency_mismatch / _expiry_invalid。
+- **saga 消费参与方 grant（findGreenParticipantGrant 覆盖法则原样）**：持自己 grant 的
+  bridge 参与方其腿被懒惰授权并提交（授权身份 = 参与方自己的 authorizationId、键取自
+  其 tuple —— 一主体的 grant 永不提交另一方的腿）；覆盖错腿的 grant fail-closed halt
+  （腿不尝试、grant 不燃烧、独立腿继续 —— C13 语义的正向补全）。
+
 **P7 wave D —— 权威 provider 读回 + 对账 + 单一 append-only 阶段标记资金证据账本（2026-12-04；formal
 handoff §7 stage 9-11「provider read-back / reconciliation / final evidence」+
 execution-safety checklist「read-back and reconciliation use authoritative provider
