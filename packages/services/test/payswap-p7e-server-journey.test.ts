@@ -220,6 +220,8 @@ function freshCycleJourney() {
     resolvePrincipalConnections: (principalId: string) => OWN_CONNECTIONS[principalId] ?? [],
     resolveSenderCapability: (connectionId: string) => capabilityRecord(connectionId),
     resolveRecipientEvidence: (recipientId: string) => recipientEvidence(recipientId),
+    // P8 hotfix（Finding E）：参与方 grant 必绑权威能力证据 —— fixture A 的桥参与方证据在此。
+    resolveParticipants: () => [participantEvidence("bridge-p7e")],
     grantHandle: handle,
     workspaceId: WORKSPACE,
   });
@@ -552,6 +554,11 @@ describe("P7 wave E — the server-side multi-principal journey and the particip
     expect(bridgeSubmission.idempotencyKey).toBe(bridgeTupleLeg?.idempotencyKey);
     // 参与方装配面自身法则：participantId 缺失 = typed 拒绝（fail-closed，不铸造）。
     const hostileAssembly = assemblePayswapParticipantGrantMint({
+      capabilityEvidence: {
+        evidenceRef: "ev-hostile-capability",
+        source: "provider-read-back",
+        verifiedAt: NOW,
+      },
       participantId: "",
       routeId: pristine.settlementRoute?.routeId ?? "route-p7e",
       legs: [

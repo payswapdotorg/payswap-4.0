@@ -208,6 +208,8 @@
   "packages/services/test/payswap-p7e-server-journey.test.ts",
   "packages/services/test/payswap-p8a-workspace-overview.test.ts",
   "packages/services/test/payswap-payment-parties.test.ts",
+  "packages/desktop/test/payswap-participant-ref-resolver.test.ts",
+  "packages/services/test/payswap-participant-ref-typing.test.ts",
   "packages/services/test/payswap-paypal-data.test.ts",
   "packages/services/test/payswap-paypal-live-conformance.test.ts",
   "packages/services/test/payswap-paypal-provider.test.ts",

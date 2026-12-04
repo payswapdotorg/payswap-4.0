@@ -1774,3 +1774,9 @@ Windows production assembly and covered by CI」的落地半；`account-reader-b
 - **陈旧先于消费**：`inbound_evidence_stale` 臂不记录任何消费状态。
 - **重启 fail-closed**：全新进程注册表无记录 → `inbound_not_verified`（证据不可寻得即不可消费）。持久唯一性/多实例事务边界随 P8-D 的 node:sqlite 账本迁移 —— 届时消费记录转为账本唯一约束的投影（记录的边界，不是沉默的洞）。
 - 电池：packages/services/test/payswap-inbound-admission-consume.test.ts（R1–R10 强制行全录）。
+**P8 hotfix —— 参与方补偿 grant 的内部伪标识与权威能力证据绑定（2026-12-04；正式 TL1 交接 §2 Finding E）。** 法则（normative）：
+- **专用内部词表**：参与方补偿 grant 的 source（connectionId/accountId）与 recipient.evidenceRef 是 `payswap-internal:participant:…` 命名空间的**内部伪标识**（buildPayswapInternalParticipantAccountRef / buildPayswapInternalParticipantEvidenceRef）—— 永不使用可冒充真实已连接账户 ID 或真实已验证收款方证据引用的词表（`participant:…` / `ev-…` 停用）。生产 provider adapter / UI / 审计导出 / 对账服务以 `isPayswapInternalParticipantRef` fail-closed 拒绝把它们当真实引用解析。
+- **权威能力证据必带**：装配输入必带参与方**自己的** verifiedCapability 快照（evidenceRef/source/verifiedAt；缺席或形状非法 → typed `grant_assembly_capability_evidence_required`，零铸造）；绑定上铸造命令（`PayswapApprovedGrantMintInput.participantCapabilityEvidence`，additive optional）—— 审计/对账读证据锚，永不解析 tuple 伪标识。
+- **身份与条款原样**：principal = 参与方本人；amount/route.legs = 其自己的补偿腿合计与路由腿；补偿 grant 仍永不携带 intent 绑定（P7-E 法则原样 —— 只授权自己的桥接腿）。
+- journey 发行门同法：注册表读取半缺席参与方证据 → 同码拒绝（零铸造）。
+- 电池：packages/services/test/payswap-participant-ref-typing.test.ts（E1–E5）+ packages/desktop/test/payswap-participant-ref-resolver.test.ts（E6 —— 生产解析面对内部伪标识答 null，真实收款方解析不受削弱）。

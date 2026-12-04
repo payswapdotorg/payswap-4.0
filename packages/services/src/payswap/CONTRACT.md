@@ -228,8 +228,12 @@ check_intent_eligibility 的生产编排半）。法则（normative；违反即�
   诚实 reader_error（配置事实）。真实证据源（能力注册表 / verified-recipient
   证据的读取半）随连接流切片落地；本切片只装配接线半与运行时法则。
 
+
 P8 wave A2（workspace/ 组合面的生产消费）：createPayswapWorkspaceOverview（wave A 法则
 原样）自此由 desktop main 的受监督账户运行时经 reader 桥 face 消费（法则住 shared
 CONTRACT「P8 wave A2」与 desktop-payswap CONTRACT 法则 8 —— scope 门与逐调用现绑定
 在那两面；本组合面自身不变，零重整形）。
 P8 hotfix（protocols/ 一次性准入消费，2026-12-04）：verification registry 增 `consume`（check-and-set + 确定性 admissionId；法则全文住 shared CONTRACT「P8 hotfix —— 一次性准入消费」）；verifyInboundGate 的 admission 在映射裁决后消费 —— 消费先于 admitted 返回；registry 仍是纯内存、进程生命周期内有效（P8-D 账本迁移时转投影）。
+
+P8 hotfix（authorization/ 参与方装配面，2026-12-04；Finding E）：assemblePayswapParticipantGrantMint 必带 capabilityEvidence（参与方自己的 verifiedCapability 快照；新拒绝码 grant_assembly_capability_evidence_required）；tuple source/recipient 引用改用 shared 内部伪标识词表（payswap-internal:participant:…，永不 participant:/ev- 冒充词表）；mint 增 participantCapabilityEvidence 绑定（additive）。journey 发行门从注册表读取半现取证据，缺席同码拒绝。
+
