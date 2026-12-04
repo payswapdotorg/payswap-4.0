@@ -118,6 +118,22 @@ function obligation(intent: ReturnType<typeof sendIntent>, baselineCost: string)
   };
 }
 
+function bridgeParticipant(participantId: string) {
+  return {
+    kind: "participant-capability" as const,
+    participantId,
+    financialRole: "rail_bridge" as const,
+    verifiedCapability: {
+      evidenceRef: `ev-${participantId}`,
+      source: "participant-account-evidence" as const,
+      verifiedAt: NOW,
+    },
+    authority: { scope: "route-legs" as const },
+    availability: { status: "available" as const, evidenceRef: `ev-${participantId}-avail`, observedAt: NOW },
+    freshnessBoundMs: 3_600_000,
+  };
+}
+
 /** 三方有向环（50/40/30，min 30 → 两条 residual 腿：p-1 20、p-2 10；p-3 全抵消）。 */
 function cycleTrio() {
   return [
@@ -459,5 +475,30 @@ describe("P7 wave C — the coordinated execution saga over a host-owned fake pr
       detail: { note: "dependency_cycle" },
     });
     expect(submissions.length).toBe(0);
+  });
+
+  it("C13: a participant-kind payer is fail-closed without their own grant — halt before their leg, obligation legs still run", () => {
+    const candidate = discoverCycleCandidate();
+    const route = candidate.settlementRoute;
+    if (route === null) throw new Error("no settlement route");
+    const [leg1, leg2] = route.legs;
+    if (leg1 === undefined || leg2 === undefined) throw new Error("expected two legs");
+    const participantPayerCandidate: PayswapOpportunityCandidate = {
+      ...candidate,
+      settlementRoute: { ...route, legs: [leg1, { ...leg2, payer: bridgeParticipant("bridge-p7c") }] },
+    };
+    const verdict = routeVerdictFor(candidate);
+    const handle = createPayswapGrantLedger({ now: () => NOW_MS });
+    appendGrantsForRoutePayers(handle.ledger, handle.minter, participantPayerCandidate);
+    const authority = createPayswapExecutionAuthority({ ledger: handle.ledger });
+    const { port, submissions } = createInMemoryExecutionLegPort();
+    const saga = createPayswapExecutionSaga({ authority, ledger: handle.ledger, port });
+    const outcome = saga.executeRoute(sagaInput(participantPayerCandidate, verdict));
+    expect(outcome).toMatchObject({ kind: "halted" });
+    if (outcome.kind !== "halted") return;
+    expect(outcome.grantRefusal).toMatchObject({ payerPartyKey: "bridge-p7c", reason: "no_grant" });
+    expect(outcome.notAttempted).toEqual([leg2.legId]);
+    expect(outcome.completed.map((l) => l.legId)).toEqual([leg1.legId]);
+    expect(submissions.length).toBe(1);
   });
 });
