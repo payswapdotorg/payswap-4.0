@@ -3563,3 +3563,16 @@ export {
   payswapOfferLifecycleErrorCode,
   type PayswapOfferRegistry,
 } from "#src/payswap/index.js";
+
+// PaySwap P7 wave A: production grant-assembly face (single-principal mint
+// command for admitted intents; issuance law = fail-closed intent binding.
+// Assembly only issues the mint command - minting still goes through the
+// paired minter, preserving the section 1.3 single mint path).
+export {
+  assemblePayswapIntentGrantMint,
+  PAYSWAP_GRANT_ASSEMBLY_REFUSAL_CODES,
+  type PayswapGrantAssemblyRefusalCode,
+  type PayswapIntentGrantAssemblyInput,
+  type PayswapIntentGrantAssemblyVerdict,
+  type PayswapIntentBindingRef,
+} from "#src/payswap/index.js";

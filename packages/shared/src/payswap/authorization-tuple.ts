@@ -77,6 +77,18 @@ export const payswapAuthorizationTupleSchema = z
     route: z.object({ legs: z.array(legSchema).min(1) }).strict(),
     fees: z.object({ maxTotalFees: exactDecimalSchema }).strict(),
     fx: fxSchema.optional(),
+    /** P7 wave A (handoff sec.7): intent binding {intentId, intentRevision, factsDigest} -
+     * authorization binds to the admitted intent's exact identity and material snapshot;
+     * additive optional (legacy P1.7 tuples stay valid) and the production assembly face
+     * refuses mints without it (issuance law, see grantAssembly). */
+    intent: z
+      .object({
+        intentId: z.string().min(1),
+        intentRevision: z.number().int().positive(),
+        factsDigest: z.string().min(1),
+      })
+      .strict()
+      .optional(),
     /** 墙钟过期（epoch ms）—— 过期的 grant 拒绝（N12）。 */
     expiresAt: z.number().int().positive(),
   })
@@ -100,6 +112,7 @@ const TUPLE_BINDING_FIELDS = [
   "recipient",
   "amount",
   "purpose",
+  "intent",
   "route",
   "fees",
   "fx",
@@ -116,12 +129,37 @@ export function evaluatePayswapTupleBinding(
   presented: PayswapAuthorizationTuple,
 ): PayswapTupleBindingVerdict {
   for (const field of TUPLE_BINDING_FIELDS) {
-    if (
-      canonicalJsonStringify(bound[field] as unknown) !==
-      canonicalJsonStringify(presented[field] as unknown)
-    ) {
+    const boundValue = bound[field] as unknown;
+    const presentedValue = presented[field] as unknown;
+    // Optional-field binding law (P7 wave A, fixes a P1.7 defect): absent-on-both-sides
+    // = match; present-on-one-side = deviation on that field (firstDeviation names it) -
+    // never canonicalize undefined (an absent fx used to crash binding evaluation with
+    // PayswapCanonicalizationError "undefined at $").
+    if (boundValue === undefined && presentedValue === undefined) continue;
+    if (boundValue === undefined || presentedValue === undefined) {
+      return { status: "mismatch", firstDeviation: field };
+    }
+    if (canonicalJsonStringify(boundValue) !== canonicalJsonStringify(presentedValue)) {
       return { status: "mismatch", firstDeviation: field };
     }
   }
   return { status: "match" };
+}
+
+/**
+ * P7 wave A - per-leg idempotency key binds the FINANCIAL ACTION:
+ * sha256(canonicalJSON([intentId, intentRevision, legId])). Retries and
+ * re-authorizations of the same action share the key (duplicate-submission
+ * safety - providers dedupe by key); distinct actions never collide. Derived
+ * before minting; the tuple carries keys into its digest (no cycle). Shares the
+ * same canonical JSON implementation as the tuple digest (single-implementation
+ * discipline).
+ */
+export function payswapLegIdempotencyKey(
+  intent: { intentId: string; intentRevision: number },
+  legId: string,
+): string {
+  return createHash("sha256")
+    .update(canonicalJsonStringify([intent.intentId, intent.intentRevision, legId]), "utf8")
+    .digest("hex");
 }

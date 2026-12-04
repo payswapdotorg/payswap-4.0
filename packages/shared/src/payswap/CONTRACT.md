@@ -1120,6 +1120,41 @@ packages A/B/C；`shared/src/payswap/opportunity.ts` 契约半 +
   携带供下游对账（记录的边界，不是沉默的洞）；purpose/description 无协议认证
   来源，同理不投机映射。
 
+**P7 wave A —— 意图绑定授权 grant 与生产装配面（2026-12-04；formal handoff §7
+「Authorization is bound to the principal, intent, amount, currency, recipient,
+route and applicable terms」+ execution-safety checklist；P7 kickoff 指令 2026-12-04）：
+
+- **intent 绑定是一等绑定域**：授权 tuple 加性可选 `intent`
+  {intentId, intentRevision, factsDigest}（strict schema；旧 P1.7 tuple 兼容），
+  进入固定绑定比较序（首个偏差报告覆盖 intent）。绑定 intent A 的 grant 面对
+  意图 B 的 presented tuple → `tuple_deviation`（firstDeviation "intent"）——
+  跨意图 grant 互认即 §7 违规。
+- **发行法则（fail-closed）**：为已准入意图装配的生产 grant 必须携带 intent
+  绑定；装配面缺绑定 = typed 拒绝，不铸造。
+- **幂等键绑定金融动作**：idempotencyKey = sha256(canonicalJSON([intentId,
+  intentRevision, legId])) —— 同一动作（意图+修订+腿）的重试与再授权共享同键
+  （重复提交安全），不同动作永不碰撞；键在铸造前推导，tuple 携键进 digest
+  （无循环）。此法则统一 P7-B/C 的执行幂等语义。
+- **装配面（services authorization/grantAssembly，单主体 mint 命令）**：产出
+  mint 命令（非铸造 —— §1.3 单一铸造路径法则原样，铸造仍只经配对 minter）；
+  拒绝码闭集 grant_assembly_intent_binding_required / _empty_route /
+  _duplicate_leg / _currency_mismatch / _amount_legs_mismatch / _expiry_invalid；
+  腿合计 == 绑定金额（exact 十进制）、单币种；digest 由 payswapTupleDigest
+  独立计算，ledger 端 digest 重算法则不变。
+- **P1.7 机制钉死不变**：单铸造路径、host 分配 authorizationId/sequence、
+  单次原子消费（grant_consumed）、过期拒绝（grant_expired）、principal/source/
+  recipient/amount/purpose/route/fees/fx/expiry 全域 exact 绑定、上下文仅审计
+  注记（旁路上下文永不改变裁决）。
+- **可选域绑定法则（本轮发现并修复的 P1.7 缺陷）**：evaluatePayswapTupleBinding
+  对可选域（fx / intent）缺省-缺省 = match；单侧在场 = 该域偏差
+  （firstDeviation 命名该域）—— 绝不崩溃。现状对缺省 fx 直接 canonical 化
+  undefined → PayswapCanonicalizationError（"undefined at $"）—— 任何无 fx 的
+  tuple 无法完成绑定评估（功能性空洞：崩溃而非 typed 裁决）。RED 行 R4/R5 钉死。
+- RED 证据（2026-12-04）：现状 tuple 无 intent 字段 —— 绑定比较忽略 intent
+  （跨意图 grant 互认）、strict schema 拒绝 intent 字段、装配面与幂等键推导
+  缺席（payswap-p7a-grant-assembly.test.ts 具名导入解析为 undefined → 全部
+  not-a-function 失败 = 特征缺席）。
+
 **P6 wave T —— 正式交接 §3 mandatory production rows 补全（round-A audit 第 4 节 T-B1–T-B5；
 2026-12-03；`shared/src/payswap/route.ts` offer 契约加性扩展 +
 `services/src/payswap/opportunity/opportunityAssembly.ts` 过期裁决 +

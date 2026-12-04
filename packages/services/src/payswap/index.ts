@@ -218,3 +218,12 @@ export {
   payswapOfferLifecycleErrorCode,
   type PayswapOfferRegistry,
 } from "./route/offerRegistry.js";
+
+export {
+  assemblePayswapIntentGrantMint,
+  PAYSWAP_GRANT_ASSEMBLY_REFUSAL_CODES,
+  type PayswapGrantAssemblyRefusalCode,
+  type PayswapIntentGrantAssemblyInput,
+  type PayswapIntentGrantAssemblyVerdict,
+  type PayswapIntentBindingRef,
+} from "./authorization/grantAssembly.js";
