@@ -1120,6 +1120,56 @@ packages A/B/C；`shared/src/payswap/opportunity.ts` 契约半 +
   携带供下游对账（记录的边界，不是沉默的洞）；purpose/description 无协议认证
   来源，同理不投机映射。
 
+**P7 wave D —— 权威 provider 读回 + 对账 + 单一 append-only 阶段标记资金证据账本（2026-12-04；formal
+handoff §7 stage 9-11「provider read-back / reconciliation / final evidence」+
+execution-safety checklist「read-back and reconciliation use authoritative provider
+evidence; financial records are append-only and traceable」；P7 kickoff 指令 2026-12-04）：
+
+- **单一证据账本（services execution/evidenceLedger.ts）**：createPayswapExecutionEvidenceLedger()
+  返回面恰 { append, records } —— 结构无 update/delete 面；append-only：追加与
+  records() 都返回拷贝（外部变异永不泄漏进库）；每事件单调 seq（1 起），插入序即
+  权威序。不是第二个账本：只记执行/读回/对账事实事件 —— 无余额、无头寸、无客户
+  资金面；P1.7 grant ledger（授权事实）与本账本（执行事实）各司其职，永不合并，
+  永不引入 custody/PaySwap 结算账本。
+- **闭集事件词表（caller 不可扩）**：authorization-consumed / leg-submitted /
+  leg-outcome / read-back / reconciliation-verdict；未知 kind → typed
+  `evidence_event_kind_unknown`；每 kind 载荷键集闭合（缺/多字段、敌对枚举 →
+  `evidence_event_payload_invalid`，零副作用）；stage 标记由 kind 派生
+  （user-authorization / execution / provider-read-back / reconciliation），caller
+  不可供 stage。拒绝词汇不入账：gate 拒绝 / 依赖环 / grant 拒绝（未消费）零事件
+  —— 闭集里没有拒绝事件，未发生的事不产生资金证据。
+- **阶段锚定 = 结构化的阶段非蕴含**：后阶段事件必须锚定在前阶段事件上 ——
+  leg-submitted 需同 (operationId, authorizationId) 的 authorization-consumed；
+  leg-outcome 需同 idempotencyKey 的 leg-submitted；read-back 需同 idempotencyKey
+  的 leg-submitted；reconciliation-verdict 需引用在册 read-back 事件
+  （readBackEventId = 其 seq）→ 缺锚 = typed `evidence_anchor_missing`。反向零
+  暗示：消费无提交、提交无结局都是合法权威状态（无任何 API 能从前阶段推出后阶段
+  已发生）。
+- **saga 可选证据布线（executionSaga.ts）**：createPayswapExecutionSaga 增可选
+  evidence 依赖 —— authorizeOnce 成功后追加 authorization-consumed、submitLeg
+  await 前追加 leg-submitted、结局落定后追加 leg-outcome（at = input.now）；
+  evidence 缺席时行为与 P7-C 完全一致（B/C 电池全绿保护）。
+- **读回端口 host 拥有（execution/readBack.ts）**：
+  PayswapExecutionReadBackPort.readBackLeg({ idempotencyKey }) →
+  settled{providerRef, settledAt} | failed{reason} | no-record | pending | unknown；
+  P7 无生产实现（operator 受控 live gate，§10）。端口缺席 → typed
+  `evidence_readback_unavailable` 拒绝、零追加（无 adapter 即无读回，不猜 ——
+  P2.2 读回缺席面同款纪律）。
+- **对账 closes against provider evidence（reconcilePayswapExecution）**：对每个有
+  leg-submitted 且无终结裁决的幂等键恰调一次读回端口；裁决闭集 settled / failed /
+  no-provider-record / open-pending / indeterminate + contradiction 位：local
+  failed + provider settled → settled + contradiction true（资金效果在案 —— 绝不
+  静默忽略）；local 提交主张 + provider no-record → no-provider-record +
+  contradiction true；provider pending → open-pending；provider unknown / 端口异常
+  → indeterminate（read-back 事件照常入账，异常记 unknown 证据）。对账是纯读侧 +
+  追加 —— 永不提交、永不写 provider。
+- **unknown ≠ failed ≠ settled；provider response ≠ settlement**：local unknown 在
+  权威 read-back 前保持 unknown；providerRef / RPC 收悉不是结算 —— 只有对账裁决
+  settled（权威 provider 终局证据）才关闭；纯执行后账本零 read-back / 零 verdict
+  事件（账本内无任何 settlement 主张）。open-pending / indeterminate 可重开
+  （append-only 演进：新事件追加，旧事件逐字保留）；终结裁决（settled / failed /
+  no-provider-record）后同键不再重问。
+
 **P7 wave C —— 协调执行引擎（saga，host 拥有的假 provider 端口）（2026-12-04；formal
 handoff §7 stage 8「Execution runs only through the coordinated engine, per-leg
 authorized」+ execution-safety checklist；P7 kickoff 指令 2026-12-04）：
