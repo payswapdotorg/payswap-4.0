@@ -255,3 +255,20 @@ export {
   type PayswapExecutionLegPort,
   type PayswapExecutionLegSubmission,
 } from "./execution/executionPort.js";
+export {
+  createPayswapExecutionEvidenceLedger,
+  type PayswapEvidenceAppendInput,
+  type PayswapEvidenceAppendResult,
+  type PayswapEvidenceEventKind,
+  type PayswapEvidenceEventRecord,
+  type PayswapEvidenceStage,
+  type PayswapExecutionEvidenceLedger,
+  type PayswapReconciliationVerdict,
+} from "./execution/evidenceLedger.js";
+export {
+  reconcilePayswapExecution,
+  type PayswapExecutionReadBackPort,
+  type PayswapReadBackOutcome,
+  type PayswapReconciledLeg,
+  type PayswapReconciliationOutcome,
+} from "./execution/readBack.js";

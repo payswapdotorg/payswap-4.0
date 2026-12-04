@@ -3609,3 +3609,25 @@ export {
   type PayswapExecutionLegSubmission,
   type PayswapGreenGrantSearch,
 } from "#src/payswap/index.js";
+
+
+// PaySwap P7 wave D: authoritative provider read-back + reconciliation + the single
+// append-only stage-tagged financial evidence ledger (closed event vocabulary;
+// structural stage anchoring = non-implication; unknown != failed != settled;
+// provider response is not settlement until reconciliation closes against
+// authoritative provider evidence; no production read-back port in P7).
+export {
+  createPayswapExecutionEvidenceLedger,
+  reconcilePayswapExecution,
+  type PayswapEvidenceAppendInput,
+  type PayswapEvidenceAppendResult,
+  type PayswapEvidenceEventKind,
+  type PayswapEvidenceEventRecord,
+  type PayswapEvidenceStage,
+  type PayswapExecutionEvidenceLedger,
+  type PayswapExecutionReadBackPort,
+  type PayswapReadBackOutcome,
+  type PayswapReconciledLeg,
+  type PayswapReconciliationOutcome,
+  type PayswapReconciliationVerdict,
+} from "#src/payswap/index.js";
