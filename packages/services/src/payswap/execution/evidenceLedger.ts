@@ -157,6 +157,31 @@ export interface PayswapExecutionEvidenceLedger {
   readonly records: () => readonly PayswapEvidenceEventRecord[];
 }
 
+/**
+ * P8 wave D2 —— durable 账本读面验链失败（篡改）的 typed 错误。
+ *
+ * P7-D 内存账本不会抛；durable 适配器在 `records()` 读面验链失败时抛出。
+ * 对账捕获后返回 `evidence_chain_tampered`（绝不把篡改当作空账本/无事件）。
+ */
+export class PayswapEvidenceChainTamperedError extends Error {
+  readonly code = "evidence_chain_tampered" as const;
+
+  constructor() {
+    super("PaySwap evidence ledger chain failed verification");
+    this.name = "PayswapEvidenceChainTamperedError";
+  }
+}
+
+/** 跨实例/跨 realm 安全的结构化判据（durable 适配器与对账共用）。 */
+export function isPayswapEvidenceChainTamperedError(error: unknown): boolean {
+  if (error instanceof PayswapEvidenceChainTamperedError) return true;
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    (error as { readonly code?: unknown }).code === "evidence_chain_tampered"
+  );
+}
+
 /** 每 kind 的闭合载荷键集 + 必需/可选字符串域。 */
 interface PayloadSpec {
   readonly required: readonly string[];

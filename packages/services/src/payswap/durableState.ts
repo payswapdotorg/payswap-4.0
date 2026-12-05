@@ -186,16 +186,26 @@ export function createPayswapDurableStateStore(options: { databasePath: string }
       case "authorization-consumed":
         return true;
       case "leg-submitted":
+        // P8-D2 精确 tuple：payer 也是锚字段（证据表无 payer 列，读数走 JSON1）；
+        // 同 operationId + authorizationId 也不能换 payer 入账。
         return anchorExists(
           "SELECT 1 FROM payswap_evidence WHERE kind = 'authorization-consumed'"
-            + " AND operation_id = ? AND authorization_id = ? LIMIT 1",
-          [record.operationId as string, record.authorizationId as string],
+            + " AND operation_id = ? AND authorization_id = ?"
+            + " AND json_extract(payload, '$.payerPartyKey') = ? LIMIT 1",
+          [record.operationId as string, record.authorizationId as string, record.payerPartyKey as string],
         );
       case "leg-outcome":
+        // P8-D2 精确 tuple：authorizationId 与 operationId 都必须匹配提交事实。
         return anchorExists(
           "SELECT 1 FROM payswap_evidence WHERE kind = 'leg-submitted'"
-            + " AND idempotency_key = ? AND leg_id = ? AND operation_id = ? LIMIT 1",
-          [record.idempotencyKey as string, record.legId as string, record.operationId as string],
+            + " AND idempotency_key = ? AND leg_id = ? AND operation_id = ?"
+            + " AND authorization_id = ? LIMIT 1",
+          [
+            record.idempotencyKey as string,
+            record.legId as string,
+            record.operationId as string,
+            record.authorizationId as string,
+          ],
         );
       case "read-back":
         return anchorExists(

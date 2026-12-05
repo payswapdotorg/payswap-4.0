@@ -31,11 +31,13 @@ import { describe, expect, it } from "vitest";
 import {
   assemblePayswapIntentGrantMint,
   createPayswapExecutionAuthority,
+  createPayswapExecutionEvidenceLedger,
   createPayswapExecutionSaga,
   discoverPayswapOpportunities,
   evaluatePayswapRoutes,
   type PayswapCapabilityRecord,
   type PayswapEligibilityAnswer,
+  type PayswapExecutionEvidenceLedger,
   type PayswapExecutionLegOutcome,
   type PayswapExecutionLegPort,
   type PayswapExecutionLegSubmission,
@@ -292,8 +294,58 @@ function freshFixture(program?: (legId: string) => "submitted" | "failed" | "unk
   const grantRecords = appendGrantsForRoutePayers(handle.ledger, handle.minter, candidate);
   const authority = createPayswapExecutionAuthority({ ledger: handle.ledger });
   const { port, submissions } = createInMemoryExecutionLegPort(program);
-  const saga = createPayswapExecutionSaga({ authority, ledger: handle.ledger, port });
-  return { candidate, verdict, handle, grantRecords, authority, port, submissions, saga };
+  const evidence = createPayswapExecutionEvidenceLedger();
+  const saga = createPayswapExecutionSaga({ authority, ledger: handle.ledger, port, evidence });
+  return { candidate, verdict, handle, grantRecords, authority, port, submissions, evidence, saga };
+}
+
+type EvidenceFailureBehavior =
+  | "ok"
+  | "reject-authorization-consumed"
+  | "reject-leg-submitted"
+  | "reject-leg-outcome"
+  | "throw-on-append"
+  | "malformed-append";
+
+/** P8-D2 控制面：指定 kind 的 append 拒绝/抛错/畸形返回，其余照常入账。 */
+function createControlledEvidenceLedger(behavior: EvidenceFailureBehavior): PayswapExecutionEvidenceLedger {
+  const inner = createPayswapExecutionEvidenceLedger();
+  return {
+    append: (input) => {
+      if (behavior === "throw-on-append") throw new Error("evidence store unavailable");
+      if (behavior === "malformed-append") return { status: "appended" } as never;
+      if (behavior.startsWith("reject-") && behavior.slice("reject-".length) === input.kind) {
+        return { status: "refused", code: "evidence_anchor_missing" };
+      }
+      return inner.append(input);
+    },
+    records: () => inner.records(),
+  };
+}
+
+function freshFixtureWithEvidence(behavior: EvidenceFailureBehavior) {
+  const candidate = discoverCycleCandidate();
+  const verdict = routeVerdictFor(candidate);
+  const handle = createPayswapGrantLedger({ now: () => NOW_MS });
+  const grantRecords = appendGrantsForRoutePayers(handle.ledger, handle.minter, candidate);
+  const authority = createPayswapExecutionAuthority({ ledger: handle.ledger });
+  const { port, submissions } = createInMemoryExecutionLegPort();
+  const evidence = createControlledEvidenceLedger(behavior);
+  const saga = createPayswapExecutionSaga({ authority, ledger: handle.ledger, port, evidence });
+  return { candidate, verdict, handle, grantRecords, authority, port, submissions, evidence, saga };
+}
+
+/** saga 的确定性执行序 = legId 升序（与执行器排序法则同式）。 */
+function orderedRouteLegs(candidate: PayswapOpportunityCandidate) {
+  const route = candidate.settlementRoute;
+  if (route === null) throw new Error("no settlement route");
+  return [...route.legs].sort((a, b) => (a.legId < b.legId ? -1 : a.legId > b.legId ? 1 : 0));
+}
+
+function payerOfRouteLeg(leg: ReturnType<typeof orderedRouteLegs>[number]): string {
+  if (leg.payer.kind === "connected-account") return leg.payer.principalId;
+  if (leg.payer.kind === "participant-capability") return leg.payer.participantId;
+  throw new Error("unexpected payer kind");
 }
 
 describe("P7 wave C — the coordinated execution saga over a host-owned fake provider port", () => {
@@ -358,7 +410,12 @@ describe("P7 wave C — the coordinated execution saga over a host-owned fake pr
     const grantRecords = appendGrantsForRoutePayers(handle.ledger, handle.minter, candidate);
     const authority = createPayswapExecutionAuthority({ ledger: handle.ledger });
     const { port, submissions } = createInMemoryExecutionLegPort((legId) => (legId.endsWith(":leg-1") ? "failed" : "submitted"));
-    const saga = createPayswapExecutionSaga({ authority, ledger: handle.ledger, port });
+    const saga = createPayswapExecutionSaga({
+      authority,
+      ledger: handle.ledger,
+      port,
+      evidence: createPayswapExecutionEvidenceLedger(),
+    });
     const outcome = await saga.executeRoute(sagaInput(candidate, verdict));
     expect(outcome).toMatchObject({ kind: "halted" });
     if (outcome.kind !== "halted") return;
@@ -380,7 +437,12 @@ describe("P7 wave C — the coordinated execution saga over a host-owned fake pr
     const grantRecords = appendGrantsForRoutePayers(handle.ledger, handle.minter, candidate);
     const authority = createPayswapExecutionAuthority({ ledger: handle.ledger });
     const { port, submissions } = createInMemoryExecutionLegPort((legId) => (legId.endsWith(":leg-1") ? "unknown" : "submitted"));
-    const saga = createPayswapExecutionSaga({ authority, ledger: handle.ledger, port });
+    const saga = createPayswapExecutionSaga({
+      authority,
+      ledger: handle.ledger,
+      port,
+      evidence: createPayswapExecutionEvidenceLedger(),
+    });
     const outcome = await saga.executeRoute(sagaInput(candidate, verdict));
     expect(outcome).toMatchObject({ kind: "halted" });
     if (outcome.kind !== "halted") return;
@@ -469,7 +531,12 @@ describe("P7 wave C — the coordinated execution saga over a host-owned fake pr
     appendGrantsForRoutePayers(handle.ledger, handle.minter, cyclic);
     const authority = createPayswapExecutionAuthority({ ledger: handle.ledger });
     const { port, submissions } = createInMemoryExecutionLegPort();
-    const saga = createPayswapExecutionSaga({ authority, ledger: handle.ledger, port });
+    const saga = createPayswapExecutionSaga({
+      authority,
+      ledger: handle.ledger,
+      port,
+      evidence: createPayswapExecutionEvidenceLedger(),
+    });
     const outcome = await saga.executeRoute(sagaInput(cyclic, verdict));
     expect(outcome).toMatchObject({
       kind: "refused",
@@ -495,7 +562,12 @@ describe("P7 wave C — the coordinated execution saga over a host-owned fake pr
     appendGrantsForRoutePayers(handle.ledger, handle.minter, participantPayerCandidate);
     const authority = createPayswapExecutionAuthority({ ledger: handle.ledger });
     const { port, submissions } = createInMemoryExecutionLegPort();
-    const saga = createPayswapExecutionSaga({ authority, ledger: handle.ledger, port });
+    const saga = createPayswapExecutionSaga({
+      authority,
+      ledger: handle.ledger,
+      port,
+      evidence: createPayswapExecutionEvidenceLedger(),
+    });
     const outcome = await saga.executeRoute(sagaInput(participantPayerCandidate, verdict));
     expect(outcome).toMatchObject({ kind: "halted" });
     if (outcome.kind !== "halted") return;
@@ -503,5 +575,152 @@ describe("P7 wave C — the coordinated execution saga over a host-owned fake pr
     expect(outcome.notAttempted).toEqual([leg2.legId]);
     expect(outcome.completed.map((l) => l.legId)).toEqual([leg1.legId]);
     expect(submissions.length).toBe(1);
+  });
+});
+
+/**
+ * P8 wave D2 —— 执行证据强制与恢复态（shared CONTRACT「P8 wave D2」）：
+ * 构造必带账本；三处 append 结果逐次检查；提交前失败零 provider 触达；结局后
+ * 失败保留 provider 事实但绝不 executed；证据缺口 = 全面停止 + recoveryRequired。
+ */
+describe("P8 wave D2 — execution evidence is mandatory and every append is load-bearing", () => {
+  it("E1: construction without an evidence ledger is refused — no silent execution path", () => {
+    const candidate = discoverCycleCandidate();
+    const handle = createPayswapGrantLedger({ now: () => NOW_MS });
+    appendGrantsForRoutePayers(handle.ledger, handle.minter, candidate);
+    const authority = createPayswapExecutionAuthority({ ledger: handle.ledger });
+    const { port } = createInMemoryExecutionLegPort();
+    expect(() => createPayswapExecutionSaga({ authority, ledger: handle.ledger, port } as never)).toThrow(
+      /evidence/i,
+    );
+  });
+
+  it("E2: an authorization-consumed append refusal after grant consumption halts before any provider touch — the grant stays consumed and recovery is required", async () => {
+    const fx = freshFixtureWithEvidence("reject-authorization-consumed");
+    const [firstLeg] = orderedRouteLegs(fx.candidate);
+    if (firstLeg === undefined) throw new Error("expected ordered legs");
+    const firstPayer = payerOfRouteLeg(firstLeg);
+    const outcome = await fx.saga.executeRoute(sagaInput(fx.candidate, fx.verdict));
+    expect(outcome).toMatchObject({
+      kind: "halted",
+      completed: [],
+      failed: [],
+      unknown: [],
+      evidenceFailure: {
+        stage: "authorization-consumed",
+        code: "evidence_anchor_missing",
+        operationId: OPERATION_ID,
+        payerPartyKey: firstPayer,
+        recoveryRequired: true,
+      },
+    });
+    if (outcome.kind !== "halted") return;
+    expect(outcome.evidenceFailure?.authorizationId).toBe(fx.grantRecords.get(firstPayer)!.authorizationId);
+    expect([...outcome.notAttempted].sort()).toEqual(orderedRouteLegs(fx.candidate).map((leg) => leg.legId));
+    expect(fx.submissions.length).toBe(0);
+    // 授权已原子消费 —— 证据失败不回滚 grant；恢复依 evidenceFailure 锚点。
+    expect(fx.grantRecords.get(firstPayer)!.consumedAt).toBeDefined();
+    const untouchedPayer = fx.grantRecords.keys().find((payer) => payer !== firstPayer);
+    if (untouchedPayer !== undefined) {
+      expect(fx.grantRecords.get(untouchedPayer)!.consumedAt).toBeUndefined();
+    }
+  });
+
+  it("E3: a leg-submitted append refusal is caught before the provider call — zero submissions, consume-only ledger, recovery required", async () => {
+    const fx = freshFixtureWithEvidence("reject-leg-submitted");
+    const [firstLeg, secondLeg] = orderedRouteLegs(fx.candidate);
+    if (firstLeg === undefined || secondLeg === undefined) throw new Error("expected two ordered legs");
+    const firstPayer = payerOfRouteLeg(firstLeg);
+    const outcome = await fx.saga.executeRoute(sagaInput(fx.candidate, fx.verdict));
+    expect(outcome).toMatchObject({
+      kind: "halted",
+      completed: [],
+      failed: [],
+      unknown: [],
+      evidenceFailure: {
+        stage: "leg-submitted",
+        code: "evidence_anchor_missing",
+        operationId: OPERATION_ID,
+        legId: firstLeg.legId,
+        payerPartyKey: firstPayer,
+        recoveryRequired: true,
+      },
+    });
+    if (outcome.kind !== "halted") return;
+    expect([...outcome.notAttempted].sort()).toEqual([firstLeg.legId, secondLeg.legId].sort());
+    expect(fx.submissions.length).toBe(0);
+    expect(fx.grantRecords.get(firstPayer)!.consumedAt).toBeDefined();
+    expect(fx.evidence.records().map((record) => record.kind)).toEqual(["authorization-consumed"]);
+  });
+
+  it("E4: a leg-outcome append refusal preserves the provider fact but halts immediately — never executed, no further legs", async () => {
+    const fx = freshFixtureWithEvidence("reject-leg-outcome");
+    const [firstLeg, secondLeg] = orderedRouteLegs(fx.candidate);
+    if (firstLeg === undefined || secondLeg === undefined) throw new Error("expected two ordered legs");
+    const firstPayer = payerOfRouteLeg(firstLeg);
+    const outcome = await fx.saga.executeRoute(sagaInput(fx.candidate, fx.verdict));
+    expect(outcome).toMatchObject({
+      kind: "halted",
+      evidenceFailure: {
+        stage: "leg-outcome",
+        code: "evidence_anchor_missing",
+        operationId: OPERATION_ID,
+        legId: firstLeg.legId,
+        payerPartyKey: firstPayer,
+        recoveryRequired: true,
+      },
+    });
+    if (outcome.kind !== "halted") return;
+    // provider 已返回 submitted —— 事实进 completed，但证据缺口禁止 executed。
+    expect(outcome.completed.map((leg) => leg.legId)).toEqual([firstLeg.legId]);
+    expect(outcome.failed).toEqual([]);
+    expect(outcome.unknown).toEqual([]);
+    expect(outcome.notAttempted).toEqual([secondLeg.legId]);
+    expect(fx.submissions.map((submission) => submission.legId)).toEqual([firstLeg.legId]);
+    expect(fx.evidence.records().map((record) => record.kind)).toEqual([
+      "authorization-consumed",
+      "leg-submitted",
+    ]);
+  });
+
+  it("E5: a throwing evidence append is a typed evidence failure, not an unhandled crash", async () => {
+    const fx = freshFixtureWithEvidence("throw-on-append");
+    const outcome = await fx.saga.executeRoute(sagaInput(fx.candidate, fx.verdict));
+    expect(outcome).toMatchObject({
+      kind: "halted",
+      evidenceFailure: {
+        stage: "authorization-consumed",
+        code: "evidence_append_failed",
+        operationId: OPERATION_ID,
+        recoveryRequired: true,
+      },
+    });
+    expect(fx.submissions.length).toBe(0);
+  });
+
+  it("E6: a malformed append result (claimed appended without a record) is refused fail-closed", async () => {
+    const fx = freshFixtureWithEvidence("malformed-append");
+    const outcome = await fx.saga.executeRoute(sagaInput(fx.candidate, fx.verdict));
+    expect(outcome).toMatchObject({
+      kind: "halted",
+      evidenceFailure: {
+        stage: "authorization-consumed",
+        code: "evidence_append_failed",
+        operationId: OPERATION_ID,
+        recoveryRequired: true,
+      },
+    });
+    expect(fx.submissions.length).toBe(0);
+  });
+
+  it("E7: a green run stays executed and the ledger carries the complete consume < submit < outcome chain", async () => {
+    const fx = freshFixtureWithEvidence("ok");
+    const outcome = await fx.saga.executeRoute(sagaInput(fx.candidate, fx.verdict));
+    expect(outcome.kind).toBe("executed");
+    expect(outcome).not.toHaveProperty("evidenceFailure");
+    const kinds = fx.evidence.records().map((record) => record.kind);
+    expect(kinds.filter((kind) => kind === "authorization-consumed").length).toBe(2);
+    expect(kinds.filter((kind) => kind === "leg-submitted").length).toBe(2);
+    expect(kinds.filter((kind) => kind === "leg-outcome").length).toBe(2);
   });
 });

@@ -1804,3 +1804,34 @@ Windows production assembly and covered by CI」的落地半；`account-reader-b
   可选改为**必选**（生产装配唯一路径；无账本 = 构造拒绝，不是静默降级）。
 - **边界不变**：非托管、无客户资金面、非第二账本（P1.7 grant ledger 仍管授权事实）；
   live gate 仍由操作员单独控制（§10）；Windows 单一 MVP 验收目标。
+
+**P8 wave D2 —— 执行证据强制与恢复态（2026-12-05 立法；RED 电池先行）。** 法则（normative）：
+- **构造即强制**：`createPayswapExecutionSaga` 的 evidence 依赖是必选（类型 + 运行时双重）；
+  缺席/畸形 = 抛错（构造拒绝），绝不静默降级到无证据执行；生产装配是唯一路径。
+- **逐次 append 皆为承重**：authorization-consumed / leg-submitted / leg-outcome 三处
+  append 结果都被检查；refused、抛错或畸形返回 = 证据失败。拒绝码闭集保持 P7-D 三码，
+  另加装配级 `evidence_append_failed`（异常/畸形返回）。
+- **提交前失败 = 零 provider 触达**：authorization-consumed 失败（grant 已消费）或
+  leg-submitted 失败（未提交）→ 该腿与全部剩余腿 notAttempted，端口零调用；grant
+  保持已消费（不可回滚），结果 = halted + evidenceFailure + recoveryRequired。
+- **结局后失败 = 事实保留、绝不 executed**：provider 已返回结局而 leg-outcome append
+  失败 → 结局仍进 completed/failed/unknown（provider 事实不丢弃），但立即全面停止、
+  剩余腿 notAttempted、halted + evidenceFailure；任何证据缺口都不得返回 executed。
+- **全面停止**：证据失败后不再尝试任何腿（独立或依赖）—— 不做盲目回滚、不继续
+  积累不可入账的资金效果；恢复由操作员依 evidenceFailure 锚点（operationId /
+  authorizationId / payerPartyKey / legId）处置。
+- **evidenceFailure 形状（闭集）**：`{ stage: authorization-consumed | leg-submitted |
+  leg-outcome; code: evidence_event_kind_unknown | evidence_event_payload_invalid |
+  evidence_anchor_missing | evidence_append_failed; operationId; legId?;
+  authorizationId; payerPartyKey; recoveryRequired: true }`。
+- **锚定 = 精确 tuple**（durable 证据表）：leg-submitted ← authorization-consumed 必须同
+  operationId + authorizationId + payerPartyKey；leg-outcome ← leg-submitted 必须同
+  operationId + authorizationId + legId + idempotencyKey；read-back ← leg-submitted 必须同
+  legId + idempotencyKey；reconciliation-verdict ← read-back 必须同 seq + legId +
+  idempotencyKey。任一字段错配 = evidence_anchor_missing，零副作用。
+- **durable 执行账本适配器**：`createPayswapDurableExecutionEvidenceLedger(store)` 提供
+  `append`（直映 appendEvidence）、`records`（读面验链；篡改抛 typed
+  `evidence_chain_tampered`）与 `read`（typed 结果）。对账遇篡改 → 返回
+  `{ kind: "refused", code: "evidence_chain_tampered" }`，零 read-back 端口调用。
+- **边界不变**：非托管、无客户资金面、非第二账本；live gate 仍由操作员单独控制（§10）；
+  Windows 单一 MVP 验收目标。

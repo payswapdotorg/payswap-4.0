@@ -237,3 +237,5 @@ P8 hotfix（protocols/ 一次性准入消费，2026-12-04）：verification regi
 
 P8 hotfix（authorization/ 参与方装配面，2026-12-04；Finding E）：assemblePayswapParticipantGrantMint 必带 capabilityEvidence（参与方自己的 verifiedCapability 快照；新拒绝码 grant_assembly_capability_evidence_required）；tuple source/recipient 引用改用 shared 内部伪标识词表（payswap-internal:participant:…，永不 participant:/ev- 冒充词表）；mint 增 participantCapabilityEvidence 绑定（additive）。journey 发行门从注册表读取半现取证据，缺席同码拒绝。
 
+P8 wave D2（execution/ 证据强制与恢复态，2026-12-05）：法则全文住 shared CONTRACT「P8 wave D2」；saga 构造必带证据账本（缺席抛错，类型 + 运行时双重），authorization-consumed / leg-submitted / leg-outcome 三处 append 结果逐次检查；提交前失败零 provider 触达、结局后失败保留 provider 事实但绝不 executed，两者皆为全面停止 + evidenceFailure + recoveryRequired；durable 执行账本适配器（durableStateEvidenceLedger.ts）读面验链，篡改 → 对账 typed 拒绝 evidence_chain_tampered、零 read-back 端口调用。
+

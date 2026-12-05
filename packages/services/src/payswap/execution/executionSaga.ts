@@ -42,7 +42,10 @@ import type {
   PayswapExecutionLegPort,
   PayswapExecutionLegSubmission,
 } from "./executionPort.js";
-import type { PayswapExecutionEvidenceLedger } from "./evidenceLedger.js";
+import type {
+  PayswapEvidenceAppendInput,
+  PayswapExecutionEvidenceLedger,
+} from "./evidenceLedger.js";
 
 export interface PayswapExecutedLegRecord {
   readonly legId: string;
@@ -53,6 +56,29 @@ export interface PayswapExecutedLegRecord {
   readonly providerRef?: string;
   readonly reason?: string;
   readonly note?: string;
+}
+
+/**
+ * P8-D2 —— 证据缺口（构造拒绝之外的唯一证据失败面）。
+ *
+ * 出现即 recoveryRequired：grant 可能已消费、provider 可能已触达；operator 依
+ * operationId / authorizationId / payerPartyKey / legId 锚点恢复。任何证据缺口
+ * 都不得返回 executed。
+ */
+export type PayswapExecutionEvidenceFailureCode =
+  | "evidence_event_kind_unknown"
+  | "evidence_event_payload_invalid"
+  | "evidence_anchor_missing"
+  | "evidence_append_failed";
+
+export interface PayswapExecutionEvidenceFailure {
+  readonly stage: "authorization-consumed" | "leg-submitted" | "leg-outcome";
+  readonly code: PayswapExecutionEvidenceFailureCode;
+  readonly operationId: string;
+  readonly legId?: string;
+  readonly authorizationId: string;
+  readonly payerPartyKey: string;
+  readonly recoveryRequired: true;
 }
 
 export type PayswapExecutionSagaVerdict =
@@ -72,6 +98,7 @@ export type PayswapExecutionSagaVerdict =
         readonly payerPartyKey: string;
         readonly reason: PayswapGrantRefusalReason;
       };
+      readonly evidenceFailure?: PayswapExecutionEvidenceFailure;
     }
   | { readonly kind: "executed"; readonly legs: readonly PayswapExecutedLegRecord[] };
 
@@ -85,9 +112,11 @@ export interface PayswapExecutionSagaDependencies {
   readonly authority: PayswapExecutionAuthority;
   readonly ledger: PayswapGrantLedger;
   readonly port: PayswapExecutionLegPort;
-  /** 可选证据账本（P7 wave D）：在位时消费/提交/结局事实按序入账；
-   * 缺席时行为与 P7-C 完全一致（B/C 电池全绿保护）。 */
-  readonly evidence?: PayswapExecutionEvidenceLedger;
+  /**
+   * P8-D2：**必选**证据账本 —— 消费/提交/结局事实按序入账；缺席或畸形 =
+   * 构造拒绝（类型 + 运行时双重），绝不静默降级到无证据执行。
+   */
+  readonly evidence: PayswapExecutionEvidenceLedger;
 }
 
 /**
@@ -116,9 +145,74 @@ function findGreenParticipantGrant(params: {
 export function createPayswapExecutionSaga(
   deps: PayswapExecutionSagaDependencies,
 ): PayswapExecutionSaga {
+  // P8-D2 构造拒绝：类型面已必选，运行时再守一次（JS caller / 畸形依赖）。
+  const evidence = (deps as { readonly evidence?: PayswapExecutionEvidenceLedger }).evidence;
+  if (
+    evidence === undefined ||
+    evidence === null ||
+    typeof evidence.append !== "function" ||
+    typeof evidence.records !== "function"
+  ) {
+    throw new Error(
+      "PaySwap execution saga requires an evidence ledger (P8 wave D2: no ledger = construction refusal)",
+    );
+  }
   return {
     async executeRoute(input): Promise<PayswapExecutionSagaVerdict> {
       const { operationId } = input;
+      let evidenceFailure: PayswapExecutionEvidenceFailure | undefined;
+
+      /** 逐次承重：任何 refused/抛错/畸形返回 = 证据失败（typed，绝不静默继续）。 */
+      const appendEvidence = (
+        event: PayswapEvidenceAppendInput,
+        anchor: {
+          readonly stage: PayswapExecutionEvidenceFailure["stage"];
+          readonly operationId: string;
+          readonly legId?: string;
+          readonly authorizationId: string;
+          readonly payerPartyKey: string;
+        },
+      ): boolean => {
+        let raw: unknown;
+        try {
+          raw = evidence.append(event);
+        } catch {
+          evidenceFailure = { ...anchor, code: "evidence_append_failed", recoveryRequired: true };
+          return false;
+        }
+        if (
+          typeof raw === "object" &&
+          raw !== null &&
+          (raw as { readonly status?: unknown }).status === "appended"
+        ) {
+          // P8-D2 畸形返回守门：claimed appended 必须携带结构良好的在册记录
+          // （kind 与入参一致、seq 为正整数、stage 存在）—— 否则视同 append 失败。
+          const appendedRecord = (raw as { readonly record?: unknown }).record;
+          if (
+            typeof appendedRecord === "object" &&
+            appendedRecord !== null &&
+            (appendedRecord as { readonly kind?: unknown }).kind === event.kind &&
+            Number.isInteger((appendedRecord as { readonly seq?: unknown }).seq) &&
+            ((appendedRecord as { readonly seq: number }).seq > 0) &&
+            typeof (appendedRecord as { readonly stage?: unknown }).stage === "string"
+          ) {
+            return true;
+          }
+          evidenceFailure = { ...anchor, code: "evidence_append_failed", recoveryRequired: true };
+          return false;
+        }
+        const codeValue =
+          typeof raw === "object" && raw !== null ? (raw as { readonly code?: unknown }).code : undefined;
+        const code: PayswapExecutionEvidenceFailureCode =
+          codeValue === "evidence_event_kind_unknown" ||
+          codeValue === "evidence_event_payload_invalid" ||
+          codeValue === "evidence_anchor_missing" ||
+          codeValue === "evidence_append_failed"
+            ? codeValue
+            : "evidence_append_failed";
+        evidenceFailure = { ...anchor, code, recoveryRequired: true };
+        return false;
+      };
 
       // ---- 1) P7-B 资格门先行：refused 原样透传（端口零触达、零消费）----
       const gateVerdict = deps.authority.evaluateExecution(input);
@@ -242,9 +336,15 @@ export function createPayswapExecutionSaga(
 
       /** 每 payer 恰好一次 authorizeOperation（原子消费；拒绝即 halt 该 payer 的腿）。
        * 消费状态以 ledger 为准 —— authorizedAuthorizationIds 只避免对同一 grant 的
-       * 重复 authorize 调用（重复本会被 ledger 拒绝为 grant_consumed）。 */
-      const authorizeOnce = (payerKey: string, grant: PayswapGrantRecord): boolean => {
-        if (authorizedAuthorizationIds.has(grant.authorizationId)) return true;
+       * 重复 authorize 调用（重复本会被 ledger 拒绝为 grant_consumed）。
+       *
+       * P8-D2：消费成功但证据入账失败 = 恢复态 —— grant 已消费不可回滚，但绝不
+       * 继续提交（端口零触达）；调用方立即全面停止。 */
+      const authorizeOnce = (
+        payerKey: string,
+        grant: PayswapGrantRecord,
+      ): "authorized" | "grant-refused" | "evidence-failed" => {
+        if (authorizedAuthorizationIds.has(grant.authorizationId)) return "authorized";
         const verdict = deps.ledger.authorizeOperation({
           authorizationId: grant.authorizationId,
           presentedTuple: grant.tuple,
@@ -253,23 +353,36 @@ export function createPayswapExecutionSaga(
         });
         if (verdict.status !== "authorized") {
           grantRefusal = { payerPartyKey: payerKey, reason: verdict.reason };
-          return false;
+          return "grant-refused";
         }
         authorizedAuthorizationIds.add(grant.authorizationId);
         authorizedGrants.set(payerKey, grant);
         // P7-D 证据：消费事实入账（锚定根事件 —— 同 (operationId, authorizationId)）。
-        deps.evidence?.append({
-          kind: "authorization-consumed",
-          at: input.now,
-          operationId,
-          authorizationId: grant.authorizationId,
-          payerPartyKey: payerKey,
-        });
-        return true;
+        const appended = appendEvidence(
+          {
+            kind: "authorization-consumed",
+            at: input.now,
+            operationId,
+            authorizationId: grant.authorizationId,
+            payerPartyKey: payerKey,
+          },
+          {
+            stage: "authorization-consumed",
+            operationId,
+            authorizationId: grant.authorizationId,
+            payerPartyKey: payerKey,
+          },
+        );
+        return appended ? "authorized" : "evidence-failed";
       };
 
       for (const legId of order) {
         const leg = byId.get(legId)!;
+        if (evidenceFailure !== undefined) {
+          // P8-D2 全面停止：证据链已断，后续腿（独立或依赖）一律不尝试。
+          notAttempted.push(legId);
+          continue;
+        }
         if (barred.has(legId)) {
           notAttempted.push(legId);
           continue;
@@ -302,7 +415,8 @@ export function createPayswapExecutionSaga(
             notAttempted.push(legId);
             continue;
           }
-          if (!authorizeOnce(payer.id, participantGrant)) {
+          const participantAuthorization = authorizeOnce(payer.id, participantGrant);
+          if (participantAuthorization !== "authorized") {
             notAttempted.push(legId);
             continue;
           }
@@ -334,7 +448,8 @@ export function createPayswapExecutionSaga(
             }
             selectedGrants.set(payer.id, search.record);
           }
-          if (!authorizeOnce(payer.id, selectedGrants.get(payer.id)!)) {
+          const principalAuthorization = authorizeOnce(payer.id, selectedGrants.get(payer.id)!);
+          if (principalAuthorization !== "authorized") {
             notAttempted.push(legId);
             continue;
           }
@@ -366,17 +481,31 @@ export function createPayswapExecutionSaga(
           operationId,
         };
         // P7-D 证据：提交事实入账（await 之前 —— 提交 ≠ 结局是合法中间态）。
-        deps.evidence?.append({
-          kind: "leg-submitted",
-          at: input.now,
-          operationId,
-          legId,
-          idempotencyKey: submission.idempotencyKey,
-          authorizationId: submission.authorizationId,
-          payerPartyKey: payer.id,
-          providerOperation: submission.providerOperation,
-          amount: submission.amount,
-        });
+        // P8-D2：入账失败 = 端口零触达（提交前证据缺口绝不触达 provider）。
+        const submittedAppended = appendEvidence(
+          {
+            kind: "leg-submitted",
+            at: input.now,
+            operationId,
+            legId,
+            idempotencyKey: submission.idempotencyKey,
+            authorizationId: submission.authorizationId,
+            payerPartyKey: payer.id,
+            providerOperation: submission.providerOperation,
+            amount: submission.amount,
+          },
+          {
+            stage: "leg-submitted",
+            operationId,
+            legId,
+            authorizationId: submission.authorizationId,
+            payerPartyKey: payer.id,
+          },
+        );
+        if (!submittedAppended) {
+          notAttempted.push(legId);
+          continue;
+        }
         let outcome: Awaited<ReturnType<PayswapExecutionLegPort["submitLeg"]>>;
         try {
           outcome = await deps.port.submitLeg(submission);
@@ -395,18 +524,27 @@ export function createPayswapExecutionSaga(
           ...(outcome.kind === "unknown" && outcome.note !== undefined ? { note: outcome.note } : {}),
         };
         // P7-D 证据：结局事实入账（结局词汇闭集无 settled —— providerRef 不是结算）。
-        deps.evidence?.append({
-          kind: "leg-outcome",
-          at: input.now,
-          operationId,
-          legId,
-          idempotencyKey: submission.idempotencyKey,
-          authorizationId: submission.authorizationId,
-          outcome: record.outcome,
-          ...(record.providerRef !== undefined ? { providerRef: record.providerRef } : {}),
-          ...(record.reason !== undefined ? { reason: record.reason } : {}),
-          ...(record.note !== undefined ? { note: record.note } : {}),
-        });
+        const outcomeAppended = appendEvidence(
+          {
+            kind: "leg-outcome",
+            at: input.now,
+            operationId,
+            legId,
+            idempotencyKey: submission.idempotencyKey,
+            authorizationId: submission.authorizationId,
+            outcome: record.outcome,
+            ...(record.providerRef !== undefined ? { providerRef: record.providerRef } : {}),
+            ...(record.reason !== undefined ? { reason: record.reason } : {}),
+            ...(record.note !== undefined ? { note: record.note } : {}),
+          },
+          {
+            stage: "leg-outcome",
+            operationId,
+            legId,
+            authorizationId: submission.authorizationId,
+            payerPartyKey: payer.id,
+          },
+        );
         if (outcome.kind === "submitted") {
           completed.push(record);
         } else if (outcome.kind === "failed") {
@@ -416,9 +554,25 @@ export function createPayswapExecutionSaga(
           unknown.push(record);
           barWithDependents(legId);
         }
+        if (!outcomeAppended) {
+          // P8-D2：provider 事实已保留在对应桶；证据缺口立即全面停止（绝不 executed）。
+          continue;
+        }
       }
 
-      // ---- 4) 判定：全绿 → executed；任何失败/未知/grant 拒绝 → halted ----
+      // ---- 4) 判定：证据缺口 → 恢复态 halt（绝不 executed）；全绿 → executed；
+      //          任何失败/未知/grant 拒绝 → halted ----
+      if (evidenceFailure !== undefined) {
+        return {
+          kind: "halted",
+          completed,
+          failed,
+          unknown,
+          notAttempted,
+          ...(grantRefusal !== undefined ? { grantRefusal } : {}),
+          evidenceFailure,
+        };
+      }
       if (failed.length === 0 && unknown.length === 0 && grantRefusal === undefined) {
         return { kind: "executed", legs: completed };
       }
