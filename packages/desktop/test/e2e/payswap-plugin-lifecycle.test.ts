@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { TID_SIDE_PANE_TOGGLE } from "@zcode/shared/test-ids";
@@ -320,6 +321,31 @@ async function issuePanelRead(): Promise<void> {
 }
 
 /**
+ * 诊断：逐层报告 payswap enable 实际落在哪个配置层（与 readCliConfigs 同一候选顺序：
+ * user-cli / workspace / user-root）。user-cli 层是 plugin-workspace agent 的配置 reader
+ * 实际加载的用户层 —— 面板读取由该 agent 承载（CI run：用户层 enable 后仍答
+ * financial_mode_disabled，需要落盘层与加载层的逐层对照）。
+ */
+async function reportPayswapEnableLayers(label: string): Promise<void> {
+  const names = ["user-cli(<home>/.zcode/cli/config.json)", "workspace(.zcode/config.json)", "user-root(<home>/.zcode/config.json)"];
+  const configs = await readCliConfigs();
+  const homeDir = getE2EAppDataPaths().homeDir;
+  for (const [index, name] of names.entries()) {
+    const present = configs[index] !== undefined;
+    const enabled = present ? configs[index]?.plugins?.enabledPlugins?.[PAYSWAP_PLUGIN_ID] : "<absent>";
+    console.log(`[lifecycle-e2e] ${label} enable层[${index}] ${name}: ${String(enabled)}`);
+  }
+  // 候选路径的存在性（absent 也是事实）。
+  for (const candidate of [
+    join(homeDir, ".zcode", "cli", "config.json"),
+    join(DEFAULT_WORKSPACE, ".zcode", "config.json"),
+    join(homeDir, ".zcode", "config.json"),
+    join(homeDir, ".zcode", "plugin-workspace", ".zcode", "config.json"),
+  ]) {
+    console.log(`[lifecycle-e2e] ${label} 路径 ${candidate}: ${existsSync(candidate) ? "存在" : "<absent>"}`);
+  }
+}
+/**
  * 等待面板到达预期状态。两条真实的宿主/链路事实由本循环如实驾驭：
  *  - 宿主权限确认卡（见 approvePanelReadPermissionIfAsked）—— 应答后链路继续；
  *  - 传输臂的诚实重试：页面自身契约是「无自动重试」（三码拒绝永不重试 —— 面板
@@ -589,6 +615,8 @@ describe("P1.8：官方 PaySwap 插件既有生命周期 browser-verified 臂", 
     await openPluginManagementSettings();
     await selectPluginSettingsScope("user");
     await setPluginEnabledThroughUi(PAYSWAP_PLUGIN_ID, true, "manage");
+    await reportPayswapEnableLayers("T1+user-scope后");
+    await dumpPayswapConfigCandidates();
 
     // --- S1：Class A 表面经真实 plugin-ui 沙箱打开（主导航设置详情的 open-ui，draft 入口） ---
     // 修复原因（CI run 43415362076，S1 之后为该 spec 首次真实执行）：side-pane 市场详情
@@ -607,6 +635,7 @@ describe("P1.8：官方 PaySwap 插件既有生命周期 browser-verified 臂", 
     // not_opted_in 渲染在面板 guest 里（不再是任何静态骨架/占位）。默认权限模式下
     // 宿主先就这次读取发起工具权限确认 —— 由 waitForPayswapPanelState 以真实用户
     // 动作应答（应答前面板零回答）。
+    await reportPayswapEnableLayers("S1读取前");
     await issuePanelRead();
     await waitForPayswapPanelState("state:refused:not_opted_in", PANEL_READ_TIMEOUT_MS);
 
