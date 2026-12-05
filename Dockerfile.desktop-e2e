@@ -23,6 +23,11 @@ ENV CI=1 \
 ENV PATH="${PNPM_HOME}:${PATH}"
 
 # 使用 HTTPS 避免本机或 CI 的 HTTP 代理误拦带 URL 编码的 Debian 包路径。
+# iproute2 (ss): the PaySwap broker Linux peer-credential reader (SOCK_DIAG pairing + /proc scan)
+# requires /usr/sbin/ss - absent = self-probe failure = broker degraded_refusing = every plugin
+# read refused at the peer gate (CI run 47524882045: three boots all degraded, zero dispatches;
+# the child law faithfully surfaces the null-bound refusal envelope as instance_mismatch).
+# Fail-closed worked as designed; this was a test-environment tooling gap, not a product defect.
 RUN sed -i 's|http://deb.debian.org|https://deb.debian.org|g' /etc/apt/sources.list.d/debian.sources && \
     apt-get update -qq && \
     apt-get install -y --no-install-recommends \
@@ -36,6 +41,7 @@ RUN sed -i 's|http://deb.debian.org|https://deb.debian.org|g' /etc/apt/sources.l
       git \
       gnome-keyring \
       g++ \
+      iproute2 \
       libasound2 \
       libatk-bridge2.0-0 \
       libatk1.0-0 \
