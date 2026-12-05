@@ -1784,3 +1784,20 @@ Windows production assembly and covered by CI」的落地半；`account-reader-b
 **P8 wave A3 —— 工作区法则闭包的渲染面入口（2026-12-04；plugin CONTRACT「P8 wave A3」同源）。** 法则（normative）：
 - workspace-overview 法则闭包（本文件 + account-connection / account-data / parties 的被依赖子集）**Node-free**：连接 ID 铸造改用 Web Crypto 全局 `crypto.randomUUID()`（Node ≥ 19 的全局 CSPRNG —— 与 node:crypto 同一系统原语；行为不变，battery 原样）。
 - 经 `@zcode/shared/payswap-workspace-overview` 子路径（package exports，与 payswap-approval-card 同形）被浏览器页面直接打包 —— 工作区面板在最后一跳以**同一份** strict 法则校验工具回答；桶入口 `@zcode/shared/payswap` 含 Node 模块，页面不可打包。法则永不在页面侧复制。
+**P8 wave D —— 持久化基座（2026-12-05 立法；RED 电池先行，实现随后）。** 法则（normative，先行于实现）：
+- **存储技术**：`node:sqlite`（`DatabaseSync`，Node ≥ 24 仓库版本已验证）自有 DB 文件
+  （`<dataRoot>/payswap/payswap-state.sqlite`，WAL + `busy_timeout`），迁移走仓库既有
+  `@zcode/shared/sqlite-migrations` 框架（每迁移带 touchedTables 清单；加性演进）。
+- **持久意图/出处（Finding B）**：意图与逐主体 provenance 现为进程内 Map/array
+  （intentRegistry / serverJourney provenance）—— 迁移为 durable 投影后，重启不丢、
+  每主体隔离键（principal + intentId + revision）唯一；进程内注册表改为该 DB 的投影
+  （单一实现，两层永不漂移）；inbound 验证注册表的消费记录（Finding A 的进程内
+  check-and-set）随之获得持久唯一约束 —— 重启后 fail-closed 升级为 durable exactly-once。
+- **append-only 证据账本（Finding C）**：P7-D 证据账本（现内存 array）落同库专表；
+  append-only API 面不变（{ append, records }，无 update/delete 面）；锚定强化 ——
+  leg-outcome/read-back 锚定从单字段 idempotencyKey 存在性探测升级为（idempotencyKey +
+  legId + operationId + authorizationId）多重匹配；哈希链（逐行 prev-digest）随迁移加入，
+  篡改在读取面可检。saga 的 evidence 依赖从可选改为**必选**（生产装配唯一路径；无账本
+  = 构造拒绝，不是静默降级）。
+- **边界不变**：非托管、无客户资金面、非第二账本（P1.7 grant ledger 仍管授权事实）；
+  live gate 仍由操作员单独控制（§10）；Windows 单一 MVP 验收目标。
