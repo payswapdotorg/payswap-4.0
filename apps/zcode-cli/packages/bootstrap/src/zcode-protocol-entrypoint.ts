@@ -354,7 +354,16 @@ export async function runZCodeProtocolAgent(
                 ? Promise.reject(new Error("payswap workspace overview: the host resolved no workspace scope"))
                 : activePayswapReaderBridgeClient.workspaceOverview(input.connectionIds, context.sessionId, { principalId: PAYSWAP_LOCAL_DESKTOP_PRINCIPAL_ID, workspaceKey: context.workspaceKey }),
             // P5 wave E: liveStateReader — per-dispatch read of the CLI config plugin opt-in state.
-            liveStateReader: () => readPayswapLiveStateFromConfig(configResult.config),
+            liveStateReader: () =>
+              readPayswapLiveStateFromConfig(
+                // 每次派发现读配置（§7.3 law 原意）：configResult.config 是进程启动时的
+                // 快照 —— T1 enable / financialWorkspace opt-in 落盘发生在启动之后，快照
+                // 永远看不见后续层写（CI 47528854882/47541665653 实证：enable 已在
+                // user-cli 层，broker 仍如实答 financial_mode_disabled）。workingDirectory
+                
+                // 与 coordinator 一致 —— workspace 层照常参与合并。
+                createConfig({ env: options.env, workingDirectory: options.cwd }).config,
+              ),
           }
         : {}),
       // 长会话宿主：同 create-app —— broker 存活期 = 进程存活期（idle 轮换 = 元组过期）。
