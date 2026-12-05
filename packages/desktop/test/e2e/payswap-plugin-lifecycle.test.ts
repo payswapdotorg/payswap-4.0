@@ -52,7 +52,8 @@ import {
  */
 
 const PAYSWAP_PLUGIN_ID = "payswap@zcode-plugins-official";
-const LIFECYCLE_TIMEOUT_MS = 300_000;
+// P8 wave A3：新增三臂（S1 链路回答 / S2 翻转 / opt-out 翻转，各 ≤90s 宽限）。
+const LIFECYCLE_TIMEOUT_MS = 480_000;
 const WORKSPACE_PANEL_HEADING = "PaySwap Financial Workspace";
 
 interface PayswapCliConfig {
@@ -177,6 +178,96 @@ async function findPayswapPanelGuestHeading(): Promise<string | null> {
   });
 }
 
+/**
+ * P8 wave A3：读取 PaySwap workspace 面板 guest 的当前视图状态
+ * （`data-payswap-state[:refusal]` —— 面板经真实链路（沙箱页面 → 宿主 uiCallTool →
+ * 插件 server → bridge → broker）取得的 typed 回答的 DOM 投影）。
+ * 与 findPayswapPanelGuestHeading 同款遍历；null = 面板未渲染/未到达回答。
+ */
+async function payswapPanelGuestState(): Promise<string | null> {
+  // 脚本常量必须在回调**内部**：wdio-electron 把回调序列化到主进程重放，闭包变量
+  // （模块作用域）在主进程不存在 → ReferenceError → 服务吞成 {}（run3–run11 的
+  // 两种失败形态：模板字面量版本挂死 / 闭包版本 {}）。单行、无反引号、零闭包。
+  return browser.electron.execute(async (electron) => {
+    const probeScript =
+      '"use strict"; (function () { try {' +
+      "var panel = document.querySelector('[data-payswap-panel]');" +
+      "if (!panel) return 'nodoc|h1=' + String((document.querySelector('h1') || {}).textContent || 'none') + '|url=' + String(location.href).slice(0, 80);" +
+      "var node = panel.querySelector('[data-payswap-state]');" +
+      "if (!node) return panel.hasAttribute('data-payswap-started') ? 'started-empty' : 'empty';" +
+      "var refusal = node.getAttribute('data-payswap-refusal');" +
+      "var detail = panel.querySelector('.detail, .host-says');" +
+      "return 'state:' + node.getAttribute('data-payswap-state') + (refusal ? ':' + refusal : '') + (detail ? '|' + String(detail.textContent).slice(0, 160) : '');" +
+      '} catch (error) { return \'probe-error:\' + String(error).slice(0, 120); } })()';
+    let shellDoc: string | null = null;
+    for (const guest of electron.webContents.getAllWebContents()) {
+      if (!guest.getURL().startsWith("zcode-sandbox://")) continue;
+      const frames = [guest.mainFrame, ...guest.mainFrame.frames];
+      for (const frame of frames) {
+        const state = await frame.executeJavaScript(probeScript).catch(
+          (error) => "exec-error:" + String(error).slice(0, 120),
+        );
+        if (typeof state !== "string" || state.length === 0) continue;
+        // relay shell 文档（无面板）只留作诊断回退 —— 必须继续扫描插件 iframe。
+        if (state.startsWith("nodoc")) { shellDoc ??= state; continue; }
+        return state;
+      }
+    }
+    return shellDoc;
+  });
+}
+/** 点击面板 guest 内的 Refresh（页面的唯一交互 —— 重新经真实链路调用工具）。 */
+async function clickPayswapPanelRefresh(): Promise<void> {
+  // 脚本常量在回调内部（同上：主进程重放无闭包变量）。
+  const clicked = await browser.electron.execute(async (electron) => {
+    const clickScript =
+      '"use strict"; (function () { var button = document.querySelector(\'[data-payswap-panel] [data-payswap-action="refresh"]\'); if (!button) return false; button.click(); return true; })()';
+    for (const guest of electron.webContents.getAllWebContents()) {
+      if (!guest.getURL().startsWith("zcode-sandbox://")) continue;
+      const frames = [guest.mainFrame, ...guest.mainFrame.frames];
+      for (const frame of frames) {
+        const ok = await frame.executeJavaScript(clickScript).catch(() => false);
+        if (ok === true) return true;
+      }
+    }
+    return false;
+  });
+  if (clicked !== true) throw new Error("PaySwap workspace 面板 guest 中没有 Refresh 按钮");
+}
+async function waitForPayswapPanelState(expected: string, timeoutMs: number): Promise<string> {
+  // 传输臂的诚实重试：页面自身契约是「无自动重试」（三码拒绝永不重试 —— 面板如实
+  // 呈现），工具调用链的冷启动抖动（run13：宿主侧 callTool 偶发 >60s，页面 typed
+  // unavailable「Request timed out」）由**测试**经页面自己的 Refresh 交互有界重试。
+  const deadline = Date.now() + timeoutMs;
+  let refreshes = 0;
+  let last: string | null = null;
+  while (Date.now() < deadline) {
+    last = await payswapPanelGuestState();
+    if (last === expected) return expected;
+    if (typeof last === "string" && last.startsWith("state:unavailable") && refreshes < 3) {
+      await clickPayswapPanelRefresh();
+      refreshes += 1;
+    }
+    await browser.pause(1_500);
+  }
+  // 诊断：抛错前扫主窗口 DOM —— 面板调用被宿主审批卡（ask 决策）挡住时在这里现形。
+  const approvalDiag = await browser.execute(() => {
+    const nodes = [...document.querySelectorAll("[data-testid]")].filter((element) => {
+      const id = element.getAttribute("data-testid") ?? "";
+      return /approv|permission|consent|confirm|allow|deny/i.test(id);
+    });
+    return {
+      approvalNodes: nodes
+      .slice(0, 8)
+      .map((element) => element.getAttribute("data-testid")),
+      bodySnippet: document.body.innerText.slice(0, 400),
+    };
+  });
+  throw new Error(
+    `面板状态未到达 ${expected}（最后： ${String(last)}，refreshes=${refreshes}） ` +
+    `主窗口审批面: ${JSON.stringify(approvalDiag).slice(0, 600)}`
+  );
+}
 /** 从工作区侧栏打开插件市场（side-pane 市场 —— onOpenUi 只在此上下文提供）。 */
 async function openSidePaneMarket(): Promise<void> {
   const addTab = browser.$("[data-side-pane-add-tab-trigger]");
@@ -297,7 +388,18 @@ describe("P1.8：官方 PaySwap 插件既有生命周期 browser-verified 臂", 
       },
     );
     if (await hasPluginControl("plugin-store-surface-option", { surfaceId: "workspace" })) {
-      await clickPluginControl("plugin-store-surface-option", { surfaceId: "workspace" });
+      // 修复原因（native Windows 反复复现，run3/run6）：对 surface-option 的 wdio
+      // elementClick 在面板生成（A3 起 = 625KB 内联数据页面的沙箱挂载）期间从不回包，
+      // 命令悬挂至会话删除；应用侧日志证明点击已生效（prepareSandbox 紧随其后）。改走
+      // browser.execute 的真实 DOM click（本 spec 对 plugin-settings-plugin-row 的既有
+      // 先例）—— 绕开 chromedriver 的 click-ack 死等，断言语义不变。
+      await browser.execute((surfaceId) => {
+        const option = document.querySelector(
+          `[data-testid="plugin-store-surface-option"][data-surface-id="${surfaceId}"]`,
+        );
+        if (!(option instanceof HTMLElement)) throw new Error("workspace surface option is missing");
+        option.click();
+      }, "workspace");
     }
     await browser.waitUntil(
       async () => (await findPayswapPanelGuestHeading()) === WORKSPACE_PANEL_HEADING,
@@ -306,6 +408,11 @@ describe("P1.8：官方 PaySwap 插件既有生命周期 browser-verified 臂", 
         timeoutMsg: "PaySwap workspace 面板未在真实插件沙箱 guest 中渲染",
       },
     );
+
+    // --- P8 wave A3（S1）：面板 = 数据页面 —— 页面挂载即经真实链路调用
+    // payswap_get_account_overview（workspace 视图），S1（未 opt-in）的 typed 回答
+    // not_opted_in 渲染在面板 guest 里（不再是任何静态骨架/占位）。
+    await waitForPayswapPanelState("state:refused:not_opted_in", 90_000);
 
     // --- T6 + T2：设置管理页详情高级区的声明式布尔开关（既有 PluginConfigControls） ---
     // 修复原因（CI run 43442176637，T6 首次真实执行即断在 config-input）：旧步骤走
@@ -349,6 +456,26 @@ describe("P1.8：官方 PaySwap 插件既有生命周期 browser-verified 臂", 
         timeoutMsg: "financialWorkspace opt-in 未写入真实 config.json（S2）",
       },
     );
+
+    // --- P8 wave A3（S2）：opt-in 后面板 Refresh 经真实链路重读 —— 已 opt-in、无
+    // 已连接账户 → not_connected（S2 语义的**面板投影**；面板不渲染任何账户数据，
+    // 因为一个都不存在 —— 拒绝即如实回答）。
+    await clickPayswapPanelRefresh();
+    await waitForPayswapPanelState("state:refused:not_connected", 90_000);
+
+    // --- A3 opt-out 臂：把 financialWorkspace 翻回 false（同一真实开关），面板
+    // Refresh → not_opted_in —— opt-out 经整条生产链路即时生效（工具语义臂的面板投影）。
+    await clickPluginControl("plugin-store-config-input", { configKey: "financialWorkspace" });
+    await clickPluginControl("plugin-store-config-save", { pluginId: PAYSWAP_PLUGIN_ID });
+    await browser.waitUntil(
+      async () => (await readPayswapConfigEntry()).financialWorkspace === false,
+      {
+        timeout: 30_000,
+        timeoutMsg: "financialWorkspace opt-out 未写回真实 config.json（A3）",
+      },
+    );
+    await clickPayswapPanelRefresh();
+    await waitForPayswapPanelState("state:refused:not_opted_in", 90_000);
 
     // --- T4 disable（→S0b）：enabled=false，仍在插件宇宙 ---
     // 管理页详情经 manage-back 回商店列表；商店卡真实开关（与 T1 同源，写 workspace 层）。

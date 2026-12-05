@@ -216,16 +216,25 @@ describe("payswap production host launch (real zcode.cjs entrypoint + __zcode-pl
         });
       }
 
-      // 三个面板资源：mcp-app mime + 静态骨架（明确声明未显示金融数据，且无占位数据）。
-      // 宿主派发不改变面板纪律——经 CLI 入口读到的与直连 server.mjs 读到的完全一致。
+      // 面板资源：mcp-app mime。宿主派发不改变面板纪律——经 CLI 入口读到的与直连
+      // server.mjs 读到的完全一致。P8 wave A3 起 workspace = 构建期打包的数据页面；
+      // route-plan / evidence 仍是静态骨架。
       for (const uri of THREE_SURFACE_URIS) {
         const resource = await client.readResource({ uri });
         expect(resource.contents).toHaveLength(1);
         const entry = resource.contents[0]!;
         expect(entry.mimeType).toBe("text/html;profile=mcp-app");
-        const html = String(entry.text).toLowerCase();
-        expect(html).toContain(STATIC_SURFACE_MARKER);
-        expect(html).not.toMatch(/balance: \$|amount: \$|usd 0\.00/);
+        const html = String(entry.text);
+        if (uri === "ui://payswap/workspace.html") {
+          expect(html).toContain("<h1>PaySwap Financial Workspace</h1>");
+          expect(html).toContain("data-payswap-panel");
+          const outsideScripts = html.replace(/<script>[\s\S]*?<\/script>/g, "");
+          expect(outsideScripts.toLowerCase()).not.toMatch(/balance: \$|amount: \$|usd 0\.00/);
+          expect(outsideScripts).not.toMatch(/data-payswap-row-outcome|data-amount=/i);
+        } else {
+          expect(html.toLowerCase()).toContain(STATIC_SURFACE_MARKER);
+          expect(html.toLowerCase()).not.toMatch(/balance: \$|amount: \$|usd 0\.00/);
+        }
       }
     } finally {
       await client.close();
@@ -249,14 +258,18 @@ describe("payswap production host launch (real zcode.cjs entrypoint + __zcode-pl
         refusal: { code: "not_connected", message: expect.any(String) },
       });
 
-      // S2 面板同样是静态骨架：opt-in 打开的是工具语义臂，不是数据臂。
+      // S2 面板：opt-in 打开的是工具语义臂，不是数据臂 —— A3 数据页面的 script 外
+      // 静态标记同样零数据形状（回答只由页面运行时经工具取得）。
       const resource = await client.readResource({ uri: "ui://payswap/workspace.html" });
       expect(resource.contents).toHaveLength(1);
       const entry = resource.contents[0]!;
       expect(entry.mimeType).toBe("text/html;profile=mcp-app");
-      const html = String(entry.text).toLowerCase();
-      expect(html).toContain(STATIC_SURFACE_MARKER);
-      expect(html).not.toMatch(/balance: \$|amount: \$|usd 0\.00/);
+      const html = String(entry.text);
+      expect(html).toContain("<h1>PaySwap Financial Workspace</h1>");
+      expect(html).toContain("data-payswap-panel");
+      const outsideScripts = html.replace(/<script>[\s\S]*?<\/script>/g, "");
+      expect(outsideScripts.toLowerCase()).not.toMatch(/balance: \$|amount: \$|usd 0\.00/);
+      expect(outsideScripts).not.toMatch(/data-payswap-row-outcome|data-amount=/i);
     } finally {
       await client.close();
     }

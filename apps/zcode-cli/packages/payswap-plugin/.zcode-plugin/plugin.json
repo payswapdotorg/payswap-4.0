@@ -1,6 +1,6 @@
 {
   "name": "payswap",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "PaySwap financial workspace — informational financial surfaces (account overview, route plans, evidence) behind an explicit opt-in. Official ZCode plugin.",
   "description_i18n": {
     "en": "PaySwap financial workspace — informational financial surfaces behind an explicit opt-in. Official ZCode plugin.",

@@ -245,15 +245,25 @@ describe("payswap official-plugin launch path (definition → build → seed →
         });
       }
 
-      // 三个面板资源：mcp-app mime + 静态骨架（明确声明未显示金融数据，且无占位数据）。
+      // 面板资源：mcp-app mime。P8 wave A3 起 workspace = 构建期打包的数据页面
+      // （骨架锚点照常；script 外静态标记永不携带数据形状）；route-plan / evidence
+      // 仍是静态骨架（明确声明未显示金融数据，且无占位数据）。
       for (const uri of THREE_SURFACE_URIS) {
         const resource = await client.readResource({ uri });
         expect(resource.contents).toHaveLength(1);
         const entry = resource.contents[0]!;
         expect(entry.mimeType).toBe("text/html;profile=mcp-app");
-        const html = String(entry.text).toLowerCase();
-        expect(html).toContain("no financial data is shown on this surface yet");
-        expect(html).not.toMatch(/balance: \$|amount: \$|usd 0\.00/);
+        const html = String(entry.text);
+        if (uri === "ui://payswap/workspace.html") {
+          expect(html).toContain("<h1>PaySwap Financial Workspace</h1>");
+          expect(html).toContain("data-payswap-panel");
+          const outsideScripts = html.replace(/<script>[\s\S]*?<\/script>/g, "");
+          expect(outsideScripts.toLowerCase()).not.toMatch(/balance: \$|amount: \$|usd 0\.00/);
+          expect(outsideScripts).not.toMatch(/data-payswap-row-outcome|data-amount=/i);
+        } else {
+          expect(html.toLowerCase()).toContain("no financial data is shown on this surface yet");
+          expect(html.toLowerCase()).not.toMatch(/balance: \$|amount: \$|usd 0\.00/);
+        }
       }
     } finally {
       await client.close();

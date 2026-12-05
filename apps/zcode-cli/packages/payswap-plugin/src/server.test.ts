@@ -1,3 +1,7 @@
+import { execFileSync } from "node:child_process";
+import { existsSync, readdirSync, statSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { afterEach, describe, expect, it } from "vitest";
@@ -7,9 +11,46 @@ import { createPayswapServer } from "./server.ts";
 
 /**
  * Wave 1 工程测试：六工具注册 + typed refusal 语义（S1 `not_opted_in` / S2 `not_connected`）
- * + 三个 Class A 面板资源的可读性与信息性纪律。经 SDK 的 InMemoryTransport 走完整
+ * + Class A 面板资源的可读性与信息性纪律。经 SDK 的 InMemoryTransport 走完整
  * client↔server 协议路径（与 stdio 等价的传输语义，无需子进程）。
+ *
+ * P8 wave A3：workspace 资源 = 构建期打包的数据页面（dist/ui/workspace.html）——
+ * 断言前保证构建产物新鲜（与 bootstrap 的 ensurePayswapPluginDist 同一纪律：
+ * 已新鲜 → 零写入；缺失/过期 → 锁内重建由该 helper 负责，这里以同语义最小实现）。
  */
+
+const PLUGIN_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
+const WORKSPACE_PANEL_DIST = join(PLUGIN_ROOT, "dist", "ui", "workspace.html");
+
+function ensureWorkspacePanelDist(): void {
+  const newestInput = (): number => {
+    let newest = 0;
+    const visit = (directory: string): void => {
+      for (const entry of readdirSync(directory, { withFileTypes: true })) {
+        const path = join(directory, entry.name);
+        if (entry.isDirectory()) visit(path);
+        else newest = Math.max(newest, statSync(path).mtimeMs);
+      }
+    };
+    visit(join(PLUGIN_ROOT, "src"));
+    for (const file of [join(".zcode-plugin", "plugin.json"), "package.json"]) {
+      newest = Math.max(newest, statSync(join(PLUGIN_ROOT, file)).mtimeMs);
+    }
+    return newest;
+  };
+  const fresh = (() => {
+    try {
+      return statSync(WORKSPACE_PANEL_DIST).mtimeMs >= newestInput();
+    } catch {
+      return false;
+    }
+  })();
+  if (fresh) return;
+  execFileSync(process.execPath, [join(PLUGIN_ROOT, "scripts", "build.mjs")], {
+    cwd: PLUGIN_ROOT,
+    stdio: "pipe",
+  });
+}
 
 async function connectClient(env: NodeJS.ProcessEnv) {
   const server = createPayswapServer({ env });
@@ -123,6 +164,7 @@ describe("typed refusals (P0 addendum §2.1 taxonomy)", () => {
 
 describe("Class A informational surfaces (P0 addendum §1.6.0)", () => {
   it("serves every declared ui:// resource with the mcp-app mime", async () => {
+    ensureWorkspacePanelDist();
     const { client, server } = await connectClient({ [FINANCIAL_WORKSPACE_ENV]: "false" });
     closer = async () => {
       await client.close();
@@ -138,8 +180,34 @@ describe("Class A informational surfaces (P0 addendum §1.6.0)", () => {
     }
   });
 
+  it("P8 wave A3: the workspace resource is the built data page — skeleton anchors, no inlined financial data", async () => {
+    ensureWorkspacePanelDist();
+    const { client, server } = await connectClient({ [FINANCIAL_WORKSPACE_ENV]: "false" });
+    closer = async () => {
+      await client.close();
+      await server.close();
+    };
+    const resource = await client.readResource({
+      uri: SURFACES.find((s) => s.id === "workspace")!.resourceUri,
+    });
+    const html = String((resource.contents[0] as { text?: string }).text);
+    // 页面骨架锚点（E2E 与宿主脚本都按这些锚点寻址）。
+    expect(html).toContain("<h1>PaySwap Financial Workspace</h1>");
+    expect(html).toContain("data-payswap-panel");
+    expect(html).toContain('data-payswap-action="refresh"');
+    // 构建期页面内联的是脚本（数据只在运行时经工具到达）—— **script 外**的静态 HTML
+    // 永不携带任何回答/占位数据形状（内联 bundle 里的同名标识符是页面自身代码）。
+    const markupOutsideScripts = html.replace(/<script>[\s\S]*?<\/script>/g, "<script></script>");
+    expect(markupOutsideScripts).not.toMatch(
+      /data-payswap-row-outcome|data-amount=|balance:\s*\$|amount:\s*\$|usd 0\.00/i,
+    );
+    // Class A 脚注原样（信息性纪律的文字面）。
+    expect(html).toContain("informational only (Class A)");
+  });
+
   it("panels stay informational: no authorization semantics, no financial data placeholders", () => {
-    for (const surface of SURFACES) {
+    // route-plan / evidence 仍是静态骨架；workspace 自 A3 起由构建页面承载（上一行）。
+    for (const surface of SURFACES.filter((entry) => entry.id !== "workspace")) {
       const html = renderPanelHtml(surface.id);
       const lowered = html.toLowerCase();
       // 信息性纪律（§1.6.0 Class A）：面板文案不携带授权动作语义。
@@ -148,7 +216,7 @@ describe("Class A informational surfaces (P0 addendum §1.6.0)", () => {
           false,
         );
       }
-      // Wave 1 纪律：不渲染任何占位金融数据。
+      // 静态面不渲染任何占位金融数据。
       for (const forbidden of ["balance: $", "amount: $", "usd 0.00"]) {
         expect(lowered.includes(forbidden), `${surface.id} must not render placeholder data`).toBe(
           false,
@@ -159,6 +227,8 @@ describe("Class A informational surfaces (P0 addendum §1.6.0)", () => {
         expect(html.includes(forbidden), `${surface.id} must stay dependency-free`).toBe(false);
       }
     }
+    // 静态渲染面对 workspace 永不回退（fail-closed —— 数据页面只有构建产物一条路径）。
+    expect(() => renderPanelHtml("workspace")).toThrow(/built page/);
   });
 });
 

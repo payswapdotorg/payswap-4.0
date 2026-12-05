@@ -74,10 +74,17 @@ function newestInputMtimeMs(): number {
   let newest = 0;
   for (const directory of FRESHNESS_INPUT_DIRECTORIES) {
     const root = join(PAYSWAP_PLUGIN_ROOT, directory);
-    for (const entry of readdirSync(root)) {
-      const mtimeMs = statSync(join(root, entry)).mtimeMs;
-      if (mtimeMs > newest) newest = mtimeMs;
-    }
+    const visit = (current: string): void => {
+      for (const entry of readdirSync(current, { withFileTypes: true })) {
+        const path = join(current, entry.name);
+        if (entry.isDirectory()) visit(path);
+        else {
+          const mtimeMs = statSync(path).mtimeMs;
+          if (mtimeMs > newest) newest = mtimeMs;
+        }
+      }
+    };
+    visit(root);
   }
   for (const file of FRESHNESS_INPUT_FILES) {
     const mtimeMs = statSync(join(PAYSWAP_PLUGIN_ROOT, file)).mtimeMs;

@@ -21,6 +21,17 @@ import {
 import { payswapReadonlyCategoryResultSchemas } from "./account-data.js";
 import { payswapIsoDateTimeSchema } from "./parties.js";
 
+/**
+ * 渲染层直入口（P8 wave A3）：本模块的法则闭包 Node-free（zod + 纯法则模块），经
+ * `@zcode/shared/payswap-workspace-overview` 子路径被浏览器页面直接打包 —— 工作区面板在
+ * 最后一跳以**同一份** strict 法则校验工具回答后才渲染（永不复制法则）。桶入口
+ * `@zcode/shared/payswap` 含 Node 模块（bridge/client/crypto），页面不可打包。
+ */
+export {
+  payswapConnectionStatusProjectionSchema,
+  type PayswapConnectionStatusProjection,
+} from "./account-connection.js";
+
 export const PAYSWAP_WORKSPACE_OVERVIEW_SCHEMA_VERSION = 1;
 
 /** 组合面自身的 fail-closed 行词表（恰两码 —— refused 行透传账户服务词表，不在此列）。 */

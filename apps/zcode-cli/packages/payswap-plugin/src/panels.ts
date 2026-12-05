@@ -1,12 +1,15 @@
 import { SURFACES, type PayswapSurfaceId } from "./contract.ts";
+import { escapeHtml } from "./ui/escapeHtml.ts";
 
 /**
  * Class A 信息性表面的 `ui://` HTML 资源（附录 §1.6.0）。
  *
- * Wave 1 约束：面板是静态骨架——数据管线（panel → bridge → 工具 → broker）属于 Wave 2+。
- * 面板内容因此只描述自身与状态指引，永不渲染任何（哪怕是占位的）金融数据；
- * 这与「server 无金融状态」的纪律一致，也让 T7 的两臂断言从 Wave 2 起才有可处置的真实数据。
- * 所有面板零外部依赖：无外链脚本、无网络请求、无字体/资源引用（沙箱 CSP 友好）。
+ * P8 wave A3 起 `workspace` 表面改为**构建期内联的数据页面**（scripts/build.mjs 把
+ * src/ui/workspace 打包进 dist/ui/workspace.html，server.ts 对该表面直接服务构建产物
+ * —— 法则见 plugin CONTRACT「P8 wave A3 —— 工作区面板数据管线」）；本文件继续负责
+ * 仍是静态骨架的 route-plan / evidence 两面。静态面板内容只描述自身与状态指引，永不
+ * 渲染任何（哪怕是占位的）金融数据；所有面板零外部依赖：无外链脚本、无网络请求、
+ * 无字体/资源引用（沙箱 CSP 友好）。
  */
 
 interface PanelContent {
@@ -16,13 +19,7 @@ interface PanelContent {
   ledeZh: string;
 }
 
-const PANEL_CONTENT: Record<PayswapSurfaceId, PanelContent> = {
-  workspace: {
-    heading: "PaySwap Financial Workspace",
-    headingZh: "PaySwap 金融工作区",
-    lede: "Connected accounts, balances and capability overviews — redacted, evidence-based.",
-    ledeZh: "已连接账户、余额与能力概览——脱敏、以证据为准。",
-  },
+const PANEL_CONTENT: Record<Exclude<PayswapSurfaceId, "workspace">, PanelContent> = {
   "route-plan": {
     heading: "PaySwap Route Plan",
     headingZh: "PaySwap 路线计划",
@@ -37,16 +34,13 @@ const PANEL_CONTENT: Record<PayswapSurfaceId, PanelContent> = {
   },
 };
 
-function escapeHtml(value: string): string {
-  return value
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;")
-    .replaceAll("'", "&#39;");
-}
-
 export function renderPanelHtml(surfaceId: PayswapSurfaceId): string {
+  // workspace 表面自 A3 起由构建产物承载（server.ts 分支）——静态渲染面只服务其余两面。
+  if (surfaceId === "workspace") {
+    throw new Error(
+      "the workspace surface is served from the built page (dist/ui/workspace.html) since wave A3",
+    );
+  }
   const content = PANEL_CONTENT[surfaceId];
   const surface = SURFACES.find((entry) => entry.id === surfaceId);
   if (!surface || !content) throw new Error(`Unknown PaySwap surface: ${surfaceId}`);
