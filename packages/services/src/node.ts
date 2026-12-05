@@ -3664,3 +3664,24 @@ export {
   type PayswapWorkspaceOverview,
   type PayswapWorkspaceOverviewDependencies,
 } from "#src/payswap/index.js";
+
+// PaySwap P8 wave D（shared CONTRACT「P8 wave D —— 持久化基座」）：durable state
+// store —— node:sqlite 自有 DB（WAL + busy_timeout）+ 共享迁移框架同步原语；
+// 持久意图/出处（Finding B）、durable exactly-once 验证消费（Finding A 升级，
+// 逐字重放带同一确定性 admissionId）、append-only 证据账本（Finding C 升级：
+// 多重锚定 + 逐行哈希链，读取面验链 evidence_chain_tampered）。经
+// services-payswap 模块的 publicEntrypoint 桶导入（architecture-governance）。
+export {
+  createPayswapDurableStateStore,
+  payswapDurableStateDatabasePath,
+  PAYSWAP_DURABLE_STATE_DATABASE_FILE_NAME,
+  PAYSWAP_DURABLE_STATE_TABLES,
+  type PayswapDurableEvidenceRecordsResult,
+  type PayswapDurableIntentDeclarationInput,
+  type PayswapDurableIntentDeclarationResult,
+  type PayswapDurableIntentRecord,
+  type PayswapDurableStateStore,
+  type PayswapDurableVerificationConsumptionInput,
+  type PayswapDurableVerificationConsumptionRecord,
+  type PayswapDurableVerificationConsumptionResult,
+} from "#src/payswap/index.js";

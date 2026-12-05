@@ -1,0 +1,388 @@
+/**
+ * PaySwap P8 wave D —— 持久化基座 store（shared CONTRACT「P8 wave D —— 持久化
+ * 基座」2026-12-05 立法块；GREEN 实现先行于接线）。
+ *
+ * 法则（normative）：
+ * - **存储技术**：`node:sqlite`（DatabaseSync）自有 DB 文件，WAL + busy_timeout；
+ *   迁移走 `@zcode/shared/sqlite-migrations` 框架同步应用原语（见 durableStateSchema.ts
+ *   —— async runner 的 pending 路径在同步工厂内不可完成，框架自身的同步用法同构）。
+ * - **持久意图/出处（Finding B）**：每主体隔离键（principal + intentId + revision）
+ *   唯一；逐字重声明或同键不同 factsDigest → typed `intent_redeclared`（fail-closed，
+ *   无静默覆盖）；不同主体永不碰撞。
+ * - **durable exactly-once 消费（Finding A 升级）**：per verificationRef 在同库文件
+ *   的**所有 store 实例**间恰一消费（唯一约束 + 事务内 check-and-set）；逐字重放 →
+ *   `verification_replayed` 且携带**同一**确定性 admissionId（SHA-256 over
+ *   verificationRef + admissionKey —— 重启/跨实例可复现，非进程内随机）。
+ * - **append-only 证据账本（Finding C 升级）**：P7-D 行为逐字保持（同五 kind、同
+ *   闭合载荷键集、同拒绝码、stage 由 kind 派生、seq 单调 1 起、读面拷贝），锚定
+ *   多重匹配（见 durableStateEvidence.ts 锚字段集；匹配本体重 IO 住本文件 SQL 面），
+ *   逐行 prev-digest 哈希链随迁移落库 —— 篡改在读取面可检：
+ *   `recordsEvidence()` 返回 `{ status: "ok", records } |
+ *   { status: "refused", code: "evidence_chain_tampered" }`。
+ * - **结构 append-only**：handle 面恰六方法（S8 结构断言），无 update/delete/rewrite
+ *   面（SQL 面亦然：无 UPDATE/DELETE 语句）；全部读取返回拷贝。
+ * - **纯确定性输出**：无时钟/随机进法则输出（at 由 caller 供；admissionId 是输入
+ *   摘要；journal 时间戳是框架记账元数据，不进任何法则面）。
+ */
+
+import { mkdirSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import type {
+  PayswapEvidenceAppendInput,
+  PayswapEvidenceAppendResult,
+  PayswapEvidenceEventKind,
+  PayswapEvidenceEventRecord,
+} from "./execution/evidenceLedger.js";
+import {
+  buildEvidenceRecord,
+  cloneEvidenceRecord,
+  EVIDENCE_GENESIS_DIGEST,
+  EVENT_KINDS,
+  payloadValid,
+  payswapEvidenceRowDigest,
+  sha256Hex,
+} from "./durableStateEvidence.js";
+import {
+  migratePayswapDurableStateSchema,
+  PAYSWAP_DURABLE_STATE_MIGRATIONS,
+} from "./durableStateSchema.js";
+
+/** 连接忙等上限（毫秒）：WAL 多连接（含电池的第二裸连接）互不即败。 */
+const PAYSWAP_DURABLE_STATE_BUSY_TIMEOUT_MS = 10_000;
+
+export interface PayswapDurableIntentDeclarationInput {
+  readonly principalId: string;
+  readonly intentId: string;
+  readonly intentRevision: number;
+  readonly factsDigest: string;
+  readonly declaredAt: string;
+}
+
+export type PayswapDurableIntentRecord = PayswapDurableIntentDeclarationInput;
+
+export type PayswapDurableIntentDeclarationResult =
+  | { readonly status: "declared"; readonly record: PayswapDurableIntentRecord }
+  | {
+      readonly status: "refused";
+      readonly code: "intent_redeclared" | "intent_input_invalid";
+    };
+
+export interface PayswapDurableVerificationConsumptionInput {
+  readonly verificationRef: string;
+  readonly admissionKey: string;
+  readonly consumedAt: string;
+}
+
+export interface PayswapDurableVerificationConsumptionRecord
+  extends PayswapDurableVerificationConsumptionInput {
+  readonly admissionId: string;
+}
+
+export type PayswapDurableVerificationConsumptionResult =
+  | { readonly status: "consumed"; readonly record: PayswapDurableVerificationConsumptionRecord }
+  | { readonly status: "refused"; readonly code: "verification_replayed"; readonly admissionId: string }
+  | { readonly status: "refused"; readonly code: "verification_input_invalid" };
+
+export type PayswapDurableEvidenceRecordsResult =
+  | { readonly status: "ok"; readonly records: readonly PayswapEvidenceEventRecord[] }
+  | { readonly status: "refused"; readonly code: "evidence_chain_tampered" };
+
+export interface PayswapDurableStateStore {
+  readonly appendEvidence: (input: PayswapEvidenceAppendInput) => PayswapEvidenceAppendResult;
+  readonly close: () => void;
+  readonly consumeVerification: (
+    input: PayswapDurableVerificationConsumptionInput,
+  ) => PayswapDurableVerificationConsumptionResult;
+  readonly declareIntent: (input: PayswapDurableIntentDeclarationInput) => PayswapDurableIntentDeclarationResult;
+  readonly listIntents: (input: { readonly principalId: string }) => readonly PayswapDurableIntentRecord[];
+  readonly recordsEvidence: () => PayswapDurableEvidenceRecordsResult;
+}
+
+interface EvidenceRow {
+  readonly seq: number;
+  readonly payload: string;
+  readonly row_digest: string;
+}
+
+/** 确定性 admissionId：输入绑定摘要（重启/跨实例可复现，非进程内随机）。 */
+function admissionIdFor(verificationRef: string, admissionKey: string): string {
+  return sha256Hex(`${verificationRef}|${admissionKey}`);
+}
+
+/** fail-closed 输入校验：零副作用（校验先于任何事务）。 */
+function validateIntentInput(
+  input: PayswapDurableIntentDeclarationInput,
+): PayswapDurableIntentRecord | null {
+  if (typeof input !== "object" || input === null) return null;
+  const { principalId, intentId, intentRevision, factsDigest, declaredAt } = input as unknown as Record<string, unknown>;
+  if (typeof principalId !== "string" || principalId === "") return null;
+  if (typeof intentId !== "string" || intentId === "") return null;
+  if (typeof factsDigest !== "string" || factsDigest === "") return null;
+  if (typeof declaredAt !== "string" || declaredAt === "") return null;
+  if (typeof intentRevision !== "number" || !Number.isInteger(intentRevision) || intentRevision <= 0) {
+    return null;
+  }
+  return { principalId, intentId, intentRevision, factsDigest, declaredAt };
+}
+
+function validateVerificationConsumptionInput(
+  input: PayswapDurableVerificationConsumptionInput,
+): PayswapDurableVerificationConsumptionInput | null {
+  if (typeof input !== "object" || input === null) return null;
+  const { verificationRef, admissionKey, consumedAt } = input as unknown as Record<string, unknown>;
+  if (typeof verificationRef !== "string" || verificationRef === "") return null;
+  if (typeof admissionKey !== "string" || admissionKey === "") return null;
+  if (typeof consumedAt !== "string" || consumedAt === "") return null;
+  return { verificationRef, admissionKey, consumedAt };
+}
+
+/**
+ * 创建 durable state store（同步工厂 —— 打开即迁移完成、表与 journal 就位）。
+ * 同一路径重开幂等（迁移不重复执行、既有状态不破坏）；同库文件支持多实例
+ * （WAL 双连接）—— 消费唯一性与意图唯一性跨实例成立。
+ */
+export function createPayswapDurableStateStore(options: { databasePath: string }): PayswapDurableStateStore {
+  const databasePath = options.databasePath;
+  if (typeof databasePath !== "string" || databasePath.trim() === "") {
+    throw new Error("PaySwap durable state store requires a non-empty databasePath");
+  }
+  mkdirSync(dirname(databasePath), { recursive: true });
+  const db = new DatabaseSync(databasePath);
+  db.exec(`PRAGMA busy_timeout = ${PAYSWAP_DURABLE_STATE_BUSY_TIMEOUT_MS}`);
+  db.exec("PRAGMA journal_mode = WAL");
+  migratePayswapDurableStateSchema(db, PAYSWAP_DURABLE_STATE_MIGRATIONS);
+
+  let closed = false;
+
+  /** 库级写事务（原子性半；busy_timeout 管跨连接争用）。 */
+  function transaction<T>(work: () => T): T {
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      const result = work();
+      db.exec("COMMIT");
+      return result;
+    } catch (error) {
+      if (db.isTransaction) db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
+  function assertOpen(): void {
+    if (closed) throw new Error("PaySwap durable state store is closed");
+  }
+
+  /**
+   * 多重锚匹配（S6 升级核心）：同 idempotencyKey 但错 legId / 错 operationId /
+   * 错 seq 一律 `evidence_anchor_missing` —— 单字段存在性探测被删除。事务内
+   * 读锚：锚只认已提交（或本事务）行，杜绝跨连接竞态半锚。
+   */
+  function anchorExists(sql: string, params: readonly (string | number)[]): boolean {
+    return Boolean(db.prepare(sql).get(...params));
+  }
+
+  function hasDurableAnchor(kind: PayswapEvidenceEventKind, record: Record<string, unknown>): boolean {
+    switch (kind) {
+      case "authorization-consumed":
+        return true;
+      case "leg-submitted":
+        return anchorExists(
+          "SELECT 1 FROM payswap_evidence WHERE kind = 'authorization-consumed'"
+            + " AND operation_id = ? AND authorization_id = ? LIMIT 1",
+          [record.operationId as string, record.authorizationId as string],
+        );
+      case "leg-outcome":
+        return anchorExists(
+          "SELECT 1 FROM payswap_evidence WHERE kind = 'leg-submitted'"
+            + " AND idempotency_key = ? AND leg_id = ? AND operation_id = ? LIMIT 1",
+          [record.idempotencyKey as string, record.legId as string, record.operationId as string],
+        );
+      case "read-back":
+        return anchorExists(
+          "SELECT 1 FROM payswap_evidence WHERE kind = 'leg-submitted'"
+            + " AND idempotency_key = ? AND leg_id = ? LIMIT 1",
+          [record.idempotencyKey as string, record.legId as string],
+        );
+      case "reconciliation-verdict":
+        return anchorExists(
+          "SELECT 1 FROM payswap_evidence WHERE kind = 'read-back'"
+            + " AND seq = ? AND idempotency_key = ? AND leg_id = ? LIMIT 1",
+          [record.readBackEventId as number, record.idempotencyKey as string, record.legId as string],
+        );
+    }
+  }
+
+  function previousRowDigest(seq: number): string {
+    if (seq <= 1) return EVIDENCE_GENESIS_DIGEST;
+    const row = db.prepare("SELECT row_digest FROM payswap_evidence WHERE seq = ?").get(seq - 1) as
+      | { row_digest: string }
+      | undefined;
+    return row ? row.row_digest : EVIDENCE_GENESIS_DIGEST;
+  }
+
+  return {
+    appendEvidence: (input): PayswapEvidenceAppendResult => {
+      assertOpen();
+      const raw = input as unknown;
+      if (typeof raw !== "object" || raw === null) {
+        return { status: "refused", code: "evidence_event_kind_unknown" };
+      }
+      const kindValue = (raw as Record<string, unknown>).kind;
+      if (typeof kindValue !== "string" || !EVENT_KINDS.has(kindValue)) {
+        return { status: "refused", code: "evidence_event_kind_unknown" };
+      }
+      const kind = kindValue as PayswapEvidenceEventKind;
+      const record = raw as Record<string, unknown>;
+      // P7-D 顺序逐字保持：kind → 载荷 → 锚（拒绝零副作用 —— 校验先于任何写）。
+      if (!payloadValid(kind, record)) {
+        return { status: "refused", code: "evidence_event_payload_invalid" };
+      }
+      return transaction(() => {
+        if (!hasDurableAnchor(kind, record)) {
+          return { status: "refused", code: "evidence_anchor_missing" };
+        }
+        const head = db.prepare("SELECT max(seq) AS head FROM payswap_evidence").get() as
+          | { head: number | null }
+          | undefined;
+        const seq = (head?.head ?? 0) + 1;
+        const built = buildEvidenceRecord(record, kind, seq);
+        const payloadText = JSON.stringify(built);
+        const digest = payswapEvidenceRowDigest(previousRowDigest(seq), payloadText);
+        db.prepare(
+          "INSERT INTO payswap_evidence (seq, kind, stage, payload, row_digest, operation_id,"
+            + " authorization_id, leg_id, idempotency_key) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        ).run(
+          seq,
+          built.kind,
+          built.stage,
+          payloadText,
+          digest,
+          typeof record.operationId === "string" ? record.operationId : null,
+          typeof record.authorizationId === "string" ? record.authorizationId : null,
+          typeof record.legId === "string" ? record.legId : null,
+          typeof record.idempotencyKey === "string" ? record.idempotencyKey : null,
+        );
+        return { status: "appended", record: cloneEvidenceRecord(built) };
+      });
+    },
+
+    close: (): void => {
+      if (closed) return;
+      closed = true;
+      db.close();
+    },
+
+    consumeVerification: (input) => {
+      assertOpen();
+      const validated = validateVerificationConsumptionInput(input);
+      if (validated === null) {
+        return { status: "refused", code: "verification_input_invalid" };
+      }
+      const admissionId = admissionIdFor(validated.verificationRef, validated.admissionKey);
+      const existingAdmissionId = transaction(() => {
+        const existing = db
+          .prepare("SELECT admission_id FROM payswap_verification_consumption WHERE verification_ref = ?")
+          .get(validated.verificationRef) as { admission_id: string } | undefined;
+        if (existing !== undefined) return existing.admission_id;
+        db.prepare(
+          "INSERT INTO payswap_verification_consumption"
+            + " (verification_ref, admission_key, consumed_at, admission_id) VALUES (?, ?, ?, ?)",
+        ).run(validated.verificationRef, validated.admissionKey, validated.consumedAt, admissionId);
+        return null;
+      });
+      if (existingAdmissionId !== null) {
+        // durable exactly-once：逐字重放（乃至同 ref 异 key）都拿回**原始** admissionId，
+        // 零新授权 —— 调用面不得据此铸造第二个意图。
+        return { status: "refused", code: "verification_replayed", admissionId: existingAdmissionId };
+      }
+      return {
+        status: "consumed",
+        record: { ...validated, admissionId },
+      };
+    },
+
+    declareIntent: (input) => {
+      assertOpen();
+      const validated = validateIntentInput(input);
+      if (validated === null) {
+        return { status: "refused", code: "intent_input_invalid" };
+      }
+      return transaction(() => {
+        const existing = db
+          .prepare(
+            "SELECT facts_digest FROM payswap_intents"
+              + " WHERE principal_id = ? AND intent_id = ? AND intent_revision = ?",
+          )
+          .get(validated.principalId, validated.intentId, validated.intentRevision);
+        if (existing !== undefined) {
+          // 逐字重声明与同键不同 factsDigest 同罪：键唯一即法则 —— 覆盖与漂移都不可表示。
+          return { status: "refused", code: "intent_redeclared" };
+        }
+        db.prepare(
+          "INSERT INTO payswap_intents"
+            + " (principal_id, intent_id, intent_revision, facts_digest, declared_at)"
+            + " VALUES (?, ?, ?, ?, ?)",
+        ).run(
+          validated.principalId,
+          validated.intentId,
+          validated.intentRevision,
+          validated.factsDigest,
+          validated.declaredAt,
+        );
+        return { status: "declared", record: { ...validated } };
+      });
+    },
+
+    listIntents: (input) => {
+      assertOpen();
+      const principalId = input.principalId;
+      const rows = db
+        .prepare(
+          "SELECT principal_id, intent_id, intent_revision, facts_digest, declared_at"
+            + " FROM payswap_intents WHERE principal_id = ?"
+            + " ORDER BY intent_id ASC, intent_revision ASC",
+        )
+        .all(principalId) as unknown as ReadonlyArray<{
+        principal_id: string;
+        intent_id: string;
+        intent_revision: number;
+        facts_digest: string;
+        declared_at: string;
+      }>;
+      // 拷贝语义：逐行新建对象（外部变异永不泄漏进库）。
+      return rows.map((row) => ({
+        principalId: row.principal_id,
+        intentId: row.intent_id,
+        intentRevision: row.intent_revision,
+        factsDigest: row.facts_digest,
+        declaredAt: row.declared_at,
+      }));
+    },
+
+    recordsEvidence: (): PayswapDurableEvidenceRecordsResult => {
+      assertOpen();
+      const rows = db
+        .prepare("SELECT seq, payload, row_digest FROM payswap_evidence ORDER BY seq ASC")
+        .all() as unknown as ReadonlyArray<EvidenceRow>;
+      // 读取面验链：逐步重算 row_digest 并与落库摘要比对；任何篡改 → typed 拒绝。
+      let previous = EVIDENCE_GENESIS_DIGEST;
+      const records: PayswapEvidenceEventRecord[] = [];
+      for (const row of rows) {
+        const expected = payswapEvidenceRowDigest(previous, row.payload);
+        if (expected !== row.row_digest) {
+          return { status: "refused", code: "evidence_chain_tampered" };
+        }
+        previous = row.row_digest;
+        records.push(JSON.parse(row.payload) as PayswapEvidenceEventRecord);
+      }
+      return { status: "ok", records };
+    },
+  };
+}
+
+/** 数据根内约定路径（CONTRACT：<dataRoot>/payswap/payswap-state.sqlite）。 */
+export const PAYSWAP_DURABLE_STATE_DATABASE_FILE_NAME = "payswap-state.sqlite" as const;
+
+export function payswapDurableStateDatabasePath(dataRoot: string): string {
+  return join(dataRoot, "payswap", PAYSWAP_DURABLE_STATE_DATABASE_FILE_NAME);
+}

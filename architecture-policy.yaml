@@ -1298,6 +1298,7 @@ modules:
       - services
       - shared
       - shared-payswap
+      - sqlite-migrations
     publicEntrypoints:
       - packages/services/src/payswap/index.ts
       - packages/services/src/payswap/contract.ts

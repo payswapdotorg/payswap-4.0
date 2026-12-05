@@ -4,7 +4,7 @@
  */
 export const servicesPayswapModule = {
   id: "services-payswap",
-  requires: ["services", "shared", "shared-payswap"],
+  requires: ["services", "shared", "shared-payswap", "sqlite-migrations"],
   provides: ["services-payswap"],
   publicEntrypoints: ["index.ts", "contract.ts"],
 } as const;

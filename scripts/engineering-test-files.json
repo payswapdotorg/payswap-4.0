@@ -190,6 +190,7 @@
   "packages/services/test/payswap-credential-security.test.ts",
   "packages/services/test/payswap-custodian-fail-closed.test.ts",
   "packages/services/test/payswap-cross-principal-discovery.test.ts",
+  "packages/services/test/payswap-durable-state.test.ts",
   "packages/services/test/payswap-eligibility-engine.test.ts",
   "packages/services/test/payswap-inbound-admission-consume.test.ts",
   "packages/services/test/payswap-intent-compiler.test.ts",
