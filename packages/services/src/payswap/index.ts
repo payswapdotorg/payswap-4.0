@@ -247,6 +247,8 @@ export {
 export {
   createPayswapExecutionSaga,
   type PayswapExecutedLegRecord,
+  type PayswapExecutionEvidenceFailure,
+  type PayswapExecutionEvidenceFailureCode,
   type PayswapExecutionSaga,
   type PayswapExecutionSagaDependencies,
   type PayswapExecutionSagaVerdict,
@@ -258,6 +260,8 @@ export {
 } from "./execution/executionPort.js";
 export {
   createPayswapExecutionEvidenceLedger,
+  isPayswapEvidenceChainTamperedError,
+  PayswapEvidenceChainTamperedError,
   type PayswapEvidenceAppendInput,
   type PayswapEvidenceAppendResult,
   type PayswapEvidenceEventKind,
@@ -310,4 +314,8 @@ export {
   type PayswapDurableVerificationConsumptionRecord,
   type PayswapDurableVerificationConsumptionResult,
 } from "./durableState.js";
+export {
+  createPayswapDurableExecutionEvidenceLedger,
+  type PayswapDurableExecutionEvidenceLedger,
+} from "./durableStateEvidenceLedger.js";
 export { PAYSWAP_DURABLE_STATE_TABLES } from "./durableStateSchema.js";

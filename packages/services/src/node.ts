@@ -3602,6 +3602,8 @@ export {
   createPayswapExecutionSaga,
   findGreenPayswapExecutionGrant,
   type PayswapExecutedLegRecord,
+  type PayswapExecutionEvidenceFailure,
+  type PayswapExecutionEvidenceFailureCode,
   type PayswapExecutionSaga,
   type PayswapExecutionSagaDependencies,
   type PayswapExecutionSagaVerdict,
@@ -3619,6 +3621,8 @@ export {
 // authoritative provider evidence; no production read-back port in P7).
 export {
   createPayswapExecutionEvidenceLedger,
+  isPayswapEvidenceChainTamperedError,
+  PayswapEvidenceChainTamperedError,
   reconcilePayswapExecution,
   type PayswapEvidenceAppendInput,
   type PayswapEvidenceAppendResult,
@@ -3684,4 +3688,8 @@ export {
   type PayswapDurableVerificationConsumptionInput,
   type PayswapDurableVerificationConsumptionRecord,
   type PayswapDurableVerificationConsumptionResult,
+} from "#src/payswap/index.js";
+export {
+  createPayswapDurableExecutionEvidenceLedger,
+  type PayswapDurableExecutionEvidenceLedger,
 } from "#src/payswap/index.js";

@@ -52,6 +52,7 @@ import type {
 import {
   assemblePayswapParticipantGrantMint,
   createPayswapExecutionAuthority,
+  createPayswapExecutionEvidenceLedger,
   createPayswapExecutionSaga,
   createPayswapMultiPrincipalJourney,
   evaluatePayswapRoutes,
@@ -540,6 +541,7 @@ describe("P7 wave E — the server-side multi-principal journey and the particip
       authority: fx.authority,
       ledger: fx.handle.ledger,
       port: portHandle.port,
+      evidence: createPayswapExecutionEvidenceLedger(),
     });
     const outcome = await saga.executeRoute(sagaInput(candidate, verdict));
     expect(outcome.kind).toBe("executed");
@@ -603,6 +605,7 @@ describe("P7 wave E — the server-side multi-principal journey and the particip
       authority: fx.authority,
       ledger: fx.handle.ledger,
       port: portHandle.port,
+      evidence: createPayswapExecutionEvidenceLedger(),
     });
     const outcome = await saga.executeRoute(sagaInput(mutated, verdict));
     // fail-closed halt：变异腿不尝试、独立腿继续、参与方 grant 不燃烧。

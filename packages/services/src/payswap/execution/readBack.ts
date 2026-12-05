@@ -18,6 +18,7 @@
  */
 
 import {
+  isPayswapEvidenceChainTamperedError,
   type PayswapEvidenceEventRecord,
   type PayswapExecutionEvidenceLedger,
   type PayswapReconciliationVerdict,
@@ -45,7 +46,10 @@ export interface PayswapReconciledLeg {
 
 export type PayswapReconciliationOutcome =
   | { readonly kind: "reconciled"; readonly legs: readonly PayswapReconciledLeg[] }
-  | { readonly kind: "refused"; readonly code: "evidence_readback_unavailable" };
+  | {
+      readonly kind: "refused";
+      readonly code: "evidence_readback_unavailable" | "evidence_chain_tampered";
+    };
 
 /** 终结裁决：关闭该键（同键不再重问）；open-pending / indeterminate 保持开放。 */
 const CLOSING_VERDICTS: ReadonlySet<PayswapReconciliationVerdict> = new Set([
@@ -68,7 +72,17 @@ export async function reconcilePayswapExecution(params: {
     // 端口缺席 = fail-closed typed 拒绝 —— 无 adapter 即无读回，不猜，零追加。
     return { kind: "refused", code: "evidence_readback_unavailable" };
   }
-  const records = params.evidence.records();
+  let records: readonly PayswapEvidenceEventRecord[];
+  try {
+    records = params.evidence.records();
+  } catch (error) {
+    // P8-D2：durable 账本读面验链失败 = 篡改 → fail-closed typed 拒绝，
+    // 零 read-back 端口调用（绝不把篡改当作空账本/无事件）。
+    if (isPayswapEvidenceChainTamperedError(error)) {
+      return { kind: "refused", code: "evidence_chain_tampered" };
+    }
+    throw error;
+  }
   const closedKeys = new Set(
     records
       .filter(

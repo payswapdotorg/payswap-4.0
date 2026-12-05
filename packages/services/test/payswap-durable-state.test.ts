@@ -44,7 +44,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it } from "vitest";
-import { createPayswapDurableStateStore } from "@zcode/services/node";
+import {
+  createPayswapDurableExecutionEvidenceLedger,
+  createPayswapDurableStateStore,
+  reconcilePayswapExecution,
+  type PayswapExecutionReadBackPort,
+  type PayswapReadBackOutcome,
+} from "@zcode/services/node";
 
 const NOW = "2026-12-05T12:00:00.000Z";
 
@@ -676,6 +682,133 @@ describe("P8 wave D — the durable-state base (persistent intent/provenance, du
     expect(finalRead).toMatchObject({ status: "ok" });
     if (finalRead.status !== "ok") return;
     expect(finalRead.records.map((record) => record.seq)).toEqual([1, 2, 3]);
+    store.close();
+  });
+
+  it("S9 (P8 wave D2): anchor tuples are exact — a mismatched payer on leg-submitted or a mismatched authorization on leg-outcome is evidence_anchor_missing", () => {
+    const { store } = createStateDb("payswap-p8d2-anchor-");
+    expect(
+      store.appendEvidence({
+        kind: "authorization-consumed",
+        at: NOW,
+        operationId: "op-s9",
+        authorizationId: "auth-s9",
+        payerPartyKey: "p-1",
+      }),
+    ).toMatchObject({ status: "appended" });
+    const submitted = {
+      kind: "leg-submitted" as const,
+      at: NOW,
+      operationId: "op-s9",
+      legId: "leg-s9",
+      idempotencyKey: "key-s9",
+      authorizationId: "auth-s9",
+      payerPartyKey: "p-1",
+      providerOperation: "psp.transfer",
+      amount: { value: "10.00", currency: "USD" },
+    };
+    // payer 错配：同 operationId + authorizationId 也不得入账。
+    expect(store.appendEvidence({ ...submitted, payerPartyKey: "p-2" })).toMatchObject({
+      status: "refused",
+      code: "evidence_anchor_missing",
+    });
+    // operationId 错配同样拒绝。
+    expect(store.appendEvidence({ ...submitted, operationId: "op-s9-other" })).toMatchObject({
+      status: "refused",
+      code: "evidence_anchor_missing",
+    });
+    expect(store.appendEvidence(submitted)).toMatchObject({ status: "appended" });
+    const outcome = {
+      kind: "leg-outcome" as const,
+      at: NOW,
+      operationId: "op-s9",
+      legId: "leg-s9",
+      idempotencyKey: "key-s9",
+      authorizationId: "auth-s9",
+      outcome: "submitted" as const,
+      providerRef: "prov-s9",
+    };
+    // authorizationId 错配：同 key + legId + operationId 也不得入账。
+    expect(store.appendEvidence({ ...outcome, authorizationId: "auth-s9-other" })).toMatchObject({
+      status: "refused",
+      code: "evidence_anchor_missing",
+    });
+    expect(store.appendEvidence(outcome)).toMatchObject({ status: "appended" });
+    const read = store.recordsEvidence();
+    expect(read).toMatchObject({ status: "ok" });
+    if (read.status !== "ok") return;
+    expect(read.records.map((record) => record.kind)).toEqual([
+      "authorization-consumed",
+      "leg-submitted",
+      "leg-outcome",
+    ]);
+    store.close();
+  });
+
+  it("S10 (P8 wave D2): the durable execution ledger adapter reconciles open/pending legs append-only and refuses a tampered chain before any read-back port call", async () => {
+    const { databasePath, store } = createStateDb("payswap-p8d2-adapter-");
+    const ledger = createPayswapDurableExecutionEvidenceLedger(store);
+    const chain = legChainInputs({
+      operationId: "op-s10",
+      authorizationId: "auth-s10",
+      payerPartyKey: "p-1",
+      legId: "leg-s10",
+      idempotencyKey: "key-s10",
+    }).slice(0, 3);
+    for (const input of chain) expect(ledger.append(input)).toMatchObject({ status: "appended" });
+    expect(ledger.records().map((record) => record.seq)).toEqual([1, 2, 3]);
+    expect(ledger.read()).toMatchObject({ status: "ok" });
+
+    let calls = 0;
+    let next: PayswapReadBackOutcome = { kind: "pending", note: "awaiting-provider" };
+    const readBack: PayswapExecutionReadBackPort = {
+      readBackLeg: async () => {
+        calls += 1;
+        return next;
+      },
+    };
+
+    const first = await reconcilePayswapExecution({ evidence: ledger, readBack, now: NOW });
+    expect(first).toMatchObject({ kind: "reconciled" });
+    if (first.kind !== "reconciled") return;
+    expect(first.legs[0]).toMatchObject({
+      verdict: "open-pending",
+      contradiction: false,
+      localOutcome: "submitted",
+    });
+    expect(calls).toBe(1);
+
+    next = { kind: "settled", providerRef: "prov-s10", settledAt: "2026-12-05T13:00:00.000Z" };
+    const second = await reconcilePayswapExecution({ evidence: ledger, readBack, now: NOW });
+    expect(second).toMatchObject({ kind: "reconciled" });
+    if (second.kind !== "reconciled") return;
+    expect(second.legs[0]).toMatchObject({ verdict: "settled", contradiction: false });
+    expect(calls).toBe(2);
+    const afterSettled = ledger.read();
+    expect(afterSettled).toMatchObject({ status: "ok" });
+    if (afterSettled.status !== "ok") return;
+    const settledCount = afterSettled.records.length;
+
+    // 终结裁决关闭该键：第三次对账不再问端口、不再追加。
+    const third = await reconcilePayswapExecution({ evidence: ledger, readBack, now: NOW });
+    expect(third).toMatchObject({ kind: "reconciled", legs: [] });
+    expect(calls).toBe(2);
+    const afterThird = ledger.read();
+    expect(afterThird).toMatchObject({ status: "ok" });
+    if (afterThird.status !== "ok") return;
+    expect(afterThird.records.length).toBe(settledCount);
+
+    // 外部篡改落库行 —— records() 抛 typed 篡改错误，read() 返回 typed 拒绝。
+    const raw = new DatabaseSync(databasePath);
+    raw.exec("PRAGMA busy_timeout = 5000");
+    raw.prepare("update payswap_evidence set row_digest = ? where seq = ?").run("f".repeat(64), 2);
+    raw.close();
+    expect(() => ledger.records()).toThrow(/chain/i);
+    expect(ledger.read()).toMatchObject({ status: "refused", code: "evidence_chain_tampered" });
+    // 对账遇篡改 fail-closed，且零新增 read-back 端口调用。
+    const tampered = await reconcilePayswapExecution({ evidence: ledger, readBack, now: NOW });
+    expect(tampered).toMatchObject({ kind: "refused", code: "evidence_chain_tampered" });
+    expect(calls).toBe(2);
     store.close();
   });
 });
