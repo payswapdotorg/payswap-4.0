@@ -1,3 +1,6 @@
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import {
@@ -43,6 +46,12 @@ const REFUSAL_NOTE =
 
 export interface PayswapServerOptions {
   env?: NodeJS.ProcessEnv;
+  /**
+   * P8 wave A3：workspace 表面的构建页面路径（dist/ui/workspace.html —— 构建期内联的
+   * 数据页面）。缺省按本模块位置解析插件根目录；文件缺席 → 该资源 fail-closed 抛错
+   * （永不回退到任何静态占位 —— 数据面板只有真实构建产物一条路径）。
+   */
+  workspacePanelPath?: string;
 }
 
 /** registerTool 回调的 extra 面（SDK RequestHandlerExtra 的最小投影）。 */
@@ -211,7 +220,10 @@ export function createPayswapServer(options: PayswapServerOptions = {}): McpServ
           {
             uri: uri.href,
             mimeType: PANEL_MIME_TYPE,
-            text: renderPanelHtml(surface.id),
+            text:
+              surface.id === "workspace"
+                ? readWorkspacePanelHtml(options.workspacePanelPath)
+                : renderPanelHtml(surface.id),
           },
         ],
       }),
@@ -219,4 +231,24 @@ export function createPayswapServer(options: PayswapServerOptions = {}): McpServ
   }
 
   return server;
+}
+
+/**
+ * P8 wave A3：workspace 表面 = 构建期打包的数据页面（dist/ui/workspace.html，页面
+ * 脚本已内联）。读盘失败 fail-closed（资源读取抛错）—— 永不回退静态占位，永不内联
+ * 任何金融数据（数据只由页面经工具调用在运行时取得）。
+ */
+function readWorkspacePanelHtml(pathOverride: string | undefined): string {
+  // src/server.ts（vitest）与 dist/server.mjs（bundle）都在包根的下一层 —— 父目录即包根。
+  const moduleDir = dirname(fileURLToPath(import.meta.url));
+  const packageRoot = join(moduleDir, "..");
+  const panelPath = pathOverride ?? join(packageRoot, "dist", "ui", "workspace.html");
+  try {
+    return readFileSync(panelPath, "utf8");
+  } catch (error) {
+    throw new Error(
+      `payswap workspace panel page is missing (${panelPath}) — run the plugin build (scripts/build.mjs); ` +
+        `the data panel is never served from a static fallback. Cause: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
 }

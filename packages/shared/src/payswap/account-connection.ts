@@ -35,11 +35,13 @@
  *    参数入，端口永不持久化/日志/投影秘密；结局面永不携带秘密材料。畸形结局
  *    无证据 = fail-closed 拒绝，永不翻状态。
  *
- * 本模块无 IO、无时间源（时间由调用方注入）；node:crypto 的 randomUUID 是系统
- * 原语（与 broker-identity 同一纪律）。
+ * 本模块无 IO、无时间源（时间由调用方注入）、无 Node 依赖：连接 ID 的随机性源自
+ * Web Crypto 的 `crypto.randomUUID()`（Node ≥ 19 的全局 CSPRNG —— 与 node:crypto 的
+ * randomUUID 同一系统原语）。保持 Node-free 是法则：workspace-overview 的 wire 法则
+ * 闭包必须可被浏览器页面直接打包（P8 wave A3 —— 工作区面板的最后一跳法则校验经
+ * `@zcode/shared/payswap-workspace-overview` 导入本闭包；永不复制法则）。
  */
 
-import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { PAYSWAP_PSP_CREDENTIAL_KEY_PREFIX, PAYSWAP_PSP_SECURE_STORAGE_UNAVAILABLE_CODE } from "./credential-security.js";
 
@@ -596,9 +598,12 @@ export type PayswapAccountReadBackPort = (
 // 连接 ID 铸造 + 账户服务 typed refusal
 // ---------------------------------------------------------------------------
 
-/** 铸造新连接 ID（UUID v4 形态；随机性源自 node:crypto 系统原语）。 */
+/**
+ * 铸造新连接 ID（UUID v4 形态；随机性源自 Web Crypto `crypto.randomUUID()` ——
+ * Node ≥ 19 的全局 CSPRNG，与 node:crypto 的 randomUUID 同一系统原语）。
+ */
 export function mintPayswapConnectionId(): string {
-  return randomUUID();
+  return globalThis.crypto.randomUUID();
 }
 
 /**

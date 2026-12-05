@@ -59,3 +59,48 @@ v1 connectionId 键不动 + additive workspace 视图键（{connectionIds?}）�
 描述随 shared schema 进 JSON schema（单一事实源）。工具描述明示 workspace 视图的读法：
 行是 typed 的（refused/unavailable/failed 不是零或空）；无跨连接合计、无汇率换算；
 expired/revoked 行无数据。readOnlyHint 原样。
+
+**P8 wave A3 —— 工作区面板数据管线（2026-12-04；正式 TL1 交接 §3 P8-A2 余项：panel）。** 法则（normative）：
+- **单一数据源**：页面只调 `payswap_get_account_overview` 的 `workspace` 视图
+  （`WORKSPACE_TOOL_NAME`/`WORKSPACE_TOOL_ARGUMENTS` = 页面与测试的单一事实源；
+  聚合模式、零显式 ID）。经官方 MCP Apps 协议（`@modelcontextprotocol/ext-apps` App →
+  宿主 AppBridge → `callMcpToolForUi`，页面对象 scope 由宿主绑定 —— 页面只能调自己
+  插件的 server，会话 hint 由宿主 `_meta` 注入，broker §8 绑定原样）。
+- **最后一跳仍过法则**：页面视图模型以 `@zcode/shared/payswap-workspace-overview`
+  （与 broker/reader 桥**同一份** strict schema —— 该法则闭包 Node-free，可被浏览器
+  直接打包；永不复制法则）校验工具回答；畸形 → 整面板 typed「无法读取」态，零行、
+  零部分渲染。三码业务拒绝（`refused` 信封）与 bridge 失败（`bridge_failure`）各自
+  typed 呈现，永不混淆、永不静默。
+- **呈现法则**（与工具描述同源）：行是唯一投影单元 —— 无跨连接合计、无汇率换算、
+  无合并；金额逐字（minor-unit 整数字符串 + 原币种代码，无算术、无符号）；
+  `refused`/`unavailable`/`auth-failed` 类别呈现「未读取」+ typed 码 —— 永不塌缩成
+  零或空；`expired`/`revoked` 行无数据；`capability-gap` 呈现「能力未知」，永不从
+  数据推断；全部文本 HTML 转义。零持久化（不写 widgetState/storage/feed）；唯一
+  交互是手动 Refresh（无轮询、无自动重试）。
+- **当前视图的唯一 owner（2026-12-05 修复；PR #149 CI run 47515597576 诊断）**：页面状态机
+  住纯控制器 `controller.ts`（零 DOM、零 IO）—— 首帧 loading、工具回答、typed unavailable
+  与测试钩子注入的视图都经同一入口呈现；宿主上下文变化（`host-context-changed` ——
+  locale / display mode / 布局，上游握手后主动推送）只以最新 locale **重渲染当前视图**，
+  永不回退 loading、永不自动重读；仅最新一次读取可呈现（较早发起、较晚返回的调用不得
+  覆盖更新的回答）。修复原因：旧胶水自持一份不随读取更新的「last 视图」，一次普通的
+  宿主事件即把已渲染的回答重绘回初始 loading 且不重读。电池：controller C1–C8、胶水接线
+  W1–W6（真实 main.ts + 最小容器/App 替身，node 环境）。
+- **宿主权限门（上游法则，原样沿用）**：`mcp/uiCallTool`「复用工具授权路径 —— 权限仍由
+  现有宿主策略判断」（bootstrap mcp-ui/handlers.ts）。默认权限模式下宿主就面板的每一次
+  读取向用户发起工具权限确认（确认卡指名
+  `mcp__plugin_payswap_gateway__payswap_get_account_overview`）；用户应答前面板拿不到任何
+  回答 —— loading 照实呈现，永不伪造、永不绕过（PaySwap 不为自身的读取增设任何自动
+  批准）。Full access 等宿主模式下无确认卡，同一链路照常。桌面 E2E 三臂以真实用户动作
+  应答确认卡（Allow once，不写持久允许规则；任何别的权限请求拒绝代批），并钉「应答前
+  零回答」。
+- **构建与产物**：`scripts/build.mjs` 把 `src/ui/workspace`（官方 `App` 胶水 + 纯视图
+  模型）bundle 为 IIFE 内联进 `dist/ui/workspace.html`（沙箱 CSP 允许内联脚本；页面
+  零外链依赖 —— site-plugin 同形）。server 对 `ui://payswap/workspace.html` 只服务
+  该构建产物；文件缺席 → 资源读取 fail-closed 抛错，**永不回退静态占位**（数据面板
+  只有一条生产路径）。构建期 HTML（script 外）永不携带任何数据形状 —— 数据只由页面
+  运行时经工具取得。route-plan / evidence 保持静态骨架原样。
+- **T7 数据臂（发布门 —— roadmap register item (4)，随 P8-D 交付）**：本面板承载真实
+  数据起，§2.3 item 1 臂 (b) 的 has-ever-received-protected-data 标记与 opt-out 撤销
+  （dispose_and_replace / retention 清除）对它成为**可验收对象**。A3 本波交付数据管线
+  本体；在注册表标记/撤销的生产接线落地前，面板在 S2 无连接态只呈现 typed 拒绝
+  （never carries protected data）—— 该边界按 roadmap register item (4) 记录，非静默。

@@ -1780,3 +1780,7 @@ Windows production assembly and covered by CI」的落地半；`account-reader-b
 - **身份与条款原样**：principal = 参与方本人；amount/route.legs = 其自己的补偿腿合计与路由腿；补偿 grant 仍永不携带 intent 绑定（P7-E 法则原样 —— 只授权自己的桥接腿）。
 - journey 发行门同法：注册表读取半缺席参与方证据 → 同码拒绝（零铸造）。
 - 电池：packages/services/test/payswap-participant-ref-typing.test.ts（E1–E5）+ packages/desktop/test/payswap-participant-ref-resolver.test.ts（E6 —— 生产解析面对内部伪标识答 null，真实收款方解析不受削弱）。
+
+**P8 wave A3 —— 工作区法则闭包的渲染面入口（2026-12-04；plugin CONTRACT「P8 wave A3」同源）。** 法则（normative）：
+- workspace-overview 法则闭包（本文件 + account-connection / account-data / parties 的被依赖子集）**Node-free**：连接 ID 铸造改用 Web Crypto 全局 `crypto.randomUUID()`（Node ≥ 19 的全局 CSPRNG —— 与 node:crypto 同一系统原语；行为不变，battery 原样）。
+- 经 `@zcode/shared/payswap-workspace-overview` 子路径（package exports，与 payswap-approval-card 同形）被浏览器页面直接打包 —— 工作区面板在最后一跳以**同一份** strict 法则校验工具回答；桶入口 `@zcode/shared/payswap` 含 Node 模块，页面不可打包。法则永不在页面侧复制。

@@ -1216,6 +1216,10 @@ modules:
       # 浏览器安全入口（D12.7 卡组件）：只依赖 zod。桶入口带 broker/identity 模块的
       # 模块级 Buffer 用法，会拖死浏览器 renderer 的 chunk 求值（Buffer is not defined）。
       - packages/shared/src/payswap/approval-card.ts
+      # 浏览器安全入口（P8 wave A3 工作区面板）：法则闭包 Node-free（zod + 纯法则
+      # 模块），经 @zcode/shared/payswap-workspace-overview 子路径被页面直接打包 ——
+      # 面板最后一跳以同一份 strict 法则校验工具回答（永不复制法则）。
+      - packages/shared/src/payswap/workspace-overview.ts
     layers:
       app: .
     owner: plugin

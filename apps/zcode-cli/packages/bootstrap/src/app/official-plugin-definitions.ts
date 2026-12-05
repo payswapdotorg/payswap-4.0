@@ -505,7 +505,10 @@ export const OFFICIAL_PLUGIN_DEFINITIONS: readonly OfficialPluginDefinition[] = 
     ],
     // 缺 server.mjs 会 seed 出能看到面板入口却启动不了 MCP server 的残缺插件。
     requiredSeedPaths: [".zcode-plugin/plugin.json", "dist/server.mjs"],
-    version: "0.1.0",
+    // P8 wave A3（0.2.0）：workspace 表面 = 构建期打包的数据页面（dist/ui/workspace.html
+    // 内联页面脚本）。版本随数据面板递增 —— 官方 seed 缓存按版本键控，不递增会让既有
+    // 安装永远命中 A2 时代的静态骨架缓存。
+    version: "0.2.0",
   },
 ];
 
