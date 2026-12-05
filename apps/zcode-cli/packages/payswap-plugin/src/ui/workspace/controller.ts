@@ -40,35 +40,41 @@ export function createWorkspacePanelController(
   deps: WorkspacePanelControllerDependencies,
 ): WorkspacePanelController {
   let locale: WorkspacePanelLocale = "en";
-  let last: WorkspacePanelView = { state: "loading" };
-  const paint = (view: WorkspacePanelView): void =>
-    deps.render(renderWorkspacePanel(view, locale));
-  const renderLast = (): void => {
-    paint(last);
+  // 「当前视图」只有这一份：首帧 loading、工具回答、typed unavailable 与测试钩子
+  // 注入的视图都经 present() 写入 —— 宿主上下文变化重渲染的就是它（不存在第二份
+  // 不随读取更新的「last」）。
+  let current: WorkspacePanelView = { state: "loading" };
+  let readSequence = 0;
+  const paint = (): void => deps.render(renderWorkspacePanel(current, locale));
+  const present = (view: WorkspacePanelView): void => {
+    current = view;
+    paint();
   };
   return {
-    show(view) {
-      last = view;
-      paint(view);
-    },
+    show: present,
     view() {
-      return last;
+      return current;
     },
     hostContextChanged(next) {
       locale = next;
-      renderLast();
+      paint();
     },
     async read() {
-      paint({ state: "loading" });
+      // 仅最新一次读取可呈现：较早发起、较晚返回的调用不得覆盖更新的回答。
+      const sequence = ++readSequence;
+      present({ state: "loading" });
       try {
-        paint(workspaceViewFromToolResult(await deps.callTool()));
+        const answer = await deps.callTool();
+        if (sequence === readSequence) present(workspaceViewFromToolResult(answer));
       } catch (error) {
         // 传输/宿主拒绝等异常路径同样是 typed「无法读取」态（永不裸错误、永不部分数据）。
-        paint({
-          state: "unavailable",
-          reason: "transport",
-          detail: error instanceof Error ? error.message : String(error),
-        });
+        if (sequence === readSequence) {
+          present({
+            state: "unavailable",
+            reason: "transport",
+            detail: error instanceof Error ? error.message : String(error),
+          });
+        }
       }
     },
   };
