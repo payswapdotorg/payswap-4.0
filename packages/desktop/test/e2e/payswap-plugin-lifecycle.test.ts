@@ -12,6 +12,9 @@ import {
   getPluginList,
   hasPluginControl,
   openManageView,
+  openPluginManagementSettings,
+  selectPluginSettingsScope,
+  setPluginEnabledThroughUi,
   openPluginCard,
   openPluginSettings,
   uninstallPluginThroughUi,
@@ -577,6 +580,15 @@ describe("P1.8：官方 PaySwap 插件既有生命周期 browser-verified 臂", 
       (entry) => entry.enabled === true,
       "T1 enable 后 enabledPlugins[payswap] 未在 30s 内落盘",
     );
+
+    // --- A3 补充（CI run 47528854882 实证）：面板草稿会话由隐藏 plugin-workspace agent
+    // 承载 —— 其合并 config 不含 ZCodeProject 工作区层的 enable（T1 写工作区层），law 的
+    // live-state reader 依其自身工作区如实答 financial_mode_disabled。经真实设置页
+    // （scope=user → manage 开关）补一笔用户层 enable —— 用户层是所有 workspace agent
+    // 都合并的层，面板读取由此抵达三码法则（not_opted_in）。
+    await openPluginManagementSettings();
+    await selectPluginSettingsScope("user");
+    await setPluginEnabledThroughUi(PAYSWAP_PLUGIN_ID, true, "manage");
 
     // --- S1：Class A 表面经真实 plugin-ui 沙箱打开（主导航设置详情的 open-ui，draft 入口） ---
     // 修复原因（CI run 43415362076，S1 之后为该 spec 首次真实执行）：side-pane 市场详情
