@@ -29,6 +29,8 @@
  * 生产绑定（入口面 reader bridge 客户端 → desktop main 的 intent 运行时）随 P5-A2。
  */
 
+import { homedir } from "node:os";
+import { join } from "node:path";
 import { randomBytes, randomUUID } from "node:crypto";
 import type { McpServerConfig } from "@zcode/contracts";
 import { createConfig } from "@zcode/adapters/config";
@@ -198,9 +200,24 @@ export function createPayswapBrokerCoordinator(
 ): PayswapBrokerCoordinator {
   const registry = options.registry ?? createPayswapInstanceRegistry();
   const boot = options.boot ?? bootPayswapBroker;
+  // live-state reader 的用户层路径必须与宿主进程的数据根解析同源：config-factory 的缺省
+  // 用户层是 os.homedir()（file-config.adapter DEFAULT_BASE_DIR = ~/.zcode/cli），而宿主
+  // （desktop / E2E / 容器部署）经 HOME/ZCODE_DATA_BASE_DIR 重定数据根 —— CI 实证
+  // （run 47541665653）：enable 落在 <home>/.zcode/cli/config.json，而 reader 读
+  // homedir() 下的同路径（容器 = /root/...，缺席）→ 如实答 financial_mode_disabled。
+  // 与 CLI 其余配置管线（env 基数据根）对齐；homedir() 仅作 env 缺席时的回退。
   const liveStateReader: PayswapLiveStateReader =
     options.liveStateReader ??
-    (() => readPayswapLiveStateFromConfig(createConfig({ env: options.env, workingDirectory: options.workingDirectory }).config));
+    (() => {
+      const envBase =
+        options.env?.ZCODE_DATA_BASE_DIR?.trim() ||
+        options.env?.HOME?.trim() ||
+        options.env?.USERPROFILE?.trim();
+      const userConfigPath = join(envBase ?? homedir(), ".zcode", "cli", "config.json");
+      return readPayswapLiveStateFromConfig(
+        createConfig({ env: options.env, workingDirectory: options.workingDirectory, userConfigPath }).config,
+      );
+    });
   // §8.1 会话 resolver 的可变槽位（ADR-8 D8.6）：boot 选项携带 facade（每次请求现读槽位），
   // 构造初值与延迟绑定（bindSessionScopeResolver）共用同一槽位 —— 绑定晚于 lazy boot
   // 也生效；未绑定 = null → fail-closed（server.ts 缺省臂）。
