@@ -359,11 +359,15 @@ async function waitForPayswapPanelState(expected: string, timeoutMs: number): Pr
   let refreshes = 0;
   let approvals = 0;
   let last: string | null = null;
+  // 探针返回 "state:<code>|<诊断 detail>"（detail 供失败诊断）—— 断言只比对 typed
+  // 状态前缀（= 码完全相等，永不改写）；detail 后缀不参与比较。
+  const matches = (state: string | null): boolean =>
+    typeof state === "string" && (state.split("|")[0] ?? "") === expected;
   while (Date.now() < deadline) {
     last = await payswapPanelGuestState();
-    if (last === expected) {
+    if (matches(last)) {
       await browser.pause(2_500);
-      if ((await payswapPanelGuestState()) === expected) {
+      if (matches(await payswapPanelGuestState())) {
         console.log(
           `[lifecycle-e2e] 面板到达 ${expected}（宿主权限确认应答 ${approvals} 次，传输重试 ${refreshes} 次）`,
         );
