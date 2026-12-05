@@ -77,6 +77,22 @@ expired/revoked 行无数据。readOnlyHint 原样。
   零或空；`expired`/`revoked` 行无数据；`capability-gap` 呈现「能力未知」，永不从
   数据推断；全部文本 HTML 转义。零持久化（不写 widgetState/storage/feed）；唯一
   交互是手动 Refresh（无轮询、无自动重试）。
+- **当前视图的唯一 owner（2026-12-05 修复；PR #149 CI run 47515597576 诊断）**：页面状态机
+  住纯控制器 `controller.ts`（零 DOM、零 IO）—— 首帧 loading、工具回答、typed unavailable
+  与测试钩子注入的视图都经同一入口呈现；宿主上下文变化（`host-context-changed` ——
+  locale / display mode / 布局，上游握手后主动推送）只以最新 locale **重渲染当前视图**，
+  永不回退 loading、永不自动重读；仅最新一次读取可呈现（较早发起、较晚返回的调用不得
+  覆盖更新的回答）。修复原因：旧胶水自持一份不随读取更新的「last 视图」，一次普通的
+  宿主事件即把已渲染的回答重绘回初始 loading 且不重读。电池：controller C1–C8、胶水接线
+  W1–W6（真实 main.ts + 最小容器/App 替身，node 环境）。
+- **宿主权限门（上游法则，原样沿用）**：`mcp/uiCallTool`「复用工具授权路径 —— 权限仍由
+  现有宿主策略判断」（bootstrap mcp-ui/handlers.ts）。默认权限模式下宿主就面板的每一次
+  读取向用户发起工具权限确认（确认卡指名
+  `mcp__plugin_payswap_gateway__payswap_get_account_overview`）；用户应答前面板拿不到任何
+  回答 —— loading 照实呈现，永不伪造、永不绕过（PaySwap 不为自身的读取增设任何自动
+  批准）。Full access 等宿主模式下无确认卡，同一链路照常。桌面 E2E 三臂以真实用户动作
+  应答确认卡（Allow once，不写持久允许规则；任何别的权限请求拒绝代批），并钉「应答前
+  零回答」。
 - **构建与产物**：`scripts/build.mjs` 把 `src/ui/workspace`（官方 `App` 胶水 + 纯视图
   模型）bundle 为 IIFE 内联进 `dist/ui/workspace.html`（沙箱 CSP 允许内联脚本；页面
   零外链依赖 —— site-plugin 同形）。server 对 `ui://payswap/workspace.html` 只服务
