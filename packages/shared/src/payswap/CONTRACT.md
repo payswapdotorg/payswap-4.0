@@ -1794,10 +1794,13 @@ Windows production assembly and covered by CI」的落地半；`account-reader-b
   （单一实现，两层永不漂移）；inbound 验证注册表的消费记录（Finding A 的进程内
   check-and-set）随之获得持久唯一约束 —— 重启后 fail-closed 升级为 durable exactly-once。
 - **append-only 证据账本（Finding C）**：P7-D 证据账本（现内存 array）落同库专表；
-  append-only API 面不变（{ append, records }，无 update/delete 面）；锚定强化 ——
-  leg-outcome/read-back 锚定从单字段 idempotencyKey 存在性探测升级为（idempotencyKey +
-  legId + operationId + authorizationId）多重匹配；哈希链（逐行 prev-digest）随迁移加入，
-  篡改在读取面可检。saga 的 evidence 依赖从可选改为**必选**（生产装配唯一路径；无账本
-  = 构造拒绝，不是静默降级）。
+  append-only API 面不变（append/records 同形，无 update/delete 面）；锚定强化 ——
+  从单字段 idempotencyKey 存在性探测升级为多重匹配（leg-outcome ← leg-submitted:
+  idempotencyKey+legId+operationId；read-back ← leg-submitted: idempotencyKey+legId；
+  reconciliation-verdict ← read-back: readBackEventId(seq)+idempotencyKey+legId ——
+  各为事件实际携带的锚字段）；`recordsEvidence()` 在读取面验链，返回
+  `{ status: "ok", records } | { status: "refused", code: "evidence_chain_tampered" }`；
+  哈希链（逐行 prev-digest）随迁移加入，篡改在读取面可检。saga 的 evidence 依赖从
+  可选改为**必选**（生产装配唯一路径；无账本 = 构造拒绝，不是静默降级）。
 - **边界不变**：非托管、无客户资金面、非第二账本（P1.7 grant ledger 仍管授权事实）；
   live gate 仍由操作员单独控制（§10）；Windows 单一 MVP 验收目标。

@@ -1,0 +1,138 @@
+/**
+ * PaySwap P8 wave D —— 持久化基座的 schema 迁移半（shared CONTRACT
+ * 「P8 wave D —— 持久化基座」；S1 钉住 journal 表 = 框架默认 `schema_migration`）。
+ *
+ * 法则（normative）：
+ * - **迁移走仓库既有 `@zcode/shared/sqlite-migrations` 框架**：本文件不自带任何
+ *   应用/记账/checksum 逻辑，全部经框架原语执行 —— `ensureSqliteSchemaMigrationTable`
+ *   建账本、`applySqliteSchemaMigration` 逐迁移 apply（已应用 → checksum 校验后跳过，
+ *   漂移 → `SqliteSchemaMigrationChecksumError`），与框架自身同步用法
+ *   （runSessionDatabaseIdentityMigration）完全同构：调用方持有库级事务。
+ *   每个迁移带 touchedTables 清单（async runner 的备份/串行窗口沿用同一清单）。
+ * - **同步 admission**：P8-D 公共面是同步工厂（S8 恰六方法 handle；S1 打开即要求
+ *   表与 journal 就位）；async `sqliteMigrations.migrate` 的 pending 路径在
+ *   `await createMigrationBackup` 处必然挂起，同步工厂内不可完成 —— 故走框架的
+ *   同步应用原语（同一条 checksum 算法与账本格式，未来 async 迁移窗可无缝接管）。
+ * - **加性演进**：全部 `CREATE TABLE/INDEX IF NOT EXISTS`；已发布 SQL 是 checksum
+ *   输入，发布后不可修改（改 SQL = checksum mismatch = 打开即拒）。
+ */
+
+import { createHash } from "node:crypto";
+import type { DatabaseSync } from "node:sqlite";
+import {
+  applySqliteSchemaMigration,
+  ensureSqliteSchemaMigrationTable,
+  SqliteSchemaMigrationChecksumError,
+  type SqliteSchemaMigration,
+} from "@zcode/shared/sqlite-migrations";
+
+/** 带 touchedTables 清单的迁移（框架 legacy 应用原语消费 id/sql/appVersion）。 */
+export interface PayswapDurableStateMigration extends SqliteSchemaMigration {
+  readonly touchedTables: readonly string[];
+}
+
+/** 冻结语义版本（tasksDatabase 迁移同款纪律；checksum 只吃 SQL，版本不参与）。 */
+const PAYSWAP_DURABLE_STATE_APP_VERSION = "3.17.2";
+
+export const PAYSWAP_DURABLE_STATE_TABLES = [
+  "payswap_intents",
+  "payswap_verification_consumption",
+  "payswap_evidence",
+] as const;
+
+/**
+ * 首个 durable-state 迁移（发布后 SQL 冻结）。三表一次到位：
+ * - `payswap_intents`：逐主体隔离键（principal + intentId + revision）唯一；
+ * - `payswap_verification_consumption`：verificationRef 唯一约束（durable
+ *   exactly-once 消费 —— 同库文件全部 store 实例间恰一）；
+ * - `payswap_evidence`：append-only 证据专表 —— `seq` 序号列 + `row_digest`
+ *   行摘要列（S7 物理探针面钉住两名），锚定列供多重锚查找（kind + idem + leg + op）。
+ */
+export const PAYSWAP_DURABLE_STATE_MIGRATIONS: readonly PayswapDurableStateMigration[] = [
+  {
+    id: "0001_payswap_durable_state",
+    appVersion: PAYSWAP_DURABLE_STATE_APP_VERSION,
+    touchedTables: PAYSWAP_DURABLE_STATE_TABLES,
+    sql: `
+      CREATE TABLE IF NOT EXISTS payswap_intents (
+        principal_id    TEXT    NOT NULL,
+        intent_id       TEXT    NOT NULL,
+        intent_revision INTEGER NOT NULL,
+        facts_digest    TEXT    NOT NULL,
+        declared_at     TEXT    NOT NULL,
+        PRIMARY KEY (principal_id, intent_id, intent_revision)
+      );
+      CREATE TABLE IF NOT EXISTS payswap_verification_consumption (
+        verification_ref TEXT PRIMARY KEY,
+        admission_key    TEXT NOT NULL,
+        consumed_at      TEXT NOT NULL,
+        admission_id     TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS payswap_evidence (
+        seq              INTEGER PRIMARY KEY,
+        kind             TEXT NOT NULL,
+        stage            TEXT NOT NULL,
+        payload          TEXT NOT NULL,
+        row_digest       TEXT NOT NULL,
+        operation_id     TEXT,
+        authorization_id TEXT,
+        leg_id           TEXT,
+        idempotency_key  TEXT
+      );
+      CREATE INDEX IF NOT EXISTS idx_payswap_evidence_anchor
+        ON payswap_evidence (kind, idempotency_key, leg_id, operation_id);
+    `,
+  },
+];
+
+/** 框架已发布的 checksum 公式（sha256(trim(sql))；与 runner/legacy 同式，逐字对齐）。 */
+function durableStateChecksum(sql: string): string {
+  return createHash("sha256").update(sql.trim()).digest("hex");
+}
+
+function isDurableStateMigrationApplied(
+  db: DatabaseSync,
+  migration: PayswapDurableStateMigration,
+): boolean {
+  const applied = db.prepare("SELECT checksum FROM schema_migration WHERE id = ?").get(migration.id);
+  if (!applied) return false;
+  if (applied.checksum !== durableStateChecksum(migration.sql)) {
+    throw new SqliteSchemaMigrationChecksumError(migration.id);
+  }
+  return true;
+}
+
+/** 只读预检：账本在且全部迁移已登记且 checksum 逐字匹配 → 不抢写锁（框架同款纪律）。 */
+function durableStateMigrationsApplied(
+  db: DatabaseSync,
+  migrations: readonly PayswapDurableStateMigration[],
+): boolean {
+  if (
+    !db
+      .prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='schema_migration'")
+      .get()
+  ) {
+    return false;
+  }
+  return migrations.every((migration) => isDurableStateMigrationApplied(db, migration));
+}
+
+/**
+ * 同步迁移 admission（幂等；同路径重开不重复执行、漂移即拒）。框架原语持有全部
+ * 法则：checksum 守卫、`schema_migration` 记账、库级事务原子性。
+ */
+export function migratePayswapDurableStateSchema(
+  db: DatabaseSync,
+  migrations: readonly PayswapDurableStateMigration[] = PAYSWAP_DURABLE_STATE_MIGRATIONS,
+): void {
+  if (durableStateMigrationsApplied(db, migrations)) return;
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    ensureSqliteSchemaMigrationTable(db);
+    for (const migration of migrations) applySqliteSchemaMigration(db, migration);
+    db.exec("COMMIT");
+  } catch (error) {
+    if (db.isTransaction) db.exec("ROLLBACK");
+    throw error;
+  }
+}
