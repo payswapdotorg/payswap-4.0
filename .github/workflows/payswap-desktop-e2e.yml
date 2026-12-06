@@ -17,7 +17,7 @@
 # volume, replay-isolated networking (--network none; the PaySwap/browser
 # specs need no external network), and spec selection via ZCODE_E2E_SPEC.
 #
-# The battery (11 specs, two storage-environment legs):
+# The battery (12 specs, two storage-environment legs):
 # - payswap-approval-card: the D12.7 real-window approval rows (channel
 #   fail-closed, T3 live flip, the full card flow, N15 replay, deny +
 #   wrong-secret, forged-sender, T7 item 3 card-face arm).
@@ -25,6 +25,11 @@
 #   S1 Class-A surface through the real plugin-ui sandbox guest → T6
 #   declared-boolean option → T2 opt-in → T4 disable → T5 uninstall →
 #   restore (the marketplace pipeline end to end).
+# - payswap-durable-state-lifecycle (P8-D3): the durable-state journey through
+#   the production assembly — fixed `<dataRoot>/payswap/payswap-state.sqlite`,
+#   execution-evidence append, deterministic read-back reconciliation,
+#   full-process restart survival, and payload tamper → typed
+#   `evidence_chain_tampered` with zero read-back calls. No provider network.
 # - payswap-connection-ui (P2, ADR-P2-2 Decision 4 + Gate E2 UI clause): the
 #   real-window connection journey through the real renderer face, real
 #   ipcMain and the real store files — section reachability + fail-closed
@@ -53,7 +58,7 @@
 #   then RUNS the four storage arms: connected with at-rest ciphertext, the
 #   refresh closed set, revoke delete-local-only, and the corrupted-key
 #   restart → typed storage refusal (Gate E2's refusal proven in a
-#   storage-available environment too). The other ten specs re-run unchanged
+#   storage-available environment too). The other eleven specs re-run unchanged
 #   in this leg (keyring presence must not affect the P1 surface).
 # Mechanism: scripts/desktop-e2e-container-entrypoint.sh (the image CMD)
 # branches on ZCODE_E2E_KEYRING; the driver script validates and forwards it.
