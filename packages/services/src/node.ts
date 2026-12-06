@@ -3693,3 +3693,11 @@ export {
   createPayswapDurableExecutionEvidenceLedger,
   type PayswapDurableExecutionEvidenceLedger,
 } from "#src/payswap/index.js";
+// PaySwap P8 wave D3: the single production assembly owning the durable state store
+// and binding its evidence adapter to the saga/reconciliation constructors (no
+// alternative-ledger parameter face in production).
+export {
+  createPayswapDurableStateProduction,
+  type PayswapDurableStateProduction,
+  type PayswapProductionExecutionSagaDependencies,
+} from "#src/payswap/index.js";

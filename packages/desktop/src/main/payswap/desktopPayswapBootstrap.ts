@@ -57,7 +57,10 @@ import {
   type PayswapPspSafeStoragePort,
 } from "./pspCredentialKeyStore.js";
 import type { PayswapProtocolTrustContext } from "@zcode/shared/payswap";
-import type { PayswapAccountRuntimeDependencies } from "@zcode/services/node";
+import type {
+  PayswapAccountRuntimeDependencies,
+  PayswapDurableStateProduction,
+} from "@zcode/services/node";
 
 /** E2E 观察桥的进程内挂点（仅 shouldEnableE2ETestBridge 为真时存在）。 */
 export interface PayswapDesktopApprovalE2EBridge {
@@ -69,6 +72,19 @@ export interface PayswapDesktopApprovalE2EBridge {
 /** globalThis 挂点（结构化访问面 —— 测试进程内读取；未挂 = undefined）。 */
 type PayswapE2EBridgeGlobal = typeof globalThis & {
   __zcodePayswapDesktopApprovalE2E?: PayswapDesktopApprovalE2EBridge;
+};
+
+/**
+ * P8 wave D3 —— native e2e 的 durable 装配挂点（仅 shouldEnableE2ETestBridge
+ * 双门禁为真时存在）。只暴露生产装配 getter：无 IPC/网络面、无凭据或 provider
+ * 写端口；首次访问仍按 `getZCodeDataRootDir()` 惰性解析数据根。
+ */
+export interface PayswapDesktopDurableStateE2EBridge {
+  readonly getDurableState: () => PayswapDurableStateProduction;
+}
+
+type PayswapDurableStateE2EGlobal = typeof globalThis & {
+  __zcodePayswapDesktopDurableStateE2E?: PayswapDesktopDurableStateE2EBridge;
 };
 
 export interface InstallDesktopPayswapApprovalOptions {
@@ -159,6 +175,11 @@ export interface InstallDesktopPayswapConnectionsOptions {
   /** 预热/internal 故障观察面（fail-safe 降级不抛出；此处可见）。 */
   onWarmupError?: (error: unknown) => void;
   onInternalError?: (error: unknown) => void;
+  /**
+   * P8 wave D3 —— native e2e durable 装配挂点开关（缺省 =
+   * shouldEnableE2ETestBridge(process.env)，与批准桥同门禁）。普通/生产运行不挂。
+   */
+  e2eBridgeEnabled?: boolean;
 }
 
 export interface PayswapDesktopConnectionsInstallation {
@@ -235,6 +256,13 @@ export function installDesktopPayswapConnections(
       ? { onInternalError: options.onInternalError }
       : {}),
   });
+  // P8 wave D3：native e2e 驱动面 —— 同一生产装配的进程内 getter（惰性数据根不变；
+  // 无 IPC/网络面、无凭据/provider 写端口）。普通/生产运行不挂。
+  if (options.e2eBridgeEnabled ?? shouldEnableE2ETestBridge(process.env)) {
+    (globalThis as PayswapDurableStateE2EGlobal).__zcodePayswapDesktopDurableStateE2E = {
+      getDurableState: () => runtime.durableState,
+    };
+  }
   return {
     runtime,
     registration,

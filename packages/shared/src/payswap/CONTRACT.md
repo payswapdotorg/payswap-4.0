@@ -1835,3 +1835,19 @@ Windows production assembly and covered by CI」的落地半；`account-reader-b
   `{ kind: "refused", code: "evidence_chain_tampered" }`，零 read-back 端口调用。
 - **边界不变**：非托管、无客户资金面、非第二账本；live gate 仍由操作员单独控制（§10）；
   Windows 单一 MVP 验收目标。
+
+**P8 wave D3 —— 生产装配：durable 拥有权与 saga 唯一构造路径（2026-12-06 立法；RED 电池先行）。** 法则（normative）：
+- **单一生产装配**：`createPayswapDurableStateProduction({ dataRoot })` 打开恰一
+  durable state store（固定路径 `<dataRoot>/payswap/payswap-state.sqlite`）并绑定
+  durable 执行证据账本适配器；返回面暴露 store / evidence / readEvidence、生产
+  saga 与对账构造半、close。**saga 构造半只收 authority/ledger/port** ——
+  evidence 恒为本装配持有的 durable 适配器，生产调用方没有提供替代账本的参数面
+  （生产构造的 saga 因此必然使用 durable 账本；内存账本只留给法则电池）。
+- **桌面拥有权**：`installDesktopPayswapConnections` 的受监督运行时拥有恰一
+  production 装配；dataRoot = services `getZCodeDataRootDir()`（`setDataBaseDir`
+  钉过的 CLI 数据根，首次访问时解析），进程退出时 close。重装/重启重开同库，
+  已入账意图与证据跨进程存活；不得产生第二条写入路径或第二个证据账本。
+- **重启存活与篡改**：重启后已入账证据/意图原样可读；读面验链失败 →
+  `evidence_chain_tampered`；生产对账返回 typed 拒绝且**零 read-back 端口调用**。
+- **边界不变**：生产装配不发明 provider 写端口；`execution_not_provisioned` 仍是
+  live gate 前的诚实放行信号；非托管、非第二账本；Windows 单一 MVP 验收目标。

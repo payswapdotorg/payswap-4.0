@@ -318,4 +318,9 @@ export {
   createPayswapDurableExecutionEvidenceLedger,
   type PayswapDurableExecutionEvidenceLedger,
 } from "./durableStateEvidenceLedger.js";
+export {
+  createPayswapDurableStateProduction,
+  type PayswapDurableStateProduction,
+  type PayswapProductionExecutionSagaDependencies,
+} from "./durableStateProduction.js";
 export { PAYSWAP_DURABLE_STATE_TABLES } from "./durableStateSchema.js";

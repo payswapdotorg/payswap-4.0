@@ -60,14 +60,17 @@ import type { PayswapVerifiedRecipientEvidence, PayswapProtocolTrustContext } fr
 import type { PayswapParticipantCapabilityEvidence, PayswapRouteParticipantOffer } from "@zcode/shared/payswap";
 import {
   createPayswapAccountRuntime,
+  createPayswapDurableStateProduction,
   createPayswapIntentRuntime,
   createPayswapProtocolRuntime,
   createPayswapWorkspaceOverview,
   type PayswapAccountRuntime,
   type PayswapAccountRuntimeDependencies,
   type PayswapCapabilityRecord,
+  type PayswapDurableStateProduction,
   type PayswapProtocolRuntime,
   type PayswapRouteFxConversionEvidence,
+  getZCodeDataRootDir,
 } from "@zcode/services/node";
 import { randomBytes } from "node:crypto";
 import {
@@ -153,6 +156,14 @@ export interface PayswapDesktopAccountRuntime {
    * 签发能力）；不随账户运行时重建而重建。
    */
   readonly protocolRuntime: PayswapProtocolRuntime;
+  /**
+   * P8 wave D3 —— 单一 production durable 装配（durable store + 执行证据适配器 +
+   * saga/对账构造半）。首次访问时以 `getZCodeDataRootDir()` 解析 dataRoot（
+   * `setDataBaseDir` 之后的 CLI 数据根）；进程退出时 `dispose()` close。
+   */
+  readonly durableState: PayswapDurableStateProduction;
+  /** 关闭 durable 装配（应用退出/测试重启面；幂等）。 */
+  dispose(): void;
 }
 
 /**
@@ -225,6 +236,16 @@ export function createPayswapDesktopAccountRuntime(
             : {}),
         });
 
+  // P8 wave D3：单一 production durable 装配 —— 首次访问时解析 CLI 数据根
+  // （setDataBaseDir 之后；安装本身无 boot 副作用，不提前固化路径）。
+  let durableState: PayswapDurableStateProduction | null = null;
+  function getDurableState(): PayswapDurableStateProduction {
+    durableState ??= createPayswapDurableStateProduction({
+      dataRoot: getZCodeDataRootDir(),
+    });
+    return durableState;
+  }
+
   async function ensureRuntime(): Promise<PayswapAccountRuntime> {
     const warm = custodianRequired
       ? { env: {}, keyAvailable: false }
@@ -248,6 +269,13 @@ export function createPayswapDesktopAccountRuntime(
 
   return {
     protocolRuntime,
+    get durableState(): PayswapDurableStateProduction {
+      return getDurableState();
+    },
+    dispose: () => {
+      durableState?.close();
+      durableState = null;
+    },
     getRuntime: () => ensureRuntime(),
     get runtimeRebuilds(): number {
       return rebuilds;
