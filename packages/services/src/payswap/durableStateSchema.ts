@@ -40,6 +40,7 @@ export const PAYSWAP_DURABLE_STATE_TABLES = [
   "payswap_admission",
   "payswap_admission_intent",
   "payswap_evidence",
+  "payswap_intent_projection",
 ] as const;
 
 /**
@@ -107,6 +108,31 @@ export const PAYSWAP_DURABLE_STATE_MIGRATIONS: readonly PayswapDurableStateMigra
         intent_id    TEXT NOT NULL,
         principal_id TEXT NOT NULL,
         bound_at     TEXT NOT NULL
+      );
+    `,
+  },
+  {
+    // P8 wave F（shared CONTRACT「P8 wave F」，Finding B）：durable intent/provenance
+    // 投影 —— 完整编译意图 + eligibilityQuery + scope + provenance 的规范 JSON 投影
+    // （INSERT-only —— 无 UPDATE/DELETE 面）。intent_id 主键；admission_id 可空
+    // （血统来自 P8 wave E 的 admission 绑定）。已发布 SQL 冻结法则原样
+    // （0001/0002 一字不改）。
+    id: "0003_payswap_intent_projection",
+    appVersion: PAYSWAP_DURABLE_STATE_APP_VERSION,
+    touchedTables: ["payswap_intent_projection"],
+    sql: `
+      CREATE TABLE IF NOT EXISTS payswap_intent_projection (
+        intent_id       TEXT    PRIMARY KEY,
+        workspace_id    TEXT    NOT NULL,
+        principal_id    TEXT    NOT NULL,
+        intent_revision INTEGER NOT NULL,
+        facts_digest    TEXT    NOT NULL,
+        declared_at     TEXT    NOT NULL,
+        admission_id    TEXT,
+        intent_json     TEXT    NOT NULL,
+        query_json      TEXT    NOT NULL,
+        scope_json      TEXT    NOT NULL,
+        provenance_json TEXT    NOT NULL
       );
     `,
   },

@@ -322,6 +322,12 @@ export {
   type PayswapDurableAdmissionIntentLookupResult,
 } from "./durableState.js";
 export {
+  type PayswapDurableIntentProjection,
+  type PayswapDurableIntentProjectionPort,
+  type PayswapDurableIntentProjectionRecord,
+  type PayswapDurableIntentProjectionsResult,
+} from "./durableState.js";
+export {
   createPayswapDurableExecutionEvidenceLedger,
   type PayswapDurableExecutionEvidenceLedger,
 } from "./durableStateEvidenceLedger.js";

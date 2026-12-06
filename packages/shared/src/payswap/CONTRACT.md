@@ -1901,3 +1901,16 @@ Windows production assembly and covered by CI」的落地半；`account-reader-b
   才解析 durable 装配），装配时机与 dataRoot 解析时序不变。
 - **边界不变**：live gate 仍由操作员单独控制（§10）；无 provider 写端口、非托管、
   非第二账本；Windows 单一 MVP 验收目标。
+
+**P8 wave F —— durable intent/provenance 投影（Finding B）：完整意图 + scope + provenance 持久化，聚合读取半改钉 durable 仓（2026-12-06 立法；RED 电池先行）。** 法则（normative）：
+- **迁移 0003_payswap_intent_projection**：新表 `payswap_intent_projection`（`intent_id` 主键、INSERT-only —— 无 UPDATE/DELETE 面；`workspace_id`、`principal_id`、`intent_revision`、`facts_digest`、`declared_at`、`intent_json`、`query_json`、`scope_json`、`provenance_json` 全 NOT NULL，`admission_id` 可空）。已发布 SQL 冻结法则原样（0001/0002 一字不改）。
+- **declareIntent 加性 projection 域**：可选 `projection { intentJson, queryJson, scopeJson, provenanceJson, workspaceId }`（全非空 string；四个 JSON 域必须可解析；intentJson 解析出的 intentId 必须等于输入 intentId —— 投影与行键不一致 fail-closed）。在场时意图行 + 投盛行 + admission 绑定行（若 admissionId 在场）在同一事务内检写 —— 同生共死，任一拒绝零行；拒绝码闭集扩展 `intent_projection_invalid`。
+- **listIntentProjections({ workspaceId })**：按 `workspace_id` 等值读取全部投盛行（ORDER BY intent_id ASC）→ `{ status: "ok", records }`；workspaceId 空/非 string → `projection_input_invalid`；任一行四个 JSON 域之一解析失败 → `projection_unreadable`（fail-closed 全读拒绝 —— 部分有效数据永不外泄）。
+- **单一持久权威（Finding B 核心）**：durableIntents 端口在场时旅程停用进程内 `declared[]` 索引 —— 聚合（counterparty 读取半）与发行（obligation intent 查找）都只读 durable 投盛行；进程内 registry/entries 只是本实例编译半的在途视图，构造时由持久投影播种（seedEntries），声明即持久化（拒绝即旅程 typed 拒绝）—— 数据库记录与内存权威永不并存漂移；投影行缺席的意图永不参与发行。
+- **旅程 durable 半**：`createPayswapMultiPrincipalJourney` 依赖新增可选 `durableIntents` 端口（结构子集 = store 的 { declareIntent, listIntentProjections }）。在场时：declareIntent 编译成功后经端口持久化完整投影（factsDigest = obligationRefOf 同源派生 —— 与 discovery 义务携带的 digest 逐字同源；queryJson = compile verdict 的 eligibilityQuery 逐字；provenanceJson = { sessionId, declaredAt(ISO), admissionId|null }）；counterparty 读取半 = listIntentProjections({ workspaceId: 旅程 workspaceId }) 逐行解析（intent + scope），读取被拒 → fail-closed 抛出（诚实失败，非诚实空集）；发行义务查找 = durable 投盛行按 intentId 查找（缺席 → journey_obligation_missing）。
+- **runtime 播种面（restart 存活机制）**：`createPayswapIntentRuntime` 依赖新增可选 `seedEntries`（{ intent, query, scope } 数组）—— 构造时逐条 entries.set（重复 intentId = 装配错误抛出）；播种只由旅程 durable 半从持久投影供给，永不接受调用方注入。重启（新旅程实例 + 新 store 实例、同库文件）→ 构造播种 → discoverJointOpportunities 找到与重启前相同的 eligible 义务集 —— 进程内数组死亡不再抹除合法对手方意图。
+- **admission 血统（旅程面）**：journey declareIntent 新增可选第三参 `lineage?: { admissionId }` —— 端口在场时透传 store.declareIntent 的 admissionId 域（同一事务原子绑定）；unknown → `journey_admission_unknown`、已绑另一意图 → `journey_admission_already_bound`（零意图行、零投盛行）；无 lineage 的 P7-E 面原样。
+- **旅程拒绝码闭集扩展**：journey_intent_redeclared / journey_persistence_refused / journey_admission_unknown / journey_admission_already_bound（组合面仍恰三方法 —— 结构无外溢原样）。
+- **workspace 隔离**：listIntentProjections 恒等值过滤 workspace_id；旅程聚合只喂本 workspace 投盛行 —— 主体永不读无关 workspace 声明；主体身份恒 host 解析（D4/V7 法则原样 —— 草稿永不供主体）。
+- **V7 过滤法则换源不换法**：同主体忽略 / 非 send 忽略 / 逐 intentId 去重在 runtime 侧原样成立（读取源由进程内数组改为 durable 投盛行；过滤代码路径不变 —— V7 法则电池继续背书）。
+- **边界不变**：无 provider 写端口、非托管、非第二账本；live gate 操作员单独控制（§10）；`execution_not_provisioned` 仍是诚实放行信号；Windows 单一 MVP 验收目标。

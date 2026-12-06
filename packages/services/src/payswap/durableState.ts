@@ -61,9 +61,44 @@ export interface PayswapDurableIntentDeclarationInput {
   readonly declaredAt: string;
   /** P8 wave E —— 在场时意图行与 admission 绑定（admission_id 主键）在同一事务内检写（CONTRACT「P8 wave E」）。 */
   readonly admissionId?: string;
+  /**
+   * P8 wave F（Finding B，CONTRACT「P8 wave F」）—— 完整意图投影：规范 JSON 携带
+   * 编译意图、eligibilityQuery、scope 与 provenance。在场时投盛行与意图行/绑定行
+   * 同事务检写（同生共死）；fail-closed 校验（JSON 可解析 + intentJson 行键一致）。
+   */
+  readonly projection?: PayswapDurableIntentProjection;
 }
 
 export type PayswapDurableIntentRecord = PayswapDurableIntentDeclarationInput;
+
+/** P8 wave F —— 投影写入域（全非空 string；四 JSON 域可解析；intentJson 行键一致）。 */
+export interface PayswapDurableIntentProjection {
+  readonly intentJson: string;
+  readonly queryJson: string;
+  readonly scopeJson: string;
+  readonly provenanceJson: string;
+  readonly workspaceId: string;
+}
+
+/** P8 wave F —— 投影读取记录（重启存活：聚合与发行据此重建，绝不再读进程内数组）。 */
+export interface PayswapDurableIntentProjectionRecord {
+  readonly intentId: string;
+  readonly principalId: string;
+  readonly workspaceId: string;
+  readonly intentRevision: number;
+  readonly factsDigest: string;
+  readonly declaredAt: string;
+  readonly admissionId: string | null;
+  readonly intentJson: string;
+  readonly queryJson: string;
+  readonly scopeJson: string;
+  readonly provenanceJson: string;
+}
+
+export type PayswapDurableIntentProjectionsResult =
+  | { readonly status: "ok"; readonly records: readonly PayswapDurableIntentProjectionRecord[] }
+  | { readonly status: "refused"; readonly code: "projection_input_invalid" }
+  | { readonly status: "refused"; readonly code: "projection_unreadable" };
 
 export type PayswapDurableIntentDeclarationResult =
   | { readonly status: "declared"; readonly record: PayswapDurableIntentRecord }
@@ -72,6 +107,7 @@ export type PayswapDurableIntentDeclarationResult =
       readonly code:
         | "intent_redeclared"
         | "intent_input_invalid"
+        | "intent_projection_invalid"
         | "admission_unknown"
         | "admission_already_bound";
     };
@@ -133,6 +169,16 @@ export interface PayswapDurableAdmissionConsumptionPort {
   }) => PayswapDurableAdmissionIntentLookupResult;
 }
 
+/**
+ * P8 wave F —— 旅程 durable 半端口（结构子集；生产装配的 store 天然满足）。
+ * CONTRACT「P8 wave F」：聚合与发行只读 durable 投盛行 —— 单一持久权威，进程内
+ * declared[] 索引停用（端口在场时）。
+ */
+export type PayswapDurableIntentProjectionPort = Pick<
+  PayswapDurableStateStore,
+  "declareIntent" | "listIntentProjections"
+>;
+
 export type PayswapDurableEvidenceRecordsResult =
   | { readonly status: "ok"; readonly records: readonly PayswapEvidenceEventRecord[] }
   | { readonly status: "refused"; readonly code: "evidence_chain_tampered" };
@@ -150,6 +196,10 @@ export interface PayswapDurableStateStore {
   readonly lookupIntentByAdmission: (input: {
     readonly admissionId: string;
   }) => PayswapDurableAdmissionIntentLookupResult;
+  /** P8 wave F —— 投影读取半（workspace 等值；任一行 JSON 不可解析 → 全读拒绝）。 */
+  readonly listIntentProjections: (input: {
+    readonly workspaceId: string;
+  }) => PayswapDurableIntentProjectionsResult;
   readonly listIntents: (input: { readonly principalId: string }) => readonly PayswapDurableIntentRecord[];
   readonly recordsEvidence: () => PayswapDurableEvidenceRecordsResult;
 }
@@ -165,30 +215,78 @@ function admissionIdFor(verificationRef: string, admissionKey: string): string {
   return sha256Hex(`${verificationRef}|${admissionKey}`);
 }
 
+/**
+ * P8 wave F：投影域校验（fail-closed，零副作用）—— 全非空 string、四 JSON 域可解析、
+ * intentJson 解析出的 intentId 必须等于行键（投影与行键不一致永不可表示）。
+ */
+function validateIntentProjection(
+  projection: unknown,
+  intentId: string,
+): PayswapDurableIntentProjection | null {
+  if (typeof projection !== "object" || projection === null) return null;
+  const { intentJson, queryJson, scopeJson, provenanceJson, workspaceId } =
+    projection as unknown as Record<string, unknown>;
+  if (typeof intentJson !== "string" || intentJson === "") return null;
+  if (typeof queryJson !== "string" || queryJson === "") return null;
+  if (typeof scopeJson !== "string" || scopeJson === "") return null;
+  if (typeof provenanceJson !== "string" || provenanceJson === "") return null;
+  if (typeof workspaceId !== "string" || workspaceId === "") return null;
+  let parsedIntent: unknown;
+  try {
+    parsedIntent = JSON.parse(intentJson) as unknown;
+  } catch {
+    return null;
+  }
+  for (const candidate of [queryJson, scopeJson, provenanceJson]) {
+    try {
+      JSON.parse(candidate) as unknown;
+    } catch {
+      return null;
+    }
+  }
+  if (typeof parsedIntent !== "object" || parsedIntent === null) return null;
+  if ((parsedIntent as Record<string, unknown>).intentId !== intentId) return null;
+  return { intentJson, queryJson, scopeJson, provenanceJson, workspaceId };
+}
+
+/** 输入校验裁决（P8 wave F）：基础键位 / 投影域分立 —— 拒绝码随失败模式。 */
+type ValidatedIntentInput =
+  | { readonly kind: "ok"; readonly record: PayswapDurableIntentRecord }
+  | { readonly kind: "invalid_base" }
+  | { readonly kind: "invalid_projection" };
+
 /** fail-closed 输入校验：零副作用（校验先于任何事务）。 */
-function validateIntentInput(
-  input: PayswapDurableIntentDeclarationInput,
-): PayswapDurableIntentRecord | null {
-  if (typeof input !== "object" || input === null) return null;
+function validateIntentInput(input: PayswapDurableIntentDeclarationInput): ValidatedIntentInput {
+  if (typeof input !== "object" || input === null) return { kind: "invalid_base" };
   const { principalId, intentId, intentRevision, factsDigest, declaredAt, admissionId } =
     input as unknown as Record<string, unknown>;
-  if (typeof principalId !== "string" || principalId === "") return null;
-  if (typeof intentId !== "string" || intentId === "") return null;
-  if (typeof factsDigest !== "string" || factsDigest === "") return null;
-  if (typeof declaredAt !== "string" || declaredAt === "") return null;
+  if (typeof principalId !== "string" || principalId === "") return { kind: "invalid_base" };
+  if (typeof intentId !== "string" || intentId === "") return { kind: "invalid_base" };
+  if (typeof factsDigest !== "string" || factsDigest === "") return { kind: "invalid_base" };
+  if (typeof declaredAt !== "string" || declaredAt === "") return { kind: "invalid_base" };
   if (typeof intentRevision !== "number" || !Number.isInteger(intentRevision) || intentRevision <= 0) {
-    return null;
+    return { kind: "invalid_base" };
   }
   if (admissionId !== undefined && (typeof admissionId !== "string" || admissionId === "")) {
-    return null;
+    return { kind: "invalid_base" };
+  }
+  let projection: PayswapDurableIntentProjection | undefined;
+  if (input.projection !== undefined) {
+    const validatedProjection = validateIntentProjection(input.projection, intentId);
+    if (validatedProjection === null) return { kind: "invalid_projection" };
+    projection = validatedProjection;
   }
   return {
-    principalId,
-    intentId,
-    intentRevision,
-    factsDigest,
-    declaredAt,
-    ...(admissionId === undefined ? {} : { admissionId }),
+    kind: "ok",
+    record: {
+      principalId,
+      intentId,
+      intentRevision,
+      factsDigest,
+      declaredAt,
+      ...(admissionId === undefined ? {} : { admissionId }),
+      ...(projection === undefined ? {} : { projection }),
+    },
   };
 }
 
@@ -452,10 +550,16 @@ export function createPayswapDurableStateStore(options: { databasePath: string }
 
     declareIntent: (input) => {
       assertOpen();
-      const validated = validateIntentInput(input);
-      if (validated === null) {
-        return { status: "refused", code: "intent_input_invalid" };
+      const verdict = validateIntentInput(input);
+      if (verdict.kind !== "ok") {
+        // P8 wave F：投影无效 = 独立 typed 拒绝（intent_projection_invalid —— 区别于
+        // 基础键位的 intent_input_invalid；CONTRACT「P8 wave F」拒绝码闭集）。
+        return {
+          status: "refused",
+          code: verdict.kind === "invalid_projection" ? "intent_projection_invalid" : "intent_input_invalid",
+        };
       }
+      const validated = verdict.record;
       return transaction(() => {
         const existing = db
           .prepare(
@@ -482,28 +586,6 @@ export function createPayswapDurableStateStore(options: { databasePath: string }
           if (bound !== undefined && bound.intent_id !== validated.intentId) {
             return { status: "refused", code: "admission_already_bound" };
           }
-          db.prepare(
-            "INSERT INTO payswap_intents"
-              + " (principal_id, intent_id, intent_revision, facts_digest, declared_at)"
-              + " VALUES (?, ?, ?, ?, ?)",
-          ).run(
-            validated.principalId,
-            validated.intentId,
-            validated.intentRevision,
-            validated.factsDigest,
-            validated.declaredAt,
-          );
-          db.prepare(
-            "INSERT INTO payswap_admission_intent"
-              + " (admission_id, intent_id, principal_id, bound_at)"
-              + " VALUES (?, ?, ?, ?)",
-          ).run(
-            validated.admissionId,
-            validated.intentId,
-            validated.principalId,
-            validated.declaredAt,
-          );
-          return { status: "declared", record: { ...validated } };
         }
         db.prepare(
           "INSERT INTO payswap_intents"
@@ -516,6 +598,40 @@ export function createPayswapDurableStateStore(options: { databasePath: string }
           validated.factsDigest,
           validated.declaredAt,
         );
+        if (validated.admissionId !== undefined) {
+          db.prepare(
+            "INSERT INTO payswap_admission_intent"
+              + " (admission_id, intent_id, principal_id, bound_at)"
+              + " VALUES (?, ?, ?, ?)",
+          ).run(
+            validated.admissionId,
+            validated.intentId,
+            validated.principalId,
+            validated.declaredAt,
+          );
+        }
+        // P8 wave F（Finding B）：投盛行与意图行/绑定行同一事务检写 —— 同生共死；
+        // 任一拒绝零行（单一持久权威永不与内存权威并存漂移）。
+        if (validated.projection !== undefined) {
+          db.prepare(
+            "INSERT INTO payswap_intent_projection"
+              + " (intent_id, workspace_id, principal_id, intent_revision, facts_digest,"
+              + " declared_at, admission_id, intent_json, query_json, scope_json, provenance_json)"
+              + " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+          ).run(
+            validated.intentId,
+            validated.projection.workspaceId,
+            validated.principalId,
+            validated.intentRevision,
+            validated.factsDigest,
+            validated.declaredAt,
+            validated.admissionId ?? null,
+            validated.projection.intentJson,
+            validated.projection.queryJson,
+            validated.projection.scopeJson,
+            validated.projection.provenanceJson,
+          );
+        }
         return { status: "declared", record: { ...validated } };
       });
     },
@@ -544,6 +660,61 @@ export function createPayswapDurableStateStore(options: { databasePath: string }
         factsDigest: row.facts_digest,
         declaredAt: row.declared_at,
       }));
+    },
+
+    listIntentProjections: (input) => {
+      assertOpen();
+      const workspaceId = (input as unknown as Record<string, unknown>).workspaceId;
+      if (typeof workspaceId !== "string" || workspaceId === "") {
+        return { status: "refused", code: "projection_input_invalid" };
+      }
+      const rows = db
+        .prepare(
+          "SELECT intent_id, workspace_id, principal_id, intent_revision, facts_digest, declared_at,"
+            + " admission_id, intent_json, query_json, scope_json, provenance_json"
+            + " FROM payswap_intent_projection WHERE workspace_id = ?"
+            + " ORDER BY intent_id ASC",
+        )
+        .all(workspaceId) as unknown as ReadonlyArray<{
+        intent_id: string;
+        workspace_id: string;
+        principal_id: string;
+        intent_revision: number;
+        facts_digest: string;
+        declared_at: string;
+        admission_id: string | null;
+        intent_json: string;
+        query_json: string;
+        scope_json: string;
+        provenance_json: string;
+      }>;
+      // fail-closed 全读拒绝：任一行 JSON 不可解析 → 整读拒绝（部分有效数据永不外泄）。
+      const records: PayswapDurableIntentProjectionRecord[] = [];
+      for (const row of rows) {
+        try {
+          JSON.parse(row.intent_json) as unknown;
+          JSON.parse(row.query_json) as unknown;
+          JSON.parse(row.scope_json) as unknown;
+          JSON.parse(row.provenance_json) as unknown;
+        } catch {
+          return { status: "refused", code: "projection_unreadable" };
+        }
+        // 拷贝语义：逐行新建对象（外部变异永不泄漏进库）。
+        records.push({
+          intentId: row.intent_id,
+          principalId: row.principal_id,
+          workspaceId: row.workspace_id,
+          intentRevision: row.intent_revision,
+          factsDigest: row.facts_digest,
+          declaredAt: row.declared_at,
+          admissionId: row.admission_id,
+          intentJson: row.intent_json,
+          queryJson: row.query_json,
+          scopeJson: row.scope_json,
+          provenanceJson: row.provenance_json,
+        });
+      }
+      return { status: "ok", records };
     },
 
     recordsEvidence: (): PayswapDurableEvidenceRecordsResult => {
