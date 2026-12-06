@@ -2246,6 +2246,9 @@ app.whenReady().then(async () => {
   // 接线从这里取 reader 桥端口铸造器（每窗口 host 一个通道：port1 serve、port2 转移）。
   mintPayswapReaderBridgePortForHost =
     payswapConnectionsInstallation.mintReaderBridgePortForUtilityProcess;
+  // P8 wave D3：production durable 装配由受监督运行时拥有；真实退出时关闭 store
+  // （桌面单写者；重启重开同库）。
+  app.once("will-quit", () => payswapConnectionsInstallation.runtime.dispose());
   // Bootstrap: 从设置文件读取自定义数据目录，在所有 host 进程启动前生效
   let loadedBootstrapLocale = false;
   let bootstrapSettings: AppSettings | undefined;
