@@ -33,11 +33,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it } from "vitest";
-import { createPayswapGrantLedger, payswapCapabilityRecordSchema } from "@zcode/shared/payswap";
-import type { PayswapCapabilityRecord } from "@zcode/shared/payswap";
+import { createPayswapGrantLedger } from "@zcode/shared/payswap";
 import {
   createPayswapDurableStateStore,
   createPayswapMultiPrincipalJourney,
+  payswapCapabilityRecordSchema,
+  type PayswapCapabilityRecord,
   type PayswapOpportunityCandidate,
 } from "@zcode/services/node";
 
@@ -119,7 +120,7 @@ const CYCLE_DRAFTS = {
 const createdDirs: string[] = [];
 const openStores: Array<ReturnType<typeof createPayswapDurableStateStore>> = [];
 
-afterEach(() => {
+afterEach(async () => {
   for (const store of openStores.splice(0)) {
     try {
       store.close();
@@ -128,7 +129,18 @@ afterEach(() => {
     }
   }
   for (const dir of createdDirs.splice(0)) {
-    rmSync(dir, { recursive: true, force: true });
+    // Windows 句柄释放时滞（EBUSY/EPERM）—— 有界重试（D3 电池同款纪律）。
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      try {
+        rmSync(dir, { recursive: true, force: true });
+        break;
+      } catch (error) {
+        if (attempt === 4 || !String((error as NodeJS.ErrnoException).code).match(/EPERM|EBUSY|ENOTEMPTY/)) {
+          throw error;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+    }
   }
 });
 
