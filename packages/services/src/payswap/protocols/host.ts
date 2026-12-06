@@ -48,10 +48,12 @@ import {
 import type { PayswapHostEvidenceAuthority } from "./evidenceAuthority.js";
 import { createPayswapProtocolTrustContext } from "./verification/trustContext.js";
 import { createPayswapProtocolVerificationRegistry } from "./verification/verificationEvidence.js";
+import type { PayswapDurableAdmissionConsumptionPort } from "../durableState.js";
 import {
   admitPayswapVerifiedInboundIntent,
   PAYSWAP_ADMISSION_EVIDENCE_FRESHNESS_BOUND_MS,
   runPayswapVerifyInbound,
+  type PayswapAdmissionContext,
 } from "./verification/verifyInboundGate.js";
 
 /** JS Date 的最大 epoch 毫秒 —— 上钳位（防畸形超大 validBefore 溢出成 Invalid Date）。 */
@@ -70,6 +72,13 @@ export interface PayswapProtocolHostOptions {
    * 缺省 = 空 allowlist（全部 x402 验证答 unable-to-verify —— fail-closed）。
    */
   readonly trustContext?: PayswapProtocolTrustContext;
+  /**
+   * P8 wave E —— 协议宿主的 durable 准入消费端口（生产装配 store 的结构子集）。
+   * 在场时 admission 门以稳定重放身份经 durable 边界恰一消费（不再调用进程内
+   * consume —— 唯一消费权威）；桌面接线经惰性委托端口供给（D3 dataRoot 惰性解析
+   * 时序不变）。
+   */
+  readonly durableAdmissionConsumption?: PayswapDurableAdmissionConsumptionPort;
 }
 
 export type PayswapProtocolHostInboundOutcome =
@@ -121,6 +130,8 @@ export interface PayswapProtocolHost {
   admitVerifiedIntentDraft(input: {
     readonly outcome: unknown;
     readonly draft: PayswapIntentCompileParams;
+    /** P8 wave E —— 准入上下文（折入 durable 绑定；首次准入者赢得绑定）。 */
+    readonly admissionContext?: PayswapAdmissionContext;
   }): PayswapVerifiedInboundIntentAdmission;
   /** 出站收据：按宿主证据引用取回签发记录后交给适配器。 */
   emitReceipt(input: {
@@ -193,6 +204,7 @@ export function createPayswapProtocolHost(
   const clock = options.clock ?? (() => new Date());
   const trustContext = options.trustContext ?? createPayswapProtocolTrustContext();
   const verificationRegistry = createPayswapProtocolVerificationRegistry();
+  const durableAdmissionConsumption = options.durableAdmissionConsumption;
 
   function requireAdapter(protocolId: PayswapProtocolId): PayswapProtocolAdapter {
     const adapter = adapters.get(protocolId);
@@ -469,9 +481,17 @@ export function createPayswapProtocolHost(
     admitVerifiedIntentDraft(input) {
       // wave V12：宿主时钟裁决验证证据新鲜度（默认界 10 分钟）—— 唯一时间源
       // 法则照旧：时钟由宿主供给，调用方无法影响陈旧性裁决。
+      // wave E：durable 准入消费端口透传（在场 = 唯一消费权威）；admissionContext
+      // 透传折入绑定。
       return admitPayswapVerifiedInboundIntent(verificationRegistry, input, {
         now: clock(),
         freshnessBoundMs: PAYSWAP_ADMISSION_EVIDENCE_FRESHNESS_BOUND_MS,
+        ...(durableAdmissionConsumption === undefined
+          ? {}
+          : { durableConsumption: durableAdmissionConsumption }),
+        ...(input.admissionContext === undefined
+          ? {}
+          : { admissionContext: input.admissionContext }),
       });
     },
   };

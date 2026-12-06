@@ -315,6 +315,13 @@ export {
   type PayswapDurableVerificationConsumptionResult,
 } from "./durableState.js";
 export {
+  type PayswapDurableAdmissionConsumptionInput,
+  type PayswapDurableAdmissionConsumptionPort,
+  type PayswapDurableAdmissionConsumptionRecord,
+  type PayswapDurableAdmissionConsumptionResult,
+  type PayswapDurableAdmissionIntentLookupResult,
+} from "./durableState.js";
+export {
   createPayswapDurableExecutionEvidenceLedger,
   type PayswapDurableExecutionEvidenceLedger,
 } from "./durableStateEvidenceLedger.js";

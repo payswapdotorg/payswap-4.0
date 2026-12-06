@@ -37,6 +37,8 @@ const PAYSWAP_DURABLE_STATE_APP_VERSION = "3.17.2";
 export const PAYSWAP_DURABLE_STATE_TABLES = [
   "payswap_intents",
   "payswap_verification_consumption",
+  "payswap_admission",
+  "payswap_admission_intent",
   "payswap_evidence",
 ] as const;
 
@@ -81,6 +83,31 @@ export const PAYSWAP_DURABLE_STATE_MIGRATIONS: readonly PayswapDurableStateMigra
       );
       CREATE INDEX IF NOT EXISTS idx_payswap_evidence_anchor
         ON payswap_evidence (kind, idempotency_key, leg_id, operation_id);
+    `,
+  },
+  {
+    // P8 wave E（shared CONTRACT「P8 wave E」）：durable exactly-once 准入消费 +
+    // admission→intent 绑定（INSERT-only —— 无 UPDATE/DELETE 面）。replay_identity
+    // 主键 = 消息级稳定重放身份（跨进程/重启/新 ref 可复现）；绑定专表以
+    // admission_id 主键实现恰一意图绑定（与意图行同一事务写入；admissionId 是
+    // 调用面持有的稳定准入标识）。
+    id: "0002_payswap_admission",
+    appVersion: PAYSWAP_DURABLE_STATE_APP_VERSION,
+    touchedTables: ["payswap_admission", "payswap_admission_intent"],
+    sql: `
+      CREATE TABLE IF NOT EXISTS payswap_admission (
+        replay_identity  TEXT PRIMARY KEY,
+        verification_ref TEXT NOT NULL,
+        binding_json     TEXT NOT NULL,
+        consumed_at      TEXT NOT NULL,
+        admission_id     TEXT NOT NULL UNIQUE
+      );
+      CREATE TABLE IF NOT EXISTS payswap_admission_intent (
+        admission_id TEXT PRIMARY KEY,
+        intent_id    TEXT NOT NULL,
+        principal_id TEXT NOT NULL,
+        bound_at     TEXT NOT NULL
+      );
     `,
   },
 ];

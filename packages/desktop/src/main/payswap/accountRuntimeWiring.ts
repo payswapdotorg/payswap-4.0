@@ -210,6 +210,13 @@ export function createPayswapDesktopAccountRuntime(
     ...(options.protocolTrustContext === undefined
       ? {}
       : { trustContext: options.protocolTrustContext }),
+    // P8 wave E：协议宿主的 durable 准入消费 = 同一生产 durable 装配的 store（惰性
+    // 委托端口 —— 首次调用才触达 durableState getter，保持 D3 的 dataRoot 惰性解析
+    // 时序与唯一消费权威）。
+    durableAdmissionConsumption: {
+      consumeAdmission: (input) => getDurableState().store.consumeAdmission(input),
+      lookupIntentByAdmission: (input) => getDurableState().store.lookupIntentByAdmission(input),
+    },
   });
   // 法则 7：意图运行时恰装配一次（resolvers 在位时；纯内存构造）。resolvers
   // 缺席 → 意图面不接线（桥的诚实 reader_error）—— 不发明缺省 principal。

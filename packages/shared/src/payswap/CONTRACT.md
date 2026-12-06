@@ -1885,12 +1885,14 @@ Windows production assembly and covered by CI」的落地半；`account-reader-b
   给无 durable 装配的法则电池 —— 其诚实边界（一次性范围 = 进程生命周期）不变。
   durable 端口在场而宿主时钟缺席 = 装配错误 → 抛错（consumedAt 由宿主时钟供给，
   法则输出零时钟/随机）。
-- **admission→intent 原子绑定**：`declareIntent` 输入新增可选 `admissionIdentity` ——
-  在场时意图行与 `payswap_admission.intent_id` 在**同一事务**内写入；未知身份 →
-  `admission_unknown`（零意图行）；身份已绑另一意图 → `admission_already_bound`
-  （零第二意图）；逐字重声明（intent_redeclared）语义不变；无 identity 的 D-era
-  面原样（lookupIntentByAdmission 答 null）。
-  `lookupIntentByAdmission({ replayIdentity })` 重启后解析原始 intentId —— exact
+- **admission→intent 原子绑定**：`declareIntent` 输入新增可选 `admissionId`（调用面
+  持有的稳定准入标识 —— admissionId 即 SHA-256("payswap-admission-v1|" +
+  replayIdentity)，重启/跨实例可复现）—— 在场时意图行与绑定行
+  （`payswap_admission_intent`，admission_id 主键，INSERT-only）在**同一事务**内
+  写入；未知 admissionId → `admission_unknown`（零意图行）；admissionId 已绑另一
+  意图 → `admission_already_bound`（零第二意图）；逐字重声明（intent_redeclared）
+  语义不变；无 admissionId 的 D-era 面原样（lookupIntentByAdmission 答 null）。
+  `lookupIntentByAdmission({ admissionId })` 重启后解析原始 intentId —— exact
   重试据此取回原意图，永不铸造第二个意图 ID。
 - **装配面**：`createPayswapProtocolHost` options 新增 `durableAdmissionConsumption?`
   （端口 = store 的 { consumeAdmission, lookupIntentByAdmission } 结构子集），

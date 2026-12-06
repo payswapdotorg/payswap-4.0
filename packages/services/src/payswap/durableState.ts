@@ -19,8 +19,10 @@
  *   逐行 prev-digest 哈希链随迁移落库 —— 篡改在读取面可检：
  *   `recordsEvidence()` 返回 `{ status: "ok", records } |
  *   { status: "refused", code: "evidence_chain_tampered" }`。
- * - **结构 append-only**：handle 面恰六方法（S8 结构断言），无 update/delete/rewrite
- *   面（SQL 面亦然：无 UPDATE/DELETE 语句）；全部读取返回拷贝。
+ * - **结构 append-only**：handle 面恰八方法（wave E 增 consumeAdmission /
+ *   lookupIntentByAdmission；S8 结构断言），无 update/delete/rewrite 面（SQL 面
+ *   亦然：无 UPDATE/DELETE 语句 —— admission 绑定走 INSERT-only 专表）；全部读取
+ *   返回拷贝。
  * - **纯确定性输出**：无时钟/随机进法则输出（at 由 caller 供；admissionId 是输入
  *   摘要；journal 时间戳是框架记账元数据，不进任何法则面）。
  */
@@ -57,6 +59,8 @@ export interface PayswapDurableIntentDeclarationInput {
   readonly intentRevision: number;
   readonly factsDigest: string;
   readonly declaredAt: string;
+  /** P8 wave E —— 在场时意图行与 admission 绑定（admission_id 主键）在同一事务内检写（CONTRACT「P8 wave E」）。 */
+  readonly admissionId?: string;
 }
 
 export type PayswapDurableIntentRecord = PayswapDurableIntentDeclarationInput;
@@ -65,7 +69,11 @@ export type PayswapDurableIntentDeclarationResult =
   | { readonly status: "declared"; readonly record: PayswapDurableIntentRecord }
   | {
       readonly status: "refused";
-      readonly code: "intent_redeclared" | "intent_input_invalid";
+      readonly code:
+        | "intent_redeclared"
+        | "intent_input_invalid"
+        | "admission_unknown"
+        | "admission_already_bound";
     };
 
 export interface PayswapDurableVerificationConsumptionInput {
@@ -84,6 +92,47 @@ export type PayswapDurableVerificationConsumptionResult =
   | { readonly status: "refused"; readonly code: "verification_replayed"; readonly admissionId: string }
   | { readonly status: "refused"; readonly code: "verification_input_invalid" };
 
+/**
+ * P8 wave E —— durable exactly-once 准入消费（稳定重放身份；shared CONTRACT
+ * 「P8 wave E」）：一次性准入身份是消息级事实 —— 跨进程/重启/新
+ * verificationEvidenceRef 可复现，持久唯一性钉在 replay_identity 上（不再只钉
+ * 进程随机 ref）。
+ */
+export interface PayswapDurableAdmissionConsumptionInput {
+  readonly replayIdentity: string;
+  readonly verificationRef: string;
+  readonly bindingJson: string;
+  readonly consumedAt: string;
+}
+
+export type PayswapDurableAdmissionConsumptionRecord =
+  PayswapDurableAdmissionConsumptionInput & { readonly admissionId: string };
+
+export type PayswapDurableAdmissionConsumptionResult =
+  | { readonly status: "consumed"; readonly record: PayswapDurableAdmissionConsumptionRecord }
+  | {
+      readonly status: "refused";
+      readonly code: "verification_replayed";
+      readonly admissionId: string;
+      readonly storedBindingJson: string;
+    }
+  | { readonly status: "refused"; readonly code: "verification_input_invalid" };
+
+/** admission→intent 绑定查找（exact 重试据此解析原始意图；重启存活）。 */
+export type PayswapDurableAdmissionIntentLookupResult =
+  | { readonly status: "ok"; readonly intentId: string | null }
+  | { readonly status: "refused"; readonly code: "admission_input_invalid" };
+
+/** 协议 admission 门的 durable 消费端口（结构子集；生产装配的 store 天然满足）。 */
+export interface PayswapDurableAdmissionConsumptionPort {
+  readonly consumeAdmission: (
+    input: PayswapDurableAdmissionConsumptionInput,
+  ) => PayswapDurableAdmissionConsumptionResult;
+  readonly lookupIntentByAdmission: (input: {
+    readonly admissionId: string;
+  }) => PayswapDurableAdmissionIntentLookupResult;
+}
+
 export type PayswapDurableEvidenceRecordsResult =
   | { readonly status: "ok"; readonly records: readonly PayswapEvidenceEventRecord[] }
   | { readonly status: "refused"; readonly code: "evidence_chain_tampered" };
@@ -94,7 +143,13 @@ export interface PayswapDurableStateStore {
   readonly consumeVerification: (
     input: PayswapDurableVerificationConsumptionInput,
   ) => PayswapDurableVerificationConsumptionResult;
+  readonly consumeAdmission: (
+    input: PayswapDurableAdmissionConsumptionInput,
+  ) => PayswapDurableAdmissionConsumptionResult;
   readonly declareIntent: (input: PayswapDurableIntentDeclarationInput) => PayswapDurableIntentDeclarationResult;
+  readonly lookupIntentByAdmission: (input: {
+    readonly admissionId: string;
+  }) => PayswapDurableAdmissionIntentLookupResult;
   readonly listIntents: (input: { readonly principalId: string }) => readonly PayswapDurableIntentRecord[];
   readonly recordsEvidence: () => PayswapDurableEvidenceRecordsResult;
 }
@@ -115,7 +170,8 @@ function validateIntentInput(
   input: PayswapDurableIntentDeclarationInput,
 ): PayswapDurableIntentRecord | null {
   if (typeof input !== "object" || input === null) return null;
-  const { principalId, intentId, intentRevision, factsDigest, declaredAt } = input as unknown as Record<string, unknown>;
+  const { principalId, intentId, intentRevision, factsDigest, declaredAt, admissionId } =
+    input as unknown as Record<string, unknown>;
   if (typeof principalId !== "string" || principalId === "") return null;
   if (typeof intentId !== "string" || intentId === "") return null;
   if (typeof factsDigest !== "string" || factsDigest === "") return null;
@@ -123,7 +179,17 @@ function validateIntentInput(
   if (typeof intentRevision !== "number" || !Number.isInteger(intentRevision) || intentRevision <= 0) {
     return null;
   }
-  return { principalId, intentId, intentRevision, factsDigest, declaredAt };
+  if (admissionId !== undefined && (typeof admissionId !== "string" || admissionId === "")) {
+    return null;
+  }
+  return {
+    principalId,
+    intentId,
+    intentRevision,
+    factsDigest,
+    declaredAt,
+    ...(admissionId === undefined ? {} : { admissionId }),
+  };
 }
 
 function validateVerificationConsumptionInput(
@@ -135,6 +201,25 @@ function validateVerificationConsumptionInput(
   if (typeof admissionKey !== "string" || admissionKey === "") return null;
   if (typeof consumedAt !== "string" || consumedAt === "") return null;
   return { verificationRef, admissionKey, consumedAt };
+}
+
+/** P8 wave E：durable 准入输入校验（fail-closed，零副作用 —— 校验先于任何事务）。 */
+function validateAdmissionConsumptionInput(
+  input: PayswapDurableAdmissionConsumptionInput,
+): PayswapDurableAdmissionConsumptionInput | null {
+  if (typeof input !== "object" || input === null) return null;
+  const { replayIdentity, verificationRef, bindingJson, consumedAt } =
+    input as unknown as Record<string, unknown>;
+  if (typeof replayIdentity !== "string" || replayIdentity === "") return null;
+  if (typeof verificationRef !== "string" || verificationRef === "") return null;
+  if (typeof bindingJson !== "string" || bindingJson === "") return null;
+  if (typeof consumedAt !== "string" || consumedAt === "") return null;
+  return { replayIdentity, verificationRef, bindingJson, consumedAt };
+}
+
+/** P8 wave E：admissionId = 稳定重放身份的确定性摘要（重启/跨实例可复现）。 */
+function waveEAdmissionIdFor(replayIdentity: string): string {
+  return sha256Hex(`payswap-admission-v1|${replayIdentity}`);
 }
 
 /**
@@ -311,6 +396,60 @@ export function createPayswapDurableStateStore(options: { databasePath: string }
       };
     },
 
+    consumeAdmission: (input) => {
+      assertOpen();
+      const validated = validateAdmissionConsumptionInput(input);
+      if (validated === null) {
+        return { status: "refused", code: "verification_input_invalid" };
+      }
+      const admissionId = waveEAdmissionIdFor(validated.replayIdentity);
+      const existing = transaction(() => {
+        const row = db
+          .prepare(
+            "SELECT admission_id, binding_json FROM payswap_admission WHERE replay_identity = ?",
+          )
+          .get(validated.replayIdentity) as
+          | { admission_id: string; binding_json: string }
+          | undefined;
+        if (row !== undefined) return row;
+        db.prepare(
+          "INSERT INTO payswap_admission"
+            + " (replay_identity, verification_ref, binding_json, consumed_at, admission_id)"
+            + " VALUES (?, ?, ?, ?, ?)",
+        ).run(
+          validated.replayIdentity,
+          validated.verificationRef,
+          validated.bindingJson,
+          validated.consumedAt,
+          admissionId,
+        );
+        return null;
+      });
+      if (existing !== null) {
+        // P8 wave E durable exactly-once：重放交还**原始** admissionId 与原始绑定 ——
+        // 门裁决 exact 重试（逐字同绑定）vs 实质差异（fail-closed），绝不发新授权。
+        return {
+          status: "refused",
+          code: "verification_replayed",
+          admissionId: existing.admission_id,
+          storedBindingJson: existing.binding_json,
+        };
+      }
+      return { status: "consumed", record: { ...validated, admissionId } };
+    },
+
+    lookupIntentByAdmission: (input) => {
+      assertOpen();
+      const admissionId = (input as unknown as Record<string, unknown>).admissionId;
+      if (typeof admissionId !== "string" || admissionId === "") {
+        return { status: "refused", code: "admission_input_invalid" };
+      }
+      const bound = db
+        .prepare("SELECT intent_id FROM payswap_admission_intent WHERE admission_id = ?")
+        .get(admissionId) as { intent_id: string } | undefined;
+      return { status: "ok", intentId: bound === undefined ? null : bound.intent_id };
+    },
+
     declareIntent: (input) => {
       assertOpen();
       const validated = validateIntentInput(input);
@@ -327,6 +466,44 @@ export function createPayswapDurableStateStore(options: { databasePath: string }
         if (existing !== undefined) {
           // 逐字重声明与同键不同 factsDigest 同罪：键唯一即法则 —— 覆盖与漂移都不可表示。
           return { status: "refused", code: "intent_redeclared" };
+        }
+        if (validated.admissionId !== undefined) {
+          // P8 wave E：admission 绑定与意图行在同一事务内检写（原子性半 —— 同生共死；
+          // 未知 admissionId fail-closed、已绑另一意图 fail-closed，零第二意图）。
+          const admission = db
+            .prepare("SELECT 1 FROM payswap_admission WHERE admission_id = ?")
+            .get(validated.admissionId);
+          if (admission === undefined) {
+            return { status: "refused", code: "admission_unknown" };
+          }
+          const bound = db
+            .prepare("SELECT intent_id FROM payswap_admission_intent WHERE admission_id = ?")
+            .get(validated.admissionId) as { intent_id: string } | undefined;
+          if (bound !== undefined && bound.intent_id !== validated.intentId) {
+            return { status: "refused", code: "admission_already_bound" };
+          }
+          db.prepare(
+            "INSERT INTO payswap_intents"
+              + " (principal_id, intent_id, intent_revision, facts_digest, declared_at)"
+              + " VALUES (?, ?, ?, ?, ?)",
+          ).run(
+            validated.principalId,
+            validated.intentId,
+            validated.intentRevision,
+            validated.factsDigest,
+            validated.declaredAt,
+          );
+          db.prepare(
+            "INSERT INTO payswap_admission_intent"
+              + " (admission_id, intent_id, principal_id, bound_at)"
+              + " VALUES (?, ?, ?, ?)",
+          ).run(
+            validated.admissionId,
+            validated.intentId,
+            validated.principalId,
+            validated.declaredAt,
+          );
+          return { status: "declared", record: { ...validated } };
         }
         db.prepare(
           "INSERT INTO payswap_intents"
