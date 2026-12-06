@@ -333,9 +333,10 @@ jobs:
           PAYSWAP_BROKER_HELPER_PATH: ${{ steps.payswap-helper.outputs.helperPath }}
           PAYSWAP_BROKER_HELPER_SHA256: ${{ steps.payswap-helper.outputs.helperSha256 }}
 
-      # PaySwap P5/P6 原生 Windows 验收电池（windows-latest —— 与 gates 同源清单，
-      # 直接在 Windows 唯一 MVP 验收平台上执行生产装配全链路与密码学验证门）。
-      - name: Payswap P5/P6 law and production-assembly battery (windows-latest)
+      # PaySwap P5/P6 原生 Windows 验收电池 + P8-D3 durable 生产装配电池（windows-latest
+      # —— 与 gates 同源清单，直接在 Windows 唯一 MVP 验收平台上执行生产装配全链路与
+      # 密码学验证门）。
+      - name: Payswap P5/P6 + P8-D3 law and production-assembly battery (windows-latest)
         run: >
           pnpm exec vitest run --project engineering
           packages/services/test/payswap-route-discovery.test.ts
@@ -346,9 +347,11 @@ jobs:
           packages/services/test/payswap-verify-inbound-wave2.test.ts
           packages/services/test/payswap-opportunity-engine.test.ts
           packages/services/test/payswap-chain-vs-psp-comparison.test.ts
+          packages/services/test/payswap-durable-state-production.test.ts
           packages/desktop/test/payswap-account-runtime-wiring-intent.test.ts
           packages/desktop/test/payswap-account-runtime-wiring-opportunity.test.ts
           packages/desktop/test/payswap-protocol-verify-wiring.test.ts
           packages/desktop/test/payswap-production-intent-resolvers.test.ts
           packages/desktop/test/payswap-recipient-registry.test.ts
           packages/desktop/test/payswap-p6-production-journey.test.ts
+          packages/desktop/test/payswap-p8d3-production-journey.test.ts

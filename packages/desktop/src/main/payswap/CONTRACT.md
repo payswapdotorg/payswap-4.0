@@ -199,3 +199,10 @@ P8 wave D3（生产 durable 装配拥有权，2026-12-06）：法则全文住 sh
 `setDataBaseDir` 之后才触达），`installDesktopPayswapConnections` 经受监督运行时
 暴露同一装配；main 入口在 app quit 时 close。生产 saga/对账恒经该装配构造
 （evidence 参数面不存在），重启重开同库、证据跨进程存活；内存账本只住法则电池。
+
+**native e2e 驱动面**：`shouldEnableE2ETestBridge` 双门禁（专用 build flag + 真实
+runner run id）为真时，`installDesktopPayswapConnections` 把同一生产装配以进程内
+getter 挂到 `globalThis.__zcodePayswapDesktopDurableStateE2E`（`getDurableState`）；
+无 IPC/网络面、无凭据或 provider 写端口面，普通/生产运行不挂。e2e 经该挂点驱动
+真实 CLI 数据根上的证据追加、对账、进程重启存活与篡改拒绝 —— 装配拥有权与
+`<dataRoot>/payswap/payswap-state.sqlite` 路径法则不因测试面改变。
