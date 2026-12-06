@@ -40,9 +40,23 @@ import {
   subtractExactDecimal,
 } from "./opportunityRanking.js";
 import type { PayswapObligationInput, PayswapOpportunityDiscoveryInput } from "./opportunityContracts.js";
+import type { PayswapFinancialIntent } from "../intent/intentCompiler.js";
 
 export function deriveDeterministicId(kind: string, tuple: readonly string[]): string {
   return createHash("sha256").update(JSON.stringify([kind, ...tuple])).digest("hex");
+}
+
+/** P8 wave F：意图 factsDigest 单一派生（obligationRefOf 与旅程 durable 半共用 —— 永不漂移）。 */
+export function intentFactsDigestOf(intent: PayswapFinancialIntent): string {
+  return deriveDeterministicId("obligation-facts", [
+    intent.intentId,
+    String(intent.revision),
+    intent.sender.principalId,
+    intent.recipient.recipientId,
+    intent.amount.value,
+    intent.amount.currency,
+    intent.purpose.code,
+  ]);
 }
 
 export function obligationRefOf(input: PayswapObligationInput): PayswapObligationRef {
@@ -54,15 +68,7 @@ export function obligationRefOf(input: PayswapObligationInput): PayswapObligatio
     beneficiaryPartyKey: intent.recipient.recipientId,
     amount: intent.amount,
     purpose: intent.purpose.code,
-    factsDigest: deriveDeterministicId("obligation-facts", [
-      intent.intentId,
-      String(intent.revision),
-      intent.sender.principalId,
-      intent.recipient.recipientId,
-      intent.amount.value,
-      intent.amount.currency,
-      intent.purpose.code,
-    ]),
+    factsDigest: intentFactsDigestOf(intent),
   };
 }
 

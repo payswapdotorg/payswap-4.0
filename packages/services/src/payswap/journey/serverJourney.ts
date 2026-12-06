@@ -57,6 +57,9 @@ import {
   type PayswapIntentScopeResolution,
 } from "../intent/intentRuntime.js";
 import { createPayswapIntentRegistry, type PayswapIntentRegistry } from "../intent/intentRegistry.js";
+import { intentFactsDigestOf } from "../opportunity/opportunityAssembly.js";
+import type { PayswapEligibilityQuery } from "../eligibility/eligibilityEngine.js";
+import type { PayswapDurableIntentProjectionPort } from "../durableState.js";
 
 type RuntimeDependencies = Parameters<typeof createPayswapIntentRuntime>[0];
 type JourneyDraft = Parameters<PayswapIntentRuntime["compile"]>[0];
@@ -78,7 +81,14 @@ export type PayswapJourneyDeclarationVerdict =
     }
   | {
       readonly kind: "refused";
-      readonly code: "journey_session_unresolved" | "journey_connection_not_owned" | "journey_compile_refused";
+      readonly code:
+        | "journey_session_unresolved"
+        | "journey_connection_not_owned"
+        | "journey_compile_refused"
+        | "journey_intent_redeclared"
+        | "journey_persistence_refused"
+        | "journey_admission_unknown"
+        | "journey_admission_already_bound";
     };
 
 export interface PayswapJourneyGrantIssued {
@@ -102,8 +112,14 @@ export type PayswapJourneyIssuanceVerdict =
   | { readonly kind: "refused"; readonly code: PayswapJourneyIssuanceRefusalCode };
 
 export interface PayswapMultiPrincipalJourney {
-  /** 逐主体声明（compile 的旅程半）：连接所有权 → host 编译 → provenance 入索引。 */
-  readonly declareIntent: (draft: JourneyDraft, sessionId: string) => Promise<PayswapJourneyDeclarationVerdict>;
+  /** 逐主体声明（compile 的旅程半）：连接所有权 → host 编译 → provenance 入索引。
+   *  P8 wave F：可选第三参 lineage.admissionId —— 端口在场时与意图行/投盛行同事务
+   *  绑定（admission_unknown / admission_already_bound fail-closed）。 */
+  readonly declareIntent: (
+    draft: JourneyDraft,
+    sessionId: string,
+    lineage?: { readonly admissionId?: string },
+  ) => Promise<PayswapJourneyDeclarationVerdict>;
   /** 联合发现（discover_opportunities 的旅程半 —— 聚合读取半由 provenance 索引供给）。 */
   readonly discoverJointOpportunities: (intentId: string, sessionId: string) => Promise<OpportunityWire>;
   /** 发行门 + 独立逐主体/参与方 grant 铸造（consent ≠ authorization —— 零铸造拒绝）。 */
@@ -132,13 +148,20 @@ export interface PayswapMultiPrincipalJourneyDependencies {
   readonly grantHandle: GrantLedgerHandle;
   /** 服务端 workspace 身份（grant workspace 印记 —— gate workspace 过滤的消费面）。 */
   readonly workspaceId: string;
+  /**
+   * P8 wave F（Finding B，CONTRACT「P8 wave F」）—— 旅程 durable 半端口（结构子集
+   * = store 的 { declareIntent, listIntentProjections }）。在场：声明即持久化（完整
+   * 投影与意图行/绑定行同事务）、聚合与发行只读 durable 投盛行（declared[] 停用）、
+   * 构造经 runtime seedEntries 播种（重启存活）。缺席：P7-E 进程内边界原样。
+   */
+  readonly durableIntents?: PayswapDurableIntentProjectionPort;
 }
 
 export function createPayswapMultiPrincipalJourney(
   dependencies: PayswapMultiPrincipalJourneyDependencies,
 ): PayswapMultiPrincipalJourney {
   const registry: PayswapIntentRegistry = createPayswapIntentRegistry();
-  /** provenance 索引：只由 declareIntent 供给（聚合永不携带任意外部数据）。 */
+  /** provenance 索引（legacy 无端口半）：只由 declareIntent 供给（聚合永不携带任意外部数据）。 */
   const declared: Array<{
     readonly intent: PayswapFinancialIntent;
     readonly scope: PayswapIntentScopeResolution;
@@ -151,6 +174,34 @@ export function createPayswapMultiPrincipalJourney(
   const idMinter =
     dependencies.idMinter ??
     (() => `00000000-0000-7000-8000-${(mintedIds += 1).toString(16).padStart(12, "0")}`);
+  // P8 wave F（Finding B）：durable 半 —— 单一持久权威。端口在场：构造期读取持久
+  // 投影并播种 runtime（重启存活 —— 进程内数组死亡不再抹除合法对手方意图）；
+  // 读取被拒 = 装配失败抛出（fail-closed，不带病构造）。
+  const durableIntents = dependencies.durableIntents;
+  const durableProjections = durableIntents?.listIntentProjections({
+    workspaceId: dependencies.workspaceId,
+  });
+  if (durableProjections !== undefined && durableProjections.status !== "ok") {
+    throw new Error(
+      `payswap journey durable projection read refused: ${
+        durableProjections.status === "refused" ? durableProjections.code : "unknown"
+      }`,
+    );
+  }
+  const seedEntries =
+    durableProjections?.status === "ok"
+      ? durableProjections.records.map((record) => {
+          try {
+            return {
+              intent: JSON.parse(record.intentJson) as PayswapFinancialIntent,
+              query: JSON.parse(record.queryJson) as PayswapEligibilityQuery,
+              scope: JSON.parse(record.scopeJson) as PayswapIntentScopeResolution,
+            };
+          } catch {
+            throw new Error("payswap journey durable projection read refused: projection_unreadable");
+          }
+        })
+      : undefined;
   const runtime = createPayswapIntentRuntime({
     now: () => new Date(dependencies.now()).toISOString(),
     idMinter,
@@ -166,8 +217,44 @@ export function createPayswapMultiPrincipalJourney(
       : {}),
     // 聚合读取半：只枚举 provenance 索引内的 registry 编译产物（V7 过滤法则在
     // runtime 侧原样成立 —— 同主体忽略 / 非 send 忽略 / 逐 intentId 去重）。
-    resolveCounterpartyIntents: () => declared.map((entry) => ({ intent: entry.intent, scope: entry.scope })),
+    // P8 wave F：端口在场 = 读取半换血 —— durable 投盛行（declared[] 停用，单一
+    // 持久权威；读取被拒 = fail-closed 抛出 —— 诚实失败，非诚实空集）。
+    resolveCounterpartyIntents:
+      durableIntents === undefined
+        ? () => declared.map((entry) => ({ intent: entry.intent, scope: entry.scope }))
+        : () => {
+            const read = durableIntents.listIntentProjections({ workspaceId: dependencies.workspaceId });
+            if (read.status !== "ok") {
+              throw new Error(`payswap journey durable projection read refused: ${read.code}`);
+            }
+            return read.records.map((record) => ({
+              intent: JSON.parse(record.intentJson) as PayswapFinancialIntent,
+              scope: JSON.parse(record.scopeJson) as PayswapIntentScopeResolution,
+            }));
+          },
+    ...(seedEntries !== undefined ? { seedEntries } : {}),
   });
+
+  /**
+   * P8 wave F：发行义务查找 —— 端口在场 = durable 投盛行按 intentId（缺席 →
+   * journey_obligation_missing：投影行缺席的意图永不参与发行 —— 派生面只认持久
+   * 权威）；无端口 = legacy declared[]（进程生命周期边界原样）。
+   */
+  const projectionIntentById = (
+    intentId: string,
+  ): { readonly intent: PayswapFinancialIntent } | undefined => {
+    if (durableIntents === undefined) {
+      const entry = declared.find((candidate) => candidate.intent.intentId === intentId);
+      return entry === undefined ? undefined : { intent: entry.intent };
+    }
+    const read = durableIntents.listIntentProjections({ workspaceId: dependencies.workspaceId });
+    if (read.status !== "ok") {
+      throw new Error(`payswap journey durable projection read refused: ${read.code}`);
+    }
+    const record = read.records.find((candidate) => candidate.intentId === intentId);
+    if (record === undefined) return undefined;
+    return { intent: JSON.parse(record.intentJson) as PayswapFinancialIntent };
+  };
 
   const legProvider = (leg: PayswapRouteLeg): string => {
     if (leg.payer.kind === "connected-account") return leg.payer.providerId;
@@ -183,7 +270,11 @@ export function createPayswapMultiPrincipalJourney(
   };
 
   return {
-    declareIntent: async (draft, sessionId): Promise<PayswapJourneyDeclarationVerdict> => {
+    declareIntent: async (
+      draft,
+      sessionId,
+      lineage?,
+    ): Promise<PayswapJourneyDeclarationVerdict> => {
       const scope = dependencies.resolvePrincipal(sessionId);
       if (scope === null) return { kind: "refused", code: "journey_session_unresolved" };
       // 连接所有权（不可冒充）：草稿的发送连接必须属于会话解析主体的 host 注册闭集。
@@ -197,6 +288,53 @@ export function createPayswapMultiPrincipalJourney(
       const intent = registry.latest(compiled.intentId);
       if (intent === null) return { kind: "refused", code: "journey_compile_refused" };
       const declaredAt = dependencies.now();
+      // P8 wave F（Finding B）：端口在场 = 声明即持久化 —— 完整投影（intent + query
+      // + scope + provenance）与意图行/绑定行同事务检写（单一持久权威；declared[]
+      // 停用；拒绝 = 旅程 typed 拒绝，零内存残留）。
+      if (durableIntents !== undefined) {
+        const declaredAtIso = new Date(declaredAt).toISOString();
+        const persisted = durableIntents.declareIntent({
+          principalId: scope.principalId,
+          intentId: intent.intentId,
+          intentRevision: intent.revision,
+          factsDigest: intentFactsDigestOf(intent),
+          declaredAt: declaredAtIso,
+          ...(lineage?.admissionId !== undefined ? { admissionId: lineage.admissionId } : {}),
+          projection: {
+            intentJson: JSON.stringify(intent),
+            queryJson: JSON.stringify(compiled.eligibilityQuery),
+            scopeJson: JSON.stringify({
+              principalId: scope.principalId,
+              workspaceKey: scope.workspaceKey,
+            }),
+            provenanceJson: JSON.stringify({
+              sessionId,
+              declaredAt: declaredAtIso,
+              admissionId: lineage?.admissionId ?? null,
+            }),
+            workspaceId: dependencies.workspaceId,
+          },
+        });
+        if (persisted.status !== "declared") {
+          return {
+            kind: "refused",
+            code:
+              persisted.code === "intent_redeclared"
+                ? "journey_intent_redeclared"
+                : persisted.code === "admission_unknown"
+                  ? "journey_admission_unknown"
+                  : persisted.code === "admission_already_bound"
+                    ? "journey_admission_already_bound"
+                    : "journey_persistence_refused",
+          };
+        }
+        return {
+          kind: "declared",
+          intentId: compiled.intentId,
+          principalId: scope.principalId,
+          provenance: { sessionId, scope, declaredAt },
+        };
+      }
       declared.push({ intent, scope, sessionId, declaredAt });
       return {
         kind: "declared",
@@ -242,7 +380,9 @@ export function createPayswapMultiPrincipalJourney(
       for (const [principalId, legs] of principalLegs) {
         const obligation = opportunity.obligations.find((o) => o.payerPartyKey === principalId);
         if (obligation === undefined) return { kind: "refused", code: "journey_obligation_missing" };
-        const intentEntry = declared.find((entry) => entry.intent.intentId === obligation.intentId);
+        // P8 wave F（Finding B）：发行义务查找 = durable 投盛行（投影行缺席的意图
+        // 永不参与发行 —— 派生面只认持久权威）。
+        const intentEntry = projectionIntentById(obligation.intentId);
         if (intentEntry === undefined) return { kind: "refused", code: "journey_obligation_missing" };
         const firstLeg = legs[0]!;
         if (firstLeg.payer.kind !== "connected-account") {

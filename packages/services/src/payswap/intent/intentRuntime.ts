@@ -81,6 +81,15 @@ export interface PayswapIntentRuntimeDependencies {
   readonly idMinter: () => string;
   /** 记录新鲜度上界（缺省 = eligibility 引擎的 24h 法则）。 */
   readonly stalenessMs?: number;
+  /**
+   * P8 wave F（restart 存活机制，CONTRACT「P8 wave F」）—— 构造期播种：只由旅程
+   * durable 半从持久投影供给，永不接受调用方注入。重复 intentId = 装配错误。
+   */
+  readonly seedEntries?: ReadonlyArray<{
+    readonly intent: PayswapFinancialIntent;
+    readonly query: PayswapEligibilityQuery;
+    readonly scope: PayswapIntentScopeResolution;
+  }>;
   /** 会话 → 作用域解析（§8 已解析 hint 的宿主半）。null = 会话不可解析。 */
   readonly resolvePrincipal: (sessionId: string) => PayswapIntentScopeResolution | null;
   /**
@@ -187,6 +196,18 @@ export function createPayswapIntentRuntime(
       readonly scope: PayswapIntentScopeResolution;
     }
   >();
+  // P8 wave F：构造期播种 —— 重启后（新实例）由持久投影重建在途视图；编译半随后的
+  // entries.set 原样（播种永不拦截编译，编译重复 id 由 registry 不可变法则拦截）。
+  for (const seed of dependencies.seedEntries ?? []) {
+    if (entries.has(seed.intent.intentId)) {
+      throw new Error(`payswap intent runtime seed conflict: ${seed.intent.intentId}`);
+    }
+    entries.set(seed.intent.intentId, {
+      intent: seed.intent,
+      query: seed.query,
+      scope: { principalId: seed.scope.principalId, workspaceKey: seed.scope.workspaceKey },
+    });
+  }
 
   async function compile(
     draft: PayswapIntentCompileParams,
