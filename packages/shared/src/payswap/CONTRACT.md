@@ -1851,3 +1851,53 @@ Windows production assembly and covered by CI」的落地半；`account-reader-b
   `evidence_chain_tampered`；生产对账返回 typed 拒绝且**零 read-back 端口调用**。
 - **边界不变**：生产装配不发明 provider 写端口；`execution_not_provisioned` 仍是
   live gate 前的诚实放行信号；非托管、非第二账本；Windows 单一 MVP 验收目标。
+
+**P8 wave E —— durable exactly-once 协议准入：稳定重放身份 + admission→intent 原子绑定（2026-12-06 立法；RED 电池先行）。** 法则（normative）：
+- **稳定重放身份（Finding A 核心）**：验证注册表随机铸造的 `verificationEvidenceRef`
+  是进程内事实，持久唯一性不得只钉在它上面 —— 重启后同一消息重新验证会得到新
+  ref。admission 门的一次性准入身份改钉在**稳定重放身份**上：
+  `replayIdentity = SHA-256("payswap-replay-v1|" + protocolId + "|" + versionPin +
+  "|" + untrustedPayloadDigest + "|" + subjectKey + "|" + materialKey + "|" +
+  draftKey)`，其中 subjectKey / materialKey / draftKey 与 P8 hotfix 准入绑定逐字同
+  构造（subject 重构规范 JSON / 认证材料快照规范 JSON / 草稿映射键 —— amount
+  精确十进制规范化 + recipient 大小写折叠）。同一验证消息在同一进程、跨进程、
+  跨注册表实例（重启后新 ref）下得到同一身份；admissionId =
+  `SHA-256("payswap-admission-v1|" + replayIdentity)`（重启/跨实例可复现）。
+- **durable 恰一消费**：durableState store 新增 `consumeAdmission({ replayIdentity,
+  verificationRef, bindingJson, consumedAt })` —— 新表 `payswap_admission` 以
+  replay_identity 为主键，同库文件的所有 store 实例间（WAL 多连接）恰一首次消费；
+  重放 → `{ status: "refused", code: "verification_replayed", admissionId,
+  storedBindingJson }`（交还**原始**绑定供裁决，绝不发新授权）；非法输入 →
+  `verification_input_invalid`（fail-closed，零副作用）。
+- **绑定裁决在 admission 门**：bindingJson = { subjectKey, materialKey, draftKey,
+  principalId?, workspaceId? } 的规范 JSON —— admissionContext（可选）折入绑定而
+  不折入身份：首次准入者赢得该消息的绑定，任何其他主体/工作区上下文的绑定请求
+  都是实质差异。durable 消费 replayed 且 storedBindingJson 与本次 bindingJson 逐字
+  相同 → exact 重试 admitted（replayAdmitted:true，**同一** admissionId，零新授权、
+  零第二意图）；任一差异 → typed `inbound_evidence_replayed`。
+- **对象身份判据永不放松**：durable 消费不替代宿主对象身份校验 —— lookup +
+  verifier.verify（注册表签发记录的对象身份）先于 durable 消费；伪造 / 克隆 /
+  跨宿主结局永不能触达 durable 消费（typed `inbound_not_verified` 不变）；新鲜度
+  （inbound_evidence_stale）与草稿矛盾（inbound_draft_mismatch）裁决同样先于
+  durable 消费。被拒绝的准入在 durable 面**零行**（拒绝先于任何写）。
+- **单一消费权威**：durableAdmissionConsumption 端口在场时，门经 durable 边界
+  消费，**不再调用**进程内注册表 consume（禁止第二消费权威）；进程内消费面仅留
+  给无 durable 装配的法则电池 —— 其诚实边界（一次性范围 = 进程生命周期）不变。
+  durable 端口在场而宿主时钟缺席 = 装配错误 → 抛错（consumedAt 由宿主时钟供给，
+  法则输出零时钟/随机）。
+- **admission→intent 原子绑定**：`declareIntent` 输入新增可选 `admissionId`（调用面
+  持有的稳定准入标识 —— admissionId 即 SHA-256("payswap-admission-v1|" +
+  replayIdentity)，重启/跨实例可复现）—— 在场时意图行与绑定行
+  （`payswap_admission_intent`，admission_id 主键，INSERT-only）在**同一事务**内
+  写入；未知 admissionId → `admission_unknown`（零意图行）；admissionId 已绑另一
+  意图 → `admission_already_bound`（零第二意图）；逐字重声明（intent_redeclared）
+  语义不变；无 admissionId 的 D-era 面原样（lookupIntentByAdmission 答 null）。
+  `lookupIntentByAdmission({ admissionId })` 重启后解析原始 intentId —— exact
+  重试据此取回原意图，永不铸造第二个意图 ID。
+- **装配面**：`createPayswapProtocolHost` options 新增 `durableAdmissionConsumption?`
+  （端口 = store 的 { consumeAdmission, lookupIntentByAdmission } 结构子集），
+  `createPayswapProtocolRuntime` dependencies 同名透传；生产装配 = D3 生产装配的
+  store。桌面接线保持 D3 惰性解析法则：协议运行时持**惰性委托端口**（首次调用
+  才解析 durable 装配），装配时机与 dataRoot 解析时序不变。
+- **边界不变**：live gate 仍由操作员单独控制（§10）；无 provider 写端口、非托管、
+  非第二账本；Windows 单一 MVP 验收目标。

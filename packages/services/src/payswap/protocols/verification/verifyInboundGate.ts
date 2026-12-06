@@ -13,6 +13,8 @@
  *   草稿实质字段与认证材料矛盾 → typed 拒绝 `inbound_draft_mismatch`。
  */
 
+import { createHash } from "node:crypto";
+
 import {
   canonicalJsonStringify,
   payswapCanonicalDigest,
@@ -33,6 +35,7 @@ import type {
   PayswapProtocolVerificationEvidence,
   PayswapProtocolVerificationRegistry,
 } from "./verificationEvidence.js";
+import type { PayswapDurableAdmissionConsumptionPort } from "../../durableState.js";
 
 const MAX_DATE_MS = 8_640_000_000_000_000;
 
@@ -388,6 +391,12 @@ async function verifyMppCredential(
  * 宿主时钟裁决；裸映射核（不带时钟）不裁决 —— 记录的边界，非沉默的洞。 */
 export const PAYSWAP_ADMISSION_EVIDENCE_FRESHNESS_BOUND_MS = 600_000;
 
+/** P8 wave E —— 准入上下文（认证主体/工作区；折入 durable 绑定，不折入稳定重放身份）。 */
+export interface PayswapAdmissionContext {
+  readonly principalId?: string;
+  readonly workspaceId?: string;
+}
+
 /**
  * 受控意图映射门（handoff §4；wave V3 准入绑定）：只有本宿主验证注册表真签发、
  * 对象身份未伪造、摘要与协议匹配的 `verified` 结局才允许进入意图映射路径；
@@ -405,6 +414,10 @@ export function admitPayswapVerifiedInboundIntent(
     /** 宿主时钟现值（唯一时间源 —— 调用方供时仅限宿主自身接线）。 */
     readonly now?: Date;
     readonly freshnessBoundMs?: number;
+    /** P8 wave E —— durable 准入消费端口（在场 = 唯一消费权威；缺席 = 进程内注册表面）。 */
+    readonly durableConsumption?: PayswapDurableAdmissionConsumptionPort;
+    /** P8 wave E —— 准入上下文（折入 bindingJson；不折入重放身份）。 */
+    readonly admissionContext?: PayswapAdmissionContext;
   },
 ): PayswapVerifiedInboundIntentAdmission {
   const candidate = input.outcome as Partial<PayswapProtocolHostVerificationOutcome> | null | undefined;
@@ -495,16 +508,88 @@ export function admitPayswapVerifiedInboundIntent(
   // P8 hotfix（正式交接 §2 Finding A）—— 一次性准入消费：绑定 = 主体（重构值）+
   // 认证材料快照 + 草稿映射键。首次 → admitted；逐字相同的 exact 重试 → admitted
   // replayAdmitted:true（同一 admissionId —— 幂等，零新授权）；任一实质差异 →
-  // typed inbound_evidence_replayed。消费先于 admitted 返回（check-and-set 单步），
-  // 并发准入恰一首次成功。
+  // typed inbound_evidence_replayed。消费先于 admitted 返回，并发准入恰一首次成功。
+  const subjectKey = canonicalJsonStringify(subject);
+  const materialKey =
+    evidence.material === undefined ? "" : canonicalJsonStringify(evidence.material);
+  const draftKey = canonicalPayswapAdmissionDraftKey(input.draft);
+  // P8 wave E（shared CONTRACT「P8 wave E」）：durable 端口在场时以稳定重放身份经
+  // durable 边界消费（唯一消费权威 —— 不再调用进程内注册表 consume）；对象身份/
+  // 新鲜度/草稿矛盾裁决全部先于本消费且永不放松；被拒准入在 durable 面零行。
+  if (admissionOptions.durableConsumption !== undefined) {
+    if (admissionOptions.now === undefined) {
+      throw new Error(
+        "Payswap durable admission consumption requires the host clock (options.now); a clock-less assembly must not consume durable admissions.",
+      );
+    }
+    const replayIdentity = createHash("sha256")
+      .update(
+        `payswap-replay-v1|${evidence.protocolId}|${evidence.versionPin}|${evidence.untrustedPayloadDigest}|${subjectKey}|${materialKey}|${draftKey}`,
+        "utf8",
+      )
+      .digest("hex");
+    const context = admissionOptions.admissionContext;
+    const bindingJson = canonicalJsonStringify({
+      subjectKey,
+      materialKey,
+      draftKey,
+      ...(context?.principalId === undefined ? {} : { principalId: context.principalId }),
+      ...(context?.workspaceId === undefined ? {} : { workspaceId: context.workspaceId }),
+    });
+    const durable = admissionOptions.durableConsumption.consumeAdmission({
+      replayIdentity,
+      verificationRef: evidence.verificationEvidenceRef,
+      bindingJson,
+      consumedAt: admissionOptions.now.toISOString(),
+    });
+    if (durable.status === "refused") {
+      if (durable.code !== "verification_replayed") {
+        throw new Error(
+          "Payswap durable admission consumption refused with an unexpected code; fail-closed.",
+        );
+      }
+      if (durable.storedBindingJson !== bindingJson) {
+        return {
+          kind: "refused",
+          refusal: {
+            code: "inbound_evidence_replayed",
+            message:
+              "This verified inbound message has already admitted an intent with a materially different binding (subject, authenticated claims, mapped draft, or admission context); one verified inbound message authorizes at most one immutable PaySwap intent binding (fail-closed).",
+          },
+        };
+      }
+      return Object.freeze({
+        kind: "admitted" as const,
+        protocolId: evidence.protocolId,
+        versionPin: evidence.versionPin,
+        verificationEvidenceRef: evidence.verificationEvidenceRef,
+        subject,
+        verifiedAt: evidence.verifiedAt,
+        untrustedPayloadDigest: evidence.untrustedPayloadDigest,
+        ...(evidence.material !== undefined ? { verifiedMaterial: evidence.material } : {}),
+        admissionId: durable.admissionId,
+        replayAdmitted: true,
+        draft: input.draft,
+      });
+    }
+    return Object.freeze({
+      kind: "admitted" as const,
+      protocolId: evidence.protocolId,
+      versionPin: evidence.versionPin,
+      verificationEvidenceRef: evidence.verificationEvidenceRef,
+      subject,
+      verifiedAt: evidence.verifiedAt,
+      untrustedPayloadDigest: evidence.untrustedPayloadDigest,
+      ...(evidence.material !== undefined ? { verifiedMaterial: evidence.material } : {}),
+      admissionId: durable.record.admissionId,
+      replayAdmitted: false,
+      draft: input.draft,
+    });
+  }
+  // 进程内消费面（无 durable 装配的法则电池诚实边界：一次性范围 = 进程生命周期）。
   const consumption = verificationRegistry.consume({
     evidence,
-    binding: {
-      subjectKey: canonicalJsonStringify(subject),
-      materialKey:
-        evidence.material === undefined ? "" : canonicalJsonStringify(evidence.material),
-      draftKey: canonicalPayswapAdmissionDraftKey(input.draft),
-    },
+    binding: { subjectKey, materialKey, draftKey },
   });
   if (consumption.kind === "refused") {
     return {

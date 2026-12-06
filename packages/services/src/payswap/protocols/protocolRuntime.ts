@@ -13,6 +13,7 @@
  */
 
 import { createPayswapProtocolMessageFaces, type PayswapProtocolTrustContext } from "@zcode/shared/payswap";
+import type { PayswapDurableAdmissionConsumptionPort } from "../durableState.js";
 import { createPayswapProtocolChallengeRegistry } from "./challengeRegistry.js";
 import { createPayswapHostEvidenceAuthority } from "./evidenceAuthority.js";
 import { createPayswapProtocolHost, type PayswapProtocolHost } from "./host.js";
@@ -26,6 +27,11 @@ export interface PayswapProtocolRuntimeDependencies {
    * provision）。
    */
   readonly trustContext?: PayswapProtocolTrustContext;
+  /**
+   * P8 wave E —— 协议宿主的 durable 准入消费端口（生产装配 store 的结构子集）；
+   * 桌面接线经惰性委托端口供给（D3 dataRoot 惰性解析时序不变）。
+   */
+  readonly durableAdmissionConsumption?: PayswapDurableAdmissionConsumptionPort;
 }
 
 export interface PayswapProtocolRuntime {
@@ -44,6 +50,9 @@ export function createPayswapProtocolRuntime(
     evidenceAuthority,
     ...(dependencies.clock === undefined ? {} : { clock: dependencies.clock }),
     ...(dependencies.trustContext === undefined ? {} : { trustContext: dependencies.trustContext }),
+    ...(dependencies.durableAdmissionConsumption === undefined
+      ? {}
+      : { durableAdmissionConsumption: dependencies.durableAdmissionConsumption }),
   });
   return Object.freeze({ protocolHost });
 }
