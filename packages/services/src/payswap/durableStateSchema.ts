@@ -136,6 +136,48 @@ export const PAYSWAP_DURABLE_STATE_MIGRATIONS: readonly PayswapDurableStateMigra
       );
     `,
   },
+  {
+    // P8 wave G（shared CONTRACT「P8 wave G」，handoff §6 服务半）：recipient/
+    // beneficiary registry 持久化 —— 声明修订 / 独立验证证据 / 撤销墓碑三表
+    // （INSERT-only —— 无 UPDATE/DELETE 面）。声明与验证结构分离（物主声明单独
+    // 永不成 verified 记录）；验证恰钉当前修订（material 修订即旧验证失效）；
+    // 撤销终局压倒一切。已发布 SQL 冻结法则原样（0001/0002/0003 一字不改）。
+    id: "0004_payswap_recipient_registry",
+    appVersion: PAYSWAP_DURABLE_STATE_APP_VERSION,
+    touchedTables: ["payswap_recipient", "payswap_recipient_verification", "payswap_recipient_revocation"],
+    sql: `
+      CREATE TABLE IF NOT EXISTS payswap_recipient (
+        workspace_id  TEXT    NOT NULL,
+        recipient_id  TEXT    NOT NULL,
+        revision      INTEGER NOT NULL,
+        principal_id  TEXT    NOT NULL,
+        material_json TEXT    NOT NULL,
+        declared_at   TEXT    NOT NULL,
+        PRIMARY KEY (workspace_id, recipient_id, revision)
+      );
+      CREATE TABLE IF NOT EXISTS payswap_recipient_verification (
+        workspace_id       TEXT    NOT NULL,
+        recipient_id       TEXT    NOT NULL,
+        revision           INTEGER NOT NULL,
+        verification_id    TEXT    NOT NULL,
+        evidence_ref       TEXT    NOT NULL,
+        source             TEXT    NOT NULL,
+        verified_at        TEXT    NOT NULL,
+        acceptances_json   TEXT    NOT NULL,
+        freshness_bound_ms INTEGER NOT NULL,
+        verified_by        TEXT    NOT NULL,
+        PRIMARY KEY (workspace_id, recipient_id, revision, verification_id)
+      );
+      CREATE TABLE IF NOT EXISTS payswap_recipient_revocation (
+        workspace_id  TEXT NOT NULL,
+        recipient_id  TEXT NOT NULL,
+        revocation_id TEXT NOT NULL,
+        revoked_at    TEXT NOT NULL,
+        reason        TEXT NOT NULL,
+        PRIMARY KEY (workspace_id, recipient_id, revocation_id)
+      );
+    `,
+  },
 ];
 
 /** 框架已发布的 checksum 公式（sha256(trim(sql))；与 runner/legacy 同式，逐字对齐）。 */
