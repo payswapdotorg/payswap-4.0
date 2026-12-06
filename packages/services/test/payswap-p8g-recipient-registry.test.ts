@@ -183,6 +183,12 @@ function sendDraft(recipientId: string, amount: string) {
   };
 }
 
+/** 电池确定性 UUIDv7（host id 法则 —— 编译器永不铸 id；S11 缝合 fixture）。 */
+function fixtureIntentId(recipientId: string): string {
+  const suffix = recipientId.replace(/[^0-9a-f]/g, "").padEnd(12, "0").slice(0, 12);
+  return `0193b2a6-8f5e-7000-8000-${suffix}`;
+}
+
 /** 读取半 → 编译器证据（恰 schema 形状；refused → null —— 缺席裁决住编译器）。 */
 function evidenceFromStore(
   store: ReturnType<typeof createPayswapDurableStateStore>,
@@ -489,7 +495,7 @@ describe("P8 wave G —— recipient/beneficiary registry durable faces（handof
     const { store } = freshStore();
     const compileInput = (recipientId: string) => ({
       draft: sendDraft(recipientId, "50.00"),
-      intentId: `intent-p8g-${recipientId}`,
+      intentId: fixtureIntentId(recipientId),
       principalId: "principal-1",
       senderCapabilityRecord: capabilityRecord("stripe:conn-1"),
       recipientEvidence: evidenceFromStore(store, WORKSPACE, recipientId),
