@@ -210,6 +210,7 @@
   "packages/services/test/payswap-p7d-evidence-ledger.test.ts",
   "packages/services/test/payswap-p7e-server-journey.test.ts",
   "packages/services/test/payswap-p8a-workspace-overview.test.ts",
+  "packages/services/test/payswap-p8e-durable-admission.test.ts",
   "packages/services/test/payswap-payment-parties.test.ts",
   "packages/desktop/test/payswap-participant-ref-resolver.test.ts",
   "packages/services/test/payswap-participant-ref-typing.test.ts",
