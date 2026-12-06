@@ -206,3 +206,9 @@ getter 挂到 `globalThis.__zcodePayswapDesktopDurableStateE2E`（`getDurableSta
 无 IPC/网络面、无凭据或 provider 写端口面，普通/生产运行不挂。e2e 经该挂点驱动
 真实 CLI 数据根上的证据追加、对账、进程重启存活与篡改拒绝 —— 装配拥有权与
 `<dataRoot>/payswap/payswap-state.sqlite` 路径法则不因测试面改变。
+
+P8 wave E（协议宿主 durable 准入接线，2026-12-06）：法则全文住 shared CONTRACT
+「P8 wave E」。受监督运行时的协议运行时（P3-D 法则 6，恰装配一次）以**惰性委托
+端口**（首次调用才触达 `durableState` getter）把同一生产 durable 装配的 store 作为
+`durableAdmissionConsumption` 供给协议宿主 —— 恰一消费权威、恰一装配；dataRoot
+惰性解析时序（`setDataBaseDir` 之后）与装配时机法则不因接线改变。
