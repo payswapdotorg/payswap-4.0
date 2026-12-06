@@ -416,6 +416,8 @@ describe("P8 wave E — store: durable exactly-once admission consumption", () =
         consumedAt: NOW.toISOString(),
       });
       expect(admission.status).toBe("consumed");
+      if (admission.status !== "consumed") return;
+      const admissionId = admission.record.admissionId;
 
       const declared = store.declareIntent({
         principalId: "principal-1",
@@ -423,11 +425,11 @@ describe("P8 wave E — store: durable exactly-once admission consumption", () =
         intentRevision: 1,
         factsDigest: "f".repeat(64),
         declaredAt: NOW.toISOString(),
-        admissionIdentity: REPLAY_IDENTITY,
+        admissionId,
       });
       expect(declared.status, JSON.stringify(declared)).toBe("declared");
 
-      const lookup = store.lookupIntentByAdmission({ replayIdentity: REPLAY_IDENTITY });
+      const lookup = store.lookupIntentByAdmission({ admissionId });
       expect(lookup.status).toBe("ok");
       if (lookup.status !== "ok") return;
       expect(lookup.intentId).toBe("intent-e-1");
@@ -435,7 +437,7 @@ describe("P8 wave E — store: durable exactly-once admission consumption", () =
       store.close();
       const reopened = createPayswapDurableStateStore({ databasePath });
       try {
-        const afterRestart = reopened.lookupIntentByAdmission({ replayIdentity: REPLAY_IDENTITY });
+        const afterRestart = reopened.lookupIntentByAdmission({ admissionId });
         expect(afterRestart.status).toBe("ok");
         if (afterRestart.status !== "ok") return;
         expect(afterRestart.intentId).toBe("intent-e-1");
@@ -457,7 +459,7 @@ describe("P8 wave E — store: durable exactly-once admission consumption", () =
         intentRevision: 1,
         factsDigest: "f".repeat(64),
         declaredAt: NOW.toISOString(),
-        admissionIdentity: "identity-never-consumed",
+        admissionId: "admission-id-never-consumed",
       });
       expect(refused.status).toBe("refused");
       if (refused.status !== "refused") return;
@@ -479,6 +481,8 @@ describe("P8 wave E — store: durable exactly-once admission consumption", () =
         consumedAt: NOW.toISOString(),
       });
       expect(admission.status).toBe("consumed");
+      if (admission.status !== "consumed") return;
+      const admissionId = admission.record.admissionId;
 
       const firstIntent = store.declareIntent({
         principalId: "principal-1",
@@ -486,7 +490,7 @@ describe("P8 wave E — store: durable exactly-once admission consumption", () =
         intentRevision: 1,
         factsDigest: "f".repeat(64),
         declaredAt: NOW.toISOString(),
-        admissionIdentity: REPLAY_IDENTITY,
+        admissionId,
       });
       expect(firstIntent.status).toBe("declared");
 
@@ -496,7 +500,7 @@ describe("P8 wave E — store: durable exactly-once admission consumption", () =
         intentRevision: 1,
         factsDigest: "0".repeat(64),
         declaredAt: NOW.toISOString(),
-        admissionIdentity: REPLAY_IDENTITY,
+        admissionId,
       });
       expect(secondIntent.status).toBe("refused");
       if (secondIntent.status !== "refused") return;
@@ -518,13 +522,15 @@ describe("P8 wave E — store: durable exactly-once admission consumption", () =
         consumedAt: NOW.toISOString(),
       });
       expect(admission.status).toBe("consumed");
+      if (admission.status !== "consumed") return;
+      const admissionId = admission.record.admissionId;
       const declared = store.declareIntent({
         principalId: "principal-1",
         intentId: "intent-e-8",
         intentRevision: 1,
         factsDigest: "f".repeat(64),
         declaredAt: NOW.toISOString(),
-        admissionIdentity: REPLAY_IDENTITY,
+        admissionId,
       });
       expect(declared.status).toBe("declared");
       const redeclared = store.declareIntent({
@@ -533,12 +539,12 @@ describe("P8 wave E — store: durable exactly-once admission consumption", () =
         intentRevision: 1,
         factsDigest: "f".repeat(64),
         declaredAt: NOW.toISOString(),
-        admissionIdentity: REPLAY_IDENTITY,
+        admissionId,
       });
       expect(redeclared.status).toBe("refused");
       if (redeclared.status !== "refused") return;
       expect(redeclared.code).toBe("intent_redeclared");
-      const lookup = store.lookupIntentByAdmission({ replayIdentity: REPLAY_IDENTITY });
+      const lookup = store.lookupIntentByAdmission({ admissionId });
       if (lookup.status !== "ok") return;
       expect(lookup.intentId).toBe("intent-e-8");
     } finally {
@@ -558,7 +564,9 @@ describe("P8 wave E — store: durable exactly-once admission consumption", () =
         declaredAt: NOW.toISOString(),
       });
       expect(declared.status).toBe("declared");
-      const lookup = store.lookupIntentByAdmission({ replayIdentity: REPLAY_IDENTITY });
+      const lookup = store.lookupIntentByAdmission({
+        admissionId: expectedAdmissionId(REPLAY_IDENTITY),
+      });
       expect(lookup.status).toBe("ok");
       if (lookup.status !== "ok") return;
       expect(lookup.intentId).toBe(null);
@@ -664,11 +672,10 @@ describe("P8 wave E — admission gate: durable consumption through admitPayswap
     }
   });
 
-  it("G3: the same verified message with a changed draft amount is refused inbound_evidence_replayed", () => {
+  it("G3: the same verified message with a changed draft amount is refused inbound_draft_mismatch BEFORE any durable consumption (zero rows)", () => {
     const registry = createPayswapProtocolVerificationRegistry();
-    const store = createPayswapDurableStateStore({
-      databasePath: tempDatabasePath("p8e-g3-"),
-    });
+    const databasePath = tempDatabasePath("p8e-g3-");
+    const store = createPayswapDurableStateStore({ databasePath });
     try {
       const { outcome } = issuedOutcome(registry);
       const first = admitPayswapVerifiedInboundIntent(
@@ -678,6 +685,8 @@ describe("P8 wave E — admission gate: durable consumption through admitPayswap
       );
       expect(first.kind).toBe("admitted");
 
+      // 裁决次序法则：草稿矛盾裁决先于 durable 消费 —— 改金额与认证材料矛盾，
+      // 先 typed 拒绝，durable 面零行。
       const second = admitPayswapVerifiedInboundIntent(
         registry,
         { outcome, draft: { ...X402_DRAFT, amount: "20000" } },
@@ -685,7 +694,35 @@ describe("P8 wave E — admission gate: durable consumption through admitPayswap
       );
       expect(second.kind).toBe("refused");
       if (second.kind !== "refused") return;
-      expect(second.refusal.code).toBe("inbound_evidence_replayed");
+      expect(second.refusal.code).toBe("inbound_draft_mismatch");
+
+      // 零行证明：被拒的「同消息改金额」身份仍可被首次消费（拒绝先于任何写）。
+      // 真实身份的行已由首次准入合法占用 —— 探针改用矛盾草稿的身份。
+      const mismatchedDraftKey = mirrorDraftKey({ ...X402_DRAFT, amount: "20000" });
+      const mismatchedIdentity = expectedReplayIdentity({
+        protocolId: "x402",
+        versionPin: "v2",
+        untrustedPayloadDigest: CLAIM.untrustedPayloadDigest,
+        subjectKey: mirrorSubjectKey(),
+        materialKey: mirrorMaterialKey(),
+        draftKey: mismatchedDraftKey,
+      });
+      const probeStore = createPayswapDurableStateStore({ databasePath });
+      try {
+        const probe = probeStore.consumeAdmission({
+          replayIdentity: mismatchedIdentity,
+          verificationRef: "probe-ref",
+          bindingJson: bindingJsonFor({
+            subjectKey: mirrorSubjectKey(),
+            materialKey: mirrorMaterialKey(),
+            draftKey: mismatchedDraftKey,
+          }),
+          consumedAt: NOW.toISOString(),
+        });
+        expect(probe.status, JSON.stringify(probe)).toBe("consumed");
+      } finally {
+        probeStore.close();
+      }
     } finally {
       store.close();
     }
@@ -751,13 +788,26 @@ describe("P8 wave E — admission gate: durable consumption through admitPayswap
       if (forged.kind !== "refused") return;
       expect(forged.refusal.code).toBe("inbound_not_verified");
 
-      // 零行证明：被拒身份在本库上仍可被首次消费（拒绝先于任何写）。
+      // 零行证明：被拒的伪造身份（同 ref + 不匹配 digest）仍可被首次消费 —— 拒绝先于任何写。
+      const forgedDraftKey = mirrorDraftKey(X402_DRAFT);
+      const forgedIdentity = expectedReplayIdentity({
+        protocolId: "x402",
+        versionPin: "v2",
+        untrustedPayloadDigest: "f".repeat(64),
+        subjectKey: mirrorSubjectKey(),
+        materialKey: mirrorMaterialKey(),
+        draftKey: forgedDraftKey,
+      });
       const probeStore = createPayswapDurableStateStore({ databasePath });
       try {
         const probe = probeStore.consumeAdmission({
-          replayIdentity: REPLAY_IDENTITY,
+          replayIdentity: forgedIdentity,
           verificationRef: "probe-ref",
-          bindingJson: BINDING_JSON,
+          bindingJson: bindingJsonFor({
+            subjectKey: mirrorSubjectKey(),
+            materialKey: mirrorMaterialKey(),
+            draftKey: forgedDraftKey,
+          }),
           consumedAt: NOW.toISOString(),
         });
         expect(probe.status, JSON.stringify(probe)).toBe("consumed");
@@ -866,7 +916,7 @@ describe("P8 wave E — protocol host wiring: durable admission through the real
         intentRevision: 1,
         factsDigest: "f".repeat(64),
         declaredAt: NOW.toISOString(),
-        admissionIdentity: REPLAY_IDENTITY,
+        admissionId: first.admissionId,
       });
       expect(declared.status, JSON.stringify(declared)).toBe("declared");
 
@@ -887,13 +937,13 @@ describe("P8 wave E — protocol host wiring: durable admission through the real
         intentRevision: 1,
         factsDigest: "0".repeat(64),
         declaredAt: NOW.toISOString(),
-        admissionIdentity: REPLAY_IDENTITY,
+        admissionId: first.admissionId,
       });
       expect(secondIntent.status).toBe("refused");
       if (secondIntent.status !== "refused") return;
       expect(secondIntent.code).toBe("admission_already_bound");
       expect(hostB.store.listIntents({ principalId: "principal-1" })).toHaveLength(1);
-      const lookup = hostB.store.lookupIntentByAdmission({ replayIdentity: REPLAY_IDENTITY });
+      const lookup = hostB.store.lookupIntentByAdmission({ admissionId: first.admissionId });
       expect(lookup.status).toBe("ok");
       if (lookup.status !== "ok") return;
       expect(lookup.intentId).toBe("intent-w2");
