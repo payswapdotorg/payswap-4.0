@@ -80,12 +80,22 @@ const FRESH_VERIFIED_AT = "2026-12-01T11:50:00.000Z";
 const SCOPE = { principalId: "principal-p6-win", workspaceKey: "ws-p6-win" } as const;
 
 const createdDirs: string[] = [];
+const createdInstallations: PayswapDesktopConnectionsInstallation[] = [];
 const openServers: PayswapReaderBridgeServer[] = [];
 const openClients: Array<ReturnType<typeof createPayswapReaderBridgeClient>> = [];
 
 afterEach(async () => {
   for (const client of openClients.splice(0)) client.dispose();
   for (const server of openServers.splice(0)) server.stop();
+  // P8 wave E：admission 现经真实 durable 装配消费 —— 先 dispose 受监督运行时关闭
+  // durable store（Windows 文件锁），再清理临时目录（否则 rm EBUSY）。
+  for (const installation of createdInstallations.splice(0)) {
+    try {
+      installation.runtime.dispose();
+    } catch {
+      // 清理尽力而为。
+    }
+  }
   await Promise.all(createdDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
 });
 
@@ -355,6 +365,7 @@ async function assembleRealDesktop(options: {
   openServers.push(server);
   const client = createPayswapReaderBridgeClient({ port: clientPort, timeoutMs: 5_000 });
   openClients.push(client);
+  createdInstallations.push(installation);
   return { installation, ipcMain, client, requests };
 }
 

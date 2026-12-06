@@ -48,8 +48,18 @@ const NOW_ISO = "2026-11-22T00:00:00.000Z";
 const NOW_MS = Date.parse(NOW_ISO);
 
 const createdDirs: string[] = [];
+const createdInstallations: Array<ReturnType<typeof installDesktopPayswapConnections>> = [];
 
 afterAll(async () => {
+  // P8 wave E：admission 现经真实 durable 装配消费 —— 先 dispose 受监督运行时关闭
+  // durable store（Windows 文件锁），再清理临时目录（否则 rm EBUSY）。
+  for (const installation of createdInstallations.splice(0)) {
+    try {
+      installation.runtime.dispose();
+    } catch {
+      // 清理尽力而为。
+    }
+  }
   for (const dir of createdDirs) {
     await rm(dir, { recursive: true, force: true });
   }
@@ -178,6 +188,7 @@ async function assembleConnections(options?: {
         }
       : {}),
   });
+  createdInstallations.push(installation);
   return { installation, apiClient, clock, keyStoreReads, dir };
 }
 
