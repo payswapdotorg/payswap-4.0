@@ -203,10 +203,11 @@ function evidenceFromStore(
 // ---------------------------------------------------------------------------
 
 describe("P8 wave G —— recipient/beneficiary registry durable faces（handoff §6 服务半）", () => {
-  it("S0 结构：handle 面恰十八方法（五 recipient 面 + wave H 四 protected-data 面加性；无 update/delete 面）", () => {
+  it("S0 结构：handle 面恰十九方法（五 recipient 面 + wave H 四 protected-data 面 + wave I-a 控制面加性；无 update/delete 面）", () => {
     const { store } = freshStore();
     expect(Object.keys(store).sort()).toEqual([
       "appendEvidence",
+      "assembleControlSurface",
       "close",
       "consumeAdmission",
       "consumeVerification",

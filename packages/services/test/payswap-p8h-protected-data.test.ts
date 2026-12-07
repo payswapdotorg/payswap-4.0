@@ -106,10 +106,11 @@ function transitionInput(overrides?: {
 // ---------------------------------------------------------------------------
 
 describe("P8 wave H —— protected-data 生命周期 durable faces（handoff §7 服务半）", () => {
-  it("S0 结构：handle 面恰十八方法（四 protected-data 面加性；无 update/delete 面）", () => {
+  it("S0 结构：handle 面恰十九方法（四 protected-data 面 + wave I-a 控制面加性；无 update/delete 面）", () => {
     const { store } = freshStore();
     expect(Object.keys(store).sort()).toEqual([
       "appendEvidence",
+      "assembleControlSurface",
       "close",
       "consumeAdmission",
       "consumeVerification",
