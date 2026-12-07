@@ -178,6 +178,33 @@ export const PAYSWAP_DURABLE_STATE_MIGRATIONS: readonly PayswapDurableStateMigra
       );
     `,
   },
+  {
+    // P8 wave H（shared CONTRACT「P8 wave H」，handoff §7 服务半）：protected-data
+    // 生命周期 —— 门状态迁移审计 + 首次披露标记两表（INSERT-only —— 无
+    // UPDATE/DELETE 面）。每 (workspace_id, principal_id) 的首披露行 = §2.3
+    // has-ever-received-protected-data 标记；门状态 = 最新迁移行。已发布 SQL
+    // 冻结法则原样（0001–0004 一字不改）。
+    id: "0005_payswap_protected_data",
+    appVersion: PAYSWAP_DURABLE_STATE_APP_VERSION,
+    touchedTables: ["payswap_protected_data_state", "payswap_protected_data_disclosure"],
+    sql: `
+      CREATE TABLE IF NOT EXISTS payswap_protected_data_state (
+        id           INTEGER PRIMARY KEY,
+        workspace_id TEXT NOT NULL,
+        principal_id TEXT NOT NULL,
+        transition   TEXT NOT NULL,
+        at           TEXT NOT NULL,
+        reason       TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS payswap_protected_data_disclosure (
+        id           INTEGER PRIMARY KEY,
+        workspace_id TEXT NOT NULL,
+        principal_id TEXT NOT NULL,
+        subject      TEXT NOT NULL,
+        disclosed_at TEXT NOT NULL
+      );
+    `,
+  },
 ];
 
 /** 框架已发布的 checksum 公式（sha256(trim(sql))；与 runner/legacy 同式，逐字对齐）。 */

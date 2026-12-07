@@ -3718,6 +3718,26 @@ export {
   type PayswapDurableRecipientVerificationRecord,
   type PayswapDurableRecipientVerificationResult,
 } from "#src/payswap/index.js";
+// PaySwap P8 wave H（shared CONTRACT「P8 wave H」）：protected-data 生命周期
+// 持久化面 —— 门状态迁移审计 + 首次披露标记（两表 INSERT-only）；门裁决 = state
+// 纯派生；最新迁移制胜（语义权威在 host）；granted-then-revoked 审计链。
+export {
+  PROTECTED_DATA_TRANSITIONS,
+  type PayswapProtectedDataAccess,
+  type PayswapProtectedDataAuditResult,
+  type PayswapProtectedDataDisclosureInput,
+  type PayswapProtectedDataDisclosureRecord,
+  type PayswapProtectedDataDisclosureResult,
+  type PayswapProtectedDataStateKind,
+  type PayswapProtectedDataStateResult,
+  type PayswapProtectedDataStateView,
+  type PayswapProtectedDataTransition,
+  type PayswapProtectedDataTransitionInput,
+  type PayswapProtectedDataTransitionRecord,
+  type PayswapProtectedDataTransitionResult,
+  type PayswapDurableProtectedDataFaces,
+  type PayswapDurableProtectedDataFacesDependencies,
+} from "#src/payswap/index.js";
 export {
   createPayswapDurableExecutionEvidenceLedger,
   type PayswapDurableExecutionEvidenceLedger,
