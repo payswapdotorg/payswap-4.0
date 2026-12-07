@@ -109,6 +109,7 @@
   "packages/desktop/test/payswap-p8d3-production-journey.test.ts",
   "packages/desktop/test/payswap-account-runtime-wiring-opportunity.test.ts",
   "packages/desktop/test/payswap-account-runtime-wiring.test.ts",
+  "packages/desktop/test/payswap-account-runtime-wiring-control-surface.test.ts",
   "packages/desktop/test/payswap-custodian-provisioning-fail-closed.test.ts",
   "packages/desktop/test/payswap-paypal-connection-ipc.test.ts",
   "packages/desktop/test/payswap-production-intent-resolvers.test.ts",
