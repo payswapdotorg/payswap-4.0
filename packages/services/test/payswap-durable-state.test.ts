@@ -617,9 +617,10 @@ describe("P8 wave D — the durable-state base (persistent intent/provenance, du
 
   it("S8: the durable face is structurally append-only — exactly the planned handle keys (no update/delete face), and every read returns copies", () => {
     const { store } = createStateDb("payswap-p8d-appendonly-");
-    // 结构断言：handle 面恰计划中的十四方法（wave E 增 consumeAdmission /
+    // 结构断言：handle 面恰计划中的十八方法（wave E 增 consumeAdmission /
     // lookupIntentByAdmission；wave F 增 listIntentProjections；wave G 增五
-    // recipient 面）—— 结构上无 update/delete/rewrite 面。
+    // recipient 面；wave H 增四 protected-data 面）—— 结构上无
+    // update/delete/rewrite 面。
     expect(Object.keys(store).sort()).toEqual([
       "appendEvidence",
       "close",
@@ -629,9 +630,13 @@ describe("P8 wave D — the durable-state base (persistent intent/provenance, du
       "declareRecipient",
       "listIntentProjections",
       "listIntents",
+      "listProtectedDataAudit",
       "listRecipientRevisions",
       "lookupIntentByAdmission",
+      "recordProtectedDataDisclosure",
+      "recordProtectedDataTransition",
       "recordsEvidence",
+      "resolveProtectedDataState",
       "resolveRecipientRecord",
       "revokeRecipient",
       "verifyRecipient",
