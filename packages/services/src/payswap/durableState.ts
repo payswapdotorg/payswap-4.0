@@ -49,6 +49,10 @@ import {
   migratePayswapDurableStateSchema,
   PAYSWAP_DURABLE_STATE_MIGRATIONS,
 } from "./durableStateSchema.js";
+import {
+  createPayswapDurableRecipientFaces,
+  type PayswapDurableRecipientFaces,
+} from "./durableStateRecipient.js";
 
 /** 连接忙等上限（毫秒）：WAL 多连接（含电池的第二裸连接）互不即败。 */
 const PAYSWAP_DURABLE_STATE_BUSY_TIMEOUT_MS = 10_000;
@@ -201,6 +205,12 @@ export interface PayswapDurableStateStore {
     readonly workspaceId: string;
   }) => PayswapDurableIntentProjectionsResult;
   readonly listIntents: (input: { readonly principalId: string }) => readonly PayswapDurableIntentRecord[];
+  /** P8 wave G —— recipient/beneficiary registry 持久化面（shared CONTRACT「P8 wave G」）。 */
+  readonly declareRecipient: PayswapDurableRecipientFaces["declareRecipient"];
+  readonly verifyRecipient: PayswapDurableRecipientFaces["verifyRecipient"];
+  readonly revokeRecipient: PayswapDurableRecipientFaces["revokeRecipient"];
+  readonly listRecipientRevisions: PayswapDurableRecipientFaces["listRecipientRevisions"];
+  readonly resolveRecipientRecord: PayswapDurableRecipientFaces["resolveRecipientRecord"];
   readonly recordsEvidence: () => PayswapDurableEvidenceRecordsResult;
 }
 
@@ -414,6 +424,7 @@ export function createPayswapDurableStateStore(options: { databasePath: string }
   }
 
   return {
+    ...createPayswapDurableRecipientFaces({ db, transaction, assertOpen }),
     appendEvidence: (input): PayswapEvidenceAppendResult => {
       assertOpen();
       const raw = input as unknown;

@@ -337,3 +337,23 @@ export {
   type PayswapProductionExecutionSagaDependencies,
 } from "./durableStateProduction.js";
 export { PAYSWAP_DURABLE_STATE_TABLES } from "./durableStateSchema.js";
+// PaySwap P8 wave G（shared CONTRACT「P8 wave G」）：recipient/beneficiary registry
+// 持久化面 —— 声明修订 / 独立验证证据 / 撤销墓碑（三表 INSERT-only）；声明与验证
+// 结构分离；验证恰钉当前修订（material 修订即旧验证失效）；撤销终局压倒一切。
+export {
+  type PayswapDurableRecipientDeclarationInput,
+  type PayswapDurableRecipientDeclarationRecord,
+  type PayswapDurableRecipientDeclarationResult,
+  type PayswapDurableRecipientEvidence,
+  type PayswapDurableRecipientFaces,
+  type PayswapDurableRecipientResolvedRecord,
+  type PayswapDurableRecipientResolvedResult,
+  type PayswapDurableRecipientRevisionRecord,
+  type PayswapDurableRecipientRevisionsResult,
+  type PayswapDurableRecipientRevocationInput,
+  type PayswapDurableRecipientRevocationRecord,
+  type PayswapDurableRecipientRevocationResult,
+  type PayswapDurableRecipientVerificationInput,
+  type PayswapDurableRecipientVerificationRecord,
+  type PayswapDurableRecipientVerificationResult,
+} from "./durableStateRecipient.js";
