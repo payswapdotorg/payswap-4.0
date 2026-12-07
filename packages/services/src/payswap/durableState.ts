@@ -57,6 +57,10 @@ import {
   createPayswapDurableProtectedDataFaces,
   type PayswapDurableProtectedDataFaces,
 } from "./durableStateProtectedData.js";
+import {
+  createPayswapDurableControlSurfaceFaces,
+  type PayswapDurableControlSurfaceFaces,
+} from "./durableStateControlSurface.js";
 
 /** 连接忙等上限（毫秒）：WAL 多连接（含电池的第二裸连接）互不即败。 */
 const PAYSWAP_DURABLE_STATE_BUSY_TIMEOUT_MS = 10_000;
@@ -220,6 +224,8 @@ export interface PayswapDurableStateStore {
   readonly recordProtectedDataTransition: PayswapDurableProtectedDataFaces["recordProtectedDataTransition"];
   readonly resolveProtectedDataState: PayswapDurableProtectedDataFaces["resolveProtectedDataState"];
   readonly listProtectedDataAudit: PayswapDurableProtectedDataFaces["listProtectedDataAudit"];
+  /** P8 wave I-a —— 统一资金移动控制面投影面（shared CONTRACT「P8 wave I-a」）。 */
+  readonly assembleControlSurface: PayswapDurableControlSurfaceFaces["assembleControlSurface"];
   readonly recordsEvidence: () => PayswapDurableEvidenceRecordsResult;
 }
 
@@ -432,9 +438,16 @@ export function createPayswapDurableStateStore(options: { databasePath: string }
     return row ? row.row_digest : EVIDENCE_GENESIS_DIGEST;
   }
 
+  const recipientFaces = createPayswapDurableRecipientFaces({ db, transaction, assertOpen });
+  const protectedDataFaces = createPayswapDurableProtectedDataFaces({ db, transaction, assertOpen });
   return {
-    ...createPayswapDurableRecipientFaces({ db, transaction, assertOpen }),
-    ...createPayswapDurableProtectedDataFaces({ db, transaction, assertOpen }),
+    ...recipientFaces,
+    ...protectedDataFaces,
+    ...createPayswapDurableControlSurfaceFaces({
+      assertOpen,
+      resolveProtectedDataState: protectedDataFaces.resolveProtectedDataState,
+      resolveRecipientRecord: recipientFaces.resolveRecipientRecord,
+    }),
     appendEvidence: (input): PayswapEvidenceAppendResult => {
       assertOpen();
       const raw = input as unknown;
