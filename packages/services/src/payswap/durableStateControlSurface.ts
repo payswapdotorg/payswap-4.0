@@ -22,7 +22,7 @@
  *   refused code = 该 candidate 非证据支撑（逐 candidate 权威，非全读拒绝）。
  */
 
-import { payswapIsoDateTimeSchema } from "./durableStateSchema.js";
+import { payswapIsoDateTimeSchema } from "@zcode/shared/payswap";
 import type { PayswapDurableProtectedDataFaces } from "./durableStateProtectedData.js";
 import type { PayswapDurableRecipientFaces } from "./durableStateRecipient.js";
 
@@ -180,6 +180,7 @@ function isNonBlankString(value: unknown): value is string {
 }
 
 function isIsoTimestamp(value: unknown): value is string {
+  // 时间戳校验器由 shared/payswap 契约导出；durableStateSchema 仅负责 SQLite 迁移。
   return typeof value === "string" && payswapIsoDateTimeSchema.safeParse(value).success;
 }
 
