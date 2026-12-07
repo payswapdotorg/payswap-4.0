@@ -7,12 +7,13 @@
  *    D/G/H 电池结构断言同步更新）。
  * 2. **§7 读缝接线**：fail-closed 自身输入先于门；门 = 组装必经第一步
  *    resolveProtectedDataState —— access ≠ allowed 整体拒绝（原词透传，零 item）。
- * 3. **十态闭集先序**（单遍首中）：reconciliation → read-back-pending → submitted →
- *    execution-not-provisioned → offer-outstanding → consent-outstanding →
- *    authorized → evidence-backed → candidate-route 地板。
+ * 3. **十一态闭集先序**（单遍首中；I-a 更正）：reconciliation → read-back-pending → submitted →
+ *    consent-refused 否决层 → execution-not-provisioned → offer-outstanding →
+ *    consent-outstanding → authorized（recipient 权威门控）→ evidence-backed →
+ *    candidate-route 地板。
  * 4. **反伪造**：route 居首而 grant 缺席 → 永不 authorized（handoff §8）。
- * 5. **basis 面**：每 item 七域机器可读 why（executionStage + reconciliationVerdict
- *    闭集）。
+ * 5. **basis 面**：每 item 九域机器可读 why（I-a 更正 + consentRefused /
+ *    recipientRefusalCode；executionStage + reconciliationVerdict 闭集）。
  * 6. **逐 candidate recipient 权威**：验证恒经 resolveRecipientRecord；refused =
  *    非证据支撑（非全读拒绝）。
  * 7. **纯读面**：零写入；now 逐字回显 generatedAt；重启存活；workspace 隔离。
@@ -35,6 +36,10 @@ const PRINCIPAL = "principal-1";
 const ACCEPTANCES = JSON.stringify([{ rail: { class: "card" } }]);
 const MATERIAL_1 = JSON.stringify({
   displayName: "P8I Recipient",
+  destinations: [{ rail: { class: "card" }, currency: "USD" }],
+});
+const MATERIAL_2 = JSON.stringify({
+  displayName: "P8I Recipient Revised",
   destinations: [{ rail: { class: "card" }, currency: "USD" }],
 });
 
@@ -253,7 +258,7 @@ describe("P8 wave I-a —— 统一资金移动控制面投影（handoff §8 服
     });
   });
 
-  it("S4 地板态：bare candidate（route 在场、无任何权威）→ candidate-route；generatedAt = now 逐字；basis 七域全假/none", () => {
+  it("S4 地板态：bare candidate（route 在场、无任何权威）→ candidate-route；generatedAt = now 逐字；basis 九域全假/none（I-a 更正 +2 域）", () => {
     const { store } = freshStore();
     optIn(store);
     const assembled = store.assembleControlSurface(surfaceInput([candidate()]));
@@ -272,9 +277,11 @@ describe("P8 wave I-a —— 统一资金移动控制面投影（handoff §8 服
           recipientVerified: false,
           grantPresent: false,
           consentOutstanding: false,
+          consentRefused: false,
           offerOutstanding: false,
           executionStage: "none",
           reconciliationVerdict: null,
+          recipientRefusalCode: null,
         },
       },
     ]);
@@ -538,5 +545,244 @@ describe("P8 wave I-a —— 统一资金移动控制面投影（handoff §8 服
     openStores.push(reopened);
     const after = reopened.assembleControlSurface(input);
     expect(after).toEqual(before);
+  });
+});
+
+describe("P8 wave I-a 更正（handoff §2 强制更正：refused consent 否决态 + authorized recipient 权威门控 + basis 九域）", () => {
+  it("C1 拒绝否决：refused consent + valid grant → consent-refused（永不 authorized）；basis.consentRefused 真且 grantPresent 真", () => {
+    const { store } = freshStore();
+    optIn(store);
+    const assembled = store.assembleControlSurface(
+      surfaceInput([candidate({ consent: { state: "refused" }, grant: { grantId: "grant-1", valid: true } })]),
+    );
+    expect(assembled.status).toBe("ok");
+    if (assembled.status !== "ok") return;
+    expect(assembled.surface.items[0]?.displayState).toBe("consent-refused");
+    expect(assembled.surface.items[0]?.displayState).not.toBe("authorized");
+    expect(assembled.surface.items[0]?.basis.consentRefused).toBe(true);
+    expect(assembled.surface.items[0]?.basis.grantPresent).toBe(true);
+  });
+
+  it("C2 否决不可被非执行证据静默复活：refused consent + offer committed + eligibility 通过 → 仍 consent-refused（executionStage 诚实载入 basis）", () => {
+    const { store } = freshStore();
+    optIn(store);
+    const assembled = store.assembleControlSurface(
+      surfaceInput([
+        candidate({
+          consent: { state: "refused" },
+          offer: { participantId: "participant-1", committed: true },
+          grant: { grantId: "grant-1", valid: true },
+          execution: { eligibilityPassed: true, provisioned: false },
+        }),
+      ]),
+    );
+    expect(assembled.status).toBe("ok");
+    if (assembled.status !== "ok") return;
+    expect(assembled.surface.items[0]?.displayState).toBe("consent-refused");
+    expect(assembled.surface.items[0]?.displayState).not.toBe("authorized");
+    expect(assembled.surface.items[0]?.displayState).not.toBe("execution-not-provisioned");
+    expect(assembled.surface.items[0]?.basis.consentRefused).toBe(true);
+    expect(assembled.surface.items[0]?.basis.offerOutstanding).toBe(false);
+    expect(assembled.surface.items[0]?.basis.executionStage).toBe("eligible-unprovisioned");
+  });
+
+  it("C3 否决压过 evidence-backed：refused consent + recipient 当席验证 → consent-refused", () => {
+    const { store } = freshStore();
+    optIn(store);
+    expect(store.declareRecipient(declarationInput())).toMatchObject({ status: "declared" });
+    expect(store.verifyRecipient(verificationInput())).toMatchObject({ status: "verified" });
+    const assembled = store.assembleControlSurface(
+      surfaceInput([
+        candidate({ recipientId: "recipient-1", consent: { state: "refused" }, grant: { grantId: "grant-1", valid: true } }),
+      ]),
+    );
+    expect(assembled.status).toBe("ok");
+    if (assembled.status !== "ok") return;
+    expect(assembled.surface.items[0]?.displayState).toBe("consent-refused");
+    expect(assembled.surface.items[0]?.basis.consentRefused).toBe(true);
+    expect(assembled.surface.items[0]?.basis.recipientVerified).toBe(true);
+  });
+
+  it("C4 执行事实与否决并存：refused consent + submitted → submitted（历史执行事实先于否决）；basis.consentRefused 机器可读持久可见；永不 authorized", () => {
+    const { store } = freshStore();
+    optIn(store);
+    const assembled = store.assembleControlSurface(
+      surfaceInput([
+        candidate({
+          consent: { state: "refused" },
+          grant: { grantId: "grant-1", valid: true },
+          execution: { eligibilityPassed: true, provisioned: true, submittedAt: "2026-12-07T16:01:00.000Z" },
+        }),
+      ]),
+    );
+    expect(assembled.status).toBe("ok");
+    if (assembled.status !== "ok") return;
+    expect(assembled.surface.items[0]?.displayState).toBe("submitted");
+    expect(assembled.surface.items[0]?.displayState).not.toBe("authorized");
+    expect(assembled.surface.items[0]?.basis.consentRefused).toBe(true);
+    expect(assembled.surface.items[0]?.basis.executionStage).toBe("submitted");
+  });
+
+  it("C5 显式 re-consent 是恢复授权唯一路径（保持语义）：granted + 同一 grant → authorized", () => {
+    const { store } = freshStore();
+    optIn(store);
+    const assembled = store.assembleControlSurface(
+      surfaceInput([candidate({ consent: { state: "granted" }, grant: { grantId: "grant-1", valid: true } })]),
+    );
+    expect(assembled.status).toBe("ok");
+    if (assembled.status !== "ok") return;
+    expect(assembled.surface.items[0]?.displayState).toBe("authorized");
+    expect(assembled.surface.items[0]?.basis.consentRefused).toBe(false);
+  });
+
+  it("C6 快照缺席 ≠ outstanding ≠ granted（host I-b 供图义务法则）：consent 缺席 + grant → authorized（保持语义）", () => {
+    const { store } = freshStore();
+    optIn(store);
+    const assembled = store.assembleControlSurface(
+      surfaceInput([candidate({ grant: { grantId: "grant-1", valid: true } })]),
+    );
+    expect(assembled.status).toBe("ok");
+    if (assembled.status !== "ok") return;
+    expect(assembled.surface.items[0]?.displayState).toBe("authorized");
+    expect(assembled.surface.items[0]?.basis.consentRefused).toBe(false);
+    expect(assembled.surface.items[0]?.basis.consentOutstanding).toBe(false);
+  });
+
+  it("P1 route 缺席 + grant = 安全语义（保持）：authorized 且 basis.routePresent 假 —— route 是 basis 上下文而非授权要件", () => {
+    const { store } = freshStore();
+    optIn(store);
+    const assembled = store.assembleControlSurface(
+      surfaceInput([candidate({ routePresent: false, grant: { grantId: "grant-1", valid: true } })]),
+    );
+    expect(assembled.status).toBe("ok");
+    if (assembled.status !== "ok") return;
+    expect(assembled.surface.items[0]?.displayState).toBe("authorized");
+    expect(assembled.surface.items[0]?.basis.routePresent).toBe(false);
+  });
+
+  it("P2 offer-outstanding 压过 authorized（保持语义）：offer 未承诺 + grant → offer-outstanding", () => {
+    const { store } = freshStore();
+    optIn(store);
+    const assembled = store.assembleControlSurface(
+      surfaceInput([candidate({ offer: { participantId: "participant-1", committed: false }, grant: { grantId: "grant-1", valid: true } })]),
+    );
+    expect(assembled.status).toBe("ok");
+    if (assembled.status !== "ok") return;
+    expect(assembled.surface.items[0]?.displayState).toBe("offer-outstanding");
+    expect(assembled.surface.items[0]?.basis.offerOutstanding).toBe(true);
+    expect(assembled.surface.items[0]?.basis.grantPresent).toBe(true);
+  });
+
+  it("P3 reconciled 结局与否决并存：reconciliation settled + refused consent → reconciled；basis.consentRefused 真（矛盾持久机器可读；verdict 永不被伪造改写）", () => {
+    const { store } = freshStore();
+    optIn(store);
+    const assembled = store.assembleControlSurface(
+      surfaceInput([
+        candidate({
+          consent: { state: "refused" },
+          grant: { grantId: "grant-1", valid: true },
+          execution: {
+            eligibilityPassed: true,
+            provisioned: true,
+            submittedAt: "2026-12-07T16:01:00.000Z",
+            readBackAt: "2026-12-07T16:02:00.000Z",
+            reconciliation: { verdict: "settled", contradiction: false },
+          },
+        }),
+      ]),
+    );
+    expect(assembled.status).toBe("ok");
+    if (assembled.status !== "ok") return;
+    expect(assembled.surface.items[0]?.displayState).toBe("reconciled");
+    expect(assembled.surface.items[0]?.basis.reconciliationVerdict).toBe("settled");
+    expect(assembled.surface.items[0]?.basis.consentRefused).toBe(true);
+  });
+
+  it("R1 grant + recipient 缺席 → 永不 authorized（跌回 candidate-route）；basis.recipientRefusalCode = recipient_absent", () => {
+    const { store } = freshStore();
+    optIn(store);
+    const assembled = store.assembleControlSurface(
+      surfaceInput([candidate({ recipientId: "recipient-missing", grant: { grantId: "grant-1", valid: true } })]),
+    );
+    expect(assembled.status).toBe("ok");
+    if (assembled.status !== "ok") return;
+    expect(assembled.surface.items[0]?.displayState).toBe("candidate-route");
+    expect(assembled.surface.items[0]?.displayState).not.toBe("authorized");
+    expect(assembled.surface.items[0]?.basis.recipientVerified).toBe(false);
+    expect(assembled.surface.items[0]?.basis.recipientRefusalCode).toBe("recipient_absent");
+    expect(assembled.surface.items[0]?.basis.grantPresent).toBe(true);
+  });
+
+  it("R2 grant + recipient 已声明未验证 → 永不 authorized；recipientRefusalCode = recipient_unverified", () => {
+    const { store } = freshStore();
+    optIn(store);
+    expect(store.declareRecipient(declarationInput())).toMatchObject({ status: "declared" });
+    const assembled = store.assembleControlSurface(
+      surfaceInput([candidate({ recipientId: "recipient-1", grant: { grantId: "grant-1", valid: true } })]),
+    );
+    expect(assembled.status).toBe("ok");
+    if (assembled.status !== "ok") return;
+    expect(assembled.surface.items[0]?.displayState).toBe("candidate-route");
+    expect(assembled.surface.items[0]?.displayState).not.toBe("authorized");
+    expect(assembled.surface.items[0]?.basis.recipientRefusalCode).toBe("recipient_unverified");
+  });
+
+  it("R3 陈旧修订法则：grant + recipient 材料修订（当前修订未验证）→ 永不 authorized；recipientRefusalCode = recipient_unverified", () => {
+    const { store } = freshStore();
+    optIn(store);
+    expect(store.declareRecipient(declarationInput())).toMatchObject({ status: "declared" });
+    expect(store.verifyRecipient(verificationInput({ revision: 1 }))).toMatchObject({ status: "verified" });
+    expect(store.declareRecipient(declarationInput({ materialJson: MATERIAL_2 }))).toMatchObject({
+      status: "declared",
+      record: { revision: 2 },
+    });
+    const assembled = store.assembleControlSurface(
+      surfaceInput([candidate({ recipientId: "recipient-1", grant: { grantId: "grant-1", valid: true } })]),
+    );
+    expect(assembled.status).toBe("ok");
+    if (assembled.status !== "ok") return;
+    expect(assembled.surface.items[0]?.displayState).toBe("candidate-route");
+    expect(assembled.surface.items[0]?.displayState).not.toBe("authorized");
+    expect(assembled.surface.items[0]?.displayState).not.toBe("evidence-backed");
+    expect(assembled.surface.items[0]?.basis.recipientRefusalCode).toBe("recipient_unverified");
+  });
+
+  it("R4 grant + 已撤销 recipient → 永不 authorized（撤销压倒一切，含已验证修订）；recipientRefusalCode = recipient_revoked", () => {
+    const { store } = freshStore();
+    optIn(store);
+    expect(store.declareRecipient(declarationInput())).toMatchObject({ status: "declared" });
+    expect(store.verifyRecipient(verificationInput())).toMatchObject({ status: "verified" });
+    expect(
+      store.revokeRecipient({
+        workspaceId: WORKSPACE,
+        recipientId: "recipient-1",
+        revocationId: "revoke-1",
+        revokedAt: NOW,
+        reason: "beneficiary revoked",
+      }),
+    ).toMatchObject({ status: "revoked" });
+    const assembled = store.assembleControlSurface(
+      surfaceInput([candidate({ recipientId: "recipient-1", grant: { grantId: "grant-1", valid: true } })]),
+    );
+    expect(assembled.status).toBe("ok");
+    if (assembled.status !== "ok") return;
+    expect(assembled.surface.items[0]?.displayState).toBe("candidate-route");
+    expect(assembled.surface.items[0]?.displayState).not.toBe("authorized");
+    expect(assembled.surface.items[0]?.basis.recipientRefusalCode).toBe("recipient_revoked");
+  });
+
+  it("R5 authorized 门控保持路径：recipient 当前修订验证 ok + grant → authorized；recipientRefusalCode null", () => {
+    const { store } = freshStore();
+    optIn(store);
+    expect(store.declareRecipient(declarationInput())).toMatchObject({ status: "declared" });
+    expect(store.verifyRecipient(verificationInput())).toMatchObject({ status: "verified" });
+    const assembled = store.assembleControlSurface(
+      surfaceInput([candidate({ recipientId: "recipient-1", grant: { grantId: "grant-1", valid: true } })]),
+    );
+    expect(assembled.status).toBe("ok");
+    if (assembled.status !== "ok") return;
+    expect(assembled.surface.items[0]?.displayState).toBe("authorized");
+    expect(assembled.surface.items[0]?.basis.recipientVerified).toBe(true);
+    expect(assembled.surface.items[0]?.basis.recipientRefusalCode).toBeNull();
   });
 });
