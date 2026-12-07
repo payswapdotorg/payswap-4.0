@@ -214,6 +214,7 @@
   "packages/services/test/payswap-p8f-durable-intent-journey.test.ts",
   "packages/services/test/payswap-p8g-recipient-registry.test.ts",
   "packages/services/test/payswap-p8h-protected-data.test.ts",
+  "packages/services/test/payswap-p8i-control-surface.test.ts",
   "packages/services/test/payswap-payment-parties.test.ts",
   "packages/desktop/test/payswap-participant-ref-resolver.test.ts",
   "packages/services/test/payswap-participant-ref-typing.test.ts",
