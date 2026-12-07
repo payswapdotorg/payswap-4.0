@@ -378,13 +378,15 @@ export {
   type PayswapDurableProtectedDataFacesDependencies,
 } from "./durableStateProtectedData.js";
 // PaySwap P8 wave I-a（shared CONTRACT「P8 wave I-a」）：统一资金移动控制面投影 ——
-// handoff §8 十态闭集显示词汇的单遍首中投影（basis 七域机器可读）；fail-closed
-// 自身输入先于门；门 = 组装必经第一步 resolveProtectedDataState（§7 生产读缝
-// 服务半）；recipient 验证恒经 resolveRecipientRecord 当席解析；纯读面零写入。
+// handoff §8 十一态闭集显示词汇（I-a 更正 + consent-refused）的单遍首中投影
+// （basis 九域机器可读）；fail-closed 自身输入先于门；门 = 组装必经第一步
+// resolveProtectedDataState（§7 生产读缝服务半）；recipient 验证恒经
+// resolveRecipientRecord 当席解析；纯读面零写入。
 export {
   CONTROL_SURFACE_CONSENT_STATES,
   CONTROL_SURFACE_DISPLAY_STATES,
   CONTROL_SURFACE_EXECUTION_STAGES,
+  CONTROL_SURFACE_RECIPIENT_REFUSAL_CODES,
   CONTROL_SURFACE_RECONCILIATION_VERDICTS,
   type PayswapControlSurfaceAssembleInput,
   type PayswapControlSurfaceAssembleResult,
@@ -398,6 +400,7 @@ export {
   type PayswapControlSurfaceItem,
   type PayswapControlSurfaceItemBasis,
   type PayswapControlSurfaceOfferSnapshot,
+  type PayswapControlSurfaceRecipientRefusalCode,
   type PayswapControlSurfaceReconciliationSnapshot,
   type PayswapControlSurfaceReconciliationVerdict,
   type PayswapControlSurfaceView,
