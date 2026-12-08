@@ -83,4 +83,5 @@ export * from "./operation-contract.js";
 export * from "./operation-capability.js";
 export * from "./operation-outcome.js";
 export * from "./operation-adapter.js";
-export * from "./operation-authority.js";
+export * from "./operation-plan.js";
+export * from "./operation-recovery.js";

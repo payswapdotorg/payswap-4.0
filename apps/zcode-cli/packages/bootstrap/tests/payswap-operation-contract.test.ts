@@ -147,23 +147,23 @@ describe("operation request contract — requirement table is the single source"
   });
 });
 
-describe("operation request contract — environment", () => {
-  it("refuses live at the contract boundary for read operations", () => {
+describe("operation request contract — writes only", () => {
+  it("rejects a read operation (reads stay on the existing read path)", () => {
+    // 读写同一条路径会让一次余额查询也要领审批与 grant；读路径永不结算。
     const message = refusalOf((request) => {
       request.operation = "balances.read";
-      request.environment = "live";
-      request.fees = {
-        basis: "none",
-        amount: { value: "0", currency: "USD" },
-        disclosedAt: "2026-12-08T09:00:00Z",
-      };
-      request.subject = { kind: "read_scope" };
     });
-    expect(message).toContain("live environment is refused");
+    expect(message).toContain("Invalid");
   });
 
-  it("lets a write request carry live so the capability gate can refuse it with a typed code", () => {
-    // 契约层允许该值存在（它是合法的枚举成员），拒绝是**域内**的类型化判定。
+  it("refuses a read-only subject shape", () => {
+    refusalOf((request) => {
+      request.subject = { kind: "read_scope" };
+    });
+  });
+
+  it("lets a write request carry live so the gate can refuse it with a typed code", () => {
+    // 契约层允许该值存在（合法枚举成员）；拒绝是域内判定，且以 host 派生的环境为准。
     const result = payswapOperationRequestSchema.safeParse(
       withMutation((request) => {
         request.environment = "live";

@@ -1,5 +1,5 @@
 /**
- * 测试支撑：合法请求工厂 + 全注入的 authority 组件（fake ports）。
+ * 测试支撑：合法请求工厂 + host 事实 + 全注入的规划面组件（无执行器）。
  *
  * 纪律：fixture 本身必须过 `payswapOperationRequestSchema` —— 否则测的是
  * 一个非法对象，结论无意义。
@@ -7,22 +7,18 @@
 
 import { createHash } from "node:crypto";
 import {
-  createPayswapOperationAuthority,
   createPayswapProviderAdapterRegistry,
   payswapOperationRequestSchema,
-  type PayswapApprovalVerdict,
   type PayswapCapabilityRecordView,
-  type PayswapEvidencePort,
-  type PayswapEvidenceRecord,
-  type PayswapGrantRecordView,
-  type PayswapOperationAuthority,
+  type PayswapIdempotencyDerivationInput,
   type PayswapOperationId,
   type PayswapOperationRequest,
   type PayswapProviderAdapter,
+  type PayswapProviderAdapterRegistry,
   type PayswapProviderSubmission,
-  type PayswapProviderSubmitOutcome,
-  type PayswapReadBackOutcome,
   type PayswapResolvedBeneficiary,
+  type PayswapWriteHostContext,
+  type PayswapWritePlanningInput,
 } from "@zcode/shared/payswap";
 
 export const PRINCIPAL = { principalId: "prn_alpha", workspaceId: "ws_main" } as const;
@@ -32,15 +28,55 @@ export const ACCOUNT = {
   capabilityRevision: 3,
 } as const;
 
-export function disclosureDigestFor(amount: string, currency: string): string {
-  return createHash("sha256").update(`disclosure:${amount}:${currency}`).digest("hex");
+/** host 的披露摘要（金额 + 币种 + 费用）—— 审批卡片与重算必须用同一个函数。 */
+export function disclosureDigestFor(amount: string, currency: string, fee = "0"): string {
+  return createHash("sha256").update(`disclosure:${amount}:${currency}:${fee}`).digest("hex");
 }
 
-const CONTRACT_IDEMPOTENCY_KEY = "idem_0123456789abcdef0123456789abcdef";
+/**
+ * P7-A 派生法则的测试替身：拿**精确的** grant tuple 算 key。
+ * 生产实现只存在于 host；测试关心的不是哈希，而是「换一个事实就换一个 key」。
+ */
+export function deriveIdempotencyKeyFor(input: PayswapIdempotencyDerivationInput): string {
+  return createHash("sha256")
+    .update(
+      [
+        input.derivationVersion,
+        input.provider,
+        input.operation,
+        input.intent.intentId,
+        input.intent.intentRevision,
+        input.intent.routeId,
+        input.intent.legId,
+        input.intent.factsDigest,
+        input.grantId,
+        input.grantSequence,
+      ].join("|"),
+    )
+    .digest("hex")
+    .slice(0, 40);
+}
 
-/** 合法请求（outbound transfer，amount 5000 USD）。 */
+const BASE_TUPLE: PayswapIdempotencyDerivationInput = {
+  provider: "stripe",
+  operation: "transfers.create",
+  intent: {
+    intentId: "int_1",
+    intentRevision: 1,
+    routeId: "rt_1",
+    legId: "leg_1",
+    factsDigest: "facts_abc",
+  },
+  grantId: "grant_1",
+  grantSequence: 7,
+  derivationVersion: 1,
+};
+
+const CONTRACT_IDEMPOTENCY_KEY = deriveIdempotencyKeyFor(BASE_TUPLE);
+
+/** 合法请求（outbound transfer，amount 50.00 USD，fee 1.50 USD）。 */
 export function baseRequest(): PayswapOperationRequest {
-  const parsed = payswapOperationRequestSchema.parse({
+  return payswapOperationRequestSchema.parse({
     contractVersion: "2.0.0",
     operation: "transfers.create",
     provider: "stripe",
@@ -57,19 +93,12 @@ export function baseRequest(): PayswapOperationRequest {
       amount: { value: "1.50", currency: "USD" },
       disclosedAt: "2026-12-08T09:00:00Z",
     },
-    intent: {
-      intentId: "int_1",
-      intentRevision: 1,
-      routeId: "rt_1",
-      legId: "leg_1",
-      factsDigest: "facts_abc",
-    },
+    intent: BASE_TUPLE.intent,
     authorization: { authorizationId: "auth_1", grantId: "grant_1", grantSequence: 7 },
-    approval: { approvalId: "apv_1", cardDigest: disclosureDigestFor("50.00", "USD") },
+    approval: { approvalId: "apv_1", cardDigest: disclosureDigestFor("50.00", "USD", "1.50") },
     idempotency: { key: CONTRACT_IDEMPOTENCY_KEY, derivationVersion: 1 },
     requestedAt: "2026-12-08T09:00:01Z",
   });
-  return parsed;
 }
 
 export function requestWith(
@@ -110,69 +139,34 @@ export function beneficiary(overrides: Partial<PayswapResolvedBeneficiary> = {})
   };
 }
 
-export function grant(overrides: Partial<PayswapGrantRecordView> = {}): PayswapGrantRecordView {
+/** host 事实：环境、账户国、能力记录、收款方、费用、审批、attempt 全在这里。 */
+export function hostContext(overrides: Partial<PayswapWriteHostContext> = {}): PayswapWriteHostContext {
   return {
-    grantId: "grant_1",
-    sequence: 7,
-    principalId: "prn_alpha",
-    workspaceId: "ws_main",
-    expiresAt: Date.parse("2026-12-08T10:00:00Z"),
-    tuple: { intentId: "int_1", intentRevision: 1, factsDigest: "facts_abc" },
+    principal: PRINCIPAL,
+    account: ACCOUNT,
+    environment: "sandbox",
+    accountCountry: "US",
+    capability: capabilityRecord(),
+    beneficiary: beneficiary(),
+    fee: { value: "1.50", currency: "USD" },
+    approval: { kind: "approved" },
+    attempt: 1,
     ...overrides,
   };
 }
 
-export interface HarnessOptions {
-  readonly capability?: PayswapCapabilityRecordView | null;
-  readonly grants?: readonly PayswapGrantRecordView[];
-  readonly resolvedBeneficiary?: PayswapResolvedBeneficiary | null;
-  readonly approval?: PayswapApprovalVerdict;
+export interface AdapterOptions {
+  readonly provider?: "stripe" | "paypal" | "paystack";
   readonly supported?: readonly PayswapOperationId[];
-  readonly submit?: (command: PayswapProviderSubmission) => Promise<PayswapProviderSubmitOutcome>;
-  readonly readBack?: () => Promise<PayswapReadBackOutcome>;
-  readonly rejectEvidence?: boolean;
-  /** 允许前 n 次追加成功，之后全部拒绝 —— 用于「提交后取证失败」行。 */
-  readonly rejectEvidenceAfter?: number;
+  readonly submissions?: PayswapProviderSubmission[];
 }
 
-export interface Harness {
-  readonly authority: PayswapOperationAuthority;
-  readonly evidence: PayswapEvidencePort & { readonly all: () => readonly (PayswapEvidenceRecord & { seq: number })[] };
-  readonly submissions: PayswapProviderSubmission[];
-  readonly readBacks: number;
-}
-
-export function createHarness(options: HarnessOptions = {}): Harness {
-  const records: (PayswapEvidenceRecord & { seq: number })[] = [];
-  const submissions: PayswapProviderSubmission[] = [];
-  const state = { readBacks: 0 };
-
-  const evidence: Harness["evidence"] = {
-    append(record) {
-      const shouldReject =
-        options.rejectEvidence === true ||
-        (options.rejectEvidenceAfter !== undefined && records.length >= options.rejectEvidenceAfter);
-      if (shouldReject) {
-        return { status: "rejected", reason: "ledger-unavailable" };
-      }
-      const seq = records.length + 1;
-      records.push({ ...record, seq });
-      return { status: "appended", seq } as const;
-    },
-    records() {
-      return records;
-    },
-    all() {
-      return records;
-    },
-  };
-
+export function adapterRegistry(options: AdapterOptions = {}): PayswapProviderAdapterRegistry {
   const adapter: PayswapProviderAdapter = {
-    provider: "stripe",
+    provider: options.provider ?? "stripe",
     supportedOperations: options.supported ?? ["transfers.create", "collections.create"],
     async submit(command) {
-      submissions.push(command);
-      if (options.submit !== undefined) return options.submit(command);
+      options.submissions?.push(command);
       return {
         kind: "submitted",
         providerRef: { canonicalKind: "transfer", providerObjectId: "tr_1" },
@@ -181,8 +175,6 @@ export function createHarness(options: HarnessOptions = {}): Harness {
       };
     },
     async readBack() {
-      state.readBacks += 1;
-      if (options.readBack !== undefined) return options.readBack();
       return {
         kind: "settled",
         providerRef: { canonicalKind: "transfer", providerObjectId: "tr_1" },
@@ -192,35 +184,24 @@ export function createHarness(options: HarnessOptions = {}): Harness {
       };
     },
   };
-
   const registry = createPayswapProviderAdapterRegistry();
   registry.register(adapter);
+  return registry;
+}
 
-  const authority = createPayswapOperationAuthority({
-    grantLedger: { records: () => options.grants ?? [grant()] },
-    capability: { read: () => (options.capability === undefined ? capabilityRecord() : options.capability) },
-    recipients: {
-      current: () => (options.resolvedBeneficiary === undefined ? beneficiary() : options.resolvedBeneficiary),
-    },
-    approvals: { verify: () => options.approval ?? { kind: "approved" } },
-    adapters: registry,
-    evidence,
-    now: () => "2026-12-08T09:00:00Z",
-    computeDisclosureDigest: ({ request }) => {
-      const amount =
-        request.subject.kind === "read_scope" ? "0" : (request.subject.money?.value ?? "0");
-      const currency =
-        request.subject.kind === "read_scope" ? "USD" : (request.subject.money?.currency ?? "USD");
-      return disclosureDigestFor(amount, currency);
-    },
-  });
-
+export function planningInput(
+  overrides: Partial<PayswapWritePlanningInput> = {},
+): PayswapWritePlanningInput {
   return {
-    authority,
-    evidence,
-    submissions,
-    get readBacks() {
-      return state.readBacks;
+    request: baseRequest(),
+    host: hostContext(),
+    deriveIdempotencyKey: deriveIdempotencyKeyFor,
+    computeDisclosureDigest: ({ request, fee }) => {
+      const money = request.subject.money;
+      if (money === undefined) return disclosureDigestFor("0", "USD", fee?.value ?? "0");
+      return disclosureDigestFor(money.value, money.currency, fee?.value ?? "0");
     },
+    adapters: adapterRegistry(),
+    ...overrides,
   };
 }

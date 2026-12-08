@@ -11,6 +11,10 @@
  *   （`adapter_operation_not_supported`），provider worker 无法扩大自己的权限面。
  * - **readBack 是权威面**：只有它的 `settled` 能关闭一条腿；adapter 不得在
  *   submit 的返回值里声称结算。
+ * - **adapter 实现的是 P7 的腿端口**（P8 review Finding 2）：在本进程里它就是
+ *   `PayswapExecutionLegPort.submitLeg` 的 provider 实现 —— 执行由 P7 的
+ *   `PayswapExecutionSaga` 驱动，授权消费由 `PayswapGrantLedger.authorizeOperation`
+ *   完成。本模块不另建执行器；`planPayswapWrite` 只把请求变成提交命令。
  */
 
 import type { PayswapProviderSubmitOutcome, PayswapReadBackOutcome } from "./operation-outcome.js";
@@ -58,13 +62,15 @@ export class PayswapAdapterRegistrationError extends Error {
 
 /**
  * 注册表：一个 provider 一个 adapter，重复注册被拒绝（防止两个写者）。
- * `supportedOperations` 在注册时即冻结，运行期不可追加。
+ * `supportedOperations` 在注册时**复制并冻结** —— 调用方事后修改自己的数组
+ * （或把它当可变容器用）不得扩大 adapter 的权限面（P8 review Finding 5 附项）。
  */
 export function createPayswapProviderAdapterRegistry(): PayswapProviderAdapterRegistry {
-  const adapters = new Map<PayswapPspProvider, PayswapProviderAdapter>();
+  const adapters = new Map<PayswapPspProvider, readonly PayswapOperationId[]>();
+  const sources = new Map<PayswapPspProvider, PayswapProviderAdapter>();
   return {
     register(adapter) {
-      if (adapters.has(adapter.provider)) {
+      if (sources.has(adapter.provider)) {
         throw new PayswapAdapterRegistrationError(
           `an adapter for provider ${adapter.provider} is already registered (single-writer law)`,
         );
@@ -80,14 +86,16 @@ export function createPayswapProviderAdapterRegistry(): PayswapProviderAdapterRe
           `adapter for ${adapter.provider} declares a duplicated operation`,
         );
       }
-      adapters.set(adapter.provider, adapter);
+      // 快照：之后对原数组的 push/splice 不会影响已注册的权限面。
+      sources.set(adapter.provider, { ...adapter, supportedOperations: Object.freeze([...unique]) });
+      adapters.set(adapter.provider, Object.freeze([...unique]));
     },
     resolve(provider) {
-      return adapters.get(provider) ?? null;
+      return sources.get(provider) ?? null;
     },
     supports(provider, operation) {
-      const adapter = adapters.get(provider);
-      return adapter !== undefined && adapter.supportedOperations.includes(operation);
+      const declared = adapters.get(provider);
+      return declared !== undefined && declared.includes(operation);
     },
   };
 }

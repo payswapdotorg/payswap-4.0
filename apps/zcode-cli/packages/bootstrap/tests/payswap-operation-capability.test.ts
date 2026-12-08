@@ -7,7 +7,10 @@ import {
 } from "@zcode/shared/payswap";
 import { beneficiary, capabilityRecord } from "./payswap-operation-support.js";
 
-function gate(overrides: Partial<PayswapCapabilityGateInput> = {}) {
+function gate(
+  overrides: Partial<PayswapCapabilityGateInput> = {},
+  omit: readonly (keyof PayswapCapabilityGateInput)[] = [],
+) {
   const base: PayswapCapabilityGateInput = {
     environment: "sandbox",
     operation: "transfers.create",
@@ -16,11 +19,14 @@ function gate(overrides: Partial<PayswapCapabilityGateInput> = {}) {
     expectedProviderId: "stripe",
     expectedRevision: 3,
     money: { value: "50.00", currency: "USD" },
+    fee: { value: "0.50", currency: "USD" },
     beneficiaryRequired: true,
     beneficiary: beneficiary(),
     accountCountry: "US",
   };
-  return evaluatePayswapOperationCapability({ ...base, ...overrides });
+  const merged: Record<string, unknown> = { ...base, ...overrides };
+  for (const key of omit) delete merged[key];
+  return evaluatePayswapOperationCapability(merged as unknown as PayswapCapabilityGateInput);
 }
 
 function expectsRefusal(result: ReturnType<typeof gate>, code: string): void {
@@ -165,10 +171,13 @@ describe("capability gate — restrictions", () => {
     );
   });
 
-  it("does not apply a fee cap when no fee is presented", () => {
-    expect(gate({ record: restricted([{ kind: "feeCap", max: "1.00" }]) })).toEqual({ kind: "permitted" });
-  });
-});
+  it("refuses a fee cap when the host gave no fee quote", () => {
+    // 没有报价就无法证明在封顶之内 —— 缺失事实不得当作满足。
+    expectsRefusal(
+      gate({ record: restricted([{ kind: "feeCap", max: "1.00" }]) }, ["fee"]),
+      "capability_fee_unknown",
+    );
+  });});
 
 describe("comparePayswapAmount", () => {
   it("compares decimal strings without precision loss", () => {
@@ -196,6 +205,52 @@ describe("comparePayswapAmount", () => {
   it("refuses anything that is not a canonical decimal", () => {
     expect(() => comparePayswapAmount("1e3", "0")).toThrow();
     expect(() => comparePayswapAmount("1,000", "0")).toThrow();
+  });
+});
+
+describe("capability gate — unknown and unevaluable restrictions fail closed", () => {
+  it("refuses a restriction kind the gate does not evaluate", () => {
+    // 旧行为：default 分支 return null（= 满足）—— restricted 记录因此可能放行。
+    for (const kind of ["method", "entitlement", "purpose", "rate-limit", "other"] as const) {
+      expectsRefusal(
+        gate({ record: restricted([{ kind, allow: ["something"] }]) }),
+        "capability_restriction_not_evaluated",
+      );
+    }
+  });
+
+  it("refuses a country restriction when the account country is unresolved", () => {
+    expectsRefusal(
+      gate({ record: restricted([{ kind: "country", allow: ["US"] }]) }, ["accountCountry"]),
+      "capability_country_unknown",
+    );
+  });
+
+  it("refuses amount and currency restrictions when no amount was presented", () => {
+    expectsRefusal(
+      gate({ record: restricted([{ kind: "amount", max: "100.00" }]) }, ["money"]),
+      "capability_amount_unknown",
+    );
+    expectsRefusal(
+      gate({ record: restricted([{ kind: "currency", allow: ["USD"] }]) }, ["money"]),
+      "capability_currency_unknown",
+    );
+  });
+
+  it("refuses a destination restriction with no resolved beneficiary", () => {
+    expectsRefusal(
+      gate(
+        { record: restricted([{ kind: "destination", allow: ["acct_connected_9"] }]), beneficiaryRequired: false, beneficiary: null },
+      ),
+      "capability_destination_unknown",
+    );
+  });
+
+  it("refuses a fee cap that declares no maximum", () => {
+    expectsRefusal(
+      gate({ record: restricted([{ kind: "feeCap" }]) }),
+      "capability_restriction_not_evaluated",
+    );
   });
 });
 

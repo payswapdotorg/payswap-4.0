@@ -23,9 +23,9 @@ import {
   PAYSWAP_OPERATION_CONTRACT_VERSION,
   PAYSWAP_OPERATION_ENVIRONMENTS,
   PAYSWAP_OPERATION_REQUIREMENTS,
-  PAYSWAP_OPERATIONS,
   PAYSWAP_PSP_PROVIDERS,
   PAYSWAP_SUBJECT_KINDS,
+  PAYSWAP_WRITE_OPERATIONS,
   type PayswapCanonicalObjectKind,
   type PayswapOperationEnvironment,
   type PayswapOperationId,
@@ -163,18 +163,17 @@ export const payswapRequestSubjectSchema = z.discriminatedUnion("kind", [
       beneficiary: payswapBeneficiaryRefSchema,
     })
     .strict(),
-  z
-    .object({
-      kind: z.literal("read_scope"),
-      object: payswapProviderObjectRefSchema.optional(),
-    })
-    .strict(),
 ]);
 export type PayswapRequestSubject = z.infer<typeof payswapRequestSubjectSchema>;
 
 const payswapOperationRequestShape = {
   contractVersion: z.literal(PAYSWAP_OPERATION_CONTRACT_VERSION),
-  operation: z.enum(PAYSWAP_OPERATIONS),
+  /**
+   * **只允许写操作**。读操作继续走既有读路径（`readAccountData` /
+   * `readBackAccount`），不进入本契约：否则一次 balance 查询也要领审批与 grant，
+   * 而读路径永不结算 —— 那是两套语义揉在一个请求里。
+   */
+  operation: z.enum(PAYSWAP_WRITE_OPERATIONS),
   provider: z.enum(PAYSWAP_PSP_PROVIDERS),
   environment: z.enum(PAYSWAP_OPERATION_ENVIRONMENTS),
   principal: payswapPrincipalRefSchema,
@@ -202,12 +201,7 @@ export const payswapOperationRequestSchema = z
       });
     }
 
-    const money =
-      value.subject.kind === "new_collection" || value.subject.kind === "outbound"
-        ? value.subject.money
-        : value.subject.kind === "existing_object"
-          ? value.subject.money
-          : undefined;
+    const money = value.subject.money;
 
     if (requirement.requiresAmount && money === undefined) {
       ctx.addIssue({
@@ -259,14 +253,6 @@ export const payswapOperationRequestSchema = z
         code: "custom",
         path: ["subject"],
         message: `operation ${value.operation} requires a beneficiary and an outbound subject`,
-      });
-    }
-    // 读操作不得携带授权/审批/幂等语义之外的可执行意图：读路径永不结算。
-    if (requirement.kind === "read" && value.environment === "live") {
-      ctx.addIssue({
-        code: "custom",
-        path: ["environment"],
-        message: "live environment is refused at the contract boundary",
       });
     }
   });
