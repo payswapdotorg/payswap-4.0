@@ -342,10 +342,23 @@ describe("P8 wave D3 — durable production assembly (store ownership, restart, 
     const readBack = {
       readBackLeg: async ({ idempotencyKey }: { idempotencyKey: string }) => {
         readBackCalls.push(idempotencyKey);
+        // P8 §2B：settled 主张必须携带实际结算额 —— 回放该腿自己的期望金额
+        // （证据账本里的 leg-submitted；对账把两者比对后才允许 settled 关闭）。
+        const submitted = production.readEvidence();
+        const submittedRecord =
+          submitted.status === "ok"
+            ? submitted.records.find(
+                (record) =>
+                  record.kind === "leg-submitted" && record.idempotencyKey === idempotencyKey,
+              )
+            : undefined;
         return {
           kind: "settled" as const,
           providerRef: `provider-${idempotencyKey}`,
           settledAt: NOW,
+          ...(submittedRecord !== undefined
+            ? { settledAmount: { value: submittedRecord.amount.value, currency: submittedRecord.amount.currency } }
+            : {}),
         };
       },
     };

@@ -25,6 +25,12 @@
  *
  * 读回：Stripe **没有**按 `Idempotency-Key` 反查的端点。因此读回只能按对象引用
  * （`providerRef`）定位；无引用时返回 `unknown` 并明说原因，**不猜、不列举猜测**。
+ *
+ * 目的地状态诚实性（handoff §4）：`transfers.create` 把资金划入连接账户的
+ * **余额**（destination balance），不是该账户的银行提现 —— transfer 读回的
+ * `settled` 指余额到账，**不是** payout 到银行卡；提现状态必须另读 payout 对象
+ * （provider facts 2026-12-08）。工作区面板展示目的地状态时必须区分这两者，
+ * 绝不把「已划入连接账户余额」呈现成「已到银行卡」。
  */
 
 import type { ApiClient, ApiRequestInit } from "@zcode/shared";
@@ -215,6 +221,10 @@ function buildRequest(command: PayswapProviderSubmission): BuildResult {
             currency: command.amount.currency.toLowerCase(),
             capture_method: command.captureMethod,
             "automatic_payment_methods[enabled]": "true",
+            // 真实 API 事实（2026-12-08 sandbox probe）：automatic_payment_methods
+            // 缺省 allow_redirects=always，confirm 需要 `return_url` —— 服务端发起
+            // 的收款（无浏览器回跳面）必须声明 never，否则 confirm 一律 400。
+            "automatic_payment_methods[allow_redirects]": "never",
             ...metadataFor(command),
           }),
           onConnectedAccount,
@@ -226,12 +236,15 @@ function buildRequest(command: PayswapProviderSubmission): BuildResult {
       const object = requireObject(command, "collection");
       if (!object.ok) return object;
       // confirm 不带金额：金额属于 PaymentIntent 本身，重发金额等于另立一笔。
+      // 真实 API 事实（2026-12-08，sandbox probe）：confirm 端点**拒绝** metadata
+      // 参数（HTTP 400 parameter_unknown —— 参数面比其它写端点窄）；幂等性由
+      // Idempotency-Key 头承载，body 留空。
       return {
         ok: true,
         request: {
           method: "POST",
           path: `/v1/payment_intents/${encodeURIComponent(object.id)}/confirm`,
-          body: formBody(metadataFor(command)),
+          body: "",
           onConnectedAccount,
         },
       };

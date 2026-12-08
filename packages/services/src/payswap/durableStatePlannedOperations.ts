@@ -181,14 +181,14 @@ export function createPayswapDurablePlannedOperationFaces(
       if (typeof input !== "object" || input === null) {
         return { status: "refused", code: "plan_input_invalid" };
       }
-      const { fingerprint, declaredAt } = input as Record<string, unknown>;
+      const { fingerprint, declaredAt } = input as unknown as Record<string, unknown>;
       if (typeof fingerprint !== "string" || fingerprint === "") {
         return { status: "refused", code: "plan_input_invalid" };
       }
       if (typeof declaredAt !== "string" || declaredAt === "") {
         return { status: "refused", code: "plan_input_invalid" };
       }
-      const submission = validateSubmission((input as Record<string, unknown>).submission);
+      const submission = validateSubmission((input as unknown as Record<string, unknown>).submission);
       if (submission === null) {
         return { status: "refused", code: "plan_input_invalid" };
       }

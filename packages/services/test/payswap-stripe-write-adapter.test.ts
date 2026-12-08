@@ -134,6 +134,10 @@ describe("Stripe write adapter — request mapping", () => {
     expect(body.get("amount")).toBe("5000");
     expect(body.get("currency")).toBe("usd");
     expect(body.get("capture_method")).toBe("manual");
+    expect(body.get("automatic_payment_methods[enabled]")).toBe("true");
+    // 真实 API 事实（2026-12-08）：缺省 allow_redirects=always 会让 confirm 要求
+    // return_url —— 服务端发起的收款声明 never（否则 confirm 一律 400）。
+    expect(body.get("automatic_payment_methods[allow_redirects]")).toBe("never");
   });
 
   it("does not send Stripe-Account for a platform transfer, and sends the destination", async () => {
@@ -165,6 +169,9 @@ describe("Stripe write adapter — request mapping", () => {
     );
     expect(captured[0]?.url).toBe("https://api.stripe.com/v1/payment_intents/pi_1/confirm");
     expect(bodyOf(captured[0]!).get("amount")).toBeNull();
+    // 真实 API 事实（2026-12-08 sandbox probe）：confirm 端点拒绝 metadata 参数
+    // （HTTP 400 parameter_unknown）—— body 必须为空，幂等性只在头里。
+    expect(bodyOf(captured[0]!).get("metadata[payswap_operation_id]")).toBeNull();
   });
 
   it("captures partially when an amount is present, fully when it is not", async () => {
