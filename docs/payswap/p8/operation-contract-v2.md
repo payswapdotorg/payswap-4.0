@@ -4,9 +4,10 @@
 before code, per the implementation playbook §4.1, and the code wave must land against it.
 
 **Implementation target:** `packages/shared/src/payswap/operation-ids.ts`, `operation-contract.ts`,
-`operation-capability.ts`, `operation-outcome.ts`, `operation-adapter.ts`,
-`operation-authority.ts` — shared law modules, alongside `grant-ledger.ts` and `approval-card.ts`.
-Tests are registered in `scripts/engineering-test-files.json`.
+`operation-capability.ts`, `operation-outcome.ts`, `operation-adapter.ts`, `operation-plan.ts`,
+`operation-recovery.ts` — shared law modules, alongside `grant-ledger.ts` and `approval-card.ts`.
+There is deliberately **no executor here**: dispatch, grant consumption and evidence belong to P7
+(§8). Tests are registered in `scripts/engineering-test-files.json`.
 
 **Relationship to P7:** v2 is an extension of the P7 leg contract, not a replacement. The existing
 `PayswapExecutionLegPort` (`packages/services/src/payswap/execution/executionPort.ts`) keeps its
@@ -32,10 +33,16 @@ refused for every operation until the operator gate opens.
 `payment_objects.read`, `transfers.read`, `payouts.read`, `balances.read`, `customers.read`,
 `disputes.read`.
 
+The seven read ids exist only as **capability vocabulary** — capability records must be able to
+describe what a provider allows us to read. The *request contract* accepts writes only: a read
+operation is not constructible through it. Reads keep their existing path
+(`readAccountData` / `readBackAccount`), because routing a balance query through the write
+pipeline would make it collect an approval and a grant for an operation that never settles.
+
 Per-operation requirements — kind, subject kind, whether an amount is required or merely allowed,
 whether a beneficiary is required, whether the operation is settlement-capable, and whether approval
 is mandatory — live in one table, `PAYSWAP_OPERATION_REQUIREMENTS`. The request schema derives its
-required/forbidden fields from that table, so the schema and the executor cannot drift.
+required/forbidden fields from that table, so the schema and the plan cannot drift.
 
 `collections.confirm` and `collections.capture` stay distinct because only Stripe separates
 authorization from capture; where a provider has no split, the operation is `unavailable`
@@ -77,7 +84,7 @@ Deliberate absences, each a law rather than an omission:
 
 ## 4. Derivation: request → adapter command
 
-The adapter never receives the request. The authority derives a command carrying: contract version,
+The adapter never receives the request. The plan derives a command carrying: contract version,
 operation, provider, environment, `idempotencyKey`, `attempt`, `connectedAccountId`,
 `providerAccountId`, `principalId`, `legId`, `operationId`, `authorizationId`, the route tuple,
 `amount | null`, a resolved `beneficiary | null` (including the provider destination id),
@@ -114,10 +121,18 @@ acknowledgement, and only read-back closes a leg.
 
 - The key is derived from the grant tuple (P7-A). It is stable across retries of one grant and
   distinct across distinct grants; `attempt` is not part of the key.
-- Advancing an attempt is possible only through the contract's own helper; a retry that mints a new
-  key throws a typed violation.
-- Same key + same fingerprint → `duplicate`: the stored status is replayed and **nothing is
-  submitted**. Same key + different fingerprint → `replay_detected`, refused before dispatch.
+- **The key must be reproducible by the host.** The plan recomputes it from the exact tuple it is
+  about to authorize and refuses `idempotency_key_not_derived` when the presented key differs. A
+  caller cannot supply a fresh key to slip past replay detection.
+- Same key + same fingerprint → the stored outcome is replayed and **nothing is submitted**. Same
+  key + different fingerprint → `replay_detected`, refused before dispatch.
+- **A fingerprint with no outcome is an unresolved attempt, not a fresh one.** The fingerprint is
+  written before dispatch (that is the P7-D2 anchor), so "fingerprint present, outcome absent"
+  means the provider may already have the request. The only permitted action is to read back under
+  the same identity first (`read_back_before_submit`); never resubmit.
+- **Concurrent attempts are mutually exclusive.** One attempt holds a reservation per idempotency
+  key; a second one is refused `operation_in_flight`. A reservation older than the host's TTL is
+  reclaimable, which is what makes crash recovery possible without allowing a double submit.
 - The retry window is bounded by the provider's documented retention (matrix §7). Past it, a new
   approval and a new key are required, because the provider would treat the key as fresh.
 
@@ -125,23 +140,44 @@ acknowledgement, and only read-back closes a leg.
 
 Fixed order, first failure only, fail-closed: environment → beneficiary (registry-resolved) →
 capability record presence and ownership → revision freshness → operation declared → operation
-status → restrictions (amount, currency, country, destination, fee cap). Amount comparison is
-decimal-string comparison, never floating point — amounts above 2^53 must not compare silently
-wrong.
+status → restrictions.
 
-## 8. The single pipeline
+**An unevaluated restriction is a refusal, not a pass.** The gate evaluates `amount`, `currency`,
+`country`, `destination`, `recipientKind` and `feeCap`. Any other declared kind — `method`,
+`chain`, `token`, `wallet`, `contractOperation`, `finality`, `product`, `entitlement`, `purpose`,
+`rate-limit`, `other` — refuses with `capability_restriction_not_evaluated`. A provider whose
+conformance work actually enforces one of those must model it as an evaluated kind (or drop the
+record's claim), not rely on the gate guessing.
 
-`execute(request, hostContext)` runs ten stages in this order: identity → beneficiary → capability →
-approval → grant → dispatch eligibility → replay → evidence (fingerprint, before dispatch) →
-submit once → read-back and reconcile.
+**A missing fact needed to evaluate a restriction is a refusal, not a pass.** Separate codes make
+the gap actionable: `capability_country_unknown`, `capability_amount_unknown`,
+`capability_currency_unknown`, `capability_destination_unknown`, `capability_fee_unknown`. A
+`restricted` operation with no restriction detail at all is `capability_operation_restricted`.
 
-Two disciplines matter more than the order:
+Amount comparison is decimal-string comparison, never floating point — `9.99 < 10.00` and
+`10.0 == 10.00` must both hold, and amounts above 2^53 must not compare silently wrong. The fee
+fed to `feeCap` is the **host's** quote; the request's fee field is display material that the host
+overwrites.
 
-- **Approval is bound to the exact tuple.** The host recomputes the disclosure digest from its own
-  state and compares it with the approved card; a changed amount cannot reuse an approval.
-- **Evidence failure after dispatch is not a refusal.** If the outcome cannot be persisted after the
-  provider was called, the status is forced to `unknown_do_not_resubmit`. Claiming `failed` there
-  would be a lie that invites a resubmit.
+## 8. Two faces: plan here, execute in P7
+
+P8 does not own a second executor. The split is deliberate and structural:
+
+| Face | Where | What it does |
+|---|---|---|
+| **Plan** (`planPayswapWrite`, pure) | this contract | identity → environment (host-derived) → capability gate → approval digest → idempotency derivation → adapter support → a `PayswapProviderSubmission`. No IO, no dispatch, no ledger writes |
+| **Recover** (`decidePayswapRecovery`, pure) | this contract | reads the prior attempt projection and decides `submit` / `read_back_before_submit` / `replay_stored_outcome` / `do_not_resubmit` |
+| **Execute** | P7 `PayswapExecutionSaga` | calls `PayswapGrantLedger.authorizeOperation` (atomic consumption per payer), submits through `PayswapExecutionLegPort`, appends evidence, halts the whole run on any evidence failure |
+| **Dispatch** | provider adapter | implements the P7 leg port; maps the derived submission to provider HTTP; never selects the account, never decides authorization, never reports settlement |
+
+Two consequences worth stating plainly:
+
+- **Grant validity and consumption are P7's, not P8's.** A read-only "is this grant green" check
+  followed by our own submit would let two concurrent operations observe the same unconsumed grant;
+  `authorizeOperation` is the existing exactly-once mechanism and it stays the only one.
+- **Evidence failure after dispatch is not a refusal.** The saga already forces a recovery-required
+  verdict when an append fails, so no caller can report `settled` on evidence that was not durably
+  recorded. P8's status derivation reads the saga's verdict; it does not invent one.
 
 ## 9. Invariants the code wave must prove
 
@@ -154,7 +190,7 @@ Two disciplines matter more than the order:
 | I5 | The requirement table, not the schema prose, decides required fields |
 | I6 | A model-supplied principal never wins over the host-resolved one |
 | I7 | A changed amount cannot reuse an approval |
-| I8 | Grant validity comes from the ledger (missing / consumed / expired / wrong principal) |
+| I8 | Grant authorization and atomic consumption belong to P7 (`authorizeOperation`); the P8 plan never decides authorization and never consumes a grant |
 | I9 | A thrown adapter is `unknown`, never `failed`, and read-back still runs with the same key |
 | I10 | An acknowledgement is never rendered as settlement |
 | I11 | Settlement requires both the verdict and the read-back evidence |
@@ -162,10 +198,20 @@ Two disciplines matter more than the order:
 | I13 | A duplicate replays the stored outcome and submits nothing |
 | I14 | Same key with a different fingerprint is refused as a replay |
 | I15 | A retry preserves the key |
-| I16 | Evidence failure after dispatch forces `unknown_do_not_resubmit` |
+| I16 | Evidence failure after dispatch forces a recovery-required verdict (`unknown_do_not_resubmit`); the saga refuses `executed` on any append failure |
+| I17 | The environment comes from the host connection record; a request that disagrees is `environment_mismatch` and never selects an adapter or credential store |
+| I18 | A restriction kind the gate does not evaluate refuses (`capability_restriction_not_evaluated`), never "satisfied" |
+| I19 | A missing fact needed to evaluate a restriction refuses with its own code (`capability_country_unknown`, `…_amount_unknown`, `…_currency_unknown`, `…_destination_unknown`, `…_fee_unknown`) |
+| I20 | A fingerprint with no recorded outcome reads back under the same identity first and never resubmits |
+| I21 | Concurrent attempts on one idempotency key are mutually exclusive (`operation_in_flight`); a stale reservation is reclaimable |
+| I22 | The shared package exports no executor: dispatch, grant consumption and evidence remain P7's |
 
 ## 10. Change control
 
 Additive non-breaking field → minor version. A new operation, a new outcome member, a new refusal
 code, or any changed meaning → major version, and all three adapters re-run against conformance.
-The compiled JSON Schema is generated, never hand-edited; CI regenerates and fails on drift.
+
+**Known gap, stated rather than implied:** the JSON Schema emitter from the first draft did not move
+into the repository, so there is no `check:schema` gate yet and the schema is not CI-guarded. Until
+that lands, the source of truth for shape is the zod schema in `operation-contract.ts` plus these
+invariants — not a generated artifact.

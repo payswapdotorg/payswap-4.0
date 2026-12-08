@@ -90,7 +90,7 @@ states no condition, so both are recorded as listed.
 | `collections.create` | supported | `POST /v2/checkout/orders` | `https://uri.paypal.com/services/payments/payment` + `…/orders/deprecating-jssdk-migration-for-limited-merchants` | `api-m.sandbox.paypal.com`, sandbox business + personal accounts |
 | `collections.confirm` | supported | `POST /v2/checkout/orders/{id}/capture` | same two scopes | sandbox |
 | `collections.capture` | conditional — only for orders created with `intent=AUTHORIZE` | `POST /v2/payments/authorizations/{id}/capture` | `…/payments/payment` (authorization family) | sandbox |
-| `refunds.create` | supported | `POST /v2/payments/refunds` | `https://uri.paypal.com/services/payments/refund` | sandbox |
+| `refunds.create` | supported | `POST /v2/payments/captures/{capture_id}/refund` | `https://uri.paypal.com/services/payments/refund` | sandbox |
 | `transfers.create` | **unavailable** — PayPal has no connected-account transfer concept; outbound money is Payouts. Typed reason: `operation_not_supported_by_provider` | — | — | — |
 | `payouts.create` | conditional — verified business account with Payouts **activated**, supported country, sufficient/auto-funded balance | `POST /v1/payments/payouts` | `https://uri.paypal.com/payments/payouts` | sandbox; **`recipient_type=PHONE` is unsupported in sandbox** |
 
@@ -114,7 +114,7 @@ account-wide, and therefore as the highest-blast-radius credential in the cohort
 | `collections.confirm` | **unavailable** — no server-side confirmation; completion happens in the customer's checkout and only `verify` speaks authoritatively. Typed reason: `operation_not_supported_by_provider` | — | — | — |
 | `collections.capture` | **unavailable** — no authorization/capture split. Typed reason: `operation_not_supported_by_provider` | — | — | — |
 | `refunds.create` | supported | `POST /refund` | account-wide secret key | test mode |
-| `transfers.create` | supported | `POST /transfer` (`source: balance`) | account-wide secret key | test mode; requires a funded test balance and an existing recipient |
+| `transfers.create` | supported | `POST /transfer` (`source: balance`) | account-wide secret key | test mode; requires a funded test balance and an existing recipient. **Test transfers always return `success`** — the sandbox proves the call shape, never processing, failure or reversal |
 | `payouts.create` | **unavailable** — no payout object distinct from a transfer to your own recipient. Typed reason: `operation_not_supported_by_provider` | — | — | — |
 
 | Operation | Eligibility, amount, currency, beneficiary, fee constraints | Idempotency & retry | Read-back evidence |
@@ -150,8 +150,9 @@ and a worker may not introduce a new code.
 | PayPal orders / refunds | `PayPal-Request-Id` | **NOT STATED** | 24 h (conservative cap) |
 | Paystack | none — unique `reference` | no stated expiry | 24 h (conservative cap) |
 
-A retry past the retention window is not a retry: it is a **second financial effect**. The
-execution authority owns the attempt counter and must refuse past the window rather than resubmit.
+A retry past the retention window is not a retry: it is a **second financial effect**. The host
+owns the attempt counter (P7's saga and grant tuple) and must refuse past the window rather than
+resubmit.
 
 ## 8. What this document does not claim
 
@@ -162,3 +163,5 @@ execution authority owns the attempt counter and must refuse past the window rat
 | Provider webhook handling | Read-back is specified as the authoritative path; webhooks are recorded as an alternative where documented, and duplicate-webhook handling remains unproven |
 | Live-money behaviour | The operator live gate is closed and remains closed |
 | Fee accuracy | Stripe fees are account pricing, not per-object facts; only provider-quoted or host-estimated fees may be displayed, labelled accordingly |
+| That a Paystack test transfer proves settlement | Paystack documents that "test transfers always return success, because there is no processing involved". A green sandbox transfer proves we call the right endpoint with the right shape; it proves nothing about bank settlement, failure, reversal or timing. Those paths need deterministic failure tests against the documented `failed`/`reversed`/`otp` statuses, not a happy-path sandbox response |
+| That a PayPal sandbox refund exercises production timing | PayPal refunds "complete instantly" in sandbox and take 3–5 business days in production, so sandbox cannot evidence the `PENDING` path that matters operationally |
