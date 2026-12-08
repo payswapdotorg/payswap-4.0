@@ -330,11 +330,14 @@ describe("payswap account data — ADR-P2-1 readonly category law", () => {
       "disputes",
     ]);
     // no-write 断言（结构面）：类别枚举与 op 枚举都不含 write 动词。
+    // 豁免：submit_provider_write（P8 §6 写准入 op —— 命名有意携带 write；
+    // 版本化闭集扩展 2026-12-08）。读类别枚举仍然零豁免。
+    const readonlyOps = PAYSWAP_BROKER_OPS.filter((op) => op !== "submit_provider_write");
     for (const verb of PAYSWAP_WRITE_OPERATION_VERBS) {
       for (const category of PAYSWAP_READONLY_CATEGORIES) {
         expect(category.includes(verb)).toBe(false);
       }
-      for (const op of PAYSWAP_BROKER_OPS) {
+      for (const op of readonlyOps) {
         expect(op.includes(verb)).toBe(false);
       }
     }

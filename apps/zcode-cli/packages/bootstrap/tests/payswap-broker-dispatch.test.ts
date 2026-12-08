@@ -369,6 +369,19 @@ describe("P1.4 Step 4 — closed dispatch table (pure, all platforms)", () => {
       get_account_overview: {},
     };
     for (const op of PAYSWAP_BROKER_OPS) {
+      // 版本化闭集扩展（2026-12-08）：第七 op = 写路径准入 op（P8 §6）。其 wire
+      // 形状是完整 P8 请求契约（closed strict）—— 空参数在 schema 层即被 typed
+      // 拒绝（request_invalid）；dispatch 臂由 §6 lane 落地。
+      if (op === "submit_provider_write") {
+        const strict = await dispatch.resolveRequest({
+          instanceId: randomUUID(),
+          seq: 1,
+          op,
+          params: {},
+        });
+        expect(strict.kind, "op submit_provider_write refuses empty params at the schema").toBe("refused");
+        continue;
+      }
       const result = await dispatch.resolveRequest({
         instanceId: randomUUID(),
         seq: 1,
@@ -890,7 +903,11 @@ describe("P2.2 slice 3 — account-overview real-data half (pure dispatch, all p
       liveStateReader: () => ENABLED_OPTED_IN,
       accountOverviewReader: () => [overviewProjection()],
     });
-    const fiveOps = PAYSWAP_BROKER_OPS.filter((op) => op !== "get_account_overview");
+    // 写准入 op（P8 §6）不进本循环 —— 它不携带读域三码语义，其 strict 契约
+    // 面（request_invalid on 空参数）已由上方电池钉住；dispatch 臂随 §6 lane 落地。
+    const fiveOps = PAYSWAP_BROKER_OPS.filter(
+      (op) => op !== "get_account_overview" && op !== "submit_provider_write",
+    );
     for (const op of fiveOps) {
       const params: Record<string, unknown> = op === "compile_intent" ? { description: "pay the bill" } : { intentId: "intent-1" };
       const result = await dispatch.resolveRequest({
