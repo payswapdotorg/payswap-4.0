@@ -18,6 +18,14 @@ here is not backed by a commit or a command you can re-run, treat it as unproven
 Branch `feat/p8-operation-contract` carries the code; branch `docs/p8-provider-write-matrix`
 carries the docs. Both are open PRs (#172, #171). Neither is merged.
 
+**On `main` today, none of this exists.** A fresh clone has no P8 contract, no adapter, no
+`docs/payswap/p8/` beyond the two matrix files in #171. If you are taking over and `main` looks
+empty of P8 work, that is why — do not start over, review and land the two PRs.
+
+Both branches are green on `gates`, `gates-windows`, `desktop-e2e` and `roadmap-integrity` at
+the heads named above. `gates-macos` is cancelled without a runner, so the `ci` workflow still
+reports `failure`; that is the only red check and it is not a code failure.
+
 ## What is proven, and how
 
 Proven means: a test asserts it, and the test runs in CI's engineering project.
