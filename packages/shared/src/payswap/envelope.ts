@@ -27,7 +27,10 @@ import { parsePublicKeyBase64 } from "./broker-identity.js";
 // 协议类型（§6.1、§6.2、§6.4）
 // ---------------------------------------------------------------------------
 
-/** 六操作闭表（§7.1；N21：无第七个 op）。 */
+/** 操作闭表（§7.1；N21 → 版本化闭集扩展 2026-12-08：六 → 七，新增
+ *  `submit_provider_write`（P8 §6 写路径的唯一准入/派发 op；读操作留在既有
+ *  六 op 与既有读路径）。扩展模式与 CONTRACT「P8 wave I-a」`get_control_surface`
+ *  立法同款：有意识的版本化闭集扩展，而非 additive 臂。） */
 export const PAYSWAP_BROKER_OPS = [
   "compile_intent",
   "check_eligibility",
@@ -35,6 +38,7 @@ export const PAYSWAP_BROKER_OPS = [
   "request_authorization",
   "get_execution_status",
   "get_account_overview",
+  "submit_provider_write",
 ] as const;
 export type PayswapBrokerOp = (typeof PAYSWAP_BROKER_OPS)[number];
 
