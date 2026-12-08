@@ -75,3 +75,12 @@ export * from "./route.js";
 export * from "./opportunity.js";
 export * from "./chain-comparison.js";
 export * from "./chain.js";
+
+// P8 写路径：封闭操作契约（六写 + 既有读词表）、能力门、类型化结局与唯一 host 权威。
+// 金额复用 parties.ts 的 Money，不另立一套；指纹复用 protocols 的 JCS 摘要。
+export * from "./operation-ids.js";
+export * from "./operation-contract.js";
+export * from "./operation-capability.js";
+export * from "./operation-outcome.js";
+export * from "./operation-adapter.js";
+export * from "./operation-authority.js";
