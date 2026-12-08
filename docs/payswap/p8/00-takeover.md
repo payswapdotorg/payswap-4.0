@@ -29,13 +29,13 @@ Proven means: a test asserts it, and the test runs in CI's engineering project.
   package exports a plan function, never a dispatcher (regression test asserts this).
 - **Leg-port bridge** — 13 tests. Every mismatch (leg, operation, authorization, amount,
   currency) refuses with zero provider calls.
-- **Stripe request mapping** — 20 tests against a fake transport: minor-unit conversion, the
+- **Stripe request mapping and outcome mapping** — 36 tests against a fake transport: minor-unit conversion, the
   `Idempotency-Key` header, `Stripe-Account` placement, confirm/capture/refund/payout/
   transfer bodies, and every refusal that must happen before the network.
-- **Outcome mapping** — decline, `400/401/403/404` → failed, and `409/429/5xx`/transport
+- **Outcome mapping** (inside those 36) — decline, `400/401/403/404` → failed, and `409/429/5xx`/transport
   failure → `unknown`. The `unknown` cases are the ones that matter: reporting `failed` there
   would invite a second money movement.
-- **Money conversion** — 12 tests, including `JPY` (exponent 0) and `KWD` (3), trailing-zero
+- **Money conversion** — 11 tests, including `JPY` (exponent 0) and `KWD` (3), trailing-zero
   handling, and refusal of sub-unit precision rather than silent rounding.
 
 Commands (the repo has no `node_modules` installed on this machine; these are the ones that
