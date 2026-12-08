@@ -216,6 +216,7 @@
   "packages/services/test/payswap-p7d-evidence-ledger.test.ts",
   "packages/services/test/payswap-p7e-server-journey.test.ts",
   "packages/services/test/payswap-p8-durable-planned-operations.test.ts",
+  "packages/services/test/payswap-p8-execution-binding.test.ts",
   "packages/services/test/payswap-p8-provider-leg-port.test.ts",
   "packages/services/test/payswap-p8-read-back-port.test.ts",
   "packages/services/test/payswap-p8a-workspace-overview.test.ts",

@@ -1880,6 +1880,25 @@ Windows production assembly and covered by CI」的落地半；`account-reader-b
 - **只持久恢复所需**：操作/幂等身份、provider 与环境、连接账户引用、已批准操作与
   canonical 对象引用、beneficiary 引用与修订、intent/route/leg 绑定、授权引用、批准金额/币种、
   派发结局与 provider 对象引用。凭据与秘密永不进操作记录（凭据只在 host credential store）。
+**P8 handoff §2D/§2E —— 决策记录绑定解析与腿桥防御纵深（2026-12-08 立法+实现）。** 法则（normative）：
+
+- **绑定解析（execution/p8ExecutionBinding.ts）**：P8 请求只带引用（intentId/
+  intentRevision/routeId/legId/factsDigest）；权威决策记录 = host 用既有机会/发现管线
+  从 durable 事实重导的 candidate —— **模型提供的决策记录永不作为权威**。绑定逐项复核：
+  intent 覆盖 + digest 一致 + 证据快照含该修订；route/leg 恰一（歧义 = typed 拒绝，
+  绝不猜腿）；payer = 连接账户 principal + provider + 能力修订一致（participant 腿 =
+  `binding_payer_unsupported`）；operation 与 leg.providerOperation 相等；金额/币种
+  双方都携带时相等（无金额操作交读回对账，§2B）；需求收款方的操作 = leg payee 必须
+  verified-recipient 且与请求 beneficiary 一致；grant tuple 恰一：green grant 的
+  authorizationId / tuple 腿 provider / 幂等键 / 金额与请求同源。任一失配 = 18 个
+  typed `binding_*` 拒绝码之一，saga 零触达。装配半（buildPayswapExecutionAttemptInput）
+  的 attemptedIntent 永远来自权威记录。
+- **腿桥防御纵深（execution/p8ProviderLegPort.ts，§2E）**：核对面扩到 adapter↔plan
+  provider（`plan_provider_mismatch`）、plan principal ↔ leg payer（
+  `plan_payer_mismatch`）、plan beneficiary ↔ leg payee（`plan_destination_mismatch`
+  —— 需求表要求收款方而规划没有也拒绝）、幂等键与路由腿绑定（并入
+  `plan_leg_mismatch`）。任何失配 = typed 拒绝 + **零 provider 调用**（adversarial
+  电池逐臂证明）。本检查不替代 P7 grant/tuple 检查 —— 纵深而已。
 **P8 wave E —— durable exactly-once 协议准入：稳定重放身份 + admission→intent 原子绑定（2026-12-06 立法；RED 电池先行）。** 法则（normative）：
 - **稳定重放身份（Finding A 核心）**：验证注册表随机铸造的 `verificationEvidenceRef`
   是进程内事实，持久唯一性不得只钉在它上面 —— 重启后同一消息重新验证会得到新

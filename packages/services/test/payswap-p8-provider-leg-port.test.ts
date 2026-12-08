@@ -223,3 +223,56 @@ describe("planned operation store", () => {
     expect(plans.size()).toBe(2);
   });
 });
+describe("P8 §2E — adversarial leg-bridge matching refuses with zero provider calls", () => {
+  const arms: ReadonlyArray<{
+    readonly name: string;
+    readonly stored: Partial<PayswapProviderSubmission>;
+    readonly presented: Partial<PayswapExecutionLegSubmission>;
+    readonly code: string;
+  }> = [
+    { name: "wrong payer principal", stored: {}, presented: { payerPrincipalId: "prn_other" }, code: "plan_payer_mismatch" },
+    { name: "wrong payee (verified recipient)", stored: {}, presented: { payeeRef: "ben_elsewhere" }, code: "plan_destination_mismatch" },
+    { name: "wrong operation", stored: {}, presented: { providerOperation: "collections.confirm" }, code: "plan_leg_mismatch" },
+    { name: "wrong route leg binding", stored: { route: { intentId: "int_1", intentRevision: 1, routeId: "rt_1", legId: "leg_other" } }, presented: {}, code: "plan_leg_mismatch" },
+    { name: "changed amount", stored: {}, presented: { amount: { value: "49.99", currency: "USD" } }, code: "plan_amount_mismatch" },
+    { name: "changed currency", stored: {}, presented: { amount: { value: "50.00", currency: "CAD" } }, code: "plan_amount_mismatch" },
+    { name: "foreign idempotency key", stored: {}, presented: { idempotencyKey: "idem_forged_0000000000000000000000" }, code: "plan_missing_for_leg" },
+  ];
+
+  for (const arm of arms) {
+    it("refuses " + arm.name + " — typed bridge refusal, zero adapter calls", async () => {
+      const fake = adapter(SUBMITTED);
+      const { port } = portWith(fake, plan(arm.stored));
+      const outcome = await port.submitLeg(leg(arm.presented));
+      expect(outcome).toEqual({
+        kind: "failed",
+        reason: expect.stringContaining("p8_bridge:" + arm.code + ":"),
+      });
+      // 零 provider 调用：错配在任何网络触达之前断（§2E “prove zero provider calls”）。
+      expect(fake.calls).toHaveLength(0);
+    });
+  }
+
+  it("refuses a beneficiary-less plan for a recipient-requiring operation", async () => {
+    const fake = adapter(SUBMITTED);
+    const { port } = portWith(fake, plan({ beneficiary: null }));
+    const outcome = await port.submitLeg(leg());
+    expect(outcome).toEqual({
+      kind: "failed",
+      reason: expect.stringContaining("p8_bridge:plan_destination_mismatch:"),
+    });
+    expect(fake.calls).toHaveLength(0);
+  });
+
+  it("refuses when the assembled adapter serves a different provider than the plan", async () => {
+    const fake = adapter(SUBMITTED);
+    const wrongProvider = { ...fake, provider: "paypal" as const };
+    const { port } = portWith(wrongProvider, plan());
+    const outcome = await port.submitLeg(leg());
+    expect(outcome).toEqual({
+      kind: "failed",
+      reason: expect.stringContaining("p8_bridge:plan_provider_mismatch:"),
+    });
+    expect(fake.calls).toHaveLength(0);
+  });
+});

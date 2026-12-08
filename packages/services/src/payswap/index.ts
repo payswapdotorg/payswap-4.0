@@ -293,6 +293,14 @@ export {
   type PayswapProviderReadBackPortDeps,
 } from "./execution/p8ReadBackPort.js";
 export {
+  verifyPayswapDecisionBinding,
+  buildPayswapExecutionAttemptInput,
+  PAYSWAP_EXECUTION_BINDING_REFUSAL_CODES,
+  type PayswapExecutionBindingRefs,
+  type PayswapExecutionBindingRefusalCode,
+  type PayswapExecutionBindingVerdict,
+} from "./execution/p8ExecutionBinding.js";
+export {
   assemblePayswapParticipantGrantMint,
   type PayswapParticipantGrantAssemblyInput,
   type PayswapParticipantGrantAssemblyRefusalCode,
