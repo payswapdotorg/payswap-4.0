@@ -171,7 +171,13 @@ describe("P8 wave D3 — desktop production durable assembly", () => {
       readBack: {
         readBackLeg: async ({ idempotencyKey }) => {
           calls.push(idempotencyKey);
-          return { kind: "settled", providerRef: "provider-d-1", settledAt: NOW };
+          // P8 §2B：settled 主张携带实际结算额（该腿期望金额 —— appendSubmission 的 amount）。
+          return {
+            kind: "settled",
+            providerRef: "provider-d-1",
+            settledAt: NOW,
+            settledAmount: { value: "10.00", currency: "USD" },
+          };
         },
       },
       now: NOW,

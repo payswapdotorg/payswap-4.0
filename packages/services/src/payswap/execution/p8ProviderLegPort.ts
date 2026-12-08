@@ -16,22 +16,30 @@
  * 核对通过才提交。核对失败一律 `failed`，绝不「尽力用现有字段凑一个请求」。
  *
  * 法则（normative）：
- * - **核对先于提交**：legId / operationId / authorizationId / operation 不一致即拒绝 ——
- *   路由与已批准的规划不是同一条腿，是最危险的那类错配。
- * - **金额必须一致**：已批准的命令带金额时，路由腿的金额必须与之相等（十进制比较）。
- *   不一致即拒绝；不允许「以路由为准」或「以规划为准」自行择一。
+ * - **核对先于提交**：legId / operationId / authorizationId / operation / 幂等键 /
+ *   provider / payer / 收款方 / 路由绑定 不一致即拒绝 —— 路由与已批准的规划不是
+ *   同一条腿，是最危险的那类错配（P8 §2E 防御纵深：不替代 P7 grant/tuple 检查）。
+ * - **金额必须一致**：已批准的命令带金额时，路由腿的金额与币种必须与之相等
+ *   （十进制比较）。不一致即拒绝；不允许「以路由为准」或「以规划为准」自行择一。
  * - **命令不带金额是合法的**：`collections.confirm` 与全额退款本就没有自己的金额 ——
- *   此时不比较，读回后再以实际结算额对账。
+ *   此时不比较，读回后再以实际结算额对账（P8 §2B）。
+ * - **派发事实入册**：submit 返回 provider 对象引用时，腿端口把**完整**引用
+ *   （canonicalKind + providerObjectId）登记进规划存储 —— P8 读回桥据此定位对象；
+ *   崩溃窗口由证据账本兜底（ObjectId 在册）。
  * - **adapter 抛出 = unknown**：抛异常前请求可能已送达 provider；绝不当作可重试的
  *   `failed`（那会诱发第二次资金效果）。
- * - 登记表是**进程内参考实现**；崩溃恢复要求宿主把它落在持久账本上（按
- *   idempotencyKey 索引），否则重启后腿端口将取不到规划并如实拒绝（fail closed）。
+ * - 登记表是**进程内参考实现**；生产实现是 durable 规划存储（durableState 专表，
+ *   按 idempotencyKey 索引 + 载荷摘要防篡改）。重启后腿端口仍能取回规划与派发引用，
+ *   读回先于任何重提交（P8 §2C）。
  */
 
 import {
+  PAYSWAP_OPERATION_REQUIREMENTS,
   comparePayswapAmount,
   toPayswapExecutionLegOutcome,
+  type PayswapOperationId,
   type PayswapProviderAdapter,
+  type PayswapProviderObjectRef,
   type PayswapProviderSubmission,
 } from "@zcode/shared/payswap";
 import type {
@@ -44,13 +52,28 @@ export const PAYSWAP_LEG_BRIDGE_FAILURE_CODES = [
   "plan_missing_for_leg",
   "plan_leg_mismatch",
   "plan_amount_mismatch",
+  "plan_provider_mismatch",
+  "plan_payer_mismatch",
+  "plan_destination_mismatch",
+  "plan_binding_mismatch",
 ] as const;
 export type PayswapLegBridgeFailureCode = (typeof PAYSWAP_LEG_BRIDGE_FAILURE_CODES)[number];
+
+/** 派发事实：provider 收悉的完整对象引用（读回定位的最小充分事实）。 */
+export interface PayswapDispatchOutcomeRecord {
+  readonly providerRef: PayswapProviderObjectRef;
+  readonly providerStatus: string;
+  readonly acknowledgedAt: string;
+}
 
 /** 已批准规划的登记表：按 idempotencyKey 索引（一个 key 一条规划）。 */
 export interface PayswapPlannedOperationStore {
   put(submission: PayswapProviderSubmission): void;
   lookup(idempotencyKey: string): PayswapProviderSubmission | null;
+  /** 派发收悉 provider 对象引用后入账（P8 §2A/§2C —— 读回定位用；进程内参考实现）。 */
+  recordDispatch(idempotencyKey: string, outcome: PayswapDispatchOutcomeRecord): void;
+  /** 最近一次派发的对象引用（未派发/未收悉 = null）。 */
+  dispatch(idempotencyKey: string): PayswapDispatchOutcomeRecord | null;
   /** 终局已入册后调用；未登记即无操作。 */
   forget(idempotencyKey: string): void;
   size(): number;
@@ -58,6 +81,7 @@ export interface PayswapPlannedOperationStore {
 
 export function createPayswapPlannedOperationStore(): PayswapPlannedOperationStore {
   const plans = new Map<string, PayswapProviderSubmission>();
+  const dispatched = new Map<string, PayswapDispatchOutcomeRecord>();
   return {
     put(submission) {
       const existing = plans.get(submission.idempotencyKey);
@@ -72,8 +96,18 @@ export function createPayswapPlannedOperationStore(): PayswapPlannedOperationSto
     lookup(idempotencyKey) {
       return plans.get(idempotencyKey) ?? null;
     },
+    recordDispatch(idempotencyKey, outcome) {
+      // 幂等收悉：同一 key 的重复收悉（provider 去重回放）保留**首次**事实 ——
+      // 覆盖会让读回定位漂移到第二次响应上。
+      if (dispatched.has(idempotencyKey)) return;
+      dispatched.set(idempotencyKey, outcome);
+    },
+    dispatch(idempotencyKey) {
+      return dispatched.get(idempotencyKey) ?? null;
+    },
     forget(idempotencyKey) {
       plans.delete(idempotencyKey);
+      dispatched.delete(idempotencyKey);
     },
     size() {
       return plans.size;
@@ -96,7 +130,7 @@ export function createPayswapProviderLegPort(
         return failed("plan_missing_for_leg", `no approved plan registered for ${leg.legId}`);
       }
 
-      const mismatch = describeMismatch(plan, leg);
+      const mismatch = describeMismatch(deps.adapter, plan, leg);
       if (mismatch !== null) {
         return failed(mismatch.code, mismatch.detail);
       }
@@ -111,29 +145,79 @@ export function createPayswapProviderLegPort(
           note: error instanceof Error ? error.message : "adapter-threw",
         };
       }
+      if (outcome.kind === "submitted") {
+        // P8 §2A/§2C：派发收悉的完整对象引用入册（读回定位）；进程内/durable 存储
+        // 各自保证崩溃语义（durable 实现落库，本参考实现随进程消失 → 证据兜底）。
+        deps.plans.recordDispatch(leg.idempotencyKey, {
+          providerRef: outcome.providerRef,
+          providerStatus: outcome.providerStatus,
+          acknowledgedAt: outcome.acknowledgedAt,
+        });
+      }
       return toPayswapExecutionLegOutcome(outcome);
     },
   };
 }
 
 function describeMismatch(
+  adapter: PayswapProviderAdapter,
   plan: PayswapProviderSubmission,
   leg: PayswapExecutionLegSubmission,
 ): { readonly code: PayswapLegBridgeFailureCode; readonly detail: string } | null {
+  // ---- 身份/路由绑定（P8 §2E：路由与规划不是同一条腿 = 最危险错配）----
   if (
     plan.legId !== leg.legId ||
     plan.operationId !== leg.operationId ||
     plan.authorizationId !== leg.authorizationId ||
-    plan.operation !== leg.providerOperation
+    plan.operation !== leg.providerOperation ||
+    plan.idempotencyKey !== leg.idempotencyKey ||
+    plan.route.legId !== leg.legId
   ) {
     return {
       code: "plan_leg_mismatch",
       detail:
-        `plan(${plan.legId}/${plan.operationId}/${plan.authorizationId}/${plan.operation}) ` +
-        `does not match leg(${leg.legId}/${leg.operationId}/${leg.authorizationId}/${leg.providerOperation})`,
+        `plan(${plan.legId}/${plan.operationId}/${plan.authorizationId}/${plan.operation}/` +
+        `key=${plan.idempotencyKey}/route-leg=${plan.route.legId}) ` +
+        `does not match leg(${leg.legId}/${leg.operationId}/${leg.authorizationId}/` +
+        `${leg.providerOperation}/key=${leg.idempotencyKey})`,
     };
   }
 
+  // ---- provider 绑定：adapter 与规划必须同一 provider（宿主装配漂移在桥上断）----
+  if (adapter.provider !== plan.provider) {
+    return {
+      code: "plan_provider_mismatch",
+      detail: `adapter serves '${adapter.provider}' but the approved plan is for '${plan.provider}'`,
+    };
+  }
+
+  // ---- payer 绑定：规划的 principal 就是 P7 的 payer principal ----
+  if (plan.principalId !== leg.payerPrincipalId) {
+    return {
+      code: "plan_payer_mismatch",
+      detail: `plan principal '${plan.principalId}' is not the leg payer '${leg.payerPrincipalId}'`,
+    };
+  }
+
+  // ---- 收款方绑定（P8 §2E）：操作用已核验收款方时，规划收款方 = P7 payee 引用；
+  //      操作按需求表必须有收款方而规划没有 = 规划不完整，拒绝 ----
+  const requirement = PAYSWAP_OPERATION_REQUIREMENTS[plan.operation as PayswapOperationId];
+  if (plan.beneficiary === null) {
+    if (requirement.requiresBeneficiary) {
+      return {
+        code: "plan_destination_mismatch",
+        detail: `${plan.operation} requires a verified beneficiary but the approved plan carries none`,
+      };
+    }
+  } else if (plan.beneficiary.beneficiaryId !== leg.payeeRef) {
+    return {
+      code: "plan_destination_mismatch",
+      detail:
+        `plan beneficiary '${plan.beneficiary.beneficiaryId}' is not the leg payee '${leg.payeeRef}'`,
+    };
+  }
+
+  // ---- 金额绑定：命令带金额时金额+币种都必须一致 ----
   if (plan.amount !== null) {
     if (plan.amount.currency !== leg.amount.currency) {
       return {

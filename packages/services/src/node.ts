@@ -3638,6 +3638,23 @@ export {
 } from "#src/payswap/index.js";
 
 
+// PaySwap P8 §2A/§2C: the provider leg port (adapter behind P7's leg-port seam) and the
+// production read-back bridge (P7 reconciliation through the P8 adapters; identity and
+// references resolved from host-owned durable facts; no second executor).
+export {
+  createPayswapPlannedOperationStore,
+  createPayswapProviderLegPort,
+  createPayswapProviderReadBackPort,
+  PAYSWAP_LEG_BRIDGE_FAILURE_CODES,
+  PAYSWAP_READ_BACK_BRIDGE_NOTE_PREFIX,
+  type PayswapDispatchOutcomeRecord,
+  type PayswapLegBridgeFailureCode,
+  type PayswapPlannedOperationStore,
+  type PayswapProviderLegPortDeps,
+  type PayswapProviderReadBackPortDeps,
+} from "#src/payswap/index.js";
+
+
 // PaySwap P7 wave E: the server-side multi-principal journey (host-owned server
 // context; per-principal intent storage + provenance; aggregation supplies only
 // permitted intents; consent != authorization issuance gate; independent

@@ -274,9 +274,24 @@ export {
   reconcilePayswapExecution,
   type PayswapExecutionReadBackPort,
   type PayswapReadBackOutcome,
+  type PayswapSettledAmount,
   type PayswapReconciledLeg,
   type PayswapReconciliationOutcome,
 } from "./execution/readBack.js";
+export {
+  createPayswapPlannedOperationStore,
+  createPayswapProviderLegPort,
+  PAYSWAP_LEG_BRIDGE_FAILURE_CODES,
+  type PayswapDispatchOutcomeRecord,
+  type PayswapLegBridgeFailureCode,
+  type PayswapPlannedOperationStore,
+  type PayswapProviderLegPortDeps,
+} from "./execution/p8ProviderLegPort.js";
+export {
+  createPayswapProviderReadBackPort,
+  PAYSWAP_READ_BACK_BRIDGE_NOTE_PREFIX,
+  type PayswapProviderReadBackPortDeps,
+} from "./execution/p8ReadBackPort.js";
 export {
   assemblePayswapParticipantGrantMint,
   type PayswapParticipantGrantAssemblyInput,
