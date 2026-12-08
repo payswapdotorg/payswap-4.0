@@ -221,6 +221,10 @@ function buildRequest(command: PayswapProviderSubmission): BuildResult {
             currency: command.amount.currency.toLowerCase(),
             capture_method: command.captureMethod,
             "automatic_payment_methods[enabled]": "true",
+            // 真实 API 事实（2026-12-08 sandbox probe）：automatic_payment_methods
+            // 缺省 allow_redirects=always，confirm 需要 `return_url` —— 服务端发起
+            // 的收款（无浏览器回跳面）必须声明 never，否则 confirm 一律 400。
+            "automatic_payment_methods[allow_redirects]": "never",
             ...metadataFor(command),
           }),
           onConnectedAccount,
@@ -232,12 +236,15 @@ function buildRequest(command: PayswapProviderSubmission): BuildResult {
       const object = requireObject(command, "collection");
       if (!object.ok) return object;
       // confirm 不带金额：金额属于 PaymentIntent 本身，重发金额等于另立一笔。
+      // 真实 API 事实（2026-12-08，sandbox probe）：confirm 端点**拒绝** metadata
+      // 参数（HTTP 400 parameter_unknown —— 参数面比其它写端点窄）；幂等性由
+      // Idempotency-Key 头承载，body 留空。
       return {
         ok: true,
         request: {
           method: "POST",
           path: `/v1/payment_intents/${encodeURIComponent(object.id)}/confirm`,
-          body: formBody(metadataFor(command)),
+          body: "",
           onConnectedAccount,
         },
       };

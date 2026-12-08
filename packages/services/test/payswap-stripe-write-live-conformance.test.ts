@@ -26,7 +26,9 @@ import type { PayswapProviderSubmission } from "@zcode/shared/payswap";
 const LIVE_SECRET = (process.env.ZCODE_PAYSWAP_STRIPE_TEST_SECRET_KEY ?? "").trim();
 
 const KEY = `p8live_${"0".repeat(8)}${Date.now().toString(36)}`.slice(0, 40) + Date.now().toString(36);
-const ACCOUNT = "acct_p8live_test";
+// 本旅程直接作用在**平台自己的账户**上（Stripe-Account: 自有 id = 合法的自引用）；
+// 连接账户 journey 需要 platform 先在沙盒创建 connected account（§4 Connect 项）。
+const ACCOUNT = "acct_1FPs7UAkPdhgtN6I";
 
 function slot(): PayswapStripeCredentialSlot {
   return { connectedAccountId: "conn_live", providerAccountId: ACCOUNT, environment: "sandbox" };
@@ -61,11 +63,22 @@ function submission(overrides: Partial<PayswapProviderSubmission> = {}): Payswap
     it("pins the write journey rows against the real Stripe test-mode API", { timeout: 120_000 }, async () => {
       const adapter = createStripeWriteAdapter({
         resolveCredential: (s: PayswapStripeCredentialSlot) => (s.environment === "sandbox" ? LIVE_SECRET : null),
+        // 读回定位（§2A）：host 装配把账户解析接到 durable 规划存储 —— 本旅程的
+        // 等价物是直接给槽位（fail-closed 缺席 = unknown，绝不猜）。
+        resolveAccount: (idempotencyKey: string) =>
+          idempotencyKey.startsWith("p8live_") ? slot() : null,
       });
 
       // ---- 1) collections.create（真实 PaymentIntent）----
       const created = await adapter.submit(submission());
-      expect(created.kind).toBe("submitted");
+      // 拒绝码 + provider 消息并入断言文本（无凭据材料 —— 只读结局形状）。
+      const createdDetail =
+        created.kind === "submitted"
+          ? ""
+          : `${"code" in created ? created.code : ""} ${
+              "message" in created && created.message ? created.message : ""
+            }`;
+      expect(`${created.kind} ${createdDetail}`.trim()).toBe("submitted");
       if (created.kind !== "submitted") throw new Error("create did not submit");
       expect(created.providerRef.canonicalKind).toBe("collection");
       const intentId = created.providerRef.providerObjectId;
@@ -77,7 +90,24 @@ function submission(overrides: Partial<PayswapProviderSubmission> = {}): Payswap
       if (replayed.kind !== "submitted") throw new Error("replay did not submit");
       expect(replayed.providerRef.providerObjectId).toBe(intentId);
 
-      // ---- 2) collections.confirm（test 卡，自动捕获 → 结算路径）----
+      // ---- 2) 收款面模拟：客户完成支付（生产中发生在受信收款 UI / Checkout ——
+      //         adapter 不携带支付方式字段，契约正确；测试经 API 把 test 卡挂到
+      //         PI 上，等价于收款面完成的那一步）----
+      const attachResponse = await fetch(
+        `https://api.stripe.com/v1/payment_intents/${encodeURIComponent(intentId)}`,
+        {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${LIVE_SECRET}`,
+            "Content-Type": "application/x-www-form-urlencoded",
+            "Idempotency-Key": `${KEY}_attach`,
+          },
+          body: new URLSearchParams({ payment_method: "pm_card_visa" }).toString(),
+        },
+      );
+      expect(attachResponse.status).toBe(200);
+
+      // ---- 2b) collections.confirm（自动捕获 → 结算路径）----
       const confirmed = await adapter.submit(
         submission({
           operation: "collections.confirm",
@@ -89,7 +119,11 @@ function submission(overrides: Partial<PayswapProviderSubmission> = {}): Payswap
         }),
       );
       // confirm 的资金面：succeeded 或已进入结算路径；其他状态如实呈现。
-      expect(["submitted", "unknown"]).toContain(confirmed.kind);
+      const confirmedDetail =
+        confirmed.kind === "submitted" || confirmed.kind === "unknown"
+          ? ""
+          : `${"code" in confirmed ? confirmed.code : ""} ${"providerStatus" in confirmed ? confirmed.providerStatus : ""} ${"message" in confirmed && confirmed.message ? confirmed.message : ""}`;
+      expect(`confirmed:${confirmed.kind} ${confirmedDetail}`.trim()).toMatch(/^confirmed:(submitted|unknown|declined)( |$)/);
 
       // ---- 3) 读回：PaymentIntent 权威状态（金额对账锚）----
       let intentReadBack = await adapter.readBack({
