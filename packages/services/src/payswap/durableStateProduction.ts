@@ -14,12 +14,16 @@
  *   前的诚实放行信号；非托管、非第二账本。
  */
 
-import type { PayswapGrantLedger } from "@zcode/shared/payswap";
+import type { PayswapGrantLedger, PayswapOperationReservationPort } from "@zcode/shared/payswap";
 import type { PayswapExecutionAuthority } from "./authorization/executionAuthority.js";
 import {
   createPayswapDurableExecutionEvidenceLedger,
   type PayswapDurableExecutionEvidenceLedger,
 } from "./durableStateEvidenceLedger.js";
+import {
+  createPayswapDurablePlannedOperationStoreAdapter,
+} from "./durableStatePlannedOperations.js";
+import type { PayswapPlannedOperationStore } from "./execution/p8ProviderLegPort.js";
 import {
   createPayswapDurableStateStore,
   payswapDurableStateDatabasePath,
@@ -48,6 +52,13 @@ export interface PayswapDurableStateProduction {
   readonly databasePath: string;
   readonly store: PayswapDurableStateStore;
   readonly evidence: PayswapDurableExecutionEvidenceLedger;
+  /**
+   * P8 handoff §2C —— durable 计划操作存储（`PayswapPlannedOperationStore` 的生产
+   * 实现）：腿端口登记与读回定位共用此面，重启存活；put 拒绝（重放）= throw。
+   */
+  readonly plannedOperations: PayswapPlannedOperationStore;
+  /** P8 handoff §2C —— durable 操作租约（跨进程互斥 + 陈旧回收）。 */
+  readonly reservations: PayswapOperationReservationPort;
   /**
    * 生产 saga 构造：evidence 恒为本装配持有的 durable 适配器 —— 参数面没有
    * 替代账本；authority/ledger/port 仍由执行调用方按次供给。
@@ -84,10 +95,20 @@ export function createPayswapDurableStateProduction(options: {
   const databasePath = payswapDurableStateDatabasePath(dataRoot);
   const store = createPayswapDurableStateStore({ databasePath });
   const evidence = createPayswapDurableExecutionEvidenceLedger(store);
+  const plannedOperations = createPayswapDurablePlannedOperationStoreAdapter({
+    faces: store,
+    now: () => new Date().toISOString(),
+  });
   return {
     databasePath,
     store,
     evidence,
+    plannedOperations,
+    reservations: {
+      claim: store.claimOperationReservation,
+      release: store.releaseOperationReservation,
+      holdings: store.listOperationReservationHoldings,
+    },
     createExecutionSaga: (dependencies) =>
       createPayswapExecutionSaga({ ...dependencies, evidence }),
     reconcileExecution: (params) =>

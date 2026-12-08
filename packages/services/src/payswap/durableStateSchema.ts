@@ -34,6 +34,14 @@ export interface PayswapDurableStateMigration extends SqliteSchemaMigration {
 /** 冻结语义版本（tasksDatabase 迁移同款纪律；checksum 只吃 SQL，版本不参与）。 */
 const PAYSWAP_DURABLE_STATE_APP_VERSION = "3.17.2";
 
+
+/** P8 handoff §2C —— 计划操作持久半的四表（0006 迁移的 touchedTables）。 */
+export const PAYSWAP_PLANNED_OPERATION_TABLES = [
+  "payswap_planned_operations",
+  "payswap_operation_dispatch",
+  "payswap_operation_closeout",
+  "payswap_operation_reservations",
+] as const;
 export const PAYSWAP_DURABLE_STATE_TABLES = [
   "payswap_intents",
   "payswap_verification_consumption",
@@ -205,7 +213,55 @@ export const PAYSWAP_DURABLE_STATE_MIGRATIONS: readonly PayswapDurableStateMigra
       );
     `,
   },
+  {
+    // P8 handoff §2C（2026-12-08）：计划操作 / 派发事实 / 关闭墓碑 / 操作租约的
+    // 持久半 —— 重启后腿端口与读回桥仍能取回已批准规划与 provider 对象引用；
+    // 幂等键唯一 + INSERT-only（无 UPDATE/DELETE 面），载荷摘要防篡改。
+    id: "0006_payswap_planned_operations",
+    appVersion: PAYSWAP_DURABLE_STATE_APP_VERSION,
+    touchedTables: PAYSWAP_PLANNED_OPERATION_TABLES,
+    sql: `
+      CREATE TABLE IF NOT EXISTS payswap_planned_operations (
+        idempotency_key  TEXT PRIMARY KEY,
+        provider         TEXT NOT NULL,
+        operation        TEXT NOT NULL,
+        leg_id           TEXT NOT NULL,
+        operation_id     TEXT NOT NULL,
+        authorization_id TEXT NOT NULL,
+        plan_json        TEXT NOT NULL,
+        plan_digest      TEXT NOT NULL,
+        fingerprint      TEXT NOT NULL,
+        declared_at      TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS payswap_planned_operations_provider_idx
+        ON payswap_planned_operations (provider, operation);
+      CREATE TABLE IF NOT EXISTS payswap_operation_dispatch (
+        idempotency_key    TEXT NOT NULL,
+        seq                INTEGER NOT NULL,
+        provider_kind      TEXT NOT NULL,
+        provider_object_id TEXT NOT NULL,
+        provider_status    TEXT NOT NULL,
+        acknowledged_at    TEXT NOT NULL,
+        PRIMARY KEY (idempotency_key, seq)
+      );
+      CREATE TABLE IF NOT EXISTS payswap_operation_closeout (
+        idempotency_key TEXT PRIMARY KEY,
+        closed_at       TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS payswap_operation_reservations (
+        seq             INTEGER PRIMARY KEY AUTOINCREMENT,
+        idempotency_key TEXT NOT NULL,
+        owner           TEXT NOT NULL,
+        fingerprint     TEXT NOT NULL,
+        action          TEXT NOT NULL,
+        at_ms           INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS payswap_operation_reservations_key_idx
+        ON payswap_operation_reservations (idempotency_key, seq);
+    `,
+  },
 ];
+
 
 /** 框架已发布的 checksum 公式（sha256(trim(sql))；与 runner/legacy 同式，逐字对齐）。 */
 function durableStateChecksum(sql: string): string {

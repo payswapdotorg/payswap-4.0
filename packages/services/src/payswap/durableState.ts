@@ -61,9 +61,17 @@ import {
   createPayswapDurableControlSurfaceFaces,
   type PayswapDurableControlSurfaceFaces,
 } from "./durableStateControlSurface.js";
+import {
+  createPayswapDurableOperationReservations,
+  createPayswapDurablePlannedOperationFaces,
+  type PayswapDurablePlannedOperationFaces,
+} from "./durableStatePlannedOperations.js";
 
 /** 连接忙等上限（毫秒）：WAL 多连接（含电池的第二裸连接）互不即败。 */
 const PAYSWAP_DURABLE_STATE_BUSY_TIMEOUT_MS = 10_000;
+
+/** 操作租约缺省 TTL（毫秒）：陈旧 = 持有者崩溃；同键可重新占用（崩溃恢复半）。 */
+export const PAYSWAP_OPERATION_RESERVATION_TTL_MS = 10 * 60_000;
 
 export interface PayswapDurableIntentDeclarationInput {
   readonly principalId: string;
@@ -226,6 +234,20 @@ export interface PayswapDurableStateStore {
   readonly listProtectedDataAudit: PayswapDurableProtectedDataFaces["listProtectedDataAudit"];
   /** P8 wave I-a —— 统一资金移动控制面投影面（shared CONTRACT「P8 wave I-a」）。 */
   readonly assembleControlSurface: PayswapDurableControlSurfaceFaces["assembleControlSurface"];
+  /**
+   * P8 handoff §2C（2026-12-08）—— 计划操作/派发事实/关闭墓碑的持久半：重启后
+   * 腿端口与读回桥仍能取回已批准规划与 provider 对象引用（INSERT-only + 摘要）。
+   */
+  readonly declarePlannedOperation: PayswapDurablePlannedOperationFaces["declarePlannedOperation"];
+  readonly lookupPlannedOperation: PayswapDurablePlannedOperationFaces["lookupPlannedOperation"];
+  readonly recordPlannedDispatch: PayswapDurablePlannedOperationFaces["recordPlannedDispatch"];
+  readonly latestPlannedDispatch: PayswapDurablePlannedOperationFaces["latestPlannedDispatch"];
+  readonly closePlannedOperation: PayswapDurablePlannedOperationFaces["closePlannedOperation"];
+  readonly countLivePlannedOperations: PayswapDurablePlannedOperationFaces["countLivePlannedOperations"];
+  /** P8 handoff §2C —— 操作租约的 durable 实现（journal 追加行；跨实例互斥）。 */
+  readonly claimOperationReservation: ReturnType<typeof createPayswapDurableOperationReservations>["claim"];
+  readonly releaseOperationReservation: ReturnType<typeof createPayswapDurableOperationReservations>["release"];
+  readonly listOperationReservationHoldings: ReturnType<typeof createPayswapDurableOperationReservations>["holdings"];
   readonly recordsEvidence: () => PayswapDurableEvidenceRecordsResult;
 }
 
@@ -440,6 +462,15 @@ export function createPayswapDurableStateStore(options: { databasePath: string }
 
   const recipientFaces = createPayswapDurableRecipientFaces({ db, transaction, assertOpen });
   const protectedDataFaces = createPayswapDurableProtectedDataFaces({ db, transaction, assertOpen });
+  const plannedOperationFaces = createPayswapDurablePlannedOperationFaces({ db, transaction, assertOpen });
+  const operationReservations = createPayswapDurableOperationReservations({
+    db,
+    transaction,
+    assertOpen,
+    // 缺省 TTL 与内存参考实现同量级（10 分钟）：租约陈旧 = 持有者崩溃，可被同键
+    // 重新占用；跨进程互斥在库级事务内成立。
+    ttlMs: PAYSWAP_OPERATION_RESERVATION_TTL_MS,
+  });
   return {
     ...recipientFaces,
     ...protectedDataFaces,
@@ -448,6 +479,10 @@ export function createPayswapDurableStateStore(options: { databasePath: string }
       resolveProtectedDataState: protectedDataFaces.resolveProtectedDataState,
       resolveRecipientRecord: recipientFaces.resolveRecipientRecord,
     }),
+    ...plannedOperationFaces,
+    claimOperationReservation: operationReservations.claim,
+    releaseOperationReservation: operationReservations.release,
+    listOperationReservationHoldings: operationReservations.holdings,
     appendEvidence: (input): PayswapEvidenceAppendResult => {
       assertOpen();
       const raw = input as unknown;
