@@ -1880,6 +1880,21 @@ Windows production assembly and covered by CI」的落地半；`account-reader-b
 - **只持久恢复所需**：操作/幂等身份、provider 与环境、连接账户引用、已批准操作与
   canonical 对象引用、beneficiary 引用与修订、intent/route/leg 绑定、授权引用、批准金额/币种、
   派发结局与 provider 对象引用。凭据与秘密永不进操作记录（凭据只在 host credential store）。
+**P8 §5 provider lane —— TL 裁决落地（2026-12-08；三 lane 交付后的契约修正）。** 法则（normative）：
+
+- **Paystack rk_ 受限密钥**：PAYSWAP_PAYSTACK_AUTH_SPEC 的 formatCheck 与 modePrefixes
+  扩到 `(?:sk|rk)_(?:test|live)`（官方 Restricted API keys —— facts paystack-write.md
+  §9）。mode 由前缀承载；**资源级 scope 不由 host 判定** —— write 缺位在 provider
+  侧 403 → typed `provider_permission_denied`（零绕过；host 无 scope 证据可读）。
+- **payer email 是 host 事实**：PayswapProviderSubmission **不增** payer email 字段
+  —— Paystack initialize 需要的 payer email 由 host 从自己的账户记录派生（adapter
+  注入 `resolvePayerEmail`；缺席/空 = typed `payer_email_missing`、零网络）。模型
+  永不提供 payer 身份（§2「模型不供身份」同一条法则的延伸）。
+- **PayPal 读回权威面**：confirm/capture 腿的 submit 结果以 order id 为 providerRef
+  （PayPal order capture 的资金对象在 order 内部 —— facts paypal-write.md §8）；
+  权威读回经 order 的 `purchase_units[].payments.captures` 状态读面；capture 的
+  独立 GET 端点存在但 order 读面已是权威（matrix §4 原样）。payout item 的
+  `SUCCESS` = Payouts 批次项收悉 —— 展示面必须区分「批次项成功」与「收款到账」。
 **P8 handoff §2D/§2E —— 决策记录绑定解析与腿桥防御纵深（2026-12-08 立法+实现）。** 法则（normative）：
 
 - **绑定解析（execution/p8ExecutionBinding.ts）**：P8 请求只带引用（intentId/

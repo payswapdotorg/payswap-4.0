@@ -262,17 +262,28 @@ export const PAYSWAP_PAYSTACK_EVIDENCE_PIN: PayswapProviderEvidencePin = {
  * 区分模式；public key（pk_*）是 frontend-only —— 绝不是连接秘密（formatCheck
  * 拒绝）；revoke = delete-local-only（官方 deauthorize 面未证实 —— 不发明）。
  */
+/** Paystack 官方事实 pin（P3 provider half + P8 §5 修订 2026-12-08）：
+ *  - sk_ 系列密钥（test/live 全权）—— facts paystack-write.md §9（检索
+ *    2026-12-08）；
+ *  - **rk_ 系列受限密钥（test/live + 资源级 read/write scope）**—— 官方
+ *    「Restricted API keys」：mode 由 rk_ 前缀承载；scope 由密钥侧的
+ *    capability evidence 承担（write 缺位 → provider 403 → typed
+ *    provider_permission_denied，零绕过）。P8 §5 lane 请求（Worker 3 报告）
+ *    + TL 裁决 2026-12-08。
+ */
 export const PAYSWAP_PAYSTACK_AUTH_SPEC: PayswapOperatorSecretAuthSpec = {
   providerId: "paystack",
   acquisition: {
     kind: "operator-supplied-secret",
     label: "Paystack secret key",
     placeholder: "sk_live_<placeholder>",
-    formatCheck: /^sk_(?:test|live)_[A-Za-z0-9]{10,}$/,
+    formatCheck: /^(?:sk|rk)_(?:test|live)_[A-Za-z0-9]{10,}$/,
     modeDistinguishable: "key-prefix",
     modePrefixes: [
       { prefix: "sk_test_", mode: "test" },
       { prefix: "sk_live_", mode: "live" },
+      { prefix: "rk_test_", mode: "test" },
+      { prefix: "rk_live_", mode: "live" },
     ],
   },
   secretKinds: ["api-key"],
