@@ -1,0 +1,780 @@
+import { describe, expect, it } from "vitest";
+import type {
+  PayswapProviderObjectRef,
+  PayswapProviderSubmission,
+  PayswapProviderSubmitOutcome,
+} from "@zcode/shared/payswap";
+import {
+  PAYSWAP_PAYSTACK_WRITE_OPERATIONS,
+  createPaystackWriteAdapter,
+  derivePaystackReference,
+} from "../src/payswap/providers/paystack/writeOperations.js";
+
+const KEY = "idem_0123456789abcdef0123456789abcdef";
+/** 同键必得同一 reference（确定性派生）—— 断言共用这一个值。 */
+const DERIVED = derivePaystackReference(KEY);
+
+/**
+ * 夹具密钥**不写成字面量**：`sk_test_…` / `sk_live_…` 形态会被 GitHub push protection
+ * 判为真实密钥并拒收整个分支（Stripe 写适配层测试同一纪律）。运行时拼接同样验证
+ * 「前缀决定环境」这条法则，且仓库里不留任何密钥形态的连续字符串。
+ */
+function fixtureKey(mode: "test" | "live"): string {
+  return ["sk", mode, "fixture", "0".repeat(24)].join("_");
+}
+
+const TEST_KEY = fixtureKey("test");
+const LIVE_KEY = fixtureKey("live");
+
+interface Captured {
+  readonly url: string;
+  readonly method: string;
+  readonly headers: Record<string, string>;
+  readonly body: string | null;
+}
+
+/** 假 transport：记录请求，按序返回预置响应（零网络 —— 本文件不发任何真实请求）。 */
+function fakeTransport(responses: readonly { status: number; body: unknown }[]) {
+  const captured: Captured[] = [];
+  let index = 0;
+  const client = {
+    async request(input: string | URL, init?: unknown): Promise<Response> {
+      const requestInit = (init ?? {}) as {
+        method?: string;
+        headers?: Record<string, string>;
+        body?: string;
+      };
+      captured.push({
+        url: String(input),
+        method: requestInit.method ?? "GET",
+        headers: requestInit.headers ?? {},
+        body: requestInit.body ?? null,
+      });
+      const response = responses[index] ?? responses[responses.length - 1];
+      index += 1;
+      const status = response?.status ?? 500;
+      const payload = response?.body;
+      return new Response(payload === undefined ? null : JSON.stringify(payload), {
+        status,
+        headers: { "content-type": "application/json" },
+      });
+    },
+  };
+  return { client, captured };
+}
+
+function submission(overrides: Partial<PayswapProviderSubmission> = {}): PayswapProviderSubmission {
+  return {
+    contractVersion: "2.0.0",
+    operation: "collections.create",
+    provider: "paystack",
+    environment: "sandbox",
+    idempotencyKey: KEY,
+    attempt: 1,
+    connectedAccountId: "conn_paystack_1",
+    providerAccountId: "PS_integration_placeholder",
+    principalId: "prn_alpha",
+    legId: "leg_1",
+    operationId: "paystack:collections.create:leg_1",
+    authorizationId: "auth_1",
+    route: { intentId: "int_1", intentRevision: 1, routeId: "rt_1", legId: "leg_1" },
+    amount: { value: "50.00", currency: "NGN" },
+    beneficiary: null,
+    object: null,
+    captureMethod: "automatic",
+    ...overrides,
+  };
+}
+
+interface AdapterDeps {
+  readonly secret: string | null;
+  readonly account: PayswapPaystackAccountSlot | null;
+  readonly payerEmail: string | null;
+  readonly withEmailResolver: boolean;
+}
+
+/** 槽形状与适配层依赖一致（避免从实现文件多导出一个类型）。 */
+interface PayswapPaystackAccountSlot {
+  readonly connectedAccountId: string;
+  readonly providerAccountId: string;
+  readonly environment: "sandbox" | "live";
+}
+
+function adapterWith(
+  responses: readonly { status: number; body: unknown }[],
+  deps: Partial<AdapterDeps> = {},
+) {
+  const transport = fakeTransport(responses);
+  const secret = deps.secret === undefined ? TEST_KEY : deps.secret;
+  const account = deps.account === undefined ? SLOT : deps.account;
+  const adapter = createPaystackWriteAdapter({
+    apiClient: transport.client as never,
+    resolveCredential: async () => secret,
+    resolveAccount: () => account,
+    resolvePayerEmail:
+      deps.withEmailResolver === false
+        ? undefined
+        : async () => (deps.payerEmail === undefined ? "payer@example.test" : deps.payerEmail),
+    timeoutMs: 1000,
+  });
+  return { adapter, captured: transport.captured };
+}
+
+const SLOT: PayswapPaystackAccountSlot = {
+  connectedAccountId: "conn_paystack_1",
+  providerAccountId: "PS_integration_placeholder",
+  environment: "sandbox" as const,
+};
+
+function bodyOf(captured: Captured): Record<string, unknown> {
+  return JSON.parse(captured.body ?? "{}") as Record<string, unknown>;
+}
+
+describe("Paystack write adapter — declared operations", () => {
+  it("declares exactly the matrix-supported operations (initialize, refunds, transfers)", () => {
+    const { adapter } = adapterWith([{ status: 200, body: {} }]);
+    expect([...adapter.supportedOperations].sort()).toEqual([...PAYSWAP_PAYSTACK_WRITE_OPERATIONS].sort());
+    expect(adapter.provider).toBe("paystack");
+  });
+
+  it("does not declare capture / payouts / confirm (no capture split, no payout object, no server-side completion)", () => {
+    const { adapter } = adapterWith([{ status: 200, body: {} }]);
+    const declared = adapter.supportedOperations as readonly string[];
+    expect(declared).not.toContain("collections.capture");
+    expect(declared).not.toContain("payouts.create");
+    expect(declared).not.toContain("collections.confirm");
+  });
+
+  it("refuses undeclared operations before any network, with the closed-contract code", async () => {
+    for (const operation of ["collections.capture", "payouts.create", "collections.confirm"] as const) {
+      const { adapter, captured } = adapterWith([{ status: 200, body: {} }]);
+      const outcome = await adapter.submit(submission({ operation }));
+      expect(outcome).toMatchObject({ kind: "failed", code: "adapter_operation_not_supported" });
+      expect(captured).toHaveLength(0);
+    }
+  });
+});
+
+describe("Paystack write adapter — request mapping", () => {
+  it("initializes a collection with subunit amount, currency, deterministic reference and no idempotency header", async () => {
+    const { adapter, captured } = adapterWith([
+      {
+        status: 200,
+        body: {
+          status: true,
+          message: "Authorization URL created",
+          data: {
+            authorization_url: "https://checkout.paystack.test/abc",
+            access_code: "ACCESS_fixture",
+            reference: DERIVED,
+          },
+        },
+      },
+    ]);
+    const outcome = await adapter.submit(submission());
+    expect(outcome).toMatchObject({
+      kind: "submitted",
+      providerRef: { canonicalKind: "collection", providerObjectId: DERIVED },
+      providerStatus: "created",
+    });
+    expect(captured).toHaveLength(1);
+    expect(captured[0]).toMatchObject({
+      url: "https://api.paystack.co/transaction/initialize",
+      method: "POST",
+    });
+    expect(captured[0]?.headers["Authorization"]).toBe(`Bearer ${TEST_KEY}`);
+    expect(captured[0]?.headers["Content-Type"]).toBe("application/json");
+    // facts §7（检索 2026-12-08）：官方没有任何幂等头 —— 绝不发明。
+    expect(captured[0]?.headers["Idempotency-Key"]).toBeUndefined();
+    const body = bodyOf(captured[0]!);
+    expect(body).toMatchObject({
+      email: "payer@example.test",
+      amount: 5000,
+      currency: "NGN",
+      reference: DERIVED,
+    });
+    expect(DERIVED).toMatch(/^[a-z0-9-]+$/);
+  });
+
+  it("falls back to the derived reference when the initialize echo omits it, and uses authorization_url as the proof", async () => {
+    const { adapter, captured } = adapterWith([
+      {
+        status: 200,
+        body: { status: true, message: "Authorization URL created", data: { authorization_url: "https://checkout.paystack.test/x" } },
+      },
+    ]);
+    const outcome = await adapter.submit(submission());
+    expect(outcome).toMatchObject({
+      kind: "submitted",
+      providerRef: { canonicalKind: "collection", providerObjectId: DERIVED },
+    });
+    expect(captured).toHaveLength(1);
+  });
+
+  it("refunds against the transaction it was given, partially when an amount is present", async () => {
+    const { adapter, captured } = adapterWith([
+      { status: 200, body: { status: true, message: "Refund created", data: { id: 4001, status: "pending" } } },
+    ]);
+    const outcome = await adapter.submit(
+      submission({
+        operation: "refunds.create",
+        operationId: "paystack:refunds.create:leg_1",
+        amount: { value: "20.00", currency: "NGN" },
+        beneficiary: null,
+        captureMethod: null,
+        object: { canonicalKind: "collection", providerObjectId: "legacy-ref-1" },
+      }),
+    );
+    expect(outcome).toMatchObject({
+      kind: "submitted",
+      providerRef: { canonicalKind: "refund", providerObjectId: "4001" },
+      providerStatus: "pending",
+    });
+    expect(captured[0]?.url).toBe("https://api.paystack.co/refund");
+    const body = bodyOf(captured[0]!);
+    expect(body).toMatchObject({ transaction: "legacy-ref-1", amount: 2000 });
+  });
+
+  it("refunds fully when no amount is given (no amount field on the wire)", async () => {
+    const { adapter, captured } = adapterWith([
+      { status: 200, body: { status: true, message: "Refund created", data: { id: 4002 } } },
+    ]);
+    await adapter.submit(
+      submission({
+        operation: "refunds.create",
+        operationId: "paystack:refunds.create:leg_1",
+        amount: null,
+        captureMethod: null,
+        object: { canonicalKind: "collection", providerObjectId: "legacy-ref-1" },
+      }),
+    );
+    const body = bodyOf(captured[0]!);
+    expect(body["transaction"]).toBe("legacy-ref-1");
+    expect(body["amount"]).toBeUndefined();
+  });
+
+  it("transfers from balance to the recipient code with subunit amount, currency and deterministic reference", async () => {
+    const { adapter, captured } = adapterWith([
+      {
+        status: 200,
+        body: {
+          status: true,
+          message: "Transfer created",
+          data: { transfer_code: "TRF_fixture1", amount: 5000, currency: "NGN", status: "pending", reference: DERIVED },
+        },
+      },
+    ]);
+    const outcome = await adapter.submit(
+      submission({
+        operation: "transfers.create",
+        operationId: "paystack:transfers.create:leg_1",
+        beneficiary: { beneficiaryId: "ben_1", revision: 2, providerDestinationId: "RCP_fixture1" },
+        captureMethod: null,
+      }),
+    );
+    expect(outcome).toMatchObject({
+      kind: "submitted",
+      providerRef: { canonicalKind: "transfer", providerObjectId: "TRF_fixture1" },
+      providerStatus: "pending",
+    });
+    expect(captured[0]?.url).toBe("https://api.paystack.co/transfer");
+    const body = bodyOf(captured[0]!);
+    expect(body).toMatchObject({
+      source: "balance",
+      amount: 5000,
+      recipient: "RCP_fixture1",
+      reference: DERIVED,
+      currency: "NGN",
+      reason: "payswap paystack:transfers.create:leg_1",
+    });
+  });
+});
+
+describe("Paystack write adapter — refusals before the network", () => {
+  it("refuses without a credential", async () => {
+    const { adapter, captured } = adapterWith([{ status: 200, body: {} }], { secret: null });
+    const outcome = await adapter.submit(submission());
+    expect(outcome).toMatchObject({ kind: "failed", code: "credential_unavailable" });
+    expect(captured).toHaveLength(0);
+  });
+
+  it("refuses a live key against a sandbox command, with zero network", async () => {
+    const { adapter, captured } = adapterWith([{ status: 200, body: {} }], { secret: LIVE_KEY });
+    const outcome = await adapter.submit(submission());
+    expect(outcome).toMatchObject({ kind: "failed", code: "environment_mismatch" });
+    expect(captured).toHaveLength(0);
+  });
+
+  it("refuses XOF with the shared minor-unit table code (facts §10: XOF is deliberately out of the table)", async () => {
+    const { adapter, captured } = adapterWith([{ status: 200, body: {} }]);
+    const outcome = await adapter.submit(submission({ amount: { value: "10.00", currency: "XOF" } }));
+    expect(outcome).toMatchObject({ kind: "failed", code: "currency_not_in_minor_unit_table" });
+    expect(captured).toHaveLength(0);
+  });
+
+  it("refuses an amount the currency cannot express, instead of rounding", async () => {
+    const { adapter, captured } = adapterWith([{ status: 200, body: {} }]);
+    const outcome = await adapter.submit(submission({ amount: { value: "1.005", currency: "NGN" } }));
+    expect(outcome).toMatchObject({ kind: "failed", code: "amount_has_more_precision_than_currency" });
+    expect(captured).toHaveLength(0);
+  });
+
+  it("refuses initialize with no injected payer email (facts §1: email is required; the contract carries none)", async () => {
+    const noResolver = adapterWith([{ status: 200, body: {} }], { withEmailResolver: false });
+    const refusedNoResolver = await noResolver.adapter.submit(submission());
+    expect(refusedNoResolver).toMatchObject({ kind: "failed", code: "payer_email_missing" });
+    expect(noResolver.captured).toHaveLength(0);
+
+    const nullResolver = adapterWith([{ status: 200, body: {} }], { payerEmail: null });
+    const refusedNull = await nullResolver.adapter.submit(submission());
+    expect(refusedNull).toMatchObject({ kind: "failed", code: "payer_email_missing" });
+    expect(nullResolver.captured).toHaveLength(0);
+  });
+
+  it("refuses a transfer with no beneficiary destination", async () => {
+    const { adapter, captured } = adapterWith(
+      [{ status: 200, body: {} }],
+      { withEmailResolver: false },
+    );
+    const outcome = await adapter.submit(
+      submission({
+        operation: "transfers.create",
+        operationId: "paystack:transfers.create:leg_1",
+        beneficiary: null,
+        captureMethod: null,
+      }),
+    );
+    expect(outcome).toMatchObject({ kind: "failed", code: "beneficiary_destination_missing" });
+    expect(captured).toHaveLength(0);
+  });
+
+  it("refuses a refund with no target and a refund against a non-collection object", async () => {
+    const missing = adapterWith([{ status: 200, body: {} }], { withEmailResolver: false });
+    const missingOutcome = await missing.adapter.submit(
+      submission({ operation: "refunds.create", operationId: "paystack:refunds.create:leg_1", object: null, captureMethod: null }),
+    );
+    expect(missingOutcome).toMatchObject({ kind: "failed", code: "object_reference_missing" });
+    expect(missing.captured).toHaveLength(0);
+
+    const wrongKind = adapterWith([{ status: 200, body: {} }], { withEmailResolver: false });
+    const wrongKindOutcome = await wrongKind.adapter.submit(
+      submission({
+        operation: "refunds.create",
+        operationId: "paystack:refunds.create:leg_1",
+        object: { canonicalKind: "transfer", providerObjectId: "TRF_fixture1" },
+        captureMethod: null,
+      }),
+    );
+    expect(wrongKindOutcome).toMatchObject({ kind: "failed", code: "provider_reference_kind_mismatch" });
+    expect(wrongKind.captured).toHaveLength(0);
+  });
+});
+
+describe("Paystack write adapter — duplicate reference is an error, not a replay (facts §1/§7)", () => {
+  const DUPLICATE_BODY = {
+    status: false,
+    message: "Duplicate Transaction Reference: This transaction reference has already been used on this integration",
+  };
+  const VERIFY_BODY = {
+    status: true,
+    message: "Verification successful",
+    data: { id: 12345, status: "pending", amount: 5000, currency: "NGN", reference: DERIVED },
+  };
+
+  it("reads back by the same reference and returns the existing session's honest state, without a second initialize", async () => {
+    const { adapter, captured } = adapterWith([
+      { status: 400, body: DUPLICATE_BODY },
+      { status: 200, body: VERIFY_BODY },
+    ]);
+    const outcome = await adapter.submit(submission());
+    expect(outcome).toMatchObject({
+      kind: "submitted",
+      providerRef: { canonicalKind: "collection", providerObjectId: "12345" },
+      providerStatus: "pending",
+    });
+    // 恰一次 initialize + 恰一次按同一 reference 的 verify；绝不重发 initialize。
+    expect(captured).toHaveLength(2);
+    expect(captured[0]).toMatchObject({ method: "POST", url: "https://api.paystack.co/transaction/initialize" });
+    expect(captured[1]).toMatchObject({
+      method: "GET",
+      url: `https://api.paystack.co/transaction/verify/${DERIVED}`,
+    });
+    expect(captured[1]?.headers["Authorization"]).toBe(`Bearer ${TEST_KEY}`);
+    const initializeCalls = captured.filter((call) => call.url.endsWith("/transaction/initialize"));
+    expect(initializeCalls).toHaveLength(1);
+  });
+
+  it("detects the duplicate by the documented message even when it arrives on HTTP 200 (status NOT STATED, facts Gap 1)", async () => {
+    const { adapter, captured } = adapterWith([
+      { status: 200, body: DUPLICATE_BODY },
+      { status: 200, body: VERIFY_BODY },
+    ]);
+    const outcome = await adapter.submit(submission());
+    expect(outcome).toMatchObject({ kind: "submitted", providerStatus: "pending" });
+    expect(captured).toHaveLength(2);
+    expect(captured[1]?.method).toBe("GET");
+  });
+
+  it("maps the second documented duplicate phrasing (Inline/Popup) the same way", async () => {
+    const { adapter, captured } = adapterWith([
+      {
+        status: 400,
+        body: {
+          status: false,
+          message: "Duplicate charge request for reference: You passed the same reference while trying to initialize a transaction using the Inline or Popup method",
+        },
+      },
+      { status: 200, body: VERIFY_BODY },
+    ]);
+    const outcome = await adapter.submit(submission());
+    expect(outcome).toMatchObject({ kind: "submitted", providerStatus: "pending" });
+    expect(captured).toHaveLength(2);
+  });
+
+  it("never claims failed when duplicate and verify contradict (404 on verify) — unknown instead", async () => {
+    const { adapter, captured } = adapterWith([
+      { status: 400, body: DUPLICATE_BODY },
+      { status: 404, body: { status: false, message: "Transaction not found" } },
+    ]);
+    const outcome = await adapter.submit(submission());
+    expect(outcome.kind).toBe("unknown");
+    if (outcome.kind !== "unknown") return;
+    expect(outcome.note).toContain("do not resubmit");
+    expect(captured).toHaveLength(2);
+  });
+
+  it("maps a duplicate-reconciliation transport failure to unknown, never failed", async () => {
+    // 第一次调用（initialize）返回 duplicate 错误，第二次调用（和解 verify）传输失败 ——
+    // 提交本体已收到答复，失败发生在读回阶段，仍必须 unknown。
+    let calls = 0;
+    const adapter = createPaystackWriteAdapter({
+      apiClient: {
+        async request() {
+          calls += 1;
+          if (calls === 1) {
+            return new Response(JSON.stringify(DUPLICATE_BODY), { status: 400 });
+          }
+          throw new Error("socket hang up");
+        },
+      } as never,
+      resolveCredential: async () => TEST_KEY,
+      resolvePayerEmail: async () => "payer@example.test",
+    });
+    const outcome = await adapter.submit(submission());
+    expect(calls).toBe(2);
+    expect(outcome.kind).toBe("unknown");
+    if (outcome.kind !== "unknown") return;
+    expect(outcome.note).toContain("duplicate-reference reconciliation");
+  });
+});
+
+describe("Paystack write adapter — outcome mapping", () => {
+  it("maps a status:false validation error to failed (proves nothing moved)", async () => {
+    const { adapter, captured } = adapterWith(
+      [{ status: 200, body: { status: false, message: "You must specify a valid amount" } }],
+      { withEmailResolver: false },
+    );
+    const outcome = await adapter.submit(
+      submission({
+        operation: "transfers.create",
+        operationId: "paystack:transfers.create:leg_1",
+        beneficiary: { beneficiaryId: "ben_1", revision: 2, providerDestinationId: "RCP_fixture1" },
+        captureMethod: null,
+      }),
+    );
+    expect(outcome).toMatchObject({ kind: "failed", code: "provider_rejected_request", message: "You must specify a valid amount" });
+    expect(captured).toHaveLength(1);
+  });
+
+  it("maps insufficient-balance and recipient errors to failed (rejected before any effect)", async () => {
+    const cases: readonly { status: number; body: unknown }[] = [
+      { status: 200, body: { status: false, message: "Insufficient balance on this integration" } },
+      { status: 400, body: { status: false, message: "Recipient not found" } },
+    ];
+    for (const response of cases) {
+      const { adapter } = adapterWith([response], { withEmailResolver: false });
+      const outcome = await adapter.submit(
+        submission({
+          operation: "transfers.create",
+          operationId: "paystack:transfers.create:leg_1",
+          beneficiary: { beneficiaryId: "ben_1", revision: 2, providerDestinationId: "RCP_fixture1" },
+          captureMethod: null,
+        }),
+      );
+      expect(outcome.kind).toBe("failed");
+    }
+  });
+
+  it("maps 401/403 to failed authentication/permission", async () => {
+    const unauthorized = adapterWith([{ status: 401, body: { status: false, message: "Invalid key" } }]);
+    expect(await unauthorized.adapter.submit(submission())).toMatchObject({
+      kind: "failed",
+      code: "provider_authentication_failed",
+    });
+
+    const forbidden = adapterWith([{ status: 403, body: { status: false, message: "Missing scope" } }]);
+    expect(await forbidden.adapter.submit(submission())).toMatchObject({
+      kind: "failed",
+      code: "provider_permission_denied",
+    });
+  });
+
+  it("maps 429/5xx/transport to unknown, never failed", async () => {
+    const cases: readonly { status: number; body: unknown }[] = [
+      { status: 429, body: { status: false, message: "Too many requests" } },
+      { status: 500, body: {} },
+      { status: 503, body: null },
+    ];
+    for (const response of cases) {
+      const { adapter } = adapterWith([response]);
+      const outcome = await adapter.submit(submission());
+      expect(outcome.kind).toBe("unknown");
+    }
+
+    const adapter = createPaystackWriteAdapter({
+      apiClient: {
+        async request() {
+          throw new Error("ECONNRESET");
+        },
+      } as never,
+      resolveCredential: async () => TEST_KEY,
+      resolvePayerEmail: async () => "payer@example.test",
+    });
+    const outcome = await adapter.submit(submission());
+    expect(outcome).toMatchObject({ kind: "unknown" });
+    if (outcome.kind !== "unknown") return;
+    expect(outcome.note).toContain("ECONNRESET");
+  });
+
+  it("treats status:true without an object identifier as unknown, not submitted", async () => {
+    const refundWithoutId = adapterWith([{ status: 200, body: { status: true, message: "ok", data: {} } }]);
+    expect(
+      await refundWithoutId.adapter.submit(
+        submission({
+          operation: "refunds.create",
+          operationId: "paystack:refunds.create:leg_1",
+          amount: null,
+          captureMethod: null,
+          object: { canonicalKind: "collection", providerObjectId: "legacy-ref-1" },
+        }),
+      ),
+    ).toMatchObject({ kind: "unknown" });
+
+    const noEnvelope = adapterWith([{ status: 200, body: { hello: "world" } }]);
+    expect(await noEnvelope.adapter.submit(submission())).toMatchObject({ kind: "unknown" });
+  });
+});
+
+describe("Paystack write adapter — read-back (authoritative; facts §2/§6/§11)", () => {
+  const COLLECTION_REF: PayswapProviderObjectRef = { canonicalKind: "collection", providerObjectId: "12345" };
+  const TRANSFER_REF: PayswapProviderObjectRef = { canonicalKind: "transfer", providerObjectId: "TRF_fixture1" };
+  const REFUND_REF: PayswapProviderObjectRef = { canonicalKind: "refund", providerObjectId: "4001" };
+
+  function readBackAdapter(responses: readonly { status: number; body: unknown }[], slot: typeof SLOT | null = SLOT) {
+    const transport = fakeTransport(responses);
+    const adapter = createPaystackWriteAdapter({
+      apiClient: transport.client as never,
+      resolveCredential: async () => TEST_KEY,
+      resolveAccount: () => slot,
+      timeoutMs: 1000,
+    });
+    return { adapter, captured: transport.captured };
+  }
+
+  it("settles a successful transaction with the amount converted from subunits", async () => {
+    const { adapter, captured } = readBackAdapter([
+      {
+        status: 200,
+        body: {
+          status: true,
+          message: "Verification successful",
+          data: { id: 12345, status: "success", amount: 5000, currency: "NGN", reference: DERIVED },
+        },
+      },
+    ]);
+    const outcome = await adapter.readBack({ idempotencyKey: KEY, providerRef: COLLECTION_REF });
+    expect(outcome).toMatchObject({
+      kind: "settled",
+      providerRef: COLLECTION_REF,
+      providerStatus: "success",
+      settledAmount: { value: "50.00", currency: "NGN" },
+    });
+    // 读回按幂等键再派生同一 reference（facts §11：verify by reference）。
+    expect(captured[0]?.method).toBe("GET");
+    expect(captured[0]?.url).toBe(`https://api.paystack.co/transaction/verify/${DERIVED}`);
+  });
+
+  it("reads the non-conclusive transaction statuses as pending", async () => {
+    const cases = ["ongoing", "pending", "processing", "queued"] as const;
+    for (const status of cases) {
+      const { adapter } = readBackAdapter([
+        {
+          status: 200,
+          body: { status: true, message: "Verification successful", data: { id: 12345, status, amount: 5000, currency: "NGN" } },
+        },
+      ]);
+      expect(await adapter.readBack({ idempotencyKey: KEY, providerRef: COLLECTION_REF })).toMatchObject({
+        kind: "pending",
+        providerStatus: status,
+      });
+    }
+  });
+
+  it("reads failed/abandoned as failed and reversed as failed(transaction_reversed)", async () => {
+    const cases: readonly { status: string; reason: string }[] = [
+      { status: "failed", reason: "provider_status:failed" },
+      { status: "abandoned", reason: "provider_status:abandoned" },
+      { status: "reversed", reason: "transaction_reversed" },
+    ];
+    for (const testCase of cases) {
+      const { adapter } = readBackAdapter([
+        {
+          status: 200,
+          body: { status: true, message: "Verification successful", data: { id: 12345, status: testCase.status, amount: 5000, currency: "NGN" } },
+        },
+      ]);
+      expect(await adapter.readBack({ idempotencyKey: KEY, providerRef: COLLECTION_REF })).toMatchObject({
+        kind: "failed",
+        reason: testCase.reason,
+        providerStatus: testCase.status,
+      });
+    }
+  });
+
+  it("reports no-record on 404 and unknown on other non-200 answers", async () => {
+    const missing = readBackAdapter([{ status: 404, body: { status: false, message: "Transaction not found" } }]);
+    expect(await missing.adapter.readBack({ idempotencyKey: KEY, providerRef: COLLECTION_REF })).toEqual({
+      kind: "no-record",
+    });
+
+    const broken = readBackAdapter([{ status: 500, body: null }]);
+    expect(await broken.adapter.readBack({ idempotencyKey: KEY, providerRef: COLLECTION_REF })).toMatchObject({
+      kind: "unknown",
+    });
+  });
+
+  it("settles a successful transfer by its documented verify endpoint", async () => {
+    const { adapter, captured } = readBackAdapter([
+      {
+        status: 200,
+        body: {
+          status: true,
+          message: "Transfer retrieved",
+          data: { id: 9001, transfer_code: "TRF_fixture1", status: "success", amount: 5000, currency: "NGN" },
+        },
+      },
+    ]);
+    const outcome = await adapter.readBack({ idempotencyKey: KEY, providerRef: TRANSFER_REF });
+    expect(outcome).toMatchObject({
+      kind: "settled",
+      settledAmount: { value: "50.00", currency: "NGN" },
+      providerStatus: "success",
+    });
+    expect(captured[0]?.url).toBe(`https://api.paystack.co/transfer/verify/${DERIVED}`);
+  });
+
+  it("maps the documented transfer status enum: pending/otp/received → pending; conclusive failures → failed; queued stays unknown (facts trap 7)", async () => {
+    const pendingStatuses = ["pending", "otp", "received"] as const;
+    for (const status of pendingStatuses) {
+      const { adapter } = readBackAdapter([
+        { status: 200, body: { status: true, data: { transfer_code: "TRF_fixture1", status, amount: 5000, currency: "NGN" } } },
+      ]);
+      expect(await adapter.readBack({ idempotencyKey: KEY, providerRef: TRANSFER_REF })).toMatchObject({
+        kind: "pending",
+        providerStatus: status,
+      });
+    }
+
+    const failedCases: readonly { status: string; reason: string }[] = [
+      { status: "failed", reason: "provider_status:failed" },
+      { status: "reversed", reason: "transfer_reversed" },
+      { status: "abandoned", reason: "provider_status:abandoned" },
+      { status: "blocked", reason: "provider_status:blocked" },
+      { status: "rejected", reason: "provider_status:rejected" },
+    ];
+    for (const testCase of failedCases) {
+      const { adapter } = readBackAdapter([
+        { status: 200, body: { status: true, data: { transfer_code: "TRF_fixture1", status: testCase.status, amount: 5000, currency: "NGN" } } },
+      ]);
+      expect(await adapter.readBack({ idempotencyKey: KEY, providerRef: TRANSFER_REF })).toMatchObject({
+        kind: "failed",
+        reason: testCase.reason,
+      });
+    }
+
+    // facts §6 trap 7：`queued` 不是 transfer 状态（只是响应 message）—— 不发明映射。
+    const queued = readBackAdapter([
+      { status: 200, body: { status: true, data: { transfer_code: "TRF_fixture1", status: "queued", amount: 5000, currency: "NGN" } } },
+    ]);
+    expect(await queued.adapter.readBack({ idempotencyKey: KEY, providerRef: TRANSFER_REF })).toMatchObject({
+      kind: "unknown",
+    });
+  });
+
+  it("refuses to invent a refund read-back (facts §4: no documented endpoint) — unknown with the honest note", async () => {
+    const { adapter, captured } = readBackAdapter([{ status: 200, body: {} }]);
+    const outcome = await adapter.readBack({ idempotencyKey: KEY, providerRef: REFUND_REF });
+    expect(outcome.kind).toBe("unknown");
+    if (outcome.kind !== "unknown") return;
+    expect(outcome.note).toContain("no refund read-back endpoint");
+    expect(captured).toHaveLength(0);
+  });
+
+  it("refuses to guess without a canonical object kind, and when no plan resolves for the key", async () => {
+    const noRef = readBackAdapter([{ status: 200, body: {} }]);
+    expect((await noRef.adapter.readBack({ idempotencyKey: KEY })).kind).toBe("unknown");
+
+    const noSlot = readBackAdapter([{ status: 200, body: {} }], null);
+    const noSlotOutcome = await noSlot.adapter.readBack({ idempotencyKey: KEY, providerRef: TRANSFER_REF });
+    expect(noSlotOutcome.kind).toBe("unknown");
+    if (noSlotOutcome.kind !== "unknown") return;
+    expect(noSlotOutcome.note).toContain("which Paystack connection");
+    expect(noSlot.captured).toHaveLength(0);
+  });
+
+  it("treats a read-back credential/environment mismatch as unknown, never failed", async () => {
+    const { adapter } = readBackAdapter([{ status: 200, body: {} }]);
+    const mismatched = createPaystackWriteAdapter({
+      apiClient: (async () => new Response(null, { status: 500 })) as never,
+      resolveCredential: async () => LIVE_KEY,
+      resolveAccount: () => SLOT,
+    });
+    const outcome = await mismatched.readBack({ idempotencyKey: KEY, providerRef: TRANSFER_REF });
+    expect(outcome.kind).toBe("unknown");
+    void adapter;
+  });
+
+  it("treats a read-back transport failure as unknown", async () => {
+    const adapter = createPaystackWriteAdapter({
+      apiClient: {
+        async request() {
+          throw new Error("ECONNRESET");
+        },
+      } as never,
+      resolveCredential: async () => TEST_KEY,
+      resolveAccount: () => SLOT,
+    });
+    const outcome = await adapter.readBack({ idempotencyKey: KEY, providerRef: TRANSFER_REF });
+    expect(outcome.kind).toBe("unknown");
+  });
+});
+
+describe("Paystack write adapter — submit outcome typing sanity", () => {
+  it("every outcome it returns is one of the closed submit kinds", async () => {
+    const outcomes: PayswapProviderSubmitOutcome[] = [];
+    const submitted = adapterWith([
+      { status: 200, body: { status: true, message: "ok", data: { authorization_url: "https://checkout.paystack.test/a", reference: DERIVED } } },
+    ]);
+    outcomes.push(await submitted.adapter.submit(submission()));
+
+    const failed = adapterWith([{ status: 400, body: { status: false, message: "bad" } }]);
+    outcomes.push(await failed.adapter.submit(submission()));
+
+    const unknown = adapterWith([{ status: 503, body: null }]);
+    outcomes.push(await unknown.adapter.submit(submission()));
+
+    for (const outcome of outcomes) {
+      expect(["submitted", "declined", "failed", "unknown"]).toContain(outcome.kind);
+    }
+  });
+});
