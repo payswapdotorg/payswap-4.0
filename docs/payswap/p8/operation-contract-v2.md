@@ -51,11 +51,18 @@ authorization from capture; where a provider has no split, the operation is `una
 | `principal` `{principalId, workspaceId}` | host session | asserted only; mismatch is refused |
 | `account` `{connectionId, providerAccountId, capabilityRevision}` | connection store + capability registry | asserted only |
 | `subject` — `new_collection` / `existing_object` / `outbound` / `read_scope` | intent compilation | yes — this is what the human approves |
-| `fees` `{basis, amountMinor, currency, disclosedAt}` | host quote | no |
+| `fees` `{basis, amount, disclosedAt}` | host quote | no |
 | `intent` `{intentId, intentRevision, routeId, legId, factsDigest}` | route/decision record | no |
 | `authorization` `{authorizationId, grantId, grantSequence}` | P7 grant ledger | reference only |
 | `approval` `{approvalId, cardDigest}` | Class-B approval card | reference only |
 | `idempotency` `{key, derivationVersion}` | P7-A derivation law | no |
+
+Money crosses this boundary as the shared `payswapMoneySchema` decimal string — the same
+`{value, currency}` shape doc 06 §2.1 already uses elsewhere. Conversions to a provider's own
+representation (Stripe and Paystack take integer minor units; PayPal takes a decimal string and a
+currency code) happen **inside the adapter**, from the derived submission command, and are covered
+by that adapter's conformance tests. Neither the model nor the request ever carries minor units, so
+"12.34" cannot arrive at a provider as 1234 unless the adapter's conversion law says so.
 
 Deliberate absences, each a law rather than an omission:
 
@@ -143,7 +150,7 @@ Two disciplines matter more than the order:
 | I1 | An operation outside the closed set is rejected |
 | I2 | Raw provider parameters are rejected |
 | I3 | A beneficiary cannot assert its own verification |
-| I4 | Money is integer minor units; comparison is decimal-string |
+| I4 | Money is the shared `payswapMoneySchema` decimal string (doc 06 §2.1), never minor units and never a float; comparison is decimal-string so `9.99 < 10.00` and `10.0 == 10.00` hold without precision loss |
 | I5 | The requirement table, not the schema prose, decides required fields |
 | I6 | A model-supplied principal never wins over the host-resolved one |
 | I7 | A changed amount cannot reuse an approval |
