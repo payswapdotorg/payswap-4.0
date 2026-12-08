@@ -8,7 +8,12 @@
  *   等于凭空改变金额。适配层必须拒绝，由上层要求调用方给出可表达金额。
  * - **无浮点**：全程字符串/BigInt。`Number` 在 >2^53 时静默丢精度。
  * - 指数表只收**已核验**条目（检索 2026-11-21：USD/EUR/GBP/NGN/CAD/AUD 2、JPY 0、
- *   KWD 3）。新增货币必须带来源与核验日期加入，不得按「多数是 2」推断。
+ *   KWD 3；检索 2026-12-08：GHS/KES/ZAR 2 —— Paystack 交易初始化的官方币种枚举
+ *   「GHS KES NGN ZAR USD」含 GHS/KES/ZAR，三者 ISO 4217 指数均为 2，来源
+ *   docs/payswap/provider-facts/paystack-write.md §1）。新增货币必须带来源与核验
+ *   日期加入，不得按「多数是 2」推断。
+ * - **XOF 不入表**：Paystack 发布枚举未列 XOF（2026-12-08 facts §1），在端点枚举与
+ *   账户能力证据一致前保持表外 = typed 拒绝，绝不按惯例猜指数。
  *
  * 该表原在 `providers/paypal/readAccountData.ts` 内私有；写适配层同样需要它，因此
  * 上移为唯一事实源（两份表漂移 = 同一个金额在两个 provider 走出不同数值）。
@@ -25,6 +30,9 @@ export const PAYSWAP_ISO4217_MINOR_UNIT_EXPONENTS: Readonly<Record<string, numbe
   AUD: 2,
   JPY: 0,
   KWD: 3,
+  GHS: 2,
+  KES: 2,
+  ZAR: 2,
 };
 
 export const PAYSWAP_MONEY_CONVERSION_REFUSAL_CODES = [

@@ -49,6 +49,47 @@ describe("ISO 4217 minor-unit conversion", () => {
     });
   });
 
+  it("converts the Paystack-corridor currencies (GHS/KES/ZAR, all exponent 2)", () => {
+    // 2026-12-08 facts：Paystack 交易初始化枚举含 GHS/KES/ZAR —— 表外会把这些走廊
+    // 的合法操作在触达 provider 之前拒掉（handoff §3）。
+    expect(payswapToMinorUnits({ value: "12.34", currency: "GHS" })).toEqual({
+      ok: true,
+      value: "1234",
+    });
+    expect(payswapToMinorUnits({ value: "1500", currency: "KES" })).toEqual({
+      ok: true,
+      value: "150000",
+    });
+    expect(payswapToMinorUnits({ value: "99.99", currency: "ZAR" })).toEqual({
+      ok: true,
+      value: "9999",
+    });
+    expect(payswapFromMinorUnits("1234", "GHS")).toEqual({ ok: true, value: "12.34" });
+    expect(payswapFromMinorUnits("150000", "KES")).toEqual({ ok: true, value: "1500.00" });
+    expect(payswapFromMinorUnits("9999", "ZAR")).toEqual({ ok: true, value: "99.99" });
+  });
+
+  it("treats trailing zeros in corridor currencies as value-free", () => {
+    expect(payswapToMinorUnits({ value: "12.30", currency: "GHS" })).toEqual({
+      ok: true,
+      value: "1230",
+    });
+    expect(payswapToMinorUnits({ value: "12.3", currency: "KES" })).toEqual({
+      ok: true,
+      value: "1230",
+    });
+  });
+
+  it("keeps XOF out of the table until endpoint enum and account capability evidence agree", () => {
+    // provider facts §1（2026-12-08）：Paystack 发布枚举未列 XOF —— 保持拒绝，
+    // 绝不按「多数是 2」推断。
+    expect(payswapMinorUnitExponent("XOF")).toBeNull();
+    expect(payswapToMinorUnits({ value: "10.00", currency: "XOF" })).toEqual({
+      ok: false,
+      code: "currency_not_in_minor_unit_table",
+    });
+  });
+
   it("refuses a currency outside the table instead of assuming two decimals", () => {
     const result = payswapToMinorUnits({ value: "10.00", currency: "XYZ" });
     expect(result).toEqual({ ok: false, code: "currency_not_in_minor_unit_table" });
@@ -122,6 +163,20 @@ describe("ISO 4217 minor-unit conversion", () => {
     expect(payswapMinorUnitExponent("USD")).toBe(2);
     expect(payswapMinorUnitExponent("JPY")).toBe(0);
     expect(payswapMinorUnitExponent("KWD")).toBe(3);
+    expect(payswapMinorUnitExponent("GHS")).toBe(2);
+    expect(payswapMinorUnitExponent("KES")).toBe(2);
+    expect(payswapMinorUnitExponent("ZAR")).toBe(2);
     expect(payswapMinorUnitExponent("XYZ")).toBeNull();
+  });
+
+  it("refuses corridor-currency amounts with excessive precision", () => {
+    expect(payswapToMinorUnits({ value: "1.005", currency: "ZAR" })).toEqual({
+      ok: false,
+      code: "amount_has_more_precision_than_currency",
+    });
+    expect(payswapToMinorUnits({ value: "0.001", currency: "GHS" })).toEqual({
+      ok: false,
+      code: "amount_has_more_precision_than_currency",
+    });
   });
 });
