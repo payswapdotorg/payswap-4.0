@@ -25,6 +25,12 @@
  *
  * 读回：Stripe **没有**按 `Idempotency-Key` 反查的端点。因此读回只能按对象引用
  * （`providerRef`）定位；无引用时返回 `unknown` 并明说原因，**不猜、不列举猜测**。
+ *
+ * 目的地状态诚实性（handoff §4）：`transfers.create` 把资金划入连接账户的
+ * **余额**（destination balance），不是该账户的银行提现 —— transfer 读回的
+ * `settled` 指余额到账，**不是** payout 到银行卡；提现状态必须另读 payout 对象
+ * （provider facts 2026-12-08）。工作区面板展示目的地状态时必须区分这两者，
+ * 绝不把「已划入连接账户余额」呈现成「已到银行卡」。
  */
 
 import type { ApiClient, ApiRequestInit } from "@zcode/shared";

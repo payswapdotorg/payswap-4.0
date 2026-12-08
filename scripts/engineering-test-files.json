@@ -242,6 +242,7 @@
   "packages/services/test/payswap-route-evaluation.test.ts",
   "packages/services/test/payswap-stripe-read-back.test.ts",
   "packages/services/test/payswap-stripe-write-adapter.test.ts",
+  "packages/services/test/payswap-stripe-write-live-conformance.test.ts",
   "packages/services/test/payswap-verify-inbound-wave2.test.ts",
   "packages/services/test/payswap-verify-inbound.test.ts",
   "packages/services/test/payswap-x402-message-face.test.ts",
