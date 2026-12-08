@@ -3,6 +3,12 @@
 **Base revision:** `5a67add6314b3f8375e46d01620ea7dbfc3bec95` (PR #170 merge) · **Facts retrieved:**
 2026-12-08 · **Owner:** TL
 
+> **Status: P8 is `in_progress`.** No sandbox call has been made against any provider: there are
+> no credentials in the build environment, so every provider response in the code path so far
+> came from a fake transport. The matrix below is a support/constraint record, not a proof of
+> working writes. Take-over state — what is proven, what is not, and the open owner decisions —
+> is in `docs/payswap/p8/00-takeover.md` on branch `feat/p8-operation-contract` (PR #172).
+
 This file is the P8 provider matrix the roadmap's P8 section requires before implementation can be
 declared complete. It records, per provider and per write operation: the exact operation ID,
 endpoint, permission/scope, eligibility and amount/currency/beneficiary/fee constraints, sandbox
