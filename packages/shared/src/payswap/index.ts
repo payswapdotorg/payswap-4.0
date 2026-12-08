@@ -48,6 +48,7 @@ export * from "./browser-admission.js";
 export * from "./authorization-surfaces.js";
 export * from "./credential-security.js";
 export * from "./account-connection.js";
+export * from "./provider-auth-specs.js";
 export * from "./account-connection-rpc.js";
 export * from "./account-data.js";
 export * from "./workspace-overview.js";
