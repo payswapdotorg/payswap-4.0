@@ -28,6 +28,7 @@ import type { PayswapAccountOverviewDetail } from "./account-data.js";
 import type { PayswapBrokerOp } from "./envelope.js";
 import { PAYSWAP_BROKER_OPS } from "./envelope.js";
 import { PAYSWAP_RETIRED_SEQS_MAX } from "./replay.js";
+import { payswapOperationRequestSchema } from "./operation-contract.js";
 import {
   payswapIsoDateTimeSchema,
   payswapMoneyNonNegativeSchema,
