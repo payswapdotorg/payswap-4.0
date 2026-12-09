@@ -231,6 +231,7 @@
   "packages/services/test/payswap-paypal-live-conformance.test.ts",
   "packages/services/test/payswap-paypal-provider.test.ts",
   "packages/services/test/payswap-paypal-write-adapter.test.ts",
+  "packages/services/test/payswap-paypal-write-live-conformance.test.ts",
   "packages/services/test/payswap-paystack-data.test.ts",
   "packages/services/test/payswap-paystack-live-conformance.test.ts",
   "packages/services/test/payswap-paystack-provider.test.ts",
