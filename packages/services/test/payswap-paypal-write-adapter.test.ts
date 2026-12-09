@@ -189,7 +189,9 @@ describe("PayPal write adapter — request mapping", () => {
     expect(writeCall?.url).toBe("https://api-m.sandbox.paypal.com/v2/checkout/orders/ord_1/capture");
     expect(writeCall?.body).toBeNull();
     expect(writeCall?.headers["PayPal-Request-Id"]).toBe(KEY);
-    expect(writeCall?.headers["Content-Type"]).toBeUndefined();
+    // 真实沙盒旅程（2026-12-09）：空体 POST 无 Content-Type → PayPal 回 HTTP 415 ——
+    // 官方要求所有 POST 带 Content-Type（空体亦然）。
+    expect(writeCall?.headers["Content-Type"]).toBe("application/json");
   });
 
   it("maps a 200 capture replay to submitted with the same order id", async () => {

@@ -440,10 +440,10 @@ export function createPaypalWriteAdapter(
         Authorization: `Bearer ${token.token}`,
         // 幂等键（法则 6）：所有写 POST 必带；token 交换不带（跨类唯一性）。
         "PayPal-Request-Id": command.idempotencyKey,
+        // 真实沙盒旅程（2026-12-09）：空体 POST 不带 Content-Type → PayPal 回
+        // HTTP 415 —— 官方要求所有 POST 带 Content-Type（空体亦然）。
+        "Content-Type": "application/json",
       };
-      if (built.request.body !== null) {
-        headers["Content-Type"] = "application/json";
-      }
 
       let response: Response;
       try {
@@ -503,6 +503,16 @@ export function createPaypalWriteAdapter(
       }
       if (response.status === 404) {
         return { kind: "failed", code: "provider_object_not_found", message: "HTTP 404 — the referenced object does not exist for this credential." };
+      }
+      if (response.status === 422) {
+        // 422（UNPROCESSABLE_ENTITY，真实沙盒旅程 2026-12-09）：订单状态确定性
+        // 错误（如 ORDER_NOT_APPROVED）—— capture 要么 201/200 完成、要么 202
+        // 异步、要么 422 拒绝 —— 422 = 可证明零状态变更（nothing moved）。
+        return {
+          kind: "failed",
+          code: paypalError.issue ?? paypalError.name ?? "provider_state_rejected",
+          message: "PayPal answered HTTP 422 (provably no state change); nothing moved.",
+        };
       }
       if (response.status === 409) {
         // 同键请求在途 / 重复键：另一个请求可能成功 —— 绝不能报 failed。
