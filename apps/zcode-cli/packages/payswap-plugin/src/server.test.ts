@@ -67,7 +67,7 @@ afterEach(async () => {
 });
 
 describe("tool registration (S1 upstream default shape)", () => {
-  it("registers exactly the six payswap_* tools, all readOnly-hinted", async () => {
+  it("registers exactly the seven payswap_* tools, all readOnly-hinted", async () => {
     const { client, server } = await connectClient({ [FINANCIAL_WORKSPACE_ENV]: "false" });
     closer = async () => {
       await client.close();

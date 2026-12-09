@@ -264,7 +264,7 @@ describe("payswap plugin bridge wiring (contract §0 migration, §6.2, §7.1; AD
     expect(sent.instanceId).toBe(tuple.PAYSWAP_BROKER_INSTANCE_ID);
   });
 
-  it("bridge mode: every tool maps 1:1 onto its operation (§7.1 closed table, no seventh op)", async () => {
+  it("bridge mode: every tool maps 1:1 onto its operation (§7.1 closed table, versioned op-7 extension)", async () => {
     const peer = await startTestPeer();
     activePeer = peer;
     const { bootState, tuple } = bootMaterial();
@@ -289,6 +289,7 @@ describe("payswap plugin bridge wiring (contract §0 migration, §6.2, §7.1; AD
       payswap_request_authorization: { intentId: "i-1" },
       payswap_get_execution_status: { executionId: "e-1" },
       payswap_get_account_overview: {},
+      payswap_get_control_surface: {},
     };
     for (const tool of TOOL_NAMES) {
       const result = await connection.client.callTool({
@@ -304,6 +305,7 @@ describe("payswap plugin bridge wiring (contract §0 migration, §6.2, §7.1; AD
       "compile_intent",
       "discover_routes",
       "get_account_overview",
+      "get_control_surface",
       "get_execution_status",
       "request_authorization",
     ]);
