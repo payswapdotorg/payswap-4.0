@@ -23,69 +23,77 @@
   main { padding: 24px; max-width: 760px; }
   h1 { font-size: 16px; font-weight: 600; margin: 0 0 8px; letter-spacing: 0.1px; }
   p.lede { font-size: 13px; line-height: 1.6; margin: 0 0 20px; opacity: 0.85; }
-  [data-payswap-panel] { font-size: 13px; line-height: 1.6; min-height: 48px; }
-  [data-payswap-panel] .card,
-  [data-payswap-panel] .row {
+  .section { font-size: 13px; font-weight: 600; margin: 22px 0 8px; letter-spacing: 0.1px; }
+  .payswap-view { font-size: 13px; line-height: 1.6; min-height: 48px; }
+  .payswap-view .card,
+  .payswap-view .row {
     border: 1px solid var(--border);
     border-radius: 10px;
     padding: 14px 16px;
     margin: 0 0 12px;
   }
-  [data-payswap-panel] .state { font-weight: 600; margin: 0 0 6px; }
-  [data-payswap-panel] p { margin: 6px 0; }
-  [data-payswap-panel] .meta { font-size: 11px; color: var(--muted); }
-  [data-payswap-panel] .meta.note { margin-bottom: 14px; }
-  [data-payswap-panel] .capability { color: var(--muted); }
-  [data-payswap-panel] .cid { font-size: 11px; color: var(--muted); font-family: ui-monospace, monospace; margin: 2px 0 8px; }
-  [data-payswap-panel] .badge {
+  .payswap-view .state { font-weight: 600; margin: 0 0 6px; }
+  .payswap-view p { margin: 6px 0; }
+  .payswap-view .meta { font-size: 11px; color: var(--muted); }
+  .payswap-view .meta.note { margin-bottom: 14px; }
+  .payswap-view .capability { color: var(--muted); }
+  .payswap-view .cid { font-size: 11px; color: var(--muted); font-family: ui-monospace, monospace; margin: 2px 0 8px; }
+  .payswap-view .badge {
     display: inline-block; font-size: 10px; padding: 1px 7px; margin-left: 4px;
     border: 1px solid var(--border); border-radius: 999px; vertical-align: 1px; color: var(--muted);
   }
-  [data-payswap-panel] .name { font-weight: 600; }
-  [data-payswap-panel] .name.mono { font-family: ui-monospace, monospace; font-weight: 500; }
-  [data-payswap-panel] .not-read { color: var(--muted); font-style: italic; }
-  [data-payswap-panel] .no-data { color: var(--muted); }
-  [data-payswap-panel] .empty { color: var(--muted); }
-  [data-payswap-panel] .detail { color: var(--muted); font-family: ui-monospace, monospace; font-size: 11px; overflow-wrap: anywhere; }
-  [data-payswap-panel] .host-says { color: var(--muted); font-size: 12px; }
-  [data-payswap-panel] h3 { font-size: 12px; font-weight: 600; margin: 10px 0 4px; }
-  [data-payswap-panel] .category { margin: 8px 0 0; padding-left: 10px; border-left: 2px solid var(--border); }
-  [data-payswap-panel] dl { display: grid; grid-template-columns: auto 1fr; gap: 2px 10px; margin: 4px 0; }
-  [data-payswap-panel] dt { color: var(--muted); }
-  [data-payswap-panel] dd { margin: 0; }
-  [data-payswap-panel] .amount { font-family: ui-monospace, monospace; white-space: nowrap; margin-right: 8px; }
-  [data-payswap-panel] table { border-collapse: collapse; width: 100%; margin: 4px 0; font-size: 12px; }
-  [data-payswap-panel] th { text-align: left; color: var(--muted); font-weight: 500; padding: 2px 10px 2px 0; }
-  [data-payswap-panel] td { padding: 2px 10px 2px 0; vertical-align: top; overflow-wrap: anywhere; }
-  [data-payswap-panel] .more { color: var(--muted); font-size: 11px; }
-  [data-payswap-panel] button.refresh {
+  .payswap-view .name { font-weight: 600; }
+  .payswap-view .name.mono { font-family: ui-monospace, monospace; font-weight: 500; }
+  .payswap-view .not-read { color: var(--muted); font-style: italic; }
+  .payswap-view .no-data { color: var(--muted); }
+  .payswap-view .empty { color: var(--muted); }
+  .payswap-view .detail { color: var(--muted); font-family: ui-monospace, monospace; font-size: 11px; overflow-wrap: anywhere; }
+  .payswap-view .host-says { color: var(--muted); font-size: 12px; }
+  .payswap-view h3 { font-size: 12px; font-weight: 600; margin: 10px 0 4px; }
+  .payswap-view .category { margin: 8px 0 0; padding-left: 10px; border-left: 2px solid var(--border); }
+  .payswap-view dl { display: grid; grid-template-columns: auto 1fr; gap: 2px 10px; margin: 4px 0; }
+  .payswap-view dt { color: var(--muted); }
+  .payswap-view dd { margin: 0; }
+  .payswap-view .amount { font-family: ui-monospace, monospace; white-space: nowrap; margin-right: 8px; }
+  .payswap-view table { border-collapse: collapse; width: 100%; margin: 4px 0; font-size: 12px; }
+  .payswap-view th { text-align: left; color: var(--muted); font-weight: 500; padding: 2px 10px 2px 0; }
+  .payswap-view td { padding: 2px 10px 2px 0; vertical-align: top; overflow-wrap: anywhere; }
+  .payswap-view .more { color: var(--muted); font-size: 11px; }
+  .payswap-view .cs-item { border: 1px solid var(--border); border-radius: 10px; padding: 14px 16px; margin: 0 0 12px; }
+  .payswap-view button.refresh {
     font: inherit; font-size: 12px; padding: 4px 14px; border-radius: 8px;
     border: 1px solid var(--border); background: transparent; color: var(--fg); cursor: pointer;
   }
-  [data-payswap-panel] button.refresh:hover { background: var(--border); }
+  .payswap-view button.refresh:hover { background: var(--border); }
   footer { margin-top: 16px; font-size: 11px; opacity: 0.55; }
 </style>
 </head>
 <body>
 <main>
   <h1>PaySwap Financial Workspace</h1>
-  <p class="lede">Connected accounts, balances and capability overviews — redacted, evidence-based.<br>已连接账户、余额与能力概览——脱敏、以证据为准。</p>
-  <div data-payswap-panel></div>
+  <p class="lede">Connected accounts, balances and capability overviews — redacted, evidence-based. The money movement control surface projects declared intents with the host's eleven-state view.<br>已连接账户、余额与能力概览——脱敏、以证据为准。资金移动控制面按宿主的十一态视图呈现已声明的意图。</p>
+  <h2 class="section">Accounts and balances</h2>
+  <div data-payswap-panel class="payswap-view"></div>
+  <h2 class="section">Money movement control surface</h2>
+  <div data-payswap-control-surface class="payswap-view"></div>
   <footer>PaySwap surfaces are informational only (Class A). Money approval is never rendered by a plugin surface.</footer>
 </main>
 <script>
-  // 静态启动错误钩子：页面脚本崩在首次渲染前时，把失败呈现在面板容器里（typed
+  // 静态启动错误钩子：页面脚本崩在首次渲染前时，把失败呈现在两个视图容器里（typed
   // unavailable —— 永不白屏、永不静默）。零依赖；正常运行时永不触达。
   window.addEventListener("error", function (event) {
-    var panel = document.querySelector("[data-payswap-panel]");
-    if (panel && !panel.hasAttribute("data-payswap-started")) {
-      panel.setAttribute("data-payswap-state", "unavailable");
-      panel.setAttribute("data-payswap-reason", "transport");
-      panel.innerHTML =
-        '<div class="card" data-payswap-state="unavailable" data-payswap-reason="transport">' +
-        '<div class="state">The panel page failed to start</div>' +
-        '<p class="detail"></p></div>';
-      panel.querySelector(".detail").textContent = String(event.message || "unknown error");
+    var selectors = ["[data-payswap-panel]", "[data-payswap-control-surface]"];
+    for (var i = 0; i < selectors.length; i += 1) {
+      var panel = document.querySelector(selectors[i]);
+      if (panel && !panel.hasAttribute("data-payswap-started")) {
+        panel.setAttribute("data-payswap-state", "unavailable");
+        panel.setAttribute("data-payswap-reason", "transport");
+        panel.innerHTML =
+          '<div class="card" data-payswap-state="unavailable" data-payswap-reason="transport">' +
+          '<div class="state">The panel page failed to start</div>' +
+          '<p class="detail"></p></div>';
+        panel.querySelector(".detail").textContent = String(event.message || "unknown error");
+      }
     }
   });
 </script>

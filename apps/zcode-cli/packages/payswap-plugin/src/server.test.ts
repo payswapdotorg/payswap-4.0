@@ -197,6 +197,7 @@ describe("Class A informational surfaces (P0 addendum §1.6.0)", () => {
     // 页面骨架锚点（E2E 与宿主脚本都按这些锚点寻址）。
     expect(html).toContain("<h1>PaySwap Financial Workspace</h1>");
     expect(html).toContain("data-payswap-panel");
+    expect(html).toContain("data-payswap-control-surface");
     expect(html).toContain('data-payswap-action="refresh"');
     // 构建期页面内联的是脚本（数据只在运行时经工具到达）—— **script 外**的静态 HTML
     // 永不携带任何回答/占位数据形状（内联 bundle 里的同名标识符是页面自身代码）。

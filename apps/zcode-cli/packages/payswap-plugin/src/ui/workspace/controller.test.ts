@@ -17,11 +17,18 @@
  */
 
 import { describe, expect, it } from "vitest";
-import { createWorkspacePanelController } from "./controller.js";
+import {
+  createControlSurfacePanelController,
+  createWorkspacePanelController,
+} from "./controller.js";
 import {
   renderWorkspacePanel,
   type WorkspacePanelView,
 } from "./model.js";
+import {
+  renderControlSurfacePanel,
+  type ControlSurfacePanelView,
+} from "./controlSurfaceModel.js";
 
 interface PendingCall {
   promise: Promise<unknown>;
@@ -166,5 +173,143 @@ describe("P8 wave A3 workspace panel controller", () => {
     const h = harness();
     expect(h.last()).toBe("");
     expect(h.controller.view()).toEqual({ state: "loading" });
+  });
+});
+
+const SURFACE_NOW = "2026-12-09T12:00:00.000Z";
+
+function controlSurfaceBasis(overrides: Partial<Record<string, unknown>> = {}) {
+  return {
+    routePresent: true,
+    recipientVerified: true,
+    grantPresent: true,
+    consentOutstanding: false,
+    consentRefused: false,
+    offerOutstanding: false,
+    executionStage: "none",
+    reconciliationVerdict: null,
+    recipientRefusalCode: null,
+    ...overrides,
+  };
+}
+
+function controlSurfaceItem(intentId: string) {
+  return {
+    intentId,
+    kind: "send",
+    displayState: "authorized",
+    basis: controlSurfaceBasis(),
+  };
+}
+
+function surfaceResult(items: unknown[]): unknown {
+  return {
+    content: [
+      {
+        type: "text",
+        text: JSON.stringify({
+          kind: "control_surface",
+          view: {
+            schemaVersion: 1,
+            generatedAt: SURFACE_NOW,
+            workspaceId: "workspace-e2e",
+            items,
+          },
+        }),
+      },
+    ],
+  };
+}
+
+function surfaceView(items: unknown[]): ControlSurfacePanelView {
+  return {
+    state: "control-surface",
+    schemaVersion: 1,
+    generatedAt: SURFACE_NOW,
+    items: items as Extract<ControlSurfacePanelView, { state: "control-surface" }>["items"],
+  };
+}
+
+function controlSurfaceHarness() {
+  const painted: string[] = [];
+  const calls: PendingCall[] = [];
+  const controller = createControlSurfacePanelController({
+    callTool: () => {
+      let resolve!: (value: unknown) => void;
+      let reject!: (reason: unknown) => void;
+      const promise = new Promise<unknown>((res, rej) => {
+        resolve = res;
+        reject = rej;
+      });
+      calls.push({ promise, resolve, reject });
+      return promise;
+    },
+    render: (html) => {
+      painted.push(html);
+    },
+  });
+  return { controller, calls, last: () => painted.at(-1) ?? "" };
+}
+
+describe("P8 wave I-b control-surface panel controller", () => {
+  it("C9: a read paints loading synchronously, then the strict control-surface view", async () => {
+    const h = controlSurfaceHarness();
+    const reading = h.controller.read();
+    expect(h.last()).toBe(renderControlSurfacePanel({ state: "loading" }, "en"));
+    h.calls[0]?.resolve(surfaceResult([controlSurfaceItem("intent-1")]));
+    await reading;
+    expect(h.last()).toBe(renderControlSurfacePanel(surfaceView([controlSurfaceItem("intent-1")]), "en"));
+    expect(h.controller.view()).toMatchObject({ state: "control-surface" });
+  });
+
+  it("C10: a refusal replaces the whole rendered surface — zero items survive", async () => {
+    const h = controlSurfaceHarness();
+    h.controller.show(surfaceView([controlSurfaceItem("intent-old")]));
+    expect(h.last()).toContain('data-payswap-intent-id="intent-old"');
+    const reading = h.controller.read();
+    h.calls[0]?.resolve(refusalResult("protected_data_revoked"));
+    await reading;
+    expect(h.last()).toContain('data-payswap-refusal="protected_data_revoked"');
+    expect(h.last()).not.toContain("intent-old");
+    expect(h.last()).not.toContain("data-payswap-intent-id");
+  });
+
+  it("C11: only the newest control-surface read may present", async () => {
+    const h = controlSurfaceHarness();
+    const older = h.controller.read();
+    const newer = h.controller.read();
+    h.calls[1]?.resolve(surfaceResult([controlSurfaceItem("intent-newer")]));
+    await newer;
+    const newestHtml = h.last();
+    expect(newestHtml).toContain('data-payswap-intent-id="intent-newer"');
+    h.calls[0]?.resolve(surfaceResult([controlSurfaceItem("intent-older")]));
+    await older;
+    expect(h.last()).toBe(newestHtml);
+  });
+
+  it("C12: a zh host context re-renders the current surface in Chinese — no re-read", async () => {
+    const h = controlSurfaceHarness();
+    const reading = h.controller.read();
+    h.calls[0]?.resolve(surfaceResult([controlSurfaceItem("intent-1")]));
+    await reading;
+    h.controller.hostContextChanged("zh");
+    expect(h.last()).toBe(renderControlSurfacePanel(surfaceView([controlSurfaceItem("intent-1")]), "zh"));
+    expect(h.calls).toHaveLength(1);
+  });
+
+  it("C13: a throwing call is typed unavailable and construction has zero side effects", async () => {
+    const h = controlSurfaceHarness();
+    expect(h.last()).toBe("");
+    expect(h.controller.view()).toEqual({ state: "loading" });
+    const reading = h.controller.read();
+    h.calls[0]?.reject(new Error("Request timed out"));
+    await reading;
+    expect(h.controller.view()).toEqual({
+      state: "unavailable",
+      reason: "transport",
+      detail: "Request timed out",
+    });
+    h.controller.hostContextChanged("en");
+    expect(h.calls).toHaveLength(1);
   });
 });
