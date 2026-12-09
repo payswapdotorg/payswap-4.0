@@ -198,11 +198,7 @@ export type PayswapReaderBridgeRequest =
       readonly connectionIds?: readonly string[];
     }
   | {
-      /**
-       * P8 wave I-b-1：统一资金移动控制面读缝请求 —— sessionId hint 透传 + host 解析
-       * scope 跨桥（桥不裁决）；`intentIds` 缺席 = 聚合模式（法则单一事实源
-       * `payswapControlSurfaceParamsSchema` —— 模型永不自定访问范围、永不供权威快照）。
-       */
+      /** P8 wave I-b-1：控制面读缝请求 —— 法则全文住 control-surface.ts「P8 wave I-b-1」。 */
       readonly kind: typeof PAYSWAP_READER_BRIDGE_REQUEST_KIND;
       readonly callId: string;
       readonly op: "control_surface";
@@ -341,8 +337,7 @@ export const payswapReaderBridgeRequestSchema = z.discriminatedUnion("op", [
       connectionIds: payswapWorkspaceConnectionIdsSchema.optional(),
     })
     .strict(),
-  // P8 wave I-b-1：intentIds 法则单一事实源内嵌（payswapControlSurfaceParamsSchema ——
-  // strict + 重复/上限即拒；违例 = 请求非法 → 服务端静默忽略，法则 4 同款）。
+  // P8 wave I-b-1：intentIds 法则单一事实源内嵌（违例 → 静默忽略，法则 4 同款）。
   z
     .object({
       kind: z.literal(PAYSWAP_READER_BRIDGE_REQUEST_KIND),
@@ -547,12 +542,7 @@ export const PAYSWAP_READER_BRIDGE_DEFAULT_INTENT_TIMEOUT_MS = 60_000;
  */
 export const PAYSWAP_READER_BRIDGE_DEFAULT_WORKSPACE_TIMEOUT_MS = 300_000;
 
-/**
- * control surface 面的缩放缺省（ms；P8 wave I-b 桥时限法则）：该面是纯本地 durable
- * 读（意图投影 + recipient 解析 + 门裁决，零 provider IO、零凭据触达）—— 60 s 与
- * intent 面的「无 provider 读」档同源；更慢以诚实 `timeout` 收场（只读、幂等 ——
- * 调用方可经显式 `intentIds` 收窄重读）。调整需实测记录。
- */
+/** control surface 面的缩放缺省（ms；P8 wave I-b 桥时限 —— 纯本地 durable 读；调整需实测记录）。 */
 export const PAYSWAP_READER_BRIDGE_DEFAULT_CONTROL_SURFACE_TIMEOUT_MS = 60_000;
 
 export function payswapReaderBridgeValueSchemaFor(op: PayswapReaderBridgeRequest["op"]): z.ZodType {
@@ -573,8 +563,6 @@ export function payswapReaderBridgeValueSchemaFor(op: PayswapReaderBridgeRequest
       // P8 wave A2：值法则 = wave A wire（两端口各校一次 —— 法则 4 + stub 再校）。
       return payswapWorkspaceOverviewSchema;
     case "control_surface":
-      // P8 wave I-b-1：值法则 = wave I-a assemble 结果 wire（值 schema 住
-      // control-surface.ts —— strict，两端口各校一次）。
       return payswapControlSurfaceAssembleResultSchema;
   }
 }
@@ -629,14 +617,7 @@ export interface PayswapReaderBridgeServerOptions {
     input: { connectionIds?: readonly string[] },
     context: { sessionId: string; resolvedScope: PayswapResolvedIntentScope },
   ): Promise<PayswapWorkspaceOverviewWire>;
-  /**
-   * P8 wave I-b-1：统一资金移动控制面 face（生产装配 = desktop main 的 durable
-   * 控制面组装，accountRuntimeWiring 法则 9；缺席语义同上 —— 诚实 reader_error）。
-   * context 携带跨桥的 host 解析 scope —— face 自己做属主门（desktop 法则 8 原样，
-   * 非属主在触达任何 store/凭据之前抛出）；受保护读门拒绝与 overflow = assemble
-   * 结果 refused 臂**原值上网**（typed 权威答案，永不吞成 reader_error）。值过
-   * assemble-result wire schema 后才上端口（法则 4）。
-   */
+  /** P8 wave I-b-1：控制面 face —— 属主门原样 + refused 臂原值上网（法则全文住 control-surface.ts）。 */
   controlSurfaceReader?(
     input: { intentIds?: readonly string[] },
     context: { sessionId: string; resolvedScope: PayswapResolvedIntentScope },
@@ -741,8 +722,7 @@ export function servePayswapReaderBridge(
             );
           } else if (parsed.op === "control_surface") {
             if (options.controlSurfaceReader === undefined) {
-              // 法则 4 同款：control surface face 未接线是配置事实 —— 诚实
-              // reader_error（不伪装 timeout）。
+              // 法则 4 同款：face 未接线是配置事实 —— 诚实 reader_error。
               options.port.post({
                 kind: PAYSWAP_READER_BRIDGE_RESPONSE_KIND,
                 callId: parsed.callId,
@@ -753,14 +733,10 @@ export function servePayswapReaderBridge(
               });
               return;
             }
-            // P8 wave I-b-1：refused 臂 = assemble 结果原值上网（typed 权威答案，
-            // 永不吞成 reader_error —— 门拒绝/溢出/输入无效都经值校验后携带）。
+            // P8 wave I-b-1：refused 臂 = assemble 结果原值上网（typed 权威答案）。
             value = await options.controlSurfaceReader(
               parsed.intentIds === undefined ? {} : { intentIds: parsed.intentIds },
-              {
-                sessionId: parsed.sessionId,
-                resolvedScope: parsed.resolvedScope,
-              },
+              { sessionId: parsed.sessionId, resolvedScope: parsed.resolvedScope },
             );
           } else {
             if (options.intentOpportunityReader === undefined) {
