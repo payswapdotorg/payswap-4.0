@@ -3799,3 +3799,15 @@ export {
   type PayswapDurableStateProduction,
   type PayswapProductionExecutionSagaDependencies,
 } from "#src/payswap/index.js";
+
+// PaySwap P8 wave I-b: the production control-surface assembly (host authority readers
+// + host context -> the wave I-a store projection consumed verbatim; no second engine).
+export {
+  createPayswapControlSurfaceAssembly,
+  derivePayswapControlSurfaceGrantSnapshot,
+  PayswapControlSurfaceAssemblyError,
+  type PayswapControlSurfaceAssembleParams,
+  type PayswapControlSurfaceAssemblyDependencies,
+  type PayswapControlSurfaceAssemblyResult,
+  type PayswapControlSurfaceAuthorityReaders,
+} from "#src/payswap/index.js";

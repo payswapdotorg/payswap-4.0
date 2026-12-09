@@ -48,6 +48,18 @@
  *    桌面拓扑里连接记录是用户级全局的；多主体模型属 server 部署）；其它主体 → face
  *    抛出 → 桥 reader_error → dispatch internal_error（fail-closed、零行、零披露；
  *    账户服务永不被触达）。desktop 永不铸造 principal —— 只比对（P5 wave F 法则 A）。
+ * 9. **统一资金移动控制面 face 恰经本运行时（P8 wave I-b-1）**：桥的 `control_surface`
+ *    face = 法则 8 属主门**原样**（非属主在触达任何 store/凭据之前抛出）→ 现行
+ *    durable 装配的 `createPayswapControlSurfaceAssembly`（services 组装半）消费真实
+ *    权威快照：candidates 恒自 durable 投影（`listIntentProjections` —— 波 F 单一持久
+ *    权威）；recipient 证据恒经 `store.assembleControlSurface` 的 durable
+ *    `resolveRecipientRecord` 当席解析（§1.2 注册表替换）；grant 有效性恒由注入的
+ *    P7 grant ledger 绑定推导（caller 布尔结构性不可表达）；consent/offer/execution
+ *    快照经注入读取面（缺席 = 诚实空 basis，永不伪造 authorized）；routePresent 恒
+ *    false（route 供给 = 后续切片）。受保护读门拒绝与溢出 = assemble 结果 refused 臂
+ *    **原值上网**（typed 权威答案，永不吞成 reader_error）；face 时钟 = 运行时时钟
+ *    （intentRuntimeOptions.now 原样）。投影自身永不重算 eligibility、永不排名、永不
+ *    发明 grant、永不执行转账、永不宣告 settlement（wave I-a 法则原样）。
  */
 
 import {
@@ -56,10 +68,18 @@ import {
   type PayswapReaderBridgePort,
   type PayswapReaderBridgeServer,
 } from "@zcode/shared/payswap";
-import type { PayswapVerifiedRecipientEvidence, PayswapProtocolTrustContext } from "@zcode/shared/payswap";
-import type { PayswapParticipantCapabilityEvidence, PayswapRouteParticipantOffer } from "@zcode/shared/payswap";
+import type {
+  PayswapControlSurfaceAssembleResultWire,
+  PayswapProtocolTrustContext,
+  PayswapVerifiedRecipientEvidence,
+} from "@zcode/shared/payswap";
+import type {
+  PayswapParticipantCapabilityEvidence,
+  PayswapRouteParticipantOffer,
+} from "@zcode/shared/payswap";
 import {
   createPayswapAccountRuntime,
+  createPayswapControlSurfaceAssembly,
   createPayswapDurableStateProduction,
   createPayswapIntentRuntime,
   createPayswapProtocolRuntime,
@@ -73,10 +93,7 @@ import {
   getZCodeDataRootDir,
 } from "@zcode/services/node";
 import { randomBytes } from "node:crypto";
-import {
-  warmupPayswapPspRuntimeEnv,
-  type PayswapPspWarmupResult,
-} from "./accountWarmup.js";
+import { warmupPayswapPspRuntimeEnv, type PayswapPspWarmupResult } from "./accountWarmup.js";
 import type { PayswapPspKeyStore } from "./pspCredentialKeyStore.js";
 
 /** host 从已解析会话解析出的意图作用域（D4 —— 永不来自模型输入）。 */
@@ -93,7 +110,9 @@ export interface PayswapDesktopIntentScopeResolution {
  */
 export interface PayswapDesktopIntentResolvers {
   resolvePrincipal(sessionId: string): PayswapDesktopIntentScopeResolution | null;
-  resolveSenderCapability(senderConnectionId: string): PayswapCapabilityRecord | null | Promise<PayswapCapabilityRecord | null>;
+  resolveSenderCapability(
+    senderConnectionId: string,
+  ): PayswapCapabilityRecord | null | Promise<PayswapCapabilityRecord | null>;
   resolveRecipientEvidence(recipientId: string): PayswapVerifiedRecipientEvidence | null;
   /** wave V4 —— rail-bridge 参与方证据读取半（P4 wave 4）；缺席 = 诚实空。 */
   resolveParticipants?: () => readonly PayswapParticipantCapabilityEvidence[];
@@ -115,6 +134,40 @@ export interface PayswapDesktopIntentRuntimeOptions {
   stalenessMs?: number;
 }
 
+/**
+ * P8 wave I-b-1 —— 控制面 host 供图的注入读取半（journey/host 派生快照 —— 全部
+ * host 组装，模型陈述永不是证据；缺席 = 诚实空 basis，永不伪造 authorized）。
+ */
+export interface PayswapDesktopControlSurfaceOptions {
+  /** grant 快照（host 从 P7 grant ledger 绑定推导 —— 永不接受 caller 布尔）。 */
+  grantSnapshots?: (intent: {
+    readonly intentId: string;
+    readonly intentRevision: number;
+    readonly factsDigest: string;
+  }) => { readonly grantId: string; readonly valid: boolean } | undefined;
+  /** consent 权威快照（consent 权威 = host 所有 —— 快照缺席 ≠ granted）。 */
+  consentSnapshots?: (
+    intentId: string,
+  ) => { readonly state: "outstanding" | "granted" | "refused" } | undefined;
+  /** 参与方 offer 注册表快照（缺席 = 诚实空）。 */
+  offerSnapshots?: (
+    intentId: string,
+  ) => { readonly participantId: string; readonly committed: boolean } | undefined;
+  /** host 执行权威的逐意图阶段快照（缺席 = 诚实 none）。 */
+  executionSnapshots?: (intentId: string) =>
+    | {
+        readonly eligibilityPassed: boolean;
+        readonly provisioned: boolean;
+        readonly submittedAt?: string;
+        readonly readBackAt?: string;
+        readonly reconciliation?: {
+          readonly verdict: "settled" | "failed";
+          readonly contradiction: boolean;
+        };
+      }
+    | undefined;
+}
+
 export interface PayswapDesktopAccountRuntimeOptions {
   /** PSP 键 store（真实装配 = createPayswapPspKeyStore(safeStorage, platform, fs)）。 */
   keyStore: Pick<PayswapPspKeyStore, "ensureUnwrappedKey">;
@@ -131,6 +184,10 @@ export interface PayswapDesktopAccountRuntimeOptions {
   intentResolvers?: PayswapDesktopIntentResolvers;
   /** 意图运行时的时钟/铸造/新鲜度覆盖（全缺省 —— 法则 7）。 */
   intentRuntimeOptions?: PayswapDesktopIntentRuntimeOptions;
+  /**
+   * P8 wave I-b-1 —— 控制面 host 供图注入读取半（法则 9）。缺席 = 诚实空 basis。
+   */
+  controlSurfaceOptions?: PayswapDesktopControlSurfaceOptions;
   /**
    * P6 wave V2 —— 协议宿主信任上下文（操作员显式 provision：x402 网络 allowlist /
    * AP2 签发者锚 / MPP 通道锚）。缺省 = 不传 → 生产缺省 fail-closed 空集（全部
@@ -200,8 +257,7 @@ export function createPayswapDesktopAccountRuntime(
   // safeStorage 解包键永远不会为保管路径物化进 main 内存（refusing port 不读
   // env；预热产物只会是不可达的旧表面）。keyAvailable 恒 false → 运行时恰
   // 装配一次（keyAvailable 不变化，法则 1 的单实例仍然成立）。
-  const custodianRequired =
-    options.runtimeDependencies?.credentialCustody === "custodian-required";
+  const custodianRequired = options.runtimeDependencies?.credentialCustody === "custodian-required";
   const accountNow = options.runtimeDependencies?.now;
   // 法则 6：协议运行时恰装配一次 —— 与账户运行时的按需重建互不相干。P6 wave V2：
   // 操作员可在装配面显式 provision 信任上下文（缺省不传 = fail-closed 空集）。
@@ -218,6 +274,9 @@ export function createPayswapDesktopAccountRuntime(
       lookupIntentByAdmission: (input) => getDurableState().store.lookupIntentByAdmission(input),
     },
   });
+  // 法则 7/9：face 时钟单一来源（运行时时钟 —— intentRuntimeOptions.now 原样；缺省
+  // 真实时钟）。意图运行时与控制面组装共用（法则 9「face 时钟 = 运行时时钟」）。
+  const intentNowSource = options.intentRuntimeOptions?.now ?? (() => new Date().toISOString());
   // 法则 7：意图运行时恰装配一次（resolvers 在位时；纯内存构造）。resolvers
   // 缺席 → 意图面不接线（桥的诚实 reader_error）—— 不发明缺省 principal。
   const intentResolvers = options.intentResolvers;
@@ -236,7 +295,7 @@ export function createPayswapDesktopAccountRuntime(
           resolveParticipantOffers: (routeId) =>
             intentResolvers.resolveParticipantOffers?.(routeId) ?? [],
           resolveFxConversions: () => intentResolvers.resolveFxConversions?.() ?? [],
-          now: options.intentRuntimeOptions?.now ?? (() => new Date().toISOString()),
+          now: intentNowSource,
           idMinter: options.intentRuntimeOptions?.idMinter ?? mintPayswapIntentId,
           ...(options.intentRuntimeOptions?.stalenessMs !== undefined
             ? { stalenessMs: options.intentRuntimeOptions.stalenessMs }
@@ -320,6 +379,62 @@ export function createPayswapDesktopAccountRuntime(
             now: accountNow ?? (() => new Date().toISOString()),
           }).overview(input);
         },
+        // 法则 9（P8 wave I-b-1）：控制面 face —— 属主门原样（非属主在触达任何
+        // store/凭据之前抛出）→ 现行 durable 装配的控制面组装（services 组装半），
+        // candidates 恒自 durable 投影、recipient 恒经 durable 解析、journey/host
+        // 快照经注入读取面（缺席 = 诚实空）。refused 臂 = typed 值原值上网。
+        controlSurfaceReader: async (input, context) => {
+          if (context.resolvedScope.principalId !== PAYSWAP_LOCAL_DESKTOP_PRINCIPAL_ID) {
+            throw new Error(
+              "payswap control surface: the resolved principal does not own the desktop connection store",
+            );
+          }
+          const assembly = createPayswapControlSurfaceAssembly({
+            store: getDurableState().store,
+            now: intentNowSource,
+            ...(options.controlSurfaceOptions === undefined
+              ? {}
+              : { readers: options.controlSurfaceOptions }),
+          });
+          const result = assembly.assemble({
+            workspaceId: context.resolvedScope.workspaceKey,
+            principalId: context.resolvedScope.principalId,
+            ...(input.intentIds === undefined ? {} : { intentIds: input.intentIds }),
+          });
+          if (result.status === "refused") {
+            if (result.code === "control_surface_input_invalid") {
+              // I-b law：input_invalid 是 host 装配缺陷的 typed 内部信号 —— 永不上
+              // wire（对外 = internal_error 的桥 face 抛出链原样）。
+              throw new Error("payswap control surface assembly produced an invalid input");
+            }
+            return { status: "refused", code: result.code };
+          }
+          const wireResult: PayswapControlSurfaceAssembleResultWire = {
+            status: "ok",
+            surface: {
+              workspaceId: result.surface.workspaceId,
+              principalId: result.surface.principalId,
+              generatedAt: result.surface.generatedAt,
+              items: result.surface.items.map((item) => ({
+                intentId: item.intentId,
+                kind: item.kind,
+                displayState: item.displayState,
+                basis: {
+                  routePresent: item.basis.routePresent,
+                  recipientVerified: item.basis.recipientVerified,
+                  grantPresent: item.basis.grantPresent,
+                  consentOutstanding: item.basis.consentOutstanding,
+                  consentRefused: item.basis.consentRefused,
+                  offerOutstanding: item.basis.offerOutstanding,
+                  executionStage: item.basis.executionStage,
+                  reconciliationVerdict: item.basis.reconciliationVerdict,
+                  recipientRefusalCode: item.basis.recipientRefusalCode,
+                },
+              })),
+            },
+          };
+          return wireResult;
+        },
         ...(intentRuntime === null
           ? {}
           : {
@@ -335,7 +450,11 @@ export function createPayswapDesktopAccountRuntime(
               // P6 wave O/O2：multi-intent 机会发现 face（同一 intent 运行时 ——
               // 单注册表；机会恒 executable:false）。
               intentOpportunityReader: (intentId, context) =>
-                intentRuntime.discoverOpportunities(intentId, context.sessionId, context.resolvedScope),
+                intentRuntime.discoverOpportunities(
+                  intentId,
+                  context.sessionId,
+                  context.resolvedScope,
+                ),
             }),
       });
     },

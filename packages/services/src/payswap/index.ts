@@ -430,3 +430,17 @@ export {
   type PayswapDurableControlSurfaceFaces,
   type PayswapDurableControlSurfaceFacesDependencies,
 } from "./durableStateControlSurface.js";
+
+// PaySwap P8 wave I-b（shared CONTRACT「P8 wave I-b」）：控制面生产组装半 ——
+// host 权威读取半 + host 上下文 → wave I-a `store.assembleControlSurface` 原样消费
+// （不是第二引擎）；grant 有效性恒从 P7 grant ledger 绑定推导（单一匹配实现复用）；
+// journey/host 快照经注入读取面（缺席 = 诚实空 basis，永不伪造 authorized）。
+export {
+  createPayswapControlSurfaceAssembly,
+  derivePayswapControlSurfaceGrantSnapshot,
+  PayswapControlSurfaceAssemblyError,
+  type PayswapControlSurfaceAssembleParams,
+  type PayswapControlSurfaceAssemblyDependencies,
+  type PayswapControlSurfaceAssemblyResult,
+  type PayswapControlSurfaceAuthorityReaders,
+} from "./controlSurfaceAssembly.js";

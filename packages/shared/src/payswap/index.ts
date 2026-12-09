@@ -52,6 +52,9 @@ export * from "./provider-auth-specs.js";
 export * from "./account-connection-rpc.js";
 export * from "./account-data.js";
 export * from "./workspace-overview.js";
+// P8 wave I-b：控制面版本化闭契约 wire（闭集单一事实源迁入地 —— services 反向
+// re-export；Node-free，面板直入包子路径同源）。
+export * from "./control-surface.js";
 // P8 wave A2：本地桌面主体标识的单一事实源自 bootstrap 迁入（desktop 桥 face 的 scope 门
 // 要做隔离比对 —— bootstrap 包不可被 desktop 依赖）。
 export * from "./local-principal.js";

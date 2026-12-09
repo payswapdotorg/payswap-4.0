@@ -9,6 +9,7 @@ import type { PayswapConnectionStatusProjection } from "./account-connection.js"
 import type { PayswapAccountOverviewDetail } from "./account-data.js";
 import type { PayswapOpportunityDiscoveryWireData } from "./opportunity.js";
 import type { PayswapWorkspaceOverviewWire } from "./workspace-overview.js";
+import type { PayswapControlSurfaceAssembleResultWire } from "./control-surface.js";
 import type {
   PayswapIntentCheckData,
   PayswapIntentCompileData,
@@ -17,6 +18,7 @@ import type {
   PayswapRouteDiscoveryWireData,
 } from "./operations.js";
 import {
+  PAYSWAP_READER_BRIDGE_DEFAULT_CONTROL_SURFACE_TIMEOUT_MS,
   PAYSWAP_READER_BRIDGE_DEFAULT_DETAIL_TIMEOUT_MS,
   PAYSWAP_READER_BRIDGE_DEFAULT_INTENT_TIMEOUT_MS,
   PAYSWAP_READER_BRIDGE_DEFAULT_TIMEOUT_MS,
@@ -80,6 +82,16 @@ export interface PayswapReaderBridgeClient {
     sessionId: string,
     resolvedScope: PayswapResolvedIntentScope,
   ): Promise<PayswapWorkspaceOverviewWire>;
+  /**
+   * P8 wave I-b-1：统一资金移动控制面的桥形态（sessionId hint + host-resolved
+   * scope；`intentIds` 缺席 = 聚合模式）。值过 assemble-result wire schema（再校
+   * 一次）—— ok/refused 都是 typed 值（门拒绝/溢出/输入无效永不 reader_error）。
+   */
+  controlSurface(input: {
+    sessionId: string;
+    resolvedScope: PayswapResolvedIntentScope;
+    intentIds?: readonly string[];
+  }): Promise<PayswapControlSurfaceAssembleResultWire>;
   /** 端口终结：全部挂起 port_closed、退订、后续呼叫立即拒绝。 */
   dispose(): void;
 }
@@ -136,16 +148,24 @@ export function createPayswapReaderBridgeClient(
         ? PAYSWAP_READER_BRIDGE_DEFAULT_DETAIL_TIMEOUT_MS
         : request.op === "workspace_overview"
           ? PAYSWAP_READER_BRIDGE_DEFAULT_WORKSPACE_TIMEOUT_MS
-          : request.op === "compile_intent" ||
-              request.op === "check_intent_eligibility" ||
-              request.op === "discover_routes" ||
-              request.op === "discover_opportunities"
-            ? PAYSWAP_READER_BRIDGE_DEFAULT_INTENT_TIMEOUT_MS
-            : PAYSWAP_READER_BRIDGE_DEFAULT_TIMEOUT_MS);
+          : request.op === "control_surface"
+            ? // P8 wave I-b：专用缩放缺省（纯本地 durable 读 —— 60 s）。
+              PAYSWAP_READER_BRIDGE_DEFAULT_CONTROL_SURFACE_TIMEOUT_MS
+            : request.op === "compile_intent" ||
+                request.op === "check_intent_eligibility" ||
+                request.op === "discover_routes" ||
+                request.op === "discover_opportunities"
+              ? PAYSWAP_READER_BRIDGE_DEFAULT_INTENT_TIMEOUT_MS
+              : PAYSWAP_READER_BRIDGE_DEFAULT_TIMEOUT_MS);
     const promise = new Promise<T>((resolve, reject) => {
       const timer = setTimeout(() => {
         pending.delete(callId);
-        reject(new PayswapReaderBridgeError("timeout", `bridge call ${request.op} timed out after ${budgetMs}ms`));
+        reject(
+          new PayswapReaderBridgeError(
+            "timeout",
+            `bridge call ${request.op} timed out after ${budgetMs}ms`,
+          ),
+        );
       }, budgetMs);
       pending.set(callId, {
         op: request.op,
@@ -172,7 +192,11 @@ export function createPayswapReaderBridgeClient(
         op: "detail",
         connectionId,
       }),
-    compileIntent: (draft: PayswapIntentCompileParams, sessionId: string, resolvedScope: PayswapResolvedIntentScope) =>
+    compileIntent: (
+      draft: PayswapIntentCompileParams,
+      sessionId: string,
+      resolvedScope: PayswapResolvedIntentScope,
+    ) =>
       call<PayswapIntentCompileData>({
         kind: PAYSWAP_READER_BRIDGE_REQUEST_KIND,
         callId: mintCallId(),
@@ -181,7 +205,11 @@ export function createPayswapReaderBridgeClient(
         resolvedScope,
         draft,
       }),
-    checkIntentEligibility: (intentId: string, sessionId: string, resolvedScope: PayswapResolvedIntentScope) =>
+    checkIntentEligibility: (
+      intentId: string,
+      sessionId: string,
+      resolvedScope: PayswapResolvedIntentScope,
+    ) =>
       call<PayswapIntentCheckData | PayswapIntentUnknownData>({
         kind: PAYSWAP_READER_BRIDGE_REQUEST_KIND,
         callId: mintCallId(),
@@ -190,7 +218,11 @@ export function createPayswapReaderBridgeClient(
         resolvedScope,
         intentId,
       }),
-    discoverRoutes: (intentId: string, sessionId: string, resolvedScope: PayswapResolvedIntentScope) =>
+    discoverRoutes: (
+      intentId: string,
+      sessionId: string,
+      resolvedScope: PayswapResolvedIntentScope,
+    ) =>
       call<PayswapRouteDiscoveryWireData>({
         kind: PAYSWAP_READER_BRIDGE_REQUEST_KIND,
         callId: mintCallId(),
@@ -199,7 +231,11 @@ export function createPayswapReaderBridgeClient(
         resolvedScope,
         intentId,
       }),
-    discoverOpportunities: (intentId: string, sessionId: string, resolvedScope: PayswapResolvedIntentScope) =>
+    discoverOpportunities: (
+      intentId: string,
+      sessionId: string,
+      resolvedScope: PayswapResolvedIntentScope,
+    ) =>
       call<PayswapOpportunityDiscoveryWireData>({
         kind: PAYSWAP_READER_BRIDGE_REQUEST_KIND,
         callId: mintCallId(),
@@ -217,6 +253,17 @@ export function createPayswapReaderBridgeClient(
         sessionId,
         resolvedScope,
         ...(connectionIds === undefined ? {} : { connectionIds }),
+      }),
+    // P8 wave I-b-1：聚合模式不携带 intentIds 键（absent = 全部 durable intent 投影）——
+    // 与服务端 optional 法则同形（payswapControlSurfaceParamsSchema 单一事实源）。
+    controlSurface: ({ sessionId: hintSessionId, resolvedScope, intentIds }) =>
+      call<PayswapControlSurfaceAssembleResultWire>({
+        kind: PAYSWAP_READER_BRIDGE_REQUEST_KIND,
+        callId: mintCallId(),
+        op: "control_surface",
+        sessionId: hintSessionId,
+        resolvedScope,
+        ...(intentIds === undefined ? {} : { intentIds }),
       }),
     dispose() {
       disposed = true;

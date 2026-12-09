@@ -26,6 +26,7 @@ import { join } from "node:path";
 import type { ApiClient, ApiRequestInit } from "@zcode/shared";
 import {
   createPayswapReaderBridgeClient,
+  PAYSWAP_LOCAL_DESKTOP_PRINCIPAL_ID,
   PAYSWAP_READER_BRIDGE_REQUEST_KIND,
   servePayswapReaderBridge,
   type PayswapReaderBridgeServer,
@@ -40,7 +41,10 @@ import { afterEach, describe, expect, it } from "vitest";
 
 const NOW = "2026-12-07T17:00:00.000Z";
 const WORKSPACE = "ws-i1";
-const PRINCIPAL = "principal-i1";
+// 属主 = 本地桌面主体（法则 8 属主门原样 —— production 的 resolvedScope.principalId
+// 恒为该常量；RED 电池原 fixture 值「principal-i1」与属主门法则不一致，随 merge 后
+// 立法逐字对齐 —— 断言意图不变：属主应答、非属主抛出）。
+const PRINCIPAL = PAYSWAP_LOCAL_DESKTOP_PRINCIPAL_ID;
 const PRINCIPAL_OTHER = "principal-other";
 const SCOPE = { principalId: PRINCIPAL, workspaceKey: WORKSPACE };
 const SCOPE_OTHER = { principalId: PRINCIPAL_OTHER, workspaceKey: WORKSPACE };
@@ -57,10 +61,19 @@ const createdDirs: string[] = [];
 const openServers: PayswapReaderBridgeServer[] = [];
 const openClients: Array<ReturnType<typeof createPayswapReaderBridgeClient>> = [];
 const openStores: Array<ReturnType<typeof createPayswapDurableStateStore>> = [];
+const openRuntimes: Array<{ dispose: () => void }> = [];
 
 afterEach(async () => {
   for (const client of openClients.splice(0)) client.dispose();
   for (const server of openServers.splice(0)) server.stop();
+  // 受监督运行时的 durable 装配（法则 6/9 持库）先于目录删除关闭（Windows 句柄）。
+  for (const runtime of openRuntimes.splice(0)) {
+    try {
+      runtime.dispose();
+    } catch {
+      // 清理尽力而为。
+    }
+  }
   for (const store of openStores.splice(0)) {
     try {
       store.close();
@@ -149,13 +162,16 @@ async function assembleWiring(options?: {
       ? {}
       : { controlSurfaceOptions: { executionSnapshots: options.executionSnapshots } }),
   });
+  openRuntimes.push(runtime);
   const [serverPort, clientPort] = createPairedPorts();
   const server = runtime.serve(serverPort);
   openServers.push(server);
   const client = createPayswapReaderBridgeClient({ port: clientPort, timeoutMs: 5_000 });
   openClients.push(client);
+  // seed 库 = 受监督运行时的同一 durable 文件（getZCodeDataRootDir = <base>/.zcode；
+  // 路径派生用仓库单一实现，不在电池里手写格式）。
   const seedStore = createPayswapDurableStateStore({
-    databasePath: payswapDurableStateDatabasePath(dir),
+    databasePath: payswapDurableStateDatabasePath(join(dir, ".zcode")),
   });
   openStores.push(seedStore);
   return { client, clientPort, seedStore };
@@ -393,7 +409,7 @@ describe("P8 wave I-b-1 —— control surface 桥 op + desktop 生产接线（c
     }
   });
 
-  it("S7 durable 供给：durable 意图投影 → candidate-route item（basis 七域诚实缺省）", async () => {
+  it("S7 durable 供给：durable 意图投影 → candidate-route item（basis 九域诚实缺省 —— I-a 更正九域）", async () => {
     const { client, seedStore } = await assembleWiring();
     optInSeed(seedStore);
     const intentId = declareIntentSeed(seedStore);
@@ -414,9 +430,11 @@ describe("P8 wave I-b-1 —— control surface 桥 op + desktop 生产接线（c
               recipientVerified: false,
               grantPresent: false,
               consentOutstanding: false,
+              consentRefused: false,
               offerOutstanding: false,
               executionStage: "none",
               reconciliationVerdict: null,
+              recipientRefusalCode: null,
             },
           },
         ],
