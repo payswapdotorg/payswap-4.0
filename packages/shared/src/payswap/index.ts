@@ -48,6 +48,7 @@ export * from "./browser-admission.js";
 export * from "./authorization-surfaces.js";
 export * from "./credential-security.js";
 export * from "./account-connection.js";
+export * from "./provider-auth-specs.js";
 export * from "./account-connection-rpc.js";
 export * from "./account-data.js";
 export * from "./workspace-overview.js";
@@ -75,3 +76,15 @@ export * from "./route.js";
 export * from "./opportunity.js";
 export * from "./chain-comparison.js";
 export * from "./chain.js";
+
+// P8 写路径：封闭操作契约（六写 + 既有读词表）、能力门、类型化结局与唯一 host 权威。
+// 金额复用 parties.ts 的 Money，不另立一套；指纹复用 protocols 的 JCS 摘要。
+export * from "./operation-ids.js";
+export * from "./operation-contract.js";
+export * from "./operation-capability.js";
+export * from "./operation-outcome.js";
+export * from "./operation-adapter.js";
+export * from "./operation-plan.js";
+export * from "./operation-recovery.js";
+// 金额最小单位换算（ISO 4217 指数表）—— 写适配层与读适配层共用的**唯一**实现。
+export * from "./money-units.js";

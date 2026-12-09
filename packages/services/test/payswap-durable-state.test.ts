@@ -617,26 +617,35 @@ describe("P8 wave D — the durable-state base (persistent intent/provenance, du
 
   it("S8: the durable face is structurally append-only — exactly the planned handle keys (no update/delete face), and every read returns copies", () => {
     const { store } = createStateDb("payswap-p8d-appendonly-");
-    // 结构断言：handle 面恰计划中的十九方法（wave E 增 consumeAdmission /
+    // 结构断言：handle 面恰计划中的二十八方法（§2C 增六计划操作面 + 三租约面；wave E/F/G/H/I-a 原样）（wave E 增 consumeAdmission /
     // lookupIntentByAdmission；wave F 增 listIntentProjections；wave G 增五
     // recipient 面；wave H 增四 protected-data 面；wave I-a 增控制面投影
     // face）—— 结构上无 update/delete/rewrite 面。
     expect(Object.keys(store).sort()).toEqual([
       "appendEvidence",
       "assembleControlSurface",
+      "claimOperationReservation",
       "close",
+      "closePlannedOperation",
       "consumeAdmission",
       "consumeVerification",
+      "countLivePlannedOperations",
       "declareIntent",
+      "declarePlannedOperation",
       "declareRecipient",
+      "latestPlannedDispatch",
       "listIntentProjections",
       "listIntents",
+      "listOperationReservationHoldings",
       "listProtectedDataAudit",
       "listRecipientRevisions",
       "lookupIntentByAdmission",
+      "lookupPlannedOperation",
+      "recordPlannedDispatch",
       "recordProtectedDataDisclosure",
       "recordProtectedDataTransition",
       "recordsEvidence",
+      "releaseOperationReservation",
       "resolveProtectedDataState",
       "resolveRecipientRecord",
       "revokeRecipient",
@@ -794,7 +803,13 @@ describe("P8 wave D — the durable-state base (persistent intent/provenance, du
     });
     expect(calls).toBe(1);
 
-    next = { kind: "settled", providerRef: "prov-s10", settledAt: "2026-12-05T13:00:00.000Z" };
+    // P8 §2B：settled 主张携带实际结算额（与该腿期望金额一致 —— 证据里的 leg-submitted）。
+    next = {
+      kind: "settled",
+      providerRef: "prov-s10",
+      settledAt: "2026-12-05T13:00:00.000Z",
+      settledAmount: { value: "10.00", currency: "USD" },
+    };
     const second = await reconcilePayswapExecution({ evidence: ledger, readBack, now: NOW });
     expect(second).toMatchObject({ kind: "reconciled" });
     if (second.kind !== "reconciled") return;

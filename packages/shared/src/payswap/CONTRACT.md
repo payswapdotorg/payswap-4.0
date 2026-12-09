@@ -1290,18 +1290,26 @@ evidence; financial records are append-only and traceable」；P7 kickoff 指令
   evidence 缺席时行为与 P7-C 完全一致（B/C 电池全绿保护）。
 - **读回端口 host 拥有（execution/readBack.ts）**：
   PayswapExecutionReadBackPort.readBackLeg({ idempotencyKey }) →
-  settled{providerRef, settledAt} | failed{reason} | no-record | pending | unknown；
-  P7 无生产实现（operator 受控 live gate，§10）。端口缺席 → typed
+  settled{providerRef, settledAt, settledAmount?} | failed{reason} | no-record |
+  pending | unknown。**生产实现（P8 §2A，2026-12-08）**：execution/p8ReadBackPort.ts
+  —— 经 P8 adapter 权威读回；provider/账户/对象引用全部取自 host 侧 durable 事实
+  （规划存储的派发收悉引用 → 证据账本 ObjectId 兜底 → 无引用交 adapter 如实回答），
+  引用或账户无法解析 = unknown，绝不猜、绝不查无关账户。端口缺席 → typed
   `evidence_readback_unavailable` 拒绝、零追加（无 adapter 即无读回，不猜 ——
   P2.2 读回缺席面同款纪律）。
-- **对账 closes against provider evidence（reconcilePayswapExecution）**：对每个有
-  leg-submitted 且无终结裁决的幂等键恰调一次读回端口；裁决闭集 settled / failed /
-  no-provider-record / open-pending / indeterminate + contradiction 位：local
-  failed + provider settled → settled + contradiction true（资金效果在案 —— 绝不
-  静默忽略）；local 提交主张 + provider no-record → no-provider-record +
-  contradiction true；provider pending → open-pending；provider unknown / 端口异常
-  → indeterminate（read-back 事件照常入账，异常记 unknown 证据）。对账是纯读侧 +
-  追加 —— 永不提交、永不写 provider。
+- **金额对账法则（P8 §2B，2026-12-08）**：settled 读回**必须**携带 provider 实际
+  结算金额与币种（read-back 事件可选 `settledAmount {value, currency}`；与
+  leg-submitted 的 amount 同一形状闭合）。对账在裁决前比对：
+  - 金额+币种一致 → settled（无矛盾）；
+  - 金额或币种与 authoritative route leg 不一致 → settled + contradiction true
+    （资金动了但错位 —— operator 必须介入，绝不静默）；
+  - settled 主张**缺** settledAmount → indeterminate（不可判定的结算主张，
+    绝不判 settled；保持开放可再对账）。
+  本地 failed + provider settled → settled + contradiction true（资金效果在案）；
+  local 提交主张 + provider no-record → no-provider-record + contradiction true；
+  provider pending → open-pending；provider unknown / 端口异常 → indeterminate
+  （read-back 事件照常入账，异常记 unknown 证据）。对账是纯读侧 + 追加 ——
+  永不提交、永不写 provider。
 - **unknown ≠ failed ≠ settled；provider response ≠ settlement**：local unknown 在
   权威 read-back 前保持 unknown；providerRef / RPC 收悉不是结算 —— 只有对账裁决
   settled（权威 provider 终局证据）才关闭；纯执行后账本零 read-back / 零 verdict
@@ -1852,6 +1860,60 @@ Windows production assembly and covered by CI」的落地半；`account-reader-b
 - **边界不变**：生产装配不发明 provider 写端口；`execution_not_provisioned` 仍是
   live gate 前的诚实放行信号；非托管、非第二账本；Windows 单一 MVP 验收目标。
 
+**P8 handoff §2C —— 计划操作/派发事实/租约的持久半（2026-12-08 立法+实现；handoff「Immediate blockers C」）。** 法则（normative）：
+
+- **持久半（durableState 0006 迁移，四表 INSERT-only）**：payswap_planned_operations
+  （幂等键唯一；plan_json + SHA-256 载荷摘要 + 重放锚指纹）、payswap_operation_dispatch
+  （首次收悉的完整 providerRef —— 同键重复收悉忽略，读回定位永不漂移）、
+  payswap_operation_closeout（关闭墓碑 —— lookup 对已关闭键返回 null，重声明拒绝）、
+  payswap_operation_reservations（租约 journal：claim/release/reclaim 追加行，
+  持有状态 = 每 key 最后一行投影；陈旧租约 = 持有者崩溃，可同键重新占用）。生产装配
+  （durableStateProduction）暴露 plannedOperations（PayswapPlannedOperationStore 生产实现）
+  与 reservations（PayswapOperationReservationPort durable 实现）。
+- **同键法则**：同键同指纹重声明 = 幂等（崩溃后重复 put 合法）；同键异指纹 =
+  `plan_replayed` typed 拒绝（decidePayswapRecovery 同一条重放法则的持久半）；已关闭键
+  的任何重声明 = `plan_replayed`（关闭压倒指纹一致）。指纹复核归恢复决策层；租约只管
+  跨进程互斥与陈旧回收（缺省 TTL 10 分钟，durableState）。
+- **篡改 fail-closed**：plan_json 落库字节被绕过 append 面改写 = 读取面摘要失配 →
+  `PayswapPlannedOperationTamperedError`（绝不回放篡改后的规划；对上层表现为 unknown/异常，
+  绝不静默按原值提交）。
+- **只持久恢复所需**：操作/幂等身份、provider 与环境、连接账户引用、已批准操作与
+  canonical 对象引用、beneficiary 引用与修订、intent/route/leg 绑定、授权引用、批准金额/币种、
+  派发结局与 provider 对象引用。凭据与秘密永不进操作记录（凭据只在 host credential store）。
+**P8 §5 provider lane —— TL 裁决落地（2026-12-08；三 lane 交付后的契约修正）。** 法则（normative）：
+
+- **Paystack rk_ 受限密钥**：PAYSWAP_PAYSTACK_AUTH_SPEC 的 formatCheck 与 modePrefixes
+  扩到 `(?:sk|rk)_(?:test|live)`（官方 Restricted API keys —— facts paystack-write.md
+  §9）。mode 由前缀承载；**资源级 scope 不由 host 判定** —— write 缺位在 provider
+  侧 403 → typed `provider_permission_denied`（零绕过；host 无 scope 证据可读）。
+- **payer email 是 host 事实**：PayswapProviderSubmission **不增** payer email 字段
+  —— Paystack initialize 需要的 payer email 由 host 从自己的账户记录派生（adapter
+  注入 `resolvePayerEmail`；缺席/空 = typed `payer_email_missing`、零网络）。模型
+  永不提供 payer 身份（§2「模型不供身份」同一条法则的延伸）。
+- **PayPal 读回权威面**：confirm/capture 腿的 submit 结果以 order id 为 providerRef
+  （PayPal order capture 的资金对象在 order 内部 —— facts paypal-write.md §8）；
+  权威读回经 order 的 `purchase_units[].payments.captures` 状态读面；capture 的
+  独立 GET 端点存在但 order 读面已是权威（matrix §4 原样）。payout item 的
+  `SUCCESS` = Payouts 批次项收悉 —— 展示面必须区分「批次项成功」与「收款到账」。
+**P8 handoff §2D/§2E —— 决策记录绑定解析与腿桥防御纵深（2026-12-08 立法+实现）。** 法则（normative）：
+
+- **绑定解析（execution/p8ExecutionBinding.ts）**：P8 请求只带引用（intentId/
+  intentRevision/routeId/legId/factsDigest）；权威决策记录 = host 用既有机会/发现管线
+  从 durable 事实重导的 candidate —— **模型提供的决策记录永不作为权威**。绑定逐项复核：
+  intent 覆盖 + digest 一致 + 证据快照含该修订；route/leg 恰一（歧义 = typed 拒绝，
+  绝不猜腿）；payer = 连接账户 principal + provider + 能力修订一致（participant 腿 =
+  `binding_payer_unsupported`）；operation 与 leg.providerOperation 相等；金额/币种
+  双方都携带时相等（无金额操作交读回对账，§2B）；需求收款方的操作 = leg payee 必须
+  verified-recipient 且与请求 beneficiary 一致；grant tuple 恰一：green grant 的
+  authorizationId / tuple 腿 provider / 幂等键 / 金额与请求同源。任一失配 = 18 个
+  typed `binding_*` 拒绝码之一，saga 零触达。装配半（buildPayswapExecutionAttemptInput）
+  的 attemptedIntent 永远来自权威记录。
+- **腿桥防御纵深（execution/p8ProviderLegPort.ts，§2E）**：核对面扩到 adapter↔plan
+  provider（`plan_provider_mismatch`）、plan principal ↔ leg payer（
+  `plan_payer_mismatch`）、plan beneficiary ↔ leg payee（`plan_destination_mismatch`
+  —— 需求表要求收款方而规划没有也拒绝）、幂等键与路由腿绑定（并入
+  `plan_leg_mismatch`）。任何失配 = typed 拒绝 + **零 provider 调用**（adversarial
+  电池逐臂证明）。本检查不替代 P7 grant/tuple 检查 —— 纵深而已。
 **P8 wave E —— durable exactly-once 协议准入：稳定重放身份 + admission→intent 原子绑定（2026-12-06 立法；RED 电池先行）。** 法则（normative）：
 - **稳定重放身份（Finding A 核心）**：验证注册表随机铸造的 `verificationEvidenceRef`
   是进程内事实，持久唯一性不得只钉在它上面 —— 重启后同一消息重新验证会得到新

@@ -28,6 +28,7 @@ import type { PayswapAccountOverviewDetail } from "./account-data.js";
 import type { PayswapBrokerOp } from "./envelope.js";
 import { PAYSWAP_BROKER_OPS } from "./envelope.js";
 import { PAYSWAP_RETIRED_SEQS_MAX } from "./replay.js";
+import { payswapOperationRequestSchema } from "./operation-contract.js";
 import {
   payswapIsoDateTimeSchema,
   payswapMoneyNonNegativeSchema,
@@ -132,7 +133,7 @@ export const payswapAccountOverviewParamsSchema = z
     message: "connectionId and workspace are mutually exclusive",
   });
 
-/** 闭集 dispatch 表的 per-op params（§7.1 的六个操作，无第七个）。 */
+/** 闭集 dispatch 表的 per-op params（§7.1 六读操作 + P8 §6 写 op submit_provider_write）。 */
 export const PAYSWAP_OPERATION_PARAMS_SCHEMAS: Readonly<
   Record<PayswapBrokerOp, z.ZodType>
 > = {
@@ -142,6 +143,9 @@ export const PAYSWAP_OPERATION_PARAMS_SCHEMAS: Readonly<
   request_authorization: intentIdParams,
   get_execution_status: executionStatusParams,
   get_account_overview: payswapAccountOverviewParamsSchema,
+  /** P8 §6 —— 写路径唯一准入/派发 op：wire 形状 = P8 请求契约本体（closed
+   *  strict schema；模型可带的面 = 契约面，无 raw endpoint 参数）。 */
+  submit_provider_write: payswapOperationRequestSchema,
 };
 
 /**

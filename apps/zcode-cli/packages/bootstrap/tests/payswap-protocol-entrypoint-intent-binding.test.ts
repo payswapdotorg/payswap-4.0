@@ -192,7 +192,9 @@ describe("protocol entrypoint resolved-scope construction law (P5 wave W, source
 
     const { createPayswapBrokerDispatch } = await import("../src/payswap-broker/dispatch.js");
     const { PAYSWAP_BROKER_OPS } = await import("@zcode/shared/payswap");
-    expect(PAYSWAP_BROKER_OPS).toHaveLength(6);
+    // 版本化闭集扩展（2026-12-08）：六读 + submit_provider_write 写 op —— 七。
+expect(PAYSWAP_BROKER_OPS).toHaveLength(7);
+expect(PAYSWAP_BROKER_OPS).toContain("submit_provider_write");
 
     const dispatch = createPayswapBrokerDispatch({
       liveStateReader: () => ({ pluginEnabled: true, financialWorkspace: true }),

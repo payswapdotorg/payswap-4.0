@@ -118,15 +118,22 @@ const VALID_BALANCE_ENVELOPE = {
 };
 
 describe("PAYSWAP_PAYSTACK_AUTH_SPEC + evidence pin (P3 provider half — dated-evidence discipline)", () => {
-  it("authSpec accepts only sk_test_/sk_live_ secret keys and derives the mode from the prefix", () => {
+  it("authSpec accepts sk_/rk_ (test/live) secret keys and derives the mode from the prefix", () => {
     expect(PAYSWAP_PAYSTACK_AUTH_SPEC.acquisition.formatCheck.test(TEST_SECRET)).toBe(true);
     expect(PAYSWAP_PAYSTACK_AUTH_SPEC.acquisition.formatCheck.test(LIVE_SECRET)).toBe(true);
     // public key（pk_*）是 frontend-only（官方）—— 绝不是连接秘密。
     expect(PAYSWAP_PAYSTACK_AUTH_SPEC.acquisition.formatCheck.test(PUBLIC_KEY)).toBe(false);
     expect(PAYSWAP_PAYSTACK_AUTH_SPEC.acquisition.formatCheck.test("")).toBe(false);
     expect(PAYSWAP_PAYSTACK_AUTH_SPEC.acquisition.formatCheck.test("sk_test_")).toBe(false);
-    expect(derivePayswapSecretKeyMode(TEST_SECRET, PAYSWAP_PAYSTACK_AUTH_SPEC)).toBe("test");
-    expect(derivePayswapSecretKeyMode(LIVE_SECRET, PAYSWAP_PAYSTACK_AUTH_SPEC)).toBe("live");
+    expect(derivePayswapSecretKeyMode(TEST_SECRET, PAYSWAP_PAYSTACK_AUTH_SPEC)).toBe("test");
+    expect(derivePayswapSecretKeyMode(LIVE_SECRET, PAYSWAP_PAYSTACK_AUTH_SPEC)).toBe("live");
+    // P8 §5（TL 裁决 2026-12-08）：rk_ 受限密钥（官方 Restricted API keys，
+    // 资源级 scope）—— mode 由前缀承载；scope 缺位由 provider 403 → typed
+    // provider_permission_denied 承担（零绕过）。
+    expect(PAYSWAP_PAYSTACK_AUTH_SPEC.acquisition.formatCheck.test(`rk_test_${"b2c3d4e5".repeat(6)}`)).toBe(true);
+    expect(PAYSWAP_PAYSTACK_AUTH_SPEC.acquisition.formatCheck.test(`rk_live_${"b2c3d4e5".repeat(6)}`)).toBe(true);
+    expect(derivePayswapSecretKeyMode(`rk_test_${"b2c3d4e5".repeat(6)}`, PAYSWAP_PAYSTACK_AUTH_SPEC)).toBe("test");
+    expect(derivePayswapSecretKeyMode(`rk_live_${"b2c3d4e5".repeat(6)}`, PAYSWAP_PAYSTACK_AUTH_SPEC)).toBe("live");
     expect(derivePayswapSecretKeyMode(PUBLIC_KEY, PAYSWAP_PAYSTACK_AUTH_SPEC)).toBe(null);
     expect(PAYSWAP_PAYSTACK_AUTH_SPEC.secretKinds).toEqual(["api-key"]);
     expect(PAYSWAP_PAYSTACK_AUTH_SPEC.revoke).toBe("delete-local-only");
