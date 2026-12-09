@@ -73,7 +73,7 @@ PaySwap broker 协议的**唯一共享实现**（w2-01 §6.4(5)）：canonical J
   - **判定时机**：per-command live 读（fresh config → `isPayswapFinancialModeActive`），
     与 broker §7.3 三码法则、T2 拒绝码即时翻转同款纪律；包装层只对 URL 携带的
     导航命令（`navigate`）求值，其余命令零开销直通（保真面最小化）。
-- **T 系表面生命周期法则（addendum §2.2 T3 卡臂 + §2.3 item 1 臂 (b)/item 3，P1.8；
+- \*\*T 系表面生命周期法则（addendum §2.2 T3 卡臂 + §2.3 item 1 臂 (b)/item 3，P1.8；
   `approval-flow.ts` 的两个新臂 + `surface-revocation.ts`）：
   - **T3 卡臂**：`issueProposal` 装配 `financialMode: () => { active }` live 读
     （每次发卡现读）；非 S2 一律拒发 typed `financial_mode_inactive`，门在最外层
@@ -98,7 +98,7 @@ PaySwap broker 协议的**唯一共享实现**（w2-01 §6.4(5)）：canonical J
     替换实例重新入册；retention 恰按计划键集两 store 都清。接线缝（D12.7）：
     teardownInstance ↔ runPluginUiHostTeardown；clearSurfaceFeed/clearWidgetState ↔
     clearPluginUiSurfaceFeed/clearPluginUiWidgetState。
-- **桌面批准卡接线法则（addendum §1.6.2 items 1–4 的接线半，P1.8 D12.7；
+- \*\*桌面批准卡接线法则（addendum §1.6.2 items 1–4 的接线半，P1.8 D12.7；
   `approval-desktop.ts`）：
   - **真实 IPC 映射**：`mapPayswapDesktopApprovalSender` 把 Electron ipcMain 事件的
     结构面（sender.id / senderFrame / sender.mainFrame 的**对象同一性**）映射到
@@ -188,7 +188,7 @@ PaySwap broker 协议的**唯一共享实现**（w2-01 §6.4(5)）：canonical J
   非秘密证据摘要）/ `auth-failed`（provider 拒绝凭据 —— 唯一能把状态翻到
   `expired` 的证据）/ `unavailable`（网络/未知结局 —— 不是 expiry 证据，
   doc 05 §6.4/§6.6 的 unknown 纪律）；refresh 结果四值 `verified | expired |
-  revoked | refused`；新拒绝码 `read_back_unavailable`（端口缺席、传输失败或
+revoked | refused`；新拒绝码 `read_back_unavailable`（端口缺席、传输失败或
   秘密缺失 —— 状态不变，fail-closed 不猜）。原始 read-back 的证据落账
   （ledger seq、能力记录引用）随 P2 能力注册表切片，本切片只落状态迁移）。
   **overview wire 形状（slice 3）**：`get_account_overview` 的成功 data
@@ -289,7 +289,7 @@ executors」+ doc 12 §6「Protocol interoperability at the boundary」+ doc 05 
   消息面的裁决）。结构违规（含授权的收款人/金额与 `accepted` 不一致、
   `validAfter ≥ validBefore`）= `protocol_message_unverifiable`；wire
   `x402Version` ≠ 2 = 未知形态，同码（消息级无版本码 —— `protocol_version_
-  unsupported` 专指适配器 pin 与注册表不一致）。
+unsupported` 专指适配器 pin 与注册表不一致）。
 - **进站结局永远是不可信提案**：`validated-untrusted-proposal` 只指「通过了
   pinned 结构 schema」—— 结构验证不是密码学验证，该结局不得被任何调用方解读
   为已认证、已授权或已结算。结局闭集里没有任何 verified/authenticated/settled
@@ -306,21 +306,21 @@ executors」+ doc 12 §6「Protocol interoperability at the boundary」+ doc 05 
   映射为 PaySwap intent。
 - **challenge 绑定是不受信声明**（`PayswapProtocolChallengeBinding`，宿主比对后
   才成为事实）：MPP = `{kind:"mpp-challenge-echo", challengeId, method, intent,
-  request, echoedChallenge}`（wire 上有 id，回显逐字比对）；x402 =
+request, echoedChallenge}`（wire 上有 id，回显逐字比对）；x402 =
   `{kind:"x402-requirements-binding", requirementsDigest, credentialDigest,
-  accepted, authorization}` —— 无 challenge id，两个身份分开：`requirementsDigest`
+accepted, authorization}` —— 无 challenge id，两个身份分开：`requirementsDigest`
   = 选中 requirements 的 canonical 摘要（绑定宿主签发的 402）；
   `credentialDigest` = 付款授权身份（network + from + nonce + signature）的
   canonical 摘要（单次使用的键 —— 同一 requirements 的第二笔合法付款是新授权，
   不是重放）。AP2 mandate/receipt 不携带绑定（不是宿主签发的 challenge）。
 - **收据证据门**（`evidence-gate.ts`，三个消息面共用的唯一实现）：`emitReceipt`
   只接受**宿主证据权威签发**的结算证据 —— 证据缺席/畸形 = `protocol_receipt_
-  unavailable`；结构合法但未经宿主签发、跨协议复用、或适配器未装配验证端口 =
+unavailable`；结构合法但未经宿主签发、跨协议复用、或适配器未装配验证端口 =
   `protocol_evidence_untrusted`；状态非 `settled-verified` =
   `protocol_receipt_unavailable`。适配器只持有 `verify` 端口，结构上无法铸造
   自己的结算证据。
 
-**P4 provider capability registry（doc 05 §4「Capability declaration — evidence, never
+\*\*P4 provider capability registry（doc 05 §4「Capability declaration — evidence, never
 claims」+ doc 12 §3「Keep three catalogs distinct」+ §2.3「exactly one financial core」；
 `capability/`—— 纯类型 + zod schema + 确定性纯函数，无 IO、无凭据、无 runtime）：
 
@@ -383,7 +383,7 @@ claims」+ doc 12 §3「Keep three catalogs distinct」+ §2.3「exactly one fin
 多值映射使「能力旗 × 类别读」对同一操作的真实重叠成为可能 —— 保守序因此有实际
 裁决对象（例如旗 pending × 类别读 ok ⇒ pending）。
 
-**P4 确定性 eligibility 引擎（doc 05 §7「Eligibility surface」+ doc 12 §3 + P4 验收
+\*\*P4 确定性 eligibility 引擎（doc 05 §7「Eligibility surface」+ doc 12 §3 + P4 验收
 「purpose/country/currency/method/amount/product/entitlement/beneficiary and provider
 restrictions return typed refusals」；`eligibility/`—— 纯确定性求值，无 IO、无凭据、
 无 provider 触达）：
@@ -411,8 +411,8 @@ restrictions return typed refusals」；`eligibility/`—— 纯确定性求值�
   类结构化数据而 query 携带该约束 → **typed `eligibility_constraint_unevidenced`**
   （Unknown = unavailable，不乐观默认 —— doc 05 §4）；query 未携带的维度不裁决。
 - **answer 形状**（doc 05 §7）：`eligible + basis + evidenceRef + checkedAt +
-  blockers`，与 typed 拒绝并成 strict union（拒绝臂 = `{eligible: false,
-  refused: {code, message}}` —— doc 05 §7 的 answer 是成功形状；typed 拒绝是
+blockers`，与 typed 拒绝并成 strict union（拒绝臂 = `{eligible: false,
+refused: {code, message}}` —— doc 05 §7 的 answer 是成功形状；typed 拒绝是
   PaySwap 词汇的失败形状，二者不能混）。
 - **无权威外溢**：引擎不路由、不铸造、不写账 —— P6 routing 消费它的 answer；
   答案本身不是授权（doc 12 §2.2）。
@@ -436,7 +436,7 @@ zod schema，无 IO、无凭据、无 runtime）：**
   unrepresentable**（superRefine：无证据三元组的记录拒绝）。acceptance 条目按
   rail 类别闭集结构化（class + 可选 provider 命名空间 detail + 可选
   currency/amount 边界），未知 rail 类不可表达。新鲜度：`verifiedAt +
-  freshnessBoundMs ≥ now` 才是可用证据 —— 过期证据是 unknown（与 eligibility 的
+freshnessBoundMs ≥ now` 才是可用证据 —— 过期证据是 unknown（与 eligibility 的
   stale 纪律同构；本模块只判新鲜度，不产生裁决）。
 - **participant 法则**（P4 验收措辞的逐字落地）：描述符恰含四类字段 ——
   `financialRole`（闭集：`rail_bridge | settlement_participant`；发送方/接收方是
@@ -447,10 +447,10 @@ zod schema，无 IO、无凭据、无 runtime）：**
   listing/描述性自由文本等「marketplace 字段」一律 strict 拒绝；能力永不从名字/
   列表/模型陈述推断（doc 12 §3 不变量）。
 - **Money / rail / purpose 字形**：Money = `{ value: decimal-string, currency:
-  ISO-4217 ^[A-Z]{3}$ }` —— decimal string，永不 float（doc 04 §2.5 / doc 06
+ISO-4217 ^[A-Z]{3}$ }` —— decimal string，永不 float（doc 04 §2.5 / doc 06
   §2.1）；intent 金额与 `maxTotalCost` 非负（refund/convert 的符号语义在 intent
   kind，不在 Money）。rail 引用 = 类别闭集（`card | bank | mobile_money | wallet
-  | cash | psp_internal | blockchain`）+ 可选 provider 命名空间 detail；`blockchain`
+| cash | psp_internal | blockchain`）+ 可选 provider 命名空间 detail；`blockchain`
   类受 addendum §13 约束（钱包连接 ≠ 签名/花费权限，本 schema 不携带任何权限位）。
   PurposeCode = 闭集 code + 可选 free text —— **裁决只看 code，free text 永不参与
   裁决**（wave 4 的 purpose 约束裁决消费 code）。
@@ -476,7 +476,7 @@ intent 注册表；无 IO、无凭据、无 provider 触达）：**
   maxTotalCost / privacy / allowPartial / fxToleranceBps / minimumReliability）；
   编译器把 draft 与证据（sender = wave 1 能力记录；recipient = wave 3
   verified-recipient 证据）对齐，产出三值 union：`{kind:"intent", intent,
-  eligibilityQuery}` | `{kind:"clarification", requests[]}` | typed 拒绝。
+eligibilityQuery}` | `{kind:"clarification", requests[]}` | typed 拒绝。
   **物质字段缺失（kind/amount/currency/recipientId/senderConnectionId/purpose）
   = clarification 请求，不是 refusal；证据缺席 = typed 拒绝，不是 clarification**
   —— 二者永不混用（材料缺口可由操作者补，证据缺口只能由 provider 证据补）。
@@ -496,7 +496,7 @@ intent 注册表；无 IO、无凭据、无 provider 触达）：**
   sourceConstraints/constraints 按 wave 3 parties.ts 字形。intent **不可变**；
   注册表 revision 递增、历史保留、frozen views、stale 声明拒绝（wave 1 同款）。
 - **eligibilityQuery 派生**：编译时从证据确定性地派生 `{ operation, connectionId,
-  constraints }`。kind→§6.1 操作 id 的**版本化映射表 v1（TL 决定 2026-11-26）**：
+constraints }`。kind→§6.1 操作 id 的**版本化映射表 v1（TL 决定 2026-11-26）**：
   `send → collections.read`；`collect → collections.read`；`sweep → payouts.read`；
   `refund → payment_objects.read`；`convert`/`review` 无已证 read-half 操作 →
   clarification（除非 v2 的可选 `operation` 字段显式提名，提名值必须在 sender
@@ -527,6 +527,7 @@ intent 注册表；无 IO、无凭据、无 provider 触达）：**
 **P4 wave 5 —— blockchain/wallet 约束证据（addendum §13 边界的 schema 层投影；
 `packages/shared/src/payswap/chain.ts` —— 纯 schema + 纯函数；无 IO、无密钥材料、
 无链上写面、无链表发明）：**
+
 - **四族证据分立（§13.1「separate capabilities, not one crypto provider」的家族
   层投影）**：wallet address-control 证据是**第四族**，住独立模块、携带独立
   source 闭集（`address-proof-of-control`），与 wave 3 三族（sender 能力记录 /
@@ -599,17 +600,17 @@ intent 注册表；无 IO、无凭据、无 provider 触达）：**
   operations return typed refusals」）**：不新增拒绝码 —— 记录无该类结构化证据
   而 query 携带 → 逐类 typed `eligibility_constraint_unevidenced`（消息点名
   维度；unknown ≠ optimistic）；provider deny / allow 未中 / 越界 → ineligible
-  + 该维度 kind 的 blocker。「wrong-chain addresses」= `chain` 维度（wave 5）
-  与 `wallet` 维度并列、各自被证据裁决（不引入跨维度逻辑 —— 每个携带维度都
-  必须被证据覆盖并通过）。proof of wallet ownership / recipient control /
-  sanctions/compliance / route eligibility 仍是各自独立的事实（本 wave 不合并
-  任何两者）。
+  - 该维度 kind 的 blocker。「wrong-chain addresses」= `chain` 维度（wave 5）
+    与 `wallet` 维度并列、各自被证据裁决（不引入跨维度逻辑 —— 每个携带维度都
+    必须被证据覆盖并通过）。proof of wallet ownership / recipient control /
+    sanctions/compliance / route eligibility 仍是各自独立的事实（本 wave 不合并
+    任何两者）。
 - **wallet 关联记录（验收「wallet-address association and proof-of-control are
   bound to the authenticated PaySwap principal and workspace」；§13.2「may
   associate a verified public address with the authenticated PaySwap
   principal/workspace」）**：`payswapWalletAssociationSchema`（strict）
   `{kind:"wallet-association", wallet:{address, chainId}, principalId, workspaceId,
-  proof:{evidenceRef, source, verifiedAt, challengeId}, freshnessBoundMs}` —— 把
+proof:{evidenceRef, source, verifiedAt, challengeId}, freshnessBoundMs}` —— 把
   `{address, canonical chain id}` 绑定到 `{principalId, workspaceId}`，`proof`
   与第四族控制证明的 proof 子记录同形（引用产生该绑定的 challenge —— §13.2 的
   challenge 含 intended address 与 chain/network context）。principal 是 broker
@@ -635,14 +636,14 @@ account-reader-bridge intent ops —— wire 形状、闭集与桥协议单一�
 - **compile wire union（operations.ts 单一事实源）**：`compile_intent` 的 wire 响应
   data = 三臂 union `PayswapIntentCompileData`（broker 与插件共用，永不漂移）——
   `compiled`（host 分配 intentId + no-secrets 意图投影 `PayswapIntentCompiledSummary`
-  + 编译器派生 `eligibilityQuery`）/ `clarification`（P4 wave 4 形状复用）/
-  `refused`（intent 拒绝码闭集）。compile 与 check 的分界（normative）：compile
-  回答「意图被编译成什么 / 缺什么材料 / 为什么被拒绝」，check 回答「编译产物对
-  连接证据的裁决」—— compile 的 refused 永不是三码连接/模式法则，check 的
-  `intent_unknown` 永不是 compile 的拒绝码。dispatch 数据半在三码法则判定
-  enabled + opted-in 且状态实读后咨询双缝（`intentCompiler` +
-  `intentEligibilityReader`）；缝抛错 = `internal_error`（接线法则住 broker
-  CONTRACT「P5 wave A 落地」段）。
+  - 编译器派生 `eligibilityQuery`）/ `clarification`（P4 wave 4 形状复用）/
+    `refused`（intent 拒绝码闭集）。compile 与 check 的分界（normative）：compile
+    回答「意图被编译成什么 / 缺什么材料 / 为什么被拒绝」，check 回答「编译产物对
+    连接证据的裁决」—— compile 的 refused 永不是三码连接/模式法则，check 的
+    `intent_unknown` 永不是 compile 的拒绝码。dispatch 数据半在三码法则判定
+    enabled + opted-in 且状态实读后咨询双缝（`intentCompiler` +
+    `intentEligibilityReader`）；缝抛错 = `internal_error`（接线法则住 broker
+    CONTRACT「P5 wave A 落地」段）。
 - **intent-codes / eligibility-query 单一事实源**：七枚 intent typed 拒绝码闭集
   （intent_recipient_unverified / intent_sender_evidence_unavailable /
   intent_amount_invalid / intent_currency_invalid / intent_kind_unknown /
@@ -692,11 +693,11 @@ account-reader-bridge intent ops —— wire 形状、闭集与桥协议单一�
 - **no-write 与闭集延续**：本 wave 无提交/执行/ledger 面，无 provider 触达（P7 authorization/execution 门原样有效）；`discover_routes` 的 bridge op 与 broker 装配不在本 schema 半 —— 六操作闭集不扩，消费面随后续切片（A2 诚实边界原样）。估时字段命名 `estimatedCompletionMs?`（estimate —— 验收「estimates are distinguished from actual fees」的同款纪律延伸到时间）。
 - **TL 决定（gate 复核可否决）**：(a) conditional 与 composed 同 schema（见上）；(b) leg `feeCeiling`（Money）与 intent `maxTotalCost`（route 级总上限）分立 —— 两个不同事实，不互替；与 eligibility `feeCap`（gas/fee 上限，最小单位整数字符串）三分 —— 各自语义不混；(c) routeFacts 拷贝是唯一防漂移锚 —— 不引入「引用即绑定」的第二机制。
 
-**P5 确定性 route evaluator（wave C1；doc 12 §5 语义 + handoff §6 的裁决法则；
+\*\*P5 确定性 route evaluator（wave C1；doc 12 §5 语义 + handoff §6 的裁决法则；
 `route/routeEvaluation.ts` —— 纯确定性求值，无 IO、无凭据、无 provider 触达、无时钟）：
 
 - **输入 = schema 合法候选 + 逐腿 eligibility 答案**：`evaluatePayswapRoutes({
-  candidates, offers, eligibilityAnswers, now })` —— candidates/offers 是
+candidates, offers, eligibilityAnswers, now })` —— candidates/offers 是
   `route.ts` 的 schema 形状；eligibilityAnswers 是 wave 2 引擎对每腿
   `eligibilityQuery` 的回答（腿与答案按 legId 对齐）。引擎不做发现（发现是
   composer 的活），只裁决已提交的候选。
@@ -728,8 +729,8 @@ account-reader-bridge intent ops —— wire 形状、闭集与桥协议单一�
   优惠）。
 - **answer 形状**：`PayswapRouteEvaluation`（strict）：`{ now, verdicts[] }`，
   每 verdict = `{ routeId, kind, baseline, feasible, commitmentsOutstanding,
-  blockers[], cost{}, legs[] }`（legs = 逐腿 `{legId, eligibility: "eligible" |
-  "ineligible" | "refused" | "missing", blockerNote?}`）。空候选 = 空 verdicts +
+blockers[], cost{}, legs[] }`（legs = 逐腿 `{legId, eligibility: "eligible" |
+"ineligible" | "refused" | "missing", blockerNote?}`）。空候选 = 空 verdicts +
   无 baseline（诚实空，非错误）。
 - **无权威外溢**：evaluator 不发现、不提交、不授权、不写账 —— P6 opportunity
   discovery 与 P7 授权消费它的 verdicts；verdict 不是授权（doc 12 §2.2）。
@@ -739,17 +740,18 @@ account-reader-bridge intent ops —— wire 形状、闭集与桥协议单一�
 时以 routeId 为前缀铸造 legId（如 `"<routeId>:leg-1"`），同一调用内绝不碰撞；
 碰撞时候选共享同一答案槽位 = 未定义行为（composer 契约，battery 断言唯一性）。
 
-**P5 route discovery composer（wave D1；handoff §3「direct baseline + composed alternatives」
-+ doc 12 §4 的无执行者纪律；`route/routeDiscovery.ts` —— 纯确定性枚举，无 IO、无凭据、
-无 provider 触达、无时钟）：
+\*\*P5 route discovery composer（wave D1；handoff §3「direct baseline + composed alternatives」
 
-- **输入**：`discoverPayswapRoutes({ intent, senderRecord, recipientEvidence,
-  participants, now })` —— intent = wave 4 的 `PayswapFinancialIntent`（不可变原点）；
+- doc 12 §4 的无执行者纪律；`route/routeDiscovery.ts` —— 纯确定性枚举，无 IO、无凭据、
+  无 provider 触达、无时钟）：
+
+* **输入**：`discoverPayswapRoutes({ intent, senderRecord, recipientEvidence,
+participants, now })` —— intent = wave 4 的 `PayswapFinancialIntent`（不可变原点）；
   senderRecord = wave 1 注册表的最新能力记录；recipientEvidence = 已验证接收方证据
   （acceptances 携 rail + 可选 currency/bounds）；participants = 参与方能力证据数组
   （kind: participant-capability，financialRole 携 rail_bridge 等角色）。全部来自
   权威来源 —— 模型/agent 输出不是输入证据。
-- **direct baseline 先行**：sender 记录中 intent.operation 状态为 enabled/available
+* **direct baseline 先行**：sender 记录中 intent.operation 状态为 enabled/available
   且接收方 acceptances 覆盖 intent rail class（或 intent 无 rail → 接受任意一类）→
   mint direct 候选：恰一腿零依赖，amount = intent.amount（不可变原点法则 —— 绝不
   改额/改币/改受益人/改目的），legId = `<routeId>:leg-1`（legId 连接键法则），
@@ -758,9 +760,9 @@ account-reader-bridge intent ops —— wire 形状、闭集与桥协议单一�
   recipientKind=verified-recipient）。sender 记录缺席 / 操作 unavailable 或
   restricted / 接收方 rail 不覆盖 → **无 direct 候选**（不是 refusal —— 是枚举
   事实，evaluator 的 verdicts 里不会有 direct 行）。
-- **composed 候选枚举（deterministic 配对）**：对每个 rail-bridge 参与方，其
+* **composed 候选枚举（deterministic 配对）**：对每个 rail-bridge 参与方，其
   availability.status = "available" 时，枚举（senderRail, recipientRail）对 ——
-  senderRail = intent rail class（或 sender 记录里 enabled 的 rail class）， 
+  senderRail = intent rail class（或 sender 记录里 enabled 的 rail class），
   recipientRail = 接收方 acceptance 的 rail class，且 senderRail ≠ recipientRail。
   每对 mint 一个 composed 候选：两腿 —— 腿 1 = sender → participant（senderRail，
   amount = intent.amount），腿 2 = participant → recipient（recipientRail，
@@ -768,16 +770,16 @@ account-reader-bridge intent ops —— wire 形状、闭集与桥协议单一�
   routeId = `composed:<participantId 前缀>:<intentId 前缀>`。participant 的
   compensation 尚无证据 —— **不 mint offer**（offer 是 wave D2 的提案面，需要
   participant 显式接受；composer 只产候选 + availability 事实）。
-- **typed 拒绝（整体发现面）**：intent 未知（composer 不查 —— 由调用方传，缺失
+* **typed 拒绝（整体发现面）**：intent 未知（composer 不查 —— 由调用方传，缺失
   即类型错误）；sender 记录缺席 → `route_sender_evidence_unavailable`；接收方
   证据缺失/acceptances 空 → `route_recipient_unverified`（共享码）。**候选数为零
   不是拒绝** —— 是诚实空（evaluator 空 verdicts + null baseline）。
-- **确定性枚举序**：direct 先于 composed；composed 按参与者 participantId 字典序；
+* **确定性枚举序**：direct 先于 composed；composed 按参与者 participantId 字典序；
   同参与者按 (senderRail, recipientRail) 字典序。routeId 前缀保证全局唯一 legId
   （连接键法则）。
-- **输出**：`{ candidates: PayswapRouteCandidate[], offers: [] }`（wave D1 无 offer；
+* **输出**：`{ candidates: PayswapRouteCandidate[], offers: [] }`（wave D1 无 offer；
   offer mint 随 D2 提案面），直接可喂 evaluator（wave C1）。
-- **无权威外溢**：composer 不评估（evaluator 的活）、不授权、不提交、不写账；
+* **无权威外溢**：composer 不评估（evaluator 的活）、不授权、不提交、不写账；
   候选是提案 —— 绝不可执行（doc 12 §4「没有自治执行 agent」）。
 
 **leg payer schema widening（2026-11-30，composer 首跑暴露）**：`payswapRouteLegSchema.payer`
@@ -790,7 +792,7 @@ payee、参与方角色」的字面要求。direct 腿 payer 仍是 connected-ac
 （三形 union），`payswapRouteLegSchema.payer` 改用该 union —— direct 腿 payer 形状
 由电池钉住（connected-account）。
 
-**P5 wave D2 —— participant offer 生命周期（handoff §7「offers and commitments are
+\*\*P5 wave D2 —— participant offer 生命周期（handoff §7「offers and commitments are
 distinct」+「an offer is not a commitment」；additive schema + services 注册表）：
 
 - **offer 状态闭集扩为三态**（additive；旧 "proposed"-only 数据原样可解析）：
@@ -806,7 +808,7 @@ distinct」+「an offer is not a commitment」；additive schema + services 注�
   declined → 路由 infeasible + blocker `route_participant_declined`（参与方拒绝 =
   该组合变体死亡，不是 unknown）。
 
-**P5 wave F —— 生产 intent 证据解析半（2026-11-30；handoff §4「Resolve the principal
+\*\*P5 wave F —— 生产 intent 证据解析半（2026-11-30；handoff §4「Resolve the principal
 from the authenticated PaySwap session … Never accept model-supplied principal
 identity or capability evidence」的生产落地）：
 
@@ -838,7 +840,7 @@ identity or capability evidence」的生产落地）：
   诚实一个量级（业务拒绝 vs 配置错误），且是真实产品法则：无证据不编译意图。
 - **participants 的生产来源**：同上 —— 无生产存储，恒空数组（honest enumeration）。
 
-**P5 wave W —— 生产接线修复（2026-12-01 TL 审计缺陷关闭；法则 A 的落地半）：
+\*\*P5 wave W —— 生产接线修复（2026-12-01 TL 审计缺陷关闭；法则 A 的落地半）：
 
 wave F 的**法则文本**已合并（上文），但三个生产消费面从未实现它 —— 装配层/选项面
 声明 ≠ 缝被消费（P4 wave 4 intentEligibilityReader 缺陷的同款第三次复发）。审计
@@ -863,8 +865,8 @@ wave F 的**法则文本**已合并（上文），但三个生产消费面从未
   - **agent host 构造**：§8 步 (4.5) 的解析 outcome（`resolvedSession.workspaceKey`）
     经 dispatch 请求（`PayswapRequestContext.workspaceKey`）下传到入口 seam 绑定处；
     seam 构造 `{ principalId: PAYSWAP_LOCAL_DESKTOP_PRINCIPAL_ID（host 编译期铸造的
-    本地桌面主体 —— 单用户桌面 = 本机账户主体；§1.6.3 server-principal 模型在
-    server 部署接管）, workspaceKey: context.workspaceKey }` 跨桥。workspace outcome
+本地桌面主体 —— 单用户桌面 = 本机账户主体；§1.6.3 server-principal 模型在
+server 部署接管）, workspaceKey: context.workspaceKey }` 跨桥。workspace outcome
     缺席（disable 撤销臂等）→ 不发桥请求、直接答 intent_unknown / null（absence
     is not disclosure）。
   - **services 直读**：intent 运行时 compile/check/discover 增补可选 `resolvedScope`
@@ -875,7 +877,7 @@ wave F 的**法则文本**已合并（上文），但三个生产消费面从未
   - 波及事实：桥面 resolvedScope 为必携后，「null scope 跨桥」不存在 —— null-scope
     的 intent_unknown 法则住 agent host seam（不发桥请求）与 services fallback 两处。
 
-**P5 wave W 审计追加 —— 缺陷 4（生产 sender 记录丢能力旗，2026-12-01 实测发现）：
+\*\*P5 wave W 审计追加 —— 缺陷 4（生产 sender 记录丢能力旗，2026-12-01 实测发现）：
 
 wave G 电池首次经**真实装配 + 生产工厂**端到端驱动 compile（此前的 wave F 电池用
 注入 sender 记录，弱断言 `some enabled|available` 被 balances.read 掩盖）——实测
@@ -886,7 +888,7 @@ Stripe 能力旗（collections.read/payment_objects.read 等）**从不进生产
 outcome）并让 WG4 全链行（compile → check → discover 出 direct baseline）在
 真实装配 + 生产工厂 + wave G 注册表下变绿。
 
-**P5 wave G —— 接收方证据注册表（2026-12-01；法则 C 的 wave G 交付）：
+\*\*P5 wave G —— 接收方证据注册表（2026-12-01；法则 C 的 wave G 交付）：
 
 - **store**：`desktop main 的进程内不可变注册表`（`recipientEvidenceRegistry.ts`
   —— intent/capability 注册表同纪律）：`declare` 恰是
@@ -931,14 +933,13 @@ outcome）并让 WG4 全链行（compile → check → discover 出 direct basel
   - **跨候选 offer 隔离**：属于同批内其他候选合法腿的 offer 不得污染无关候选的 `route_offer_unknown_leg`；引用任何候选均不存在的腿或跨路由悬挂的 offer 仍拒绝 `route_offer_unknown_leg`。
   - **安全边界不变**：原意图受益人/金额/用途不可变、逐腿独立 eligibility 裁决、offer 仍为提案、零 provider 写操作或执行权威。
 
-
-**P6 wave V1 —— verified inbound 协议门（2026-12-01；TL1 handoff §4「Implement the
+\*\*P6 wave V1 —— verified inbound 协议门（2026-12-01；TL1 handoff §4「Implement the
 P6 verifyInbound gate」；`shared/src/payswap/protocols/verify-inbound.ts` 类型半 +
 `services/src/payswap/protocols/verification/` 实现半 + `host.ts` 的
 `verifyInbound` 门）：
 
 - **结局七臂闭集**：`verified | invalid | stale | expired | replayed |
-  unsupported | unable-to-verify`（shared verify-inbound.ts —— 法则 1）。每臂
+unsupported | unable-to-verify`（shared verify-inbound.ts —— 法则 1）。每臂
   reasonCode 是导出常量数组的成员（闭集；新增先扩表）。**未知/不支持永不转成
   verified**；结构非法消息在适配器 translate 层 typed 拒绝（`refused` 臂），
   永不进入验证裁决。
@@ -971,7 +972,7 @@ P6 verifyInbound gate」；`shared/src/payswap/protocols/verify-inbound.ts` 类�
   （registry 新增只读 `peek` —— 不燃烧）后按 rail 分派：stripe SPT →
   `unsupported / verification_is_provider_write`（SPT 验证是 provider 调用
   —— P7 前禁止，P3 法则原样）；evm/tempo → `unable-to-verify /
-  rail_verifier_not_provisioned`（rail 密码学验证器未 provision —— refuse 而
+rail_verifier_not_provisioned`（rail 密码学验证器未 provision —— refuse 而
   非投机）。两种结局都**不消费 challenge**（信任材料就绪的后续 wave 可再验）。
 - **AP2 wave V1 = `unable-to-verify / trust_anchors_not_provisioned`**：SD-JWT
   签发者锚未 provision；信任上下文类型级拒绝 provisioning。keyless
@@ -989,13 +990,13 @@ P6 verifyInbound gate」；`shared/src/payswap/protocols/verify-inbound.ts` 类�
   services，经信任上下文注入宿主）。
 - **验证电池**（`payswap-verify-inbound.test.ts`，18 用例；RED 17/18 于
   unmodified base）：真 secp256k1 EIP-3009 签名的 verified 路径（含单次消费
-  + 两面孔互斥）；改载荷 / 错签名者 / 未 provision 网络 / 过期窗口 / 未生效
-  窗口 / 从未广告的 requirements / 陈旧协议版本 / 不支持 scheme / 缺必填
-  claim / 跨协议载荷复用 / 非凭据载荷 —— 全部 typed；MPP 重放（peek 裁决）/
-  篡改回显 / 未知 challenge / 过期 challenge；AP2 unable-to-verify；验证证据
-  不可伪造（克隆/往返/异实例）；装配无外溢。
+  - 两面孔互斥）；改载荷 / 错签名者 / 未 provision 网络 / 过期窗口 / 未生效
+    窗口 / 从未广告的 requirements / 陈旧协议版本 / 不支持 scheme / 缺必填
+    claim / 跨协议载荷复用 / 非凭据载荷 —— 全部 typed；MPP 重放（peek 裁决）/
+    篡改回显 / 未知 challenge / 过期 challenge；AP2 unable-to-verify；验证证据
+    不可伪造（克隆/往返/异实例）；装配无外溢。
 
-**P6 wave O —— multi-intent opportunity 引擎（2026-12-01；TL1 handoff §3 Work
+\*\*P6 wave O —— multi-intent opportunity 引擎（2026-12-01；TL1 handoff §3 Work
 packages A/B/C；`shared/src/payswap/opportunity.ts` 契约半 +
 `services/src/payswap/opportunity/opportunityEngine.ts` 生成/裁决半 +
 `intentRuntime.discoverOpportunities` 编排半）：
@@ -1014,13 +1015,13 @@ packages A/B/C；`shared/src/payswap/opportunity.ts` 契约半 +
   （诚实空集）；多主体净额在 server 部署（P7）成立 —— 引擎按 party key 键定，
   引擎级电池以多主体输入证明 netting 法则，runtime 电池证明桌面 scope 的
   诚实空。
-- **发现闭集（WP-B，wave O）**：bilateral_netting（同币种、方向相反的 send
+- **发现闭集（WP-B，wave O）**：bilateral*netting（同币种、方向相反的 send
   义务对；净额 = |X − Y| exact 十进制；等额互欠 = 全抵消 —— 零转移安排在
   route 契约「≥1 腿」形状下不可表达 → 诚实缺席，schema 演化随后续 wave）与
   cycle_clearing（三方**等额**环 → 全抵消；同上诚实缺席）。不等额环的净头寸
   结算、participant_assisted / conditional kind 的原生发现 = 后续 wave（形状
   已在 kind 闭集预留）。跨币种义务对不产候选（FX 证据法则随 P5 evaluator 的
-  route_currency_mismatch / route_fx_* 码 fail-closed）。
+  route_currency_mismatch / route_fx*\* 码 fail-closed）。
 - **同一金融法则栈（WP-B/C 的无第二权威纪律）**：结算候选是 P5
   `PayswapRouteCandidate` 形状（routeId = `netting:<sha256(身份元组)>` —— 与
   P5 route-correctness 同一抗碰撞纪律），逐腿 eligibility（引擎注入解析器，
@@ -1061,7 +1062,7 @@ packages A/B/C；`shared/src/payswap/opportunity.ts` 契约半 +
   输入逐字同输出 + 64-hex id）；typed 拒绝（<2 intents / 非 send kind）；无
   权威外溢；runtime scope 法则 + 桌面诚实空 + wire schema。
 
-**P6 wave V2 —— 全协议密码学验证 + 受控意图映射门（2026-12-01；handoff §4 的完
+\*\*P6 wave V2 —— 全协议密码学验证 + 受控意图映射门（2026-12-01；handoff §4 的完
 成半；`services/protocols/verification/ap2MandateVerifier.ts` +
 `mppEvmVerifier.ts` + `verifyInboundGate.ts` + registry 的 `ap2` face）：
 
@@ -1096,7 +1097,7 @@ packages A/B/C；`shared/src/payswap/opportunity.ts` 契约半 +
   `mpp.evmChannels`（chainId + escrow + channelId + authorizedSigner）加入宿主
   装配面；缺省仍全空 fail-closed。
 
-**P6 wave V3 —— 准入绑定（admission binding，2026-12-02；TL2 交接评审 finding A
+\*\*P6 wave V3 —— 准入绑定（admission binding，2026-12-02；TL2 交接评审 finding A
 的安全纠正；`verifyInboundGate.ts` 的 `admitPayswapVerifiedInboundIntent` +
 `verificationEvidence.ts` 证据记录扩展 + 三协议验证臂 + MPP voucher 验证器
 `cumulativeAmount` 回显）：
@@ -1123,34 +1124,36 @@ packages A/B/C；`shared/src/payswap/opportunity.ts` 契约半 +
 **P8 wave A —— 统一工作区概览读缝（2026-12-04；roadmap register P8「unified workspace read
 seam」kickoff priority (1)；ADR-P2-1 / doc 05 §5–§6 只读法则原样）。** P8 首个 wave：把既有
 P2/P3 证据背书读路径聚合为**一个版本化闭契约读面**（services 组合面；broker op + MCP tool
-+ 面板接线随 wave A2 的版本化闭契约 + broker admission 测试 —— provider 契约 §9：永不任意
-provider API 代理）。法则（normative；违反即实现缺陷）：
-- **端口窄面（结构性无秘密）**：依赖恰 { listConnections, readOverview, now } —— 无凭据
+
+- 面板接线随 wave A2 的版本化闭契约 + broker admission 测试 —— provider 契约 §9：永不任意
+  provider API 代理）。法则（normative；违反即实现缺陷）：
+
+* **端口窄面（结构性无秘密）**：依赖恰 { listConnections, readOverview, now } —— 无凭据
   端口、无 provider 端口；一切读路径复用账户服务（P2/P3 法则原样 ——
   redaction-by-construction、auth-failed 类别短路、连接状态机写纪律都留在账户服务内，
   本面零重建）。
-- **无 ID 聚合模式**：rows = listConnections 的全部连接（host 顺序）；仅 connected 连接
+* **无 ID 聚合模式**：rows = listConnections 的全部连接（host 顺序）；仅 connected 连接
   触发 readOverview —— expired/revoked 是状态行（永不触达非 connected 凭据；revoked 永不
   携带 stale connected —— doc 05 §5 原样）。
-- **显式 ID 模式**：逐 listed id 顺序调 readOverview（状态机归账户服务；行序 = listed
+* **显式 ID 模式**：逐 listed id 顺序调 readOverview（状态机归账户服务；行序 = listed
   顺序；unknown_connection 原样透传为 refused 行）。
-- **行隔离**：逐行独立 —— 一行的失败（端口 throw → typed failed 行）永不影响其他行；
+* **行隔离**：逐行独立 —— 一行的失败（端口 throw → typed failed 行）永不影响其他行；
   账户服务的 auth-failed 类别短路只在单连接内部，原样保留在 detail 行的 data 记录里。
-- **能力恰一法则**：detail 行 capability 恰一 —— evidence → {kind:"evidence"}、
+* **能力恰一法则**：detail 行 capability 恰一 —— evidence → {kind:"evidence"}、
   capabilityRefusal → {kind:"capability-gap", code}；两者双缺席 = 装配缺陷 → failed 行
   workspace_overview_capability_absent（永不伪造能力面 —— evidence, never claims 的对偶
   原样）；capability 只是摘要 —— 证据内部结构（capabilities/requirements）永不重上 wire。
-- **数据原样透传**：detail 行 data = 账户服务四类别结果记录逐字复制（零重整形 —— 类别
+* **数据原样透传**：detail 行 data = 账户服务四类别结果记录逐字复制（零重整形 —— 类别
   结局已 strict schema + redaction-by-construction；本面永不把 unavailable/refused 塌缩
   成空/零）。
-- **无综合法则**：wire 恰 {schemaVersion: 1, generatedAt, rows}；无跨连接合计、无汇率
+* **无综合法则**：wire 恰 {schemaVersion: 1, generatedAt, rows}；无跨连接合计、无汇率
   换算、无类别合并 —— 行是唯一投影单元；行闭集 {detail, expired, revoked, refused,
   failed}（failed 是本面自身的 fail-closed 词表，恰两码 workspace_overview_row_failed /
   workspace_overview_capability_absent；refused 行的 refusal 是账户服务 typed refusal
   的逐字透传）。
-- **装配 = 校验**：输出经 payswapWorkspaceOverviewSchema.parse 后返回（wire 面畸形即
+* **装配 = 校验**：输出经 payswapWorkspaceOverviewSchema.parse 后返回（wire 面畸形即
   typed 抛错，不产半成品）；generatedAt 来自注入 now。
-- **边界原样**：只读 —— 零 provider 写、零执行/授权面（§10 不变；execution_not_provisioned
+* **边界原样**：只读 —— 零 provider 写、零执行/授权面（§10 不变；execution_not_provisioned
   仍是执行面的诚实回答）；live activation 单独 operator 门控；Windows 唯一 MVP 验收
   目标。
 
@@ -1158,6 +1161,7 @@ provider API 代理）。法则（normative；违反即实现缺陷）：
 immediate implementation package」/ §2 Finding D；P8 wave A 读缝原样消费，零重整形）。**
 把 wave A 的 services 读面接到**真实桌面生产通路**（闭集 op → broker dispatch → reader
 桥 → desktop main 受监督账户运行时 → MCP tool）。法则（normative；违反即实现缺陷）：
+
 - **闭集不扩（N21 原样）**：工作区概览骑在既有闭集 op `get_account_overview` 上的
   **additive、版本化臂** —— 永无第七个 op（P6 wave 3A 的 `opportunities` 加性浮出同款
   纪律）。params v2 = v1 键不动 + additive 可选键 `workspace: { connectionIds?: string[] }`
@@ -1178,7 +1182,7 @@ immediate implementation package」/ §2 Finding D；P8 wave A 读缝原样消�
   opt-in 门）。
 - **scope 法则（host 解析，永不下放 —— P5 wave F 法则 A 原样）**：workspace 臂**要求**
   host 解析的 scope `{ principalId: PAYSWAP_LOCAL_DESKTOP_PRINCIPAL_ID, workspaceKey:
-  §8 解析 outcome }` 跨桥（resolved-not-asserted）。无解析 outcome（disable 撤销臂）
+§8 解析 outcome }` 跨桥（resolved-not-asserted）。无解析 outcome（disable 撤销臂）
   → 臂不可达（dispatch 先行拒绝）。桥请求携带 `sessionId` hint（透传、不裁决）+
   `resolvedScope` + 可选 `connectionIds`。
 - **桌面 scope 门（原生桌面拓扑的 ownership 法则）**：desktop main 的桥 face 只在
@@ -1214,7 +1218,7 @@ immediate implementation package」/ §2 Finding D；P8 wave A 读缝原样消�
 - **边界原样**：只读 —— 零写操作、零执行/授权面；面板数据管线（Class A workspace 面板
   经本 tool 取数）随 A2 的面板半交付（同一闭契约，不另开数据通路）。
 
-**P7 wave E —— §6 服务端多主体旅程 + 参与方 grant 正向路径（2026-12-04；formal handoff §6
+\*\*P7 wave E —— §6 服务端多主体旅程 + 参与方 grant 正向路径（2026-12-04；formal handoff §6
 「two independently authenticated principals through a host-owned server context; per-
 principal intent storage + provenance; host aggregation supplies only permitted intents;
 genuine multi-party opportunity with per-party outcomes and per-party outstanding
@@ -1252,14 +1256,14 @@ desktop-supplied principal IDs cannot impersonate」+ §7 发行/授权法则；
   （payswapLegIdempotencyKey）按路由作用域伪绑定 {intentId: routeId, intentRevision: 1,
   factsDigest: "participant-compensation-bridge"} 派生（重试稳定、跨路由/腿不碰撞、
   与意图绑定键空间不混）；覆盖腿合计 == 绑定金额（exact 十进制）；拒绝码闭集
-  grant_assembly_participant_required / _empty_route / _duplicate_leg /
-  _currency_mismatch / _expiry_invalid。
+  grant_assembly_participant_required / \_empty_route / \_duplicate_leg /
+  \_currency_mismatch / \_expiry_invalid。
 - **saga 消费参与方 grant（findGreenParticipantGrant 覆盖法则原样）**：持自己 grant 的
   bridge 参与方其腿被懒惰授权并提交（授权身份 = 参与方自己的 authorizationId、键取自
   其 tuple —— 一主体的 grant 永不提交另一方的腿）；覆盖错腿的 grant fail-closed halt
   （腿不尝试、grant 不燃烧、独立腿继续 —— C13 语义的正向补全）。
 
-**P7 wave D —— 权威 provider 读回 + 对账 + 单一 append-only 阶段标记资金证据账本（2026-12-04；formal
+\*\*P7 wave D —— 权威 provider 读回 + 对账 + 单一 append-only 阶段标记资金证据账本（2026-12-04；formal
 handoff §7 stage 9-11「provider read-back / reconciliation / final evidence」+
 execution-safety checklist「read-back and reconciliation use authoritative provider
 evidence; financial records are append-only and traceable」；P7 kickoff 指令 2026-12-04）：
@@ -1305,11 +1309,11 @@ evidence; financial records are append-only and traceable」；P7 kickoff 指令
     （资金动了但错位 —— operator 必须介入，绝不静默）；
   - settled 主张**缺** settledAmount → indeterminate（不可判定的结算主张，
     绝不判 settled；保持开放可再对账）。
-  本地 failed + provider settled → settled + contradiction true（资金效果在案）；
-  local 提交主张 + provider no-record → no-provider-record + contradiction true；
-  provider pending → open-pending；provider unknown / 端口异常 → indeterminate
-  （read-back 事件照常入账，异常记 unknown 证据）。对账是纯读侧 + 追加 ——
-  永不提交、永不写 provider。
+    本地 failed + provider settled → settled + contradiction true（资金效果在案）；
+    local 提交主张 + provider no-record → no-provider-record + contradiction true；
+    provider pending → open-pending；provider unknown / 端口异常 → indeterminate
+    （read-back 事件照常入账，异常记 unknown 证据）。对账是纯读侧 + 追加 ——
+    永不提交、永不写 provider。
 - **unknown ≠ failed ≠ settled；provider response ≠ settlement**：local unknown 在
   权威 read-back 前保持 unknown；providerRef / RPC 收悉不是结算 —— 只有对账裁决
   settled（权威 provider 终局证据）才关闭；纯执行后账本零 read-back / 零 verdict
@@ -1317,9 +1321,10 @@ evidence; financial records are append-only and traceable」；P7 kickoff 指令
   （append-only 演进：新事件追加，旧事件逐字保留）；终结裁决（settled / failed /
   no-provider-record）后同键不再重问。
 
-**P7 wave C —— 协调执行引擎（saga，host 拥有的假 provider 端口）（2026-12-04；formal
+\*\*P7 wave C —— 协调执行引擎（saga，host 拥有的假 provider 端口）（2026-12-04；formal
 handoff §7 stage 8「Execution runs only through the coordinated engine, per-leg
 authorized」+ execution-safety checklist；P7 kickoff 指令 2026-12-04）：
+
 - **saga 先消费 P7-B 资格门**：createPayswapExecutionSaga({ authority, ledger, port })
   的 executeRoute 先调用 evaluateExecution —— refused 原样透传（端口零触达、零消费）；
   execution_not_provisioned（链全绿）是唯一执行放行信号（gate 闭集永无 executed 形态 ——
@@ -1341,9 +1346,10 @@ authorized」+ execution-safety checklist；P7 kickoff 指令 2026-12-04）：
 - **grant 匹配单一实现**：findGreenPayswapExecutionGrant（P7-B gate 与 P7-C saga
   共用同一匹配法则 —— 永不漂移；gate 行为不变，B1–B15 全绿保护）。
 
-**P7 wave B —— 单一 host 侧执行权威与执行资格门（2026-12-04；formal handoff §7 stage 7
+\*\*P7 wave B —— 单一 host 侧执行权威与执行资格门（2026-12-04；formal handoff §7 stage 7
 「No component other than the host-owned execution authority may attempt execution」+
 execution-safety checklist；P7 kickoff 指令 2026-12-04）：
+
 - 单一执行权威：createPayswapExecutionAuthority({ ledger }) 是唯一可尝试执行的代码路径，
   只暴露 evaluateExecution —— 无 execute/authorize 面（结构无外溢：机会/排序/比较器面
   永不获得执行或授权面，agents/排名不能授予权威）。判定纯确定性：无 IO、无凭据、
@@ -1365,7 +1371,7 @@ execution-safety checklist；P7 kickoff 指令 2026-12-04）：
 - 证据新鲜度复用 V12 法则 payswapPartyEvidenceFreshness（fresh/stale；不可解析 =
   stale，fail-closed）。
 
-**P7 wave A —— 意图绑定授权 grant 与生产装配面（2026-12-04；formal handoff §7
+\*\*P7 wave A —— 意图绑定授权 grant 与生产装配面（2026-12-04；formal handoff §7
 「Authorization is bound to the principal, intent, amount, currency, recipient,
 route and applicable terms」+ execution-safety checklist；P7 kickoff 指令 2026-12-04）：
 
@@ -1382,8 +1388,8 @@ route and applicable terms」+ execution-safety checklist；P7 kickoff 指令 20
   （无循环）。此法则统一 P7-B/C 的执行幂等语义。
 - **装配面（services authorization/grantAssembly，单主体 mint 命令）**：产出
   mint 命令（非铸造 —— §1.3 单一铸造路径法则原样，铸造仍只经配对 minter）；
-  拒绝码闭集 grant_assembly_intent_binding_required / _empty_route /
-  _duplicate_leg / _currency_mismatch / _amount_legs_mismatch / _expiry_invalid；
+  拒绝码闭集 grant_assembly_intent_binding_required / \_empty_route /
+  \_duplicate_leg / \_currency_mismatch / \_amount_legs_mismatch / \_expiry_invalid；
   腿合计 == 绑定金额（exact 十进制）、单币种；digest 由 payswapTupleDigest
   独立计算，ledger 端 digest 重算法则不变。
 - **P1.7 机制钉死不变**：单铸造路径、host 分配 authorizationId/sequence、
@@ -1400,7 +1406,7 @@ route and applicable terms」+ execution-safety checklist；P7 kickoff 指令 20
   缺席（payswap-p7a-grant-assembly.test.ts 具名导入解析为 undefined → 全部
   not-a-function 失败 = 特征缺席）。
 
-**P6 wave T —— 正式交接 §3 mandatory production rows 补全（round-A audit 第 4 节 T-B1–T-B5；
+\*\*P6 wave T —— 正式交接 §3 mandatory production rows 补全（round-A audit 第 4 节 T-B1–T-B5；
 2026-12-03；`shared/src/payswap/route.ts` offer 契约加性扩展 +
 `services/src/payswap/opportunity/opportunityAssembly.ts` 过期裁决 +
 `services/src/payswap/route/routeEvaluation.ts` capacity 裁决 + 引擎/跨主体电池补行）：
@@ -1439,7 +1445,7 @@ route and applicable terms」+ execution-safety checklist；P7 kickoff 指令 20
   锁与 V3–V12 法则原样。电池：引擎电池 3 行（T-B2/T-B3/T-B4）+ 跨主体电池 2 行
   （T-B1/T-B5）；RED = T-B1 + T-B3 于 unmodified main（其余三行 = 现状正确行为的 pin）。
 
-**P6 wave V12 —— 准入电池补全（admission battery completion，2026-12-03；正式 TL1 交接
+\*\*P6 wave V12 —— 准入电池补全（admission battery completion，2026-12-03；正式 TL1 交接
 §2/§5）：
 
 - **陈旧证据缺陷（RED）**：准入门原只验证证据记录的对象身份/attestation/协议/digest/
@@ -1456,7 +1462,7 @@ route and applicable terms」+ execution-safety checklist；P7 kickoff 指令 20
   verifiedMaterial 恰为 EIP-3009 value/asset/to 逐字三元组 —— purpose/description 无认证
   来源，typed 缺席（不投机映射，V3 边界）。
 
-**P6 wave V11 —— 跨主体 outstanding 投影接缝（cross-principal outstanding projections，
+\*\*P6 wave V11 —— 跨主体 outstanding 投影接缝（cross-principal outstanding projections，
 2026-12-03；正式 TL1 交接 §3/§4/§6）：
 
 - **接缝注入**：resolveParticipants（P4 rail-bridge 参与方证据读取半）+
@@ -1483,7 +1489,7 @@ route and applicable terms」+ execution-safety checklist；P7 kickoff 指令 20
 - **FX 透传**：resolveFxConversions 原样透传引擎（V9 expired_or_stale 法则在引擎面已钉）
   —— 接缝不新增裁决。
 
-**P6 wave V10 —— 比较器边界完成（comparator boundary pins，2026-12-03；正式 TL1 交接 §5
+\*\*P6 wave V10 —— 比较器边界完成（comparator boundary pins，2026-12-03；正式 TL1 交接 §5
 mandatory rows 的电池完成；无缺陷 —— V6 的 typed 边界经评审已证诚实，本波补齐 §5 要求的
 显式测试行与法则记录）：
 
@@ -1500,7 +1506,7 @@ mandatory rows 的电池完成；无缺陷 —— V6 的 typed 边界经评审�
 - **生产消费面边界（法则记录）**：comparator 结果尚无生产消费面（desktop 无消费者）——
   首个消费面（P7+/P8）必须经 shared strict schema 解析，provisional 标记在类型面不可擦除。
 
-**P6 wave V9 —— 机会状态细分与拒绝语义（opportunity state distinctions & refusal semantics，
+\*\*P6 wave V9 —— 机会状态细分与拒绝语义（opportunity state distinctions & refusal semantics，
 2026-12-03；正式 TL1 交接 §4「Define and enforce clear distinctions between …」的生产纠正；
 `opportunity.ts` 状态闭集取代 WP-B 五态 + `opportunityAssembly.ts` 状态阶梯重排 +
 `opportunityRanking.ts` 排序序同步 + 生产电池改钉与新增行）：
@@ -1532,7 +1538,7 @@ mandatory rows 的电池完成；无缺陷 —— V6 的 typed 边界经评审�
   （`participant_participation_declined`）；既有改钉行逐行更新（consent ×2 / engine ×1 /
   economics ×2），`executable: false` 锁与 V5/V6/V7/V8 法则原样。
 
-**P6 wave V8 —— 逐主体补偿投影（per-party compensation projection，2026-12-03；正式 TL1 交接
+\*\*P6 wave V8 —— 逐主体补偿投影（per-party compensation projection，2026-12-03；正式 TL1 交接
 §3/§4「each party's proposed compensation / FX or provider costs it bears」的生产纠正；
 `opportunity.ts` party-outcome schema 加性扩展 + `opportunityAssembly.ts` 投影接线 +
 生产经济学/同意电池补行）：
@@ -1541,7 +1547,7 @@ mandatory rows 的电池完成；无缺陷 —— V6 的 typed 边界经评审�
   `projectedCompensation`（Money，参与方 covering offer 声明的补偿**逐字原币**——永不换币折叠、
   永不零缺省；engine 面 FX 归一化照旧只作用于 route 级 `compensationTotal`，两种面并存不互替：
   行面 = 参与方声明事实，aggregate 面 = 裁决币种归一量）。无 covering offer 的参与方 = 字段
-  缺席（缺席 ≠ 免费服务——§3 zero-default 禁令）；主体行（payer/beneficiary/net_*）永不携带
+  缺席（缺席 ≠ 免费服务——§3 zero-default 禁令）；主体行（payer/beneficiary/net\_\*）永不携带
   补偿投影（补偿只属于参与方）。
 - **投影是提案事实，不铸同意**：proposed 与 accepted 的补偿同样投影（§4「its proposed
   compensation」）；投影不改变 V5 同意裁决——`consentSatisfied` 仍由 covering accepted offer
@@ -1554,7 +1560,7 @@ mandatory rows 的电池完成；无缺陷 —— V6 的 typed 边界经评审�
 - **schema 仅加性**：party-outcome strict object 只增可选字段；既有电池断言全绿不破；
   `executable: false` 锁、V5 状态门、V6/V7 法则原样。
 
-**P6 wave V7 —— 跨主体机会发现接缝（cross-principal opportunity discovery seam，2026-12-02；TL2 交接
+\*\*P6 wave V7 —— 跨主体机会发现接缝（cross-principal opportunity discovery seam，2026-12-02；TL2 交接
 评审 finding D / P7 首个集成测试；`intentRuntime.ts` 依赖契约扩展 + 跨主体发现电池 + P4 restriction 词汇补全）：
 
 - **结构缺口**：runtime 的 discoverOpportunities 只聚合同 scope 的已声明 send intent ——
@@ -1585,30 +1591,31 @@ mandatory rows 的电池完成；无缺陷 —— V6 的 typed 边界经评审�
   默认不变）。RED 证据 = V7 电池 fixture 的 schema 合法 restriction 被现状 schema 拒绝
   （ZodError invalid_value，4/4 行实测失败）。
 
-**P6 wave V6 —— chain/PSP 比较器证据边界（comparator evidence boundary，2026-12-02；TL2 交接
+\*\*P6 wave V6 —— chain/PSP 比较器证据边界（comparator evidence boundary，2026-12-02；TL2 交接
 评审 finding E 的生产纠正；`opportunity/chainVsPspComparison.ts` + shared `chain-comparison.ts`
-+ 比较器电池扩展）：
 
-- **证据裁决 = 仅存在性/新鲜度（presence-only），eligible 恒 provisional**：比较器只检查
+- 比较器电池扩展）：
+
+* **证据裁决 = 仅存在性/新鲜度（presence-only），eligible 恒 provisional**：比较器只检查
   corridorEvidenceRef / signedAttestationRef（非空 + 快照未过期）/ pspEvidenceRef 的存在与
   新鲜度 —— 这些引用的真实性不由比较器判定（无密码学验证、无 host authority 解析；纯确定性
   法则不变：无 IO、无时钟）。verdict 增 typed `evidenceAdjudication`（闭集
   `presence-checked-provisional`；`authority-validated` 码位预留给 P7/host 证据权威演进），
   eligible 行另附 standing trade-off 显式声明「资格暂定、依赖上游证据验证」。
-- **psp_evidence_missing fail-closed**：PSP 选项 pspEvidenceRef 缺席/空白 → typed blocker
+* **psp_evidence_missing fail-closed**：PSP 选项 pspEvidenceRef 缺席/空白 → typed blocker
   （与 chain_evidence_unsigned 同款镜像）—— PSP 选项不再无证据 eligible。输入契约不变
   （pspEvidenceRef 保持 optional —— 证据可以缺席，但资格随之缺席）。
-- **schema 最小变更**：blocker 码闭集 += `psp_evidence_missing`；verdict schema +=
+* **schema 最小变更**：blocker 码闭集 += `psp_evidence_missing`；verdict schema +=
   `evidenceAdjudication`（strict 列）。输出契约一致（verdict 恒过 strict schema）。
-- **验证义务归位**：真实性裁决在 host 证据权威（协议验证栈 / P7 multi-principal 授权栈）；
+* **验证义务归位**：真实性裁决在 host 证据权威（协议验证栈 / P7 multi-principal 授权栈）；
   比较器保持纯确定性排序与权衡呈现，不越权判定证据真假。`executable: false` 锁不变。
 
-**P6 wave V5 —— 机会面同意语义与桥接参与方投影（party consent semantics + bridge
+\*\*P6 wave V5 —— 机会面同意语义与桥接参与方投影（party consent semantics + bridge
 participant projection，2026-12-02；TL2 交接评审 finding C 的生产纠正；
 `opportunity/opportunityAssembly.ts` 单文件切片 + 生产同意语义电池）：
 
 - **同意语义一致性（finding C 核心缺陷）**：partyOutcomes 的 `consentSatisfied` 不再是恒假
-  占位 —— 主体行（payer/beneficiary/net_*）= 机会面上无归属于该主体的未决同意事项（主体的
+  占位 —— 主体行（payer/beneficiary/net\_\*）= 机会面上无归属于该主体的未决同意事项（主体的
   intent 声明即发现面委托；执行授权属 P7）。状态一致性法则（单向）：`state === "feasible"`
   ⇒ **每一** partyOutcomes 行 `consentSatisfied === true`；反向不要求（fx/证据类条件的
   awaiting 可与全真行共存）。由此「机会标 feasible 而行说同意未决」的矛盾不再可表达。
@@ -1638,7 +1645,7 @@ participant projection，2026-12-02；TL2 交接评审 finding C 的生产纠正
   `payswap-opportunity-consent-semantics.test.ts` 经公开发现面
   （discoverPayswapOpportunities）以 participants + 两阶段 legId 读取钉死全部规则。
 
-**P6 wave V4 —— 生产机会经济学接线（production offer economics wiring，2026-12-02；TL2 交接
+\*\*P6 wave V4 —— 生产机会经济学接线（production offer economics wiring，2026-12-02；TL2 交接
 评审 finding B 的生产纠正；`intentRuntime.ts` 依赖契约扩展 + `accountRuntimeWiring.ts` 装配
 透传 + `intentEvidenceResolvers.ts` 生产工厂 seam + 生产经济学电池）：
 
@@ -1676,7 +1683,7 @@ participant projection，2026-12-02；TL2 交接评审 finding C 的生产纠正
   诚实空）；desktop 装配不再丢弃 resolveParticipants —— 生产 discovery 首次可见 rail-bridge
   参与方。
 
-**P6 wave O2 —— 四类机会 + 全维度 WP-C 排序（2026-12-01；handoff §3 的完成半；
+\*\*P6 wave O2 —— 四类机会 + 全维度 WP-C 排序（2026-12-01；handoff §3 的完成半；
 `opportunity/{opportunityContracts,opportunityAssembly,opportunityDiscovery,
 opportunityRanking,opportunityEngine}.ts` 五切片 —— 单文件 ≤ 800 行 + 零依赖
 环）：
@@ -1694,9 +1701,9 @@ opportunityRanking,opportunityEngine}.ts` 五切片 —— 单文件 ≤ 800 行
      "third-party participant" 权衡串；
   4. `conditional`：净额幸存方 rail 未被覆盖且只有**不可用** rail_bridge 可桥
      接时 —— 显式未满足条件（`evidence_refresh_required`，`satisfied: false`
-     + subjectRef）呈现；条件未满足 → 永不 `feasible`，typed
-     `opportunity_conditions_unsatisfied`；proposed offer 覆盖结算腿 →
-     `participant_acceptance_required` 条件 + `awaiting_acceptance`。
+     - subjectRef）呈现；条件未满足 → 永不 `feasible`，typed
+       `opportunity_conditions_unsatisfied`；proposed offer 覆盖结算腿 →
+       `participant_acceptance_required` 条件 + `awaiting_acceptance`。
 - **`executable: false` 字面量锁**（schema 级）：P6 只发现与评估 —— 任何机会
   （尤其条件机会）在 P6 语义下不可标可执行。
 - **全维度 WP-C 经济学/度量**：economics 分立 providerFeeTotal /
@@ -1717,12 +1724,13 @@ opportunityRanking,opportunityEngine}.ts` 五切片 —— 单文件 ≤ 800 行
   strict wire schema）；`payswap-verify-inbound-wave2.test.ts` 6 用例（AP2
   ES256 全对抗矩阵 + MPP voucher 全对抗矩阵 + 映射门五臂对抗）。
 
-**P6 wave W2 —— 生产装配集成（2026-12-02；handoff §8「integrated into the real
+\*\*P6 wave W2 —— 生产装配集成（2026-12-02；handoff §8「integrated into the real
 Windows production assembly and covered by CI」的落地半；`account-reader-bridge.ts`
-+ 新 `account-reader-bridge-client.ts` + `accountRuntimeWiring.ts` +
-`desktopPayswapBootstrap.ts` + 两条 desktop 装配电池）：
 
-- **桥面 additive 演化**：reader 桥第六 face `discover_opportunities`（与 wave E
+- 新 `account-reader-bridge-client.ts` + `accountRuntimeWiring.ts` +
+  `desktopPayswapBootstrap.ts` + 两条 desktop 装配电池）：
+
+* **桥面 additive 演化**：reader 桥第六 face `discover_opportunities`（与 wave E
   加 discover_routes 同一演化模式 —— desktop main 面，**闭集六 broker op 不扩**：
   plugin 工具面决策仍是 P6 gate PR 项）。请求形状与 route 面同构（intentId +
   sessionId hint 透传 + resolvedScope 跨桥）；响应值法则 = shared
@@ -1731,15 +1739,15 @@ Windows production assembly and covered by CI」的落地半；`account-reader-b
   reader_error。**stub 抽出**：桥 client 切片住新
   `account-reader-bridge-client.ts`（法则全文住主文件 —— 单文件 ≤ 800 行纪律；
   barrel 双 re-export，消费面 import 不变）。
-- **desktop 装配接线**：`accountRuntimeWiring.serve()` 恰接线第四意图面
+* **desktop 装配接线**：`accountRuntimeWiring.serve()` 恰接线第四意图面
   `intentOpportunityReader`（同一 intent 运行时 —— 单注册表；机会恒
   `executable: false`）。
-- **协议信任上下文生产面**：`PayswapDesktopAccountRuntimeOptions` +
+* **协议信任上下文生产面**：`PayswapDesktopAccountRuntimeOptions` +
   `InstallDesktopPayswapConnectionsOptions` 增补 `protocolTrustContext`（同名
   转发 —— wave W 的「options 面声明 ≠ 缝被消费」缺陷纪律的反面教材，
   bootstrap 转发在案）。缺省不传 = 生产缺省 fail-closed 空集（全部验证答
   unable-to-verify 直到操作员显式 provision）。
-- **装配电池（CI 注册）**：
+* **装配电池（CI 注册）**：
   - `payswap-account-runtime-wiring-opportunity.test.ts`（4 用例；RED 4/4 于
     unmodified base）：真实装配 + 真实桥端到端 —— 同主体双 send → 诚实空
     （桌面单主体边界）；单 intent 诚实空；跨 scope → intent_unknown；
@@ -1774,6 +1782,7 @@ Windows production assembly and covered by CI」的落地半；`account-reader-b
   - 缺失、过期或未签名链快照、未证实通道合规、跨币种成本均 fail-closed。
 
 **P8 hotfix —— 一次性准入消费（2026-12-04；正式 TL1 交接 §2 Finding A「verified inbound evidence is still reusable」）。** 受控意图映射门的拒绝码闭集增列 `inbound_evidence_replayed`（成员资格永不复制）；`PayswapVerifiedInboundIntentAdmission` 的 admitted 臂增补 `admissionId`（绑定确定性摘要）与 `replayAdmitted`（exact 重试臂）。法则（normative）：
+
 - **一条真实验证过的入站协议消息至多授权一个不可变 PaySwap 意图绑定**：admission 在映射裁决通过后原子消费证据记录（check-and-set 单步 —— 注册表 consume；并发准入恰一首次成功）。
 - **绑定 = {证据 ref, 重构主体, 认证材料快照, 映射词表草稿键}**：草稿键恰镜像 `firstPayswapDraftMaterialMismatch` 的词表（amount 十进制规范化到最低项 + recipient 大小写折叠）；映射词表之外的草稿字段（currency/purpose/kind/operation/recipientId/描述）不进键 —— V3 法则原样（它们从不与认证材料裁决）。
 - **exact 重试臂**：绑定逐字相同 → admitted `replayAdmitted:true`，**同一** admissionId —— 幂等、零新授权；调用面不得据此铸造第二个意图（P8-B 编译面以 admissionId 锚定）。
@@ -1782,7 +1791,7 @@ Windows production assembly and covered by CI」的落地半；`account-reader-b
 - **陈旧先于消费**：`inbound_evidence_stale` 臂不记录任何消费状态。
 - **重启 fail-closed**：全新进程注册表无记录 → `inbound_not_verified`（证据不可寻得即不可消费）。持久唯一性/多实例事务边界随 P8-D 的 node:sqlite 账本迁移 —— 届时消费记录转为账本唯一约束的投影（记录的边界，不是沉默的洞）。
 - 电池：packages/services/test/payswap-inbound-admission-consume.test.ts（R1–R10 强制行全录）。
-**P8 hotfix —— 参与方补偿 grant 的内部伪标识与权威能力证据绑定（2026-12-04；正式 TL1 交接 §2 Finding E）。** 法则（normative）：
+  **P8 hotfix —— 参与方补偿 grant 的内部伪标识与权威能力证据绑定（2026-12-04；正式 TL1 交接 §2 Finding E）。** 法则（normative）：
 - **专用内部词表**：参与方补偿 grant 的 source（connectionId/accountId）与 recipient.evidenceRef 是 `payswap-internal:participant:…` 命名空间的**内部伪标识**（buildPayswapInternalParticipantAccountRef / buildPayswapInternalParticipantEvidenceRef）—— 永不使用可冒充真实已连接账户 ID 或真实已验证收款方证据引用的词表（`participant:…` / `ev-…` 停用）。生产 provider adapter / UI / 审计导出 / 对账服务以 `isPayswapInternalParticipantRef` fail-closed 拒绝把它们当真实引用解析。
 - **权威能力证据必带**：装配输入必带参与方**自己的** verifiedCapability 快照（evidenceRef/source/verifiedAt；缺席或形状非法 → typed `grant_assembly_capability_evidence_required`，零铸造）；绑定上铸造命令（`PayswapApprovedGrantMintInput.participantCapabilityEvidence`，additive optional）—— 审计/对账读证据锚，永不解析 tuple 伪标识。
 - **身份与条款原样**：principal = 参与方本人；amount/route.legs = 其自己的补偿腿合计与路由腿；补偿 grant 仍永不携带 intent 绑定（P7-E 法则原样 —— 只授权自己的桥接腿）。
@@ -1790,9 +1799,10 @@ Windows production assembly and covered by CI」的落地半；`account-reader-b
 - 电池：packages/services/test/payswap-participant-ref-typing.test.ts（E1–E5）+ packages/desktop/test/payswap-participant-ref-resolver.test.ts（E6 —— 生产解析面对内部伪标识答 null，真实收款方解析不受削弱）。
 
 **P8 wave A3 —— 工作区法则闭包的渲染面入口（2026-12-04；plugin CONTRACT「P8 wave A3」同源）。** 法则（normative）：
+
 - workspace-overview 法则闭包（本文件 + account-connection / account-data / parties 的被依赖子集）**Node-free**：连接 ID 铸造改用 Web Crypto 全局 `crypto.randomUUID()`（Node ≥ 19 的全局 CSPRNG —— 与 node:crypto 同一系统原语；行为不变，battery 原样）。
 - 经 `@zcode/shared/payswap-workspace-overview` 子路径（package exports，与 payswap-approval-card 同形）被浏览器页面直接打包 —— 工作区面板在最后一跳以**同一份** strict 法则校验工具回答；桶入口 `@zcode/shared/payswap` 含 Node 模块，页面不可打包。法则永不在页面侧复制。
-**P8 wave D —— 持久化基座（2026-12-05 立法；RED 电池先行，实现随后）。** 法则（normative，先行于实现）：
+  **P8 wave D —— 持久化基座（2026-12-05 立法；RED 电池先行，实现随后）。** 法则（normative，先行于实现）：
 - **存储技术**：`node:sqlite`（`DatabaseSync`，Node ≥ 24 仓库版本已验证）自有 DB 文件
   （`<dataRoot>/payswap/payswap-state.sqlite`，WAL + `busy_timeout`），迁移走仓库既有
   `@zcode/shared/sqlite-migrations` 框架（每迁移带 touchedTables 清单；加性演进）。
@@ -1814,6 +1824,7 @@ Windows production assembly and covered by CI」的落地半；`account-reader-b
   live gate 仍由操作员单独控制（§10）；Windows 单一 MVP 验收目标。
 
 **P8 wave D2 —— 执行证据强制与恢复态（2026-12-05 立法；RED 电池先行）。** 法则（normative）：
+
 - **构造即强制**：`createPayswapExecutionSaga` 的 evidence 依赖是必选（类型 + 运行时双重）；
   缺席/畸形 = 抛错（构造拒绝），绝不静默降级到无证据执行；生产装配是唯一路径。
 - **逐次 append 皆为承重**：authorization-consumed / leg-submitted / leg-outcome 三处
@@ -1829,9 +1840,9 @@ Windows production assembly and covered by CI」的落地半；`account-reader-b
   积累不可入账的资金效果；恢复由操作员依 evidenceFailure 锚点（operationId /
   authorizationId / payerPartyKey / legId）处置。
 - **evidenceFailure 形状（闭集）**：`{ stage: authorization-consumed | leg-submitted |
-  leg-outcome; code: evidence_event_kind_unknown | evidence_event_payload_invalid |
-  evidence_anchor_missing | evidence_append_failed; operationId; legId?;
-  authorizationId; payerPartyKey; recoveryRequired: true }`。
+leg-outcome; code: evidence_event_kind_unknown | evidence_event_payload_invalid |
+evidence_anchor_missing | evidence_append_failed; operationId; legId?;
+authorizationId; payerPartyKey; recoveryRequired: true }`。
 - **锚定 = 精确 tuple**（durable 证据表）：leg-submitted ← authorization-consumed 必须同
   operationId + authorizationId + payerPartyKey；leg-outcome ← leg-submitted 必须同
   operationId + authorizationId + legId + idempotencyKey；read-back ← leg-submitted 必须同
@@ -1845,6 +1856,7 @@ Windows production assembly and covered by CI」的落地半；`account-reader-b
   Windows 单一 MVP 验收目标。
 
 **P8 wave D3 —— 生产装配：durable 拥有权与 saga 唯一构造路径（2026-12-06 立法；RED 电池先行）。** 法则（normative）：
+
 - **单一生产装配**：`createPayswapDurableStateProduction({ dataRoot })` 打开恰一
   durable state store（固定路径 `<dataRoot>/payswap/payswap-state.sqlite`）并绑定
   durable 执行证据账本适配器；返回面暴露 store / evidence / readEvidence、生产
@@ -1880,12 +1892,12 @@ Windows production assembly and covered by CI」的落地半；`account-reader-b
 - **只持久恢复所需**：操作/幂等身份、provider 与环境、连接账户引用、已批准操作与
   canonical 对象引用、beneficiary 引用与修订、intent/route/leg 绑定、授权引用、批准金额/币种、
   派发结局与 provider 对象引用。凭据与秘密永不进操作记录（凭据只在 host credential store）。
-**P8 §5 provider lane —— TL 裁决落地（2026-12-08；三 lane 交付后的契约修正）。** 法则（normative）：
+  **P8 §5 provider lane —— TL 裁决落地（2026-12-08；三 lane 交付后的契约修正）。** 法则（normative）：
 
-- **Paystack rk_ 受限密钥**：PAYSWAP_PAYSTACK_AUTH_SPEC 的 formatCheck 与 modePrefixes
-  扩到 `(?:sk|rk)_(?:test|live)`（官方 Restricted API keys —— facts paystack-write.md
-  §9）。mode 由前缀承载；**资源级 scope 不由 host 判定** —— write 缺位在 provider
-  侧 403 → typed `provider_permission_denied`（零绕过；host 无 scope 证据可读）。
+- **Paystack rk\_ 受限密钥**：PAYSWAP*PAYSTACK_AUTH_SPEC 的 formatCheck 与 modePrefixes
+  扩到 `(?:sk|rk)*(?:test|live)`（官方 Restricted API keys —— facts paystack-write.md
+§9）。mode 由前缀承载；**资源级 scope 不由 host 判定** —— write 缺位在 provider
+侧 403 → typed `provider_permission_denied`（零绕过；host 无 scope 证据可读）。
 - **payer email 是 host 事实**：PayswapProviderSubmission **不增** payer email 字段
   —— Paystack initialize 需要的 payer email 由 host 从自己的账户记录派生（adapter
   注入 `resolvePayerEmail`；缺席/空 = typed `payer_email_missing`、零网络）。模型
@@ -1895,7 +1907,7 @@ Windows production assembly and covered by CI」的落地半；`account-reader-b
   权威读回经 order 的 `purchase_units[].payments.captures` 状态读面；capture 的
   独立 GET 端点存在但 order 读面已是权威（matrix §4 原样）。payout item 的
   `SUCCESS` = Payouts 批次项收悉 —— 展示面必须区分「批次项成功」与「收款到账」。
-**P8 handoff §2D/§2E —— 决策记录绑定解析与腿桥防御纵深（2026-12-08 立法+实现）。** 法则（normative）：
+  **P8 handoff §2D/§2E —— 决策记录绑定解析与腿桥防御纵深（2026-12-08 立法+实现）。** 法则（normative）：
 
 - **绑定解析（execution/p8ExecutionBinding.ts）**：P8 请求只带引用（intentId/
   intentRevision/routeId/legId/factsDigest）；权威决策记录 = host 用既有机会/发现管线
@@ -1914,22 +1926,22 @@ Windows production assembly and covered by CI」的落地半；`account-reader-b
   —— 需求表要求收款方而规划没有也拒绝）、幂等键与路由腿绑定（并入
   `plan_leg_mismatch`）。任何失配 = typed 拒绝 + **零 provider 调用**（adversarial
   电池逐臂证明）。本检查不替代 P7 grant/tuple 检查 —— 纵深而已。
-**P8 wave E —— durable exactly-once 协议准入：稳定重放身份 + admission→intent 原子绑定（2026-12-06 立法；RED 电池先行）。** 法则（normative）：
+  **P8 wave E —— durable exactly-once 协议准入：稳定重放身份 + admission→intent 原子绑定（2026-12-06 立法；RED 电池先行）。** 法则（normative）：
 - **稳定重放身份（Finding A 核心）**：验证注册表随机铸造的 `verificationEvidenceRef`
   是进程内事实，持久唯一性不得只钉在它上面 —— 重启后同一消息重新验证会得到新
   ref。admission 门的一次性准入身份改钉在**稳定重放身份**上：
   `replayIdentity = SHA-256("payswap-replay-v1|" + protocolId + "|" + versionPin +
-  "|" + untrustedPayloadDigest + "|" + subjectKey + "|" + materialKey + "|" +
-  draftKey)`，其中 subjectKey / materialKey / draftKey 与 P8 hotfix 准入绑定逐字同
+"|" + untrustedPayloadDigest + "|" + subjectKey + "|" + materialKey + "|" +
+draftKey)`，其中 subjectKey / materialKey / draftKey 与 P8 hotfix 准入绑定逐字同
   构造（subject 重构规范 JSON / 认证材料快照规范 JSON / 草稿映射键 —— amount
   精确十进制规范化 + recipient 大小写折叠）。同一验证消息在同一进程、跨进程、
   跨注册表实例（重启后新 ref）下得到同一身份；admissionId =
   `SHA-256("payswap-admission-v1|" + replayIdentity)`（重启/跨实例可复现）。
 - **durable 恰一消费**：durableState store 新增 `consumeAdmission({ replayIdentity,
-  verificationRef, bindingJson, consumedAt })` —— 新表 `payswap_admission` 以
+verificationRef, bindingJson, consumedAt })` —— 新表 `payswap_admission` 以
   replay_identity 为主键，同库文件的所有 store 实例间（WAL 多连接）恰一首次消费；
   重放 → `{ status: "refused", code: "verification_replayed", admissionId,
-  storedBindingJson }`（交还**原始**绑定供裁决，绝不发新授权）；非法输入 →
+storedBindingJson }`（交还**原始**绑定供裁决，绝不发新授权）；非法输入 →
   `verification_input_invalid`（fail-closed，零副作用）。
 - **绑定裁决在 admission 门**：bindingJson = { subjectKey, materialKey, draftKey,
   principalId?, workspaceId? } 的规范 JSON —— admissionContext（可选）折入绑定而
@@ -1965,6 +1977,7 @@ Windows production assembly and covered by CI」的落地半；`account-reader-b
   非第二账本；Windows 单一 MVP 验收目标。
 
 **P8 wave F —— durable intent/provenance 投影（Finding B）：完整意图 + scope + provenance 持久化，聚合读取半改钉 durable 仓（2026-12-06 立法；RED 电池先行）。** 法则（normative）：
+
 - **迁移 0003_payswap_intent_projection**：新表 `payswap_intent_projection`（`intent_id` 主键、INSERT-only —— 无 UPDATE/DELETE 面；`workspace_id`、`principal_id`、`intent_revision`、`facts_digest`、`declared_at`、`intent_json`、`query_json`、`scope_json`、`provenance_json` 全 NOT NULL，`admission_id` 可空）。已发布 SQL 冻结法则原样（0001/0002 一字不改）。
 - **declareIntent 加性 projection 域**：可选 `projection { intentJson, queryJson, scopeJson, provenanceJson, workspaceId }`（全非空 string；四个 JSON 域必须可解析；intentJson 解析出的 intentId 必须等于输入 intentId —— 投影与行键不一致 fail-closed）。在场时意图行 + 投盛行 + admission 绑定行（若 admissionId 在场）在同一事务内检写 —— 同生共死，任一拒绝零行；拒绝码闭集扩展 `intent_projection_invalid`。
 - **listIntentProjections({ workspaceId })**：按 `workspace_id` 等值读取全部投盛行（ORDER BY intent_id ASC）→ `{ status: "ok", records }`；workspaceId 空/非 string → `projection_input_invalid`；任一行四个 JSON 域之一解析失败 → `projection_unreadable`（fail-closed 全读拒绝 —— 部分有效数据永不外泄）。
@@ -1978,6 +1991,7 @@ Windows production assembly and covered by CI」的落地半；`account-reader-b
 - **边界不变**：无 provider 写端口、非托管、非第二账本；live gate 操作员单独控制（§10）；`execution_not_provisioned` 仍是诚实放行信号；Windows 单一 MVP 验收目标。
 
 **P8 wave G —— recipient/beneficiary registry 持久化与用户面服务（handoff §6 / P8-C 服务半；2026-12-06 立法；RED 电池先行）。** 法则（normative）：
+
 - **迁移 0004_payswap_recipient_registry**：三新表全 INSERT-only（无 UPDATE/DELETE 面）。`payswap_recipient`（物主声明）：PK `(workspace_id, recipient_id, revision)`，`principal_id`、`material_json`（可选 string displayName + 目的地等 material 的规范 JSON）、`declared_at` 全 NOT NULL；修订 = 新行（revision 从 1 起单调 +1，当前修订 = max）。`payswap_recipient_verification`（独立验证证据行）：PK `(workspace_id, recipient_id, revision, verification_id)`，`evidence_ref`、`source`（枚举 = PAYSWAP_PARTY_EVIDENCE_SOURCES）、`verified_at`、`acceptances_json`（≥1 acceptance 的规范 JSON）、`freshness_bound_ms`、`verified_by` 全 NOT NULL。`payswap_recipient_revocation`（撤销墓碑）：PK `(workspace_id, recipient_id, revocation_id)`，`revoked_at`、`reason` 全 NOT NULL。已发布 SQL 冻结法则原样（0001/0002/0003 一字不改）。
 - **声明与验证结构分离**：物主声明（material）单独永不成 verified 记录（parties.ts 法则 2 原样）；验证证据行是接收方成为 verified 的唯一路径，且恰钉**当前修订**。**material 修订失效（§6）**：新修订声明的那一刻，旧修订的验证即不再满足解析 —— 先前绑定该证据的授权/编译消费面随之失效；重新验证新修订 = 唯一恢复路径。**撤销终局**：墓碑在场的 recipientId 永久拒绝声明/验证/解析（新身份 = 新 recipientId）；撤销压倒一切（含已验证修订）。
 - **store 面五方法**（全加性；handle 面恰十四方法 —— D 电池结构断言更新）：`declareRecipient({ workspaceId, recipientId, principalId, materialJson, declaredAt })` → `{ status: "declared", record }`（revision = max+1；workspaceId/recipientId/principalId 空白、materialJson 空或不可解析、declaredAt 非 ISO → `recipient_input_invalid` 零行）；`verifyRecipient({ workspaceId, recipientId, revision, verificationId, evidenceRef, source, verifiedAt, acceptancesJson, freshnessBoundMs, verifiedBy })` → `{ status: "verified", record }`（从未声明 → `recipient_absent`；revision ≠ 当前修订 → `recipient_revision_superseded`；已撤销 → `recipient_revoked`；证据三元组不完整 / acceptancesJson 空或不可解析 / freshnessBoundMs 非 positive int / source 枚举外 / verifiedAt 非 ISO / evidenceRef 空白 → `recipient_verification_refused` —— **provider 客户号单独永不成为 verified 证据**：acceptance 集是已验证目的地 material 的唯一载体；同修订重复 verificationId → `recipient_verification_duplicate`）；`revokeRecipient({ workspaceId, recipientId, revocationId, revokedAt, reason })` → `{ status: "revoked", record }`（INSERT-only 审计墓碑；重复撤销 = 新墓碑行；从未声明 → `recipient_absent`）；`listRecipientRevisions({ workspaceId, recipientId? })` → workspace 等值读全（ORDER BY recipient_id ASC, revision ASC）→ `{ status: "ok", records }`（每行附该修订 verification（null = 未验证）与 revokedAt（null = 未撤销）—— 用户面 why 的机器可读来源）；`resolveRecipientRecord({ workspaceId, recipientId })` → 读取半 + why 面：`{ status: "ok", record: { workspaceId, recipientId, revision, evidence } }`（evidence 恰为 payswapVerifiedRecipientEvidenceSchema 形状 —— identity 三元组 + acceptances + freshnessBoundMs，displayName 取 material 规范域；从未声明 → `recipient_absent`；当前修订无验证 → `recipient_unverified`；撤销墓碑在场 → `recipient_revoked`）。
@@ -1986,6 +2000,7 @@ Windows production assembly and covered by CI」的落地半；`account-reader-b
 - **边界**：desktop 接线替换（进程内注册表 → durable 读取半）与 Settings → recipients 用户界面 = wave I panel 切片（本波不动 desktop —— handoff §6 验收「冷安装注册 → 证据 → 路由 → 拒绝演示」在验收波收口）；无 provider 写端口、非托管、非第二账本；live gate 操作员单独控制（§10）；Windows 单一 MVP 验收目标。
 
 **P8 wave H —— protected-data 生命周期：opt-in/opt-out/revocation 门与首次披露标记（handoff §7 服务半；2026-12-07 立法；RED 电池先行）。** 法则（normative）：
+
 - **迁移 0005_payswap_protected_data**：两新表全 INSERT-only。`payswap_protected_data_state`（门状态迁移审计）：`id INTEGER PRIMARY KEY`，`workspace_id`、`principal_id`、`transition`（枚举 = opted-in / opted-out / revoked）、`at`、`reason` 全 NOT NULL；当前门状态 = 最大 id 行（最新迁移制胜）。`payswap_protected_data_disclosure`（首次披露标记 + 审计）：`id INTEGER PRIMARY KEY`，`workspace_id`、`principal_id`、`subject`、`disclosed_at` 全 NOT NULL；每 (workspace_id, principal_id) 的首行 = §2.3 has-ever-received-protected-data 标记。已发布 SQL 冻结法则原样（0001–0004 一字不改）。
 - **store 面四方法**（全加性；handle 面恰十八方法 —— D 电池结构断言更新）：`recordProtectedDataDisclosure({ workspaceId, principalId, subject, disclosedAt })` → `{ status: "recorded", record, firstDisclosure }`（首次披露标记幂等派生 —— 标记 = 存在任一行；重复披露只追加审计行）；`recordProtectedDataTransition({ workspaceId, principalId, transition, at, reason })` → `{ status: "recorded", record }`（迁移枚举闭集 {opted-in, opted-out, revoked}；store 机械记录 —— 语义权威在 host：连接状态/凭据权威仍在账户服务，门组合在 host 装配）；`resolveProtectedDataState({ workspaceId, principalId })` → `{ status: "ok", record: { state, access, firstDisclosedAt, disclosureCount, transitions } }`；`listProtectedDataAudit({ workspaceId })` → `{ status: "ok", disclosures, transitions }`（granted-then-revoked 审计链 —— §7 证据要求）。
 - **门裁决 = 纯派生（永不产 IO、永不伪造允许）**：state 的纯函数 —— never-opted-in → `protected_data_never_opted_in`；opted-in → `allowed`；opted-out → `protected_data_opted_out`；revoked → `protected_data_revoked`。后续受保护读取的强制（host-owned gate 在生产读缝上的接线）与「已渲染表面失效」（面板 current-view controller 清除 —— surface-revocation.ts 的 dispose_and_replace 同构；§7 rendered 臂）= wave I panel 切片（本波不动 desktop）；刷新时重读权威与源状态 = host 组合（账户服务 revoked/auth-failed 短路原样，redaction-by-construction 不变）。
@@ -1994,6 +2009,7 @@ Windows production assembly and covered by CI」的落地半；`account-reader-b
 - **边界不变**：无 provider 写端口、非托管、非第二账本；live gate 操作员单独控制（§10）；Windows 单一 MVP 验收目标。
 
 **P8 wave I-a —— 统一资金移动控制面投影：十一态闭集显示词汇 + §7 生产读缝接线（服务半）（handoff §8 服务半 + §7 read-seam 服务半；2026-12-07 立法；同日 TL 更正立法（handoff §2 强制更正）—— refused consent 否决态 `consent-refused` + authorized 的 recipient 权威门控 + basis 九域；RED 电池先行）。** 法则（normative）：
+
 - **单一投影，不是第二引擎**：store 第十九方法 `assembleControlSurface`（新模块 durableStateControlSurface.ts 组装 —— durableStateRecipient / durableStateProtectedData 同构模式；handle 面恰十九方法 —— D/G/H 电池结构断言同步更新）。只分类与投影既有权威的输出：不重算 eligibility、不重排名、不聚合金额数学、不新建 intent/opportunity/grant/executor/evidence 权威（handoff §8 "Do not create a second …" 原样）。
 - **输入 = 权威快照**（caller 从既有权威持有）：candidate = { intentId, kind, routePresent, recipientId?, grant?{grantId, valid}, consent?{state}, offer?{participantId, committed}, execution?{eligibilityPassed, provisioned, submittedAt?, readBackAt?, reconciliation?{verdict, contradiction}} }。surface 永不升级快照；recipient 验证恒经 `resolveRecipientRecord` 当席解析（workspace 等值）—— 任何 refused code（absent / unverified / revoked / pseudo_ref_refused / input_invalid / unreadable）= 该 candidate 非证据支撑（逐 candidate 权威，非全读拒绝），refused code 原词载入 `basis.recipientRefusalCode`（I-a 更正 —— 九域机器可读）。
 - **§7 生产读缝接线（服务半）**：fail-closed 自身输入先于门；门 = 组装必经第一步 `resolveProtectedDataState({ workspaceId, principalId })` —— access ≠ allowed 即整体拒绝（`protected_data_never_opted_in` / `protected_data_opted_out` / `protected_data_revoked` 原词透传），零 item 产出。桌面面板 current-view controller 清除与已渲染表面失效 = wave I-b panel 切片。
@@ -2005,14 +2021,15 @@ Windows production assembly and covered by CI」的落地半；`account-reader-b
 - **边界不变**：无 provider 写端口、非托管、非第二账本；MCP 工具契约的版本化发布与 desktop 面板渲染 / current-view controller = wave I-b panel 切片；live gate 操作员单独控制（§10）；Windows 单一 MVP 验收目标。
 
 **P8 wave I-b-1 —— control surface MCP 桥 op + desktop 生产接线（integrated checklist §1.1 + §1.2；2026-12-07 立法；RED 电池先行）。** 法则（normative）：
+
 - **additive 版本化臂（闭集纪律原样）**：`control_surface` op 以 workspace_overview 同款加入 reader-bridge 闭集请求集 —— additive、版本化、zod 双端各校一次；永无自由式 PSP API 代理。请求臂 = { kind, callId, op: "control_surface", sessionId, resolvedScope }（host 解析 scope 跨桥 —— D4 法则原样：desktop 永不猜 principal，模型陈述永不是 principal）。客户端方法 `controlSurface({ sessionId, resolvedScope })` + 超时预算随 workspace 臂同档。
 - **face 契约**：`controlSurfaceReader?(input: Record<string, never>, context: { sessionId, resolvedScope })` → Promise<wave I-a assemble 结果 wire 形状>（值 schema 住 shared `control-surface.ts` —— strict zod，两端口各校一次，法则 4 原样）；face 缺席 → 诚实 `reader_error`（配置事实可见，不伪装 timeout）。
 - **身份/所有权违规 = 抛出；权威裁决 = typed 值**：resolvedScope 非本地桌面主体（属主门，desktop 法则 8 原样）→ face 抛出（bridge 包成 reader_error —— 身份/配置事实）；受保护读门拒绝（protected_data_never_opted_in / opted_out / revoked）与 control_surface_input_invalid = assemble 结果的 refused 臂原值上网（typed 权威答案，永不吞成 reader_error）。
 - **desktop 生产接线（accountRuntimeWiring 新法则 9）**：`controlSurfaceReader` face = 法则 8 属主门原样（非属主在触达任何 store/凭据之前抛出）→ 现行 `durableState.store.assembleControlSurface` 消费真实权威快照：candidates 恒自 durable 投影（`listIntentProjections({ workspaceId = resolvedScope.workspaceKey })` —— 波 F 单一持久权威；进程内意图状态不再是生产旅程的意图来源）；每 candidate：intentId/kind/recipientId 自投影 intentJson（行键一致法则原样）、routePresent 恒 false（route 供给 = 后续切片 —— 诚实缺席）、recipient 证据恒自 durable `resolveRecipientRecord`（§1.2 注册表替换 —— 进程内 `createPayswapRecipientEvidenceRegistry` 自生产路径退役，解析器读取半改接 durable 读半：ok → 证据形状，refused → null 诚实缺席）；execution 阶段快照自 host 持有的执行权威注入读取面（缺席 = 诚实 none）；journey 派生快照（participant offers / consent / grant）经注入读取面供给（缺席 = 诚实空 basis，永不伪造 authorized）。face 时钟 = 运行时时钟（intentRuntimeOptions.now 原样）。投影自身永不重算 eligibility、永不排名、永不发明 grant、永不执行转账、永不宣告 settlement（wave I-a 法则原样）。
 - **broker admission 测试**：desktop 接线电池（payswap-account-runtime-wiring-control-surface.test.ts）经真实 servePayswapReaderBridge 证明 valid（值端到端往返）/ malformed（畸形消息静默忽略 —— 法则 4）/ hostile（伪造 scope 形状忽略）/ unauthorized（非属主 principal → 抛出 reader_error）四类 admission 臂 + gate 拒绝 typed 值臂 + durable 投影候选装配臂 + recipient durable 读半臂 + execution 快照注入臂。
 - **边界不变**：闭集只按 additive 版本化臂生长；无 provider 写端口；live gate 操作员单独控制（§10）；桌面 ten-state 渲染 = wave I-b-2；sandbox 执行腿 = wave I-e；Windows 单一 MVP 验收目标。
-**P8 wave I-b —— 统一资金移动控制面的版本化闭契约读操作：八跳生产接线（handoff §3.1 全部八跳 + §3.2 权威供图 + §3.3 host 上下文；2026-12-07 立法；wave I-a 投影面（store 第十九方法 `assembleControlSurface`）原样消费，零重整形、零第二投影；RED 电池先行）。** 法则（normative）：
-- **版本化闭契约读操作：新增第七个闭集 op `get_control_surface`（非 additive 臂 —— 有意识的版本化闭集扩展）**：控制面是与账户概览分立的投影（输入/输出/供图义务/门序全不同），骑 `get_account_overview` 会使一个 op 携带两种不可叠加的视图语义（A2 互斥法则同款判断）——`PAYSWAP_BROKER_OPS` 六 → 七（`envelope.ts`，N21 注释改为版本化闭集 v2 记录），`PAYSWAP_OPERATION_PARAMS_SCHEMAS` 表恰七行（`Record<PayswapBrokerOp, ZodType>` 类型使漏行编译期即死），MCP 工具 `payswap_get_control_surface`（`payswap_` 前缀 1:1 映射）。wire schema v1：`payswapControlSurfaceParamsSchema`（输入）与 `payswapControlSurfaceViewSchema`（输出）住 shared 新模块 `control-surface.ts`（Node-free，与 workspace-overview.ts 同法，面板最后一跳同一份 strict 校验），`schemaVersion: 1`；**演化政策**：view 根 `schemaVersion` 只在物质变更时递增，additive 可选键保持 v1 且 strict schema 拒收旧消费方未知键 —— 消费方必须升级，无静默兼容。**read-only 恰一法则**：本操作零写入、零 provider 触达、零授权副作用 —— 永不铸造/不消费/不校验 grant、不推进 saga、不写任何表、不改任何门状态；授权只经 P7 执行权威与 grant ledger（§10 原样），`execution_not_provisioned` 仍是执行面的诚实回答。
+  **P8 wave I-b —— 统一资金移动控制面的版本化闭契约读操作：八跳生产接线（handoff §3.1 全部八跳 + §3.2 权威供图 + §3.3 host 上下文；2026-12-07 立法；wave I-a 投影面（store 第十九方法 `assembleControlSurface`）原样消费，零重整形、零第二投影；RED 电池先行；2026-12-09 实施对齐修订：本块立法时 op 表为六，`submit_provider_write` 已于 2026-12-08 先落地为第七 op —— 本块的 `get_control_surface` 实施为**第八** op（版本化闭集扩展模式与数字无关，一字不移）；reader 桥 `control_surface` 请求臂按本块 params 单一事实源加性携带可选 `intentIds`（workspace_overview 臂的 connectionIds 同款 —— 否则显式收窄在唯一生产数据路径上不可达）；I-b-1 的「超时预算随 workspace 臂同档」实施为**同款有界专用档**：`PAYSWAP_READER_BRIDGE_DEFAULT_CONTROL_SURFACE_TIMEOUT_MS = 60 000`（纯本地 durable 读，本块原文）。）。** 法则（normative）：
+- **版本化闭契约读操作：新增第七个闭集 op `get_control_surface`（非 additive 臂 —— 有意识的版本化闭集扩展）**：控制面是与账户概览分立的投影（输入/输出/供图义务/门序全不同），骑 `get_account_overview` 会使一个 op 携带两种不可叠加的视图语义（A2 互斥法则同款判断）——`PAYSWAP_BROKER_OPS` 七 → 八（`envelope.ts`，N21 注释改为版本化闭集 v3 记录 —— 2026-12-09 实施对齐；2026-12-07 原文「六 → 七」被 2026-12-08 的 `submit_provider_write` 先占），`PAYSWAP_OPERATION_PARAMS_SCHEMAS` 表恰八行（`Record<PayswapBrokerOp, ZodType>` 类型使漏行编译期即死），MCP 工具 `payswap_get_control_surface`（`payswap_` 前缀 1:1 映射）。wire schema v1：`payswapControlSurfaceParamsSchema`（输入）与 `payswapControlSurfaceViewSchema`（输出）住 shared 新模块 `control-surface.ts`（Node-free，与 workspace-overview.ts 同法，面板最后一跳同一份 strict 校验），`schemaVersion: 1`；**演化政策**：view 根 `schemaVersion` 只在物质变更时递增，additive 可选键保持 v1 且 strict schema 拒收旧消费方未知键 —— 消费方必须升级，无静默兼容。**read-only 恰一法则**：本操作零写入、零 provider 触达、零授权副作用 —— 永不铸造/不消费/不校验 grant、不推进 saga、不写任何表、不改任何门状态；授权只经 P7 执行权威与 grant ledger（§10 原样），`execution_not_provisioned` 仍是执行面的诚实回答。
 - **输入法则（单一事实源 = shared `payswapControlSurfaceParamsSchema`；broker admission 测试逐行证明）**：params 恰 `{ intentIds?: string[] }`、`.strict()` —— 未知键即 `request_invalid`；**params 里任何 principal / workspace / scope / workspaceKey / grant / consent / offer / execution / snapshot 键都是未知键 → `request_invalid`**（strict schema 的结构性保证 —— 模型永不自定访问范围、永不供权威快照；供图义务在 host）。`intentIds` 每项非空字符串、清单 ≤ `PAYSWAP_CONTROL_SURFACE_MAX_INTENTS = 64`、重复即 `request_invalid`（重复是歧义输入，拒绝而非静默去重；A2 `connectionIds` 同款纪律）；缺席 = 聚合模式（本作用域全部 durable intent 的投影）；`intentIds` 只收窄投影选择，**永不放宽** workspace/主体绑定。**聚合溢出 = typed 拒绝**：权威聚合候选数 > 64 → 拒绝码 `control_surface_scope_overflow`（闭集成员），指示显式 `intentIds` 收窄 —— **永不静默截断**（截断是不可见的金钱显示丢失）。
 - **输出法则（strict wire view，单一事实源 = shared `payswapControlSurfaceViewSchema`）**：成功 data = `{ kind: "control_surface", view }`，view 恰 `{ schemaVersion: 1, generatedAt, workspaceId, items }`；每 item 恰 `{ intentId, kind, displayState, basis }` —— `displayState` ∈ 十一态闭集 `CONTROL_SURFACE_DISPLAY_STATES`、`basis` 恰九域（`routePresent / recipientVerified / grantPresent / consentOutstanding / consentRefused / offerOutstanding / executionStage / reconciliationVerdict / recipientRefusalCode`）—— **闭集与九域常量从 services 迁入 shared `control-surface.ts`**（I-a 常量单一事实源迁入，services 反向 import re-export；永不手写复本 —— P5 wave W 缺陷 7 的漂移教训）。**no-secrets 投影**：wire 永不携带 `principalId`、grant 原文绑定元组、凭据材料、内部 registry revision；`offerOutstanding` 只投影布尔（**participantId 不上 wire v1** —— 参与方身份经 evidence 面另行版本化暴露）。无跨 intent 合计、无金额数学、无排序承诺（先序是显示语义不是排名）。
 - **host 上下文法则（§3.3；裁决序 normative）**：principal 恒经 §8.1 会话权威解析（broker 永不从请求载荷取身份 —— hint 只能收窄永不放宽）；workspace 恒经 §8.2 绑定（注册条目 sessionScope 等值）+ §8.3 实体隔离；`resolvedScope = { principalId: PAYSWAP_LOCAL_DESKTOP_PRINCIPAL_ID, workspaceKey: §8 步 (4.5) 解析 outcome }` 由 agent host 构造**跨桥**（P5 wave F 法则 A / A2 scope 法则原样 —— desktop main 没有会话 oracle，永不铸造或猜测 principal，只比对）。**裁决序**：§5.5 步 (1)–(4) → §8 会话/工作区解析 → **工作区拒绝先于受保护数据门**（handoff §3.3 「reject unauthorized workspace access before touching protected data」）→ protected-data 门（`resolveProtectedDataState`，access ≠ allowed 整体拒绝，三码原词透传）→ 快照组装 → 投影。未授权工作区的拒绝 = **零 provider、零凭据仓、零受保护数据访问副作用**（桥 face 抛出 → `reader_error` → dispatch `internal_error` 的 fail-closed 链原样）。broker admission 三码法则（`financial_mode_disabled` / `not_opted_in` / live 状态实读前置）原样不变 —— config enablement 门与 durable protected-data 门是分立权威，数据路径两道门都过。

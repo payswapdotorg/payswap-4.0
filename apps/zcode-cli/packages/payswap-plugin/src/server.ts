@@ -5,6 +5,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import {
   payswapAccountOverviewParamsSchema,
+  payswapControlSurfaceParamsSchema,
   payswapIntentCompileParamsSchema,
 } from "@zcode/shared/payswap";
 import {
@@ -210,6 +211,29 @@ export function createPayswapServer(options: PayswapServerOptions = {}): McpServ
     toolHandler(TOOL_NAMES[5]) as never,
   );
 
+
+  server.registerTool(
+    TOOL_NAMES[6],
+    {
+      title: "Get money-movement control surface",
+      description:
+        "Project the unified money-movement control surface for the resolved scope: one typed row " +
+        "per durable intent with an eleven-state display vocabulary (candidate-route floor, " +
+        "evidence-backed, offer/consent outstanding, authorized, execution stages, reconciled, " +
+        "indeterminate, consent-refused) and a nine-domain machine-readable basis. This is a " +
+        "read-only projection of host-held authorities — it never recomputes eligibility, ranks, " +
+        "moves money or fabricates authorization; an execution_not_provisioned stage stays the " +
+        "honest execution answer. With no intentIds every durable intent in the scope is projected " +
+        "(an empty aggregate answers not_connected); an explicit intentIds list (1-64, no duplicates) " +
+        "only narrows the projection and never widens scope access. " + REFUSAL_NOTE,
+      // P8 wave I-b：inputSchema = shared per-op params schema 本体（§7.1 1:1 结构映射
+      // —— 单一事实源）：strict unknown-key 拒绝在工具面即生效（模型永不自定访问
+      // 范围、永不供权威快照）。
+      inputSchema: payswapControlSurfaceParamsSchema,
+      annotations: { readOnlyHint: true },
+    },
+    toolHandler(TOOL_NAMES[6]) as never,
+  );
   for (const surface of SURFACES) {
     server.registerResource(
       surface.id,

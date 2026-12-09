@@ -55,14 +55,17 @@
  */
 
 import {
+  PAYSWAP_CONTROL_SURFACE_REFUSAL_MESSAGES,
   PAYSWAP_OPERATION_PARAMS_SCHEMAS,
   payswapBusinessRefusal,
+  payswapControlSurfaceViewSchema,
   payswapIntentUnknown,
   type PayswapAccountOverviewData,
   type PayswapAccountOverviewDetail,
   type PayswapBrokerOp,
   type PayswapBrokerResponseBody,
   type PayswapConnectionStatusProjection,
+  type PayswapControlSurfaceReadOutcome,
   type PayswapIntentCheckData,
   type PayswapOpportunityDiscoveryWireData,
   type PayswapRouteDiscoveryWireData,
@@ -158,6 +161,19 @@ export type PayswapWorkspaceOverviewReader = (
 ) => Promise<PayswapWorkspaceOverviewWire>;
 
 /**
+ * control-surface seam（P8 wave I-b）：`get_control_surface` 的 host 侧数据源 ——
+ * 输入 = 显式 intentIds（缺省 = 聚合模式）+ §8 已解析 context（透传；scope 裁决住
+ * desktop face 属主门原样）；输出 = typed 联合（surface view / broker 拒绝码闭集）。
+ * **read-only 恰一法则**：seam 零写入、零 provider 触达、零授权副作用。仅当三码
+ * 法则已判定 enabled + opted-in 且状态**实读**时被咨询；seam 缺席 = 无数据路径
+ * （三码终态拒绝，诚实 fail-closed）；抛错 → internal_error（§6.3）。
+ */
+export type PayswapControlSurfaceReader = (
+  input: { intentIds?: readonly string[] },
+  context: PayswapRequestContext,
+) => Promise<PayswapControlSurfaceReadOutcome>;
+
+/**
  * P5 wave A：context.sessionId 是 §8 已解析 hint 的透传 —— scope 裁决住 host
  * 装配侧（intent runtime），broker 只透传（解析-not-声明纪律）。
  */
@@ -233,6 +249,8 @@ export interface PayswapBrokerDispatchOptions {
   opportunityDiscovery?: PayswapOpportunityDiscovery;
   /** workspace-overview seam（P8 wave A2；缺省 → workspace 臂无数据路径，诚实 fail-closed）。 */
   workspaceOverviewReader?: PayswapWorkspaceOverviewReader;
+  /** control-surface seam（P8 wave I-b；缺省 → 三码终态拒绝，诚实 fail-closed）。 */
+  controlSurfaceReader?: PayswapControlSurfaceReader;
 }
 
 export interface PayswapBrokerDispatch {
@@ -261,6 +279,7 @@ export function createPayswapBrokerDispatch(
   const routeDiscovery = options.routeDiscovery;
   const opportunityDiscovery = options.opportunityDiscovery;
   const workspaceOverviewReader = options.workspaceOverviewReader;
+  const controlSurfaceReader = options.controlSurfaceReader;
   return {
     async resolveRequest(request, context) {
       const schema = PAYSWAP_OPERATION_PARAMS_SCHEMAS[request.op as PayswapBrokerOp];
@@ -345,6 +364,74 @@ export function createPayswapBrokerDispatch(
           workspace,
         };
         return { kind: "dispatched", body: { ok: true, seq: request.seq, data } };
+      }
+      // P8 wave I-b：`get_control_surface` 的数据半 —— 与兄弟 seam 同门（三码法则已
+      // 判定 enabled + opted-in 且状态实读）。**read-only 恰一法则**：零写入、零
+      // provider 触达、零授权副作用 —— 永不铸造/不消费/不校验 grant、不推进 saga、
+      // 不写任何表、不改任何门状态。workspaceKey 缺席（disable 撤销臂等未经 live 臂
+      // 解析）= 无数据路径（三码终态拒绝 —— scope 裁决在 host，永不从 params 采纳）。
+      if (
+        code === "not_connected" &&
+        stateWasRead &&
+        request.op === "get_control_surface" &&
+        controlSurfaceReader !== undefined &&
+        request.workspaceKey !== undefined
+      ) {
+        const intentIds = (params.data as { intentIds?: string[] }).intentIds;
+        let outcome: PayswapControlSurfaceReadOutcome;
+        try {
+          outcome = await controlSurfaceReader(
+            intentIds === undefined ? {} : { intentIds },
+            {
+              sessionId: request.sessionId,
+              workspaceKey: request.workspaceKey,
+            },
+          );
+        } catch {
+          // seam 故障（含投影全读拒绝/装配缺陷）= 未预期的 host 侧失败：typed
+          // internal_error，无细节外泄（§6.3）。
+          return { kind: "refused", code: "internal_error", retryable: false };
+        }
+        if (outcome.kind === "refused") {
+          // 拒绝码闭集 = { protected_data_* 三门原词, control_surface_scope_overflow }
+          //（I-b 拒绝码闭集；input_invalid 永不到此 —— seam 契约面无此键）。
+          return {
+            kind: "dispatched",
+            body: {
+              ok: true,
+              seq: request.seq,
+              data: {
+                kind: "refused",
+                refusal: {
+                  code: outcome.code,
+                  message: PAYSWAP_CONTROL_SURFACE_REFUSAL_MESSAGES[outcome.code],
+                },
+              },
+            },
+          };
+        }
+        // 输出法则（strict wire view）—— seam 产出经 shared strict schema 校验后才
+        // 可上网（畸形 = host 侧失败 → internal_error，值本体永不外泄）。
+        const view = payswapControlSurfaceViewSchema.safeParse(outcome.view);
+        if (!view.success) {
+          return { kind: "refused", code: "internal_error", retryable: false };
+        }
+        // 聚合空集 = `not_connected`（无 durable intent 即无投影 —— 空 view 不是数据，
+        // S2 唯一真话原样）；显式 intentIds 模式照答 wire（空集 = 诚实收窄结果）。
+        if (intentIds === undefined && view.data.items.length === 0) {
+          return {
+            kind: "dispatched",
+            body: { ok: true, seq: request.seq, data: payswapBusinessRefusal(code) },
+          };
+        }
+        return {
+          kind: "dispatched",
+          body: {
+            ok: true,
+            seq: request.seq,
+            data: { kind: "control_surface", view: view.data },
+          },
+        };
       }
       // P2.2 slice 3 数据路径：三码法则已判定 enabled + opted-in（not_connected 终态
       // 且状态**实读**）时，get_account_overview 咨询注入的概览 reader。数据永不

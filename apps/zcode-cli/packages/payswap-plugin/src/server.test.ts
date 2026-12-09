@@ -126,6 +126,9 @@ describe("typed refusals (P0 addendum §2.1 taxonomy)", () => {
         payswap_request_authorization: { intentId: "intent_1" },
         payswap_get_execution_status: { executionId: "exec_1" },
         payswap_get_account_overview: {},
+        // P8 wave I-b：聚合模式（intentIds 缺席）是合法参数 —— 波 I-b seam 缺席
+        // 时仍答快照三码终态拒绝（信封形状同款）。
+        payswap_get_control_surface: {},
       };
       for (const tool of TOOL_NAMES) {
         const result = await client.callTool({ name: tool, arguments: inputs[tool] });
