@@ -1,6 +1,6 @@
 # payswap-plugin
 
-官方 PaySwap 插件（P0 批准后的第一个 P1 增量，roadmap Wave 1）。提供六个 `payswap_*` MCP 工具
+官方 PaySwap 插件（P0 批准后的第一个 P1 增量，roadmap Wave 1）。提供七个 `payswap_*` MCP 工具
 （thin proxy）与三个 Class A 信息性 `ui.surfaces`（金融工作区 / 路线计划 / 证据），全部在
 `userConfig.financialWorkspace`（默认 false）的显式 opt-in 之后才有数据。工具语义、typed
 refusal 码与表面纪律见 [src/contract.ts](src/contract.ts) 与 P0 附录
@@ -104,3 +104,23 @@ expired/revoked 行无数据。readOnlyHint 原样。
   （dispose_and_replace / retention 清除）对它成为**可验收对象**。A3 本波交付数据管线
   本体；在注册表标记/撤销的生产接线落地前，面板在 S2 无连接态只呈现 typed 拒绝
   （never carries protected data）—— 该边界按 roadmap register item (4) 记录，非静默。
+
+P8 wave I-b 面板切片增补（shared CONTRACT「P8 wave I-b」）：控制面面板 = 现有 workspace
+面板的第二视图，唯一数据来源 = `payswap_get_control_surface`（版本化闭集工具 —— 不是
+`payswap_get_account_overview` 的附加臂），与 workspace 视图并列但独立读取（手动刷新、
+无轮询、无自动重试）。页面以 shared 控制面 wire 法则
+（`@zcode/shared/payswap-control-surface`，Node-free 子路径 —— 同一份 strict schema）
+校验工具回答后才渲染：成功臂 `{kind:"control_surface", view}`，view 恰
+`{schemaVersion:1, generatedAt, workspaceId, items}`；十一态照 `displayState` 逐字呈现、
+九域 `basis` 随行（机器可读属性 + 本地化文本同源）；route 居首无 grant 永不呈现
+authorized、recipient 缺席/未验证/已撤销/不可读时 grant 永不显示 authorized、
+`consent-refused` 以显式否决态呈现、`reconciled` 只按 `reconciliationVerdict` 区分
+settled / failed、矛盾 = `indeterminate`、`submitted` 永不呈现为已结算；一切文本 HTML
+转义、零金额算术、零排序承诺。业务拒绝 `{kind:"refused", refusal:{code,message}}`
+（protected-data 三码 + `control_surface_scope_overflow` + broker 三码 + 聚合空集
+`not_connected`）→ 当前视图整体替换为拒绝态、items 归零（清除已渲染条目，绝不保留陈旧
+条目）；控制器 newest-read guard 原样；宿主上下文变化只重渲染当前视图。受保护数据失效
+广播（`payswap/protected-data-invalidated`）→ 宿主经既有 D12.7 接线
+（`clearPluginUiSurfaceFeed` / `clearPluginUiWidgetState`）立即清除已渲染数据并以无数据
+租约重占（不等待用户刷新）；面板零持久化、每次回答整体替换 —— 重挂载只从 loading 开始，
+永不回放陈旧条目；失效通道永不自动触发读。类型化 bridge_failure / unavailable 照 A3 法则。
