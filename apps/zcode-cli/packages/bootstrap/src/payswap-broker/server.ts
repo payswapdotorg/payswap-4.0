@@ -132,6 +132,7 @@ export function createPayswapBrokerServer(options: PayswapBrokerServerOptions): 
     routeDiscovery,
     opportunityDiscovery,
     workspaceOverviewReader,
+    controlSurfaceReader,
     sessionScopeResolver,
     entityWorkspaceResolver,
     seenRecords,
@@ -152,6 +153,8 @@ export function createPayswapBrokerServer(options: PayswapBrokerServerOptions): 
     opportunityDiscovery,
     // P8 wave A2：workspace-overview seam 同名透传（漏传 = workspace 臂恒答三码终态拒绝）。
     workspaceOverviewReader,
+    // P8 wave I-b：control-surface seam 同名透传（漏传 = 三码终态拒绝，诚实 fail-closed）。
+    controlSurfaceReader,
   });
   // §9 seen-record 引擎（Step 6，ADR-9）：per-broker 实例（连接无关，§9.2）；同步纯内存
   // —— accept 判定+插入与退役解析各自是事件循环内不可交错的一步（§9.3(4) 原子性）。

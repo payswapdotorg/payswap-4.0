@@ -58,6 +58,7 @@ import type {
   PayswapOpportunityDiscovery,
   PayswapRouteDiscovery,
   PayswapWorkspaceOverviewReader,
+  PayswapControlSurfaceReader,
 } from "./dispatch.js";
 import type {
   PayswapEntityWorkspaceResolver,
@@ -121,6 +122,12 @@ export interface PayswapBrokerCoordinatorOptions {
    * 统一工作区概览 face。
    */
   workspaceOverviewReader?: PayswapWorkspaceOverviewReader;
+  /**
+   * control-surface seam（P8 wave I-b 接线面）：get_control_surface 经 boot/server 同名缝
+   * 转发到 dispatch（仍在三码门之内）。缺省 → 三码终态拒绝（诚实 fail-closed）。
+   * 生产绑定经 reader 桥客户端到 desktop main 的 durable 控制面组装 face。
+   */
+  controlSurfaceReader?: PayswapControlSurfaceReader;
   /**
    * intent-compiler seam（P5 wave A）：compile_intent 的宿主数据面，经 boot/server 同名缝
    * 转发到 dispatch 数据路径（仍在三码门之内）。缺省 → compile 无数据路径（三码拒答，
@@ -267,6 +274,10 @@ export function createPayswapBrokerCoordinator(
         // 恒答三码终态拒绝 —— W9 同类缺陷不再发生）。
         ...(options.workspaceOverviewReader !== undefined
           ? { workspaceOverviewReader: options.workspaceOverviewReader }
+          : {}),
+        // P8 wave I-b：control-surface seam 同款条件展开转发（漏转发 = 三码终态拒绝）。
+        ...(options.controlSurfaceReader !== undefined
+          ? { controlSurfaceReader: options.controlSurfaceReader }
           : {}),
         sessionScopeResolver: sessionScopeFacade,
         ...(options.entityWorkspaceResolver !== undefined

@@ -29,8 +29,11 @@ import { parsePublicKeyBase64 } from "./broker-identity.js";
 
 /** 操作闭表（§7.1；N21 → 版本化闭集扩展 2026-12-08：六 → 七，新增
  *  `submit_provider_write`（P8 §6 写路径的唯一准入/派发 op；读操作留在既有
- *  六 op 与既有读路径）。扩展模式与 CONTRACT「P8 wave I-a」`get_control_surface`
- *  立法同款：有意识的版本化闭集扩展，而非 additive 臂。） */
+ *  六 op 与既有读路径）。→ 2026-12-09：七 → 八，新增 `get_control_surface`
+ * （P8 wave I-b 立法的版本化闭契约读操作 —— 统一资金移动控制面投影；read-only
+ *  恰一法则：零写入、零 provider 触达、零授权副作用，`execution_not_provisioned`
+ *  仍是执行面的诚实回答）。两臂都是**有意识的版本化闭集扩展**（非 additive 臂
+ *  —— 与 CONTRACT「P8 wave I-a」立法同款模式）。） */
 export const PAYSWAP_BROKER_OPS = [
   "compile_intent",
   "check_eligibility",
@@ -39,6 +42,7 @@ export const PAYSWAP_BROKER_OPS = [
   "get_execution_status",
   "get_account_overview",
   "submit_provider_write",
+  "get_control_surface",
 ] as const;
 export type PayswapBrokerOp = (typeof PAYSWAP_BROKER_OPS)[number];
 
@@ -108,10 +112,7 @@ export function requestLineDigest(line: string): string {
 // ---------------------------------------------------------------------------
 
 /** 签名入参：除 `v`/`hostInstanceId`（由本函数钉住）外的全部信封字段。 */
-export type PayswapBrokerEnvelopeBinding = Omit<
-  PayswapBrokerEnvelope,
-  "v" | "hostInstanceId"
->;
+export type PayswapBrokerEnvelopeBinding = Omit<PayswapBrokerEnvelope, "v" | "hostInstanceId">;
 
 /**
  * 构造并签名 v1 响应信封：canonical(envelope) → Ed25519 → base64。
@@ -138,7 +139,9 @@ export function signResponseEnvelope(
   };
   // §6.4(5)：签名覆盖 canonical JSON —— host 与 child 共用同一实现（canonical-json.ts）。
   const canonicalEnvelope = canonicalJsonStringify(envelope);
-  const signature = sign(null, Buffer.from(canonicalEnvelope, "utf8"), privateKey).toString("base64");
+  const signature = sign(null, Buffer.from(canonicalEnvelope, "utf8"), privateKey).toString(
+    "base64",
+  );
   const signed: PayswapBrokerSignedResponse = { envelope, signature };
 
   const lineBytes = Buffer.byteLength(JSON.stringify(signed), "utf8");

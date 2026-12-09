@@ -15,6 +15,7 @@ import type {
 import type {
   PayswapAccountDetailReader,
   PayswapAccountOverviewReader,
+  PayswapControlSurfaceReader,
   PayswapIntentCompiler,
   PayswapOpportunityDiscovery,
   PayswapRouteDiscovery,
@@ -109,6 +110,11 @@ export interface PayswapBrokerServerOptions {
   opportunityDiscovery?: PayswapOpportunityDiscovery;
   /** workspace-overview seam（P8 wave A2；boot 同名透传；见 dispatch.ts）。 */
   workspaceOverviewReader?: PayswapWorkspaceOverviewReader;
+  /**
+   * control-surface seam（P8 wave I-b）：`get_control_surface` 的 host 侧数据源，
+   * boot 同名透传；见 dispatch.ts。缺省 → 三码终态拒绝（诚实 fail-closed）。
+   */
+  controlSurfaceReader?: PayswapControlSurfaceReader;
   /**
    * §8.1 会话 resolver（Step 5，ADR-8 D8.2）：live 实例请求的 sessionId hint 经此权威
    * 下游解析。**缺省 = fail-closed**（无 resolver → 一切 live 请求 session_unresolvable

@@ -11,7 +11,9 @@ PaySwap broker 的 **host 侧运行时**（P1.3 Step 3 + P1.4 Step 4 + P1.5 Step
 载体命运独立处理）** → 闭集 dispatch）、全响应签名
 （null-bound / request-attributed 拒绝纪律）、生命周期（close 兜底）与审计 ingress。
 
-Step 4 落地（§6/§7）：`dispatch.ts` 的闭集六操作表（enum → per-op schema 的字面 map，
+Step 4 落地（§6/§7）：`dispatch.ts` 的闭集操作表（enum → per-op schema 的字面 map；
+2026-12-08 版本化闭集扩展七（submit_provider_write）+ 2026-12-09 八（get_control_surface ——
+P8 wave I-b，read-only 恰一法则），
 N21 皮带扣 operation_not_found）、§7.3 三码法则（live reader 每次请求现读；缺省 S2
 not_connected；reader 故障 internal_error）、§7.4 dormant grant hook（authorizationId
 在 Wave 2 是未知 params 键，schema 层即拒）、D5.6 升级（disable tombstone 流通到

@@ -62,6 +62,7 @@ import type {
   PayswapOpportunityDiscovery,
   PayswapRouteDiscovery,
   PayswapWorkspaceOverviewReader,
+  PayswapControlSurfaceReader,
 } from "./dispatch.js";
 import type {
   PayswapEntityWorkspaceResolver,
@@ -124,6 +125,12 @@ export interface PayswapBrokerBootOptions {
    * 拒绝，诚实 fail-closed）。
    */
   workspaceOverviewReader?: PayswapWorkspaceOverviewReader;
+  /**
+   * control-surface seam（P8 wave I-b）：`get_control_surface` 的宿主数据面，同名转发
+   * 进 server options；见 dispatch.ts。缺省 → 无数据路径（三码终态拒绝，诚实
+   * fail-closed）。
+   */
+  controlSurfaceReader?: PayswapControlSurfaceReader;
   /** §8.1 会话 resolver（Step 5；缺省 → fail-closed session_unresolvable，见 server.ts）。 */
   sessionScopeResolver?: PayswapSessionScopeResolver;
   /** §8.3 实体工作区 resolver（Step 5；Wave 2 生产不接线，§13）。 */
@@ -306,6 +313,7 @@ export async function bootPayswapBroker(options: PayswapBrokerBootOptions): Prom
     routeDiscovery: options.routeDiscovery,
     opportunityDiscovery: options.opportunityDiscovery,
     workspaceOverviewReader: options.workspaceOverviewReader,
+    controlSurfaceReader: options.controlSurfaceReader,
     sessionScopeResolver: options.sessionScopeResolver,
     entityWorkspaceResolver: options.entityWorkspaceResolver,
     seenRecords: options.seenRecords,

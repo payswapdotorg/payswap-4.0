@@ -33,6 +33,7 @@ export {
   type PayswapRequestContext,
   type PayswapRouteDiscovery,
   type PayswapWorkspaceOverviewReader,
+  type PayswapControlSurfaceReader,
 } from "./dispatch.js";
 // P5 wave W：agent host 铸造的本地桌面主体标识（intent 注册表 scope 索引的唯一
 // principalId 来源 —— shared CONTRACT「P5 wave F」法则 A；P8 wave A2 起单一事实源住

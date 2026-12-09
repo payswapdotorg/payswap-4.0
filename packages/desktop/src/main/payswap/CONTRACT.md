@@ -212,3 +212,12 @@ P8 wave E（协议宿主 durable 准入接线，2026-12-06）：法则全文住 
 端口**（首次调用才触达 `durableState` getter）把同一生产 durable 装配的 store 作为
 `durableAdmissionConsumption` 供给协议宿主 —— 恰一消费权威、恰一装配；dataRoot
 惰性解析时序（`setDataBaseDir` 之后）与装配时机法则不因接线改变。
+
+P8 wave I-b-1（control surface 桥 op + desktop 生产接线，2026-12-07）：法则全文住 shared CONTRACT
+「P8 wave I-b-1」。`control_surface` op 以 workspace_overview 同款加入 reader-bridge 闭集（additive
+版本化臂，zod 双端各校，face 缺席 = 诚实 reader_error）；accountRuntimeWiring 新法则 9：
+`controlSurfaceReader` face = 法则 8 属主门原样（非属主在触达任何 store/凭据之前抛出）→ 现行
+`durableState.store.assembleControlSurface`（candidates 恒自 durable 投影 listIntentProjections；
+recipient 证据恒自 durable resolveRecipientRecord —— 进程内注册表自生产路径退役；execution
+/journey 快照经注入读取面，缺席 = 诚实空，永不伪造 authorized）；身份违规抛出 reader_error，
+权威裁决（门拒绝 / 输入无效）= typed 值原值上网；face 时钟 = 运行时时钟。

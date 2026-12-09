@@ -26,66 +26,41 @@
  */
 
 import { payswapIsoDateTimeSchema } from "@zcode/shared/payswap";
+import {
+  CONTROL_SURFACE_CONSENT_STATES,
+  CONTROL_SURFACE_DISPLAY_STATES,
+  CONTROL_SURFACE_EXECUTION_STAGES,
+  CONTROL_SURFACE_RECIPIENT_REFUSAL_CODES,
+  CONTROL_SURFACE_RECONCILIATION_VERDICTS,
+  type PayswapControlSurfaceConsentState,
+  type PayswapControlSurfaceDisplayState,
+  type PayswapControlSurfaceExecutionStage,
+  type PayswapControlSurfaceRecipientRefusalCode,
+  type PayswapControlSurfaceReconciliationVerdict,
+} from "@zcode/shared/payswap";
 import type { PayswapDurableProtectedDataFaces } from "./durableStateProtectedData.js";
 import type { PayswapDurableRecipientFaces } from "./durableStateRecipient.js";
 
 // ---------------------------------------------------------------------------
-// 闭集词汇（handoff §8 表原词 —— 枚举外不存在；运行时 fail-closed 校验）
+// 闭集词汇：I-a 单一事实源迁入 shared `control-surface.ts`（P8 wave I-b 立法），
+// 本模块反向 import 后**原样再导出**（公共面稳定；永不手写复本 —— P5 wave W
+// 缺陷 7 的漂移教训：services 与 wire 各持一份闭集即漂移）。
 // ---------------------------------------------------------------------------
 
-/** 十一态闭集显示词汇（handoff §8 表原词 + I-a 更正 consent-refused 否决态）。 */
-export const CONTROL_SURFACE_DISPLAY_STATES = [
-  "candidate-route",
-  "evidence-backed",
-  "offer-outstanding",
-  "consent-outstanding",
-  "authorized",
-  "execution-not-provisioned",
-  "submitted",
-  "read-back-pending",
-  "reconciled",
-  "indeterminate",
-  // I-a 更正新增（handoff §2.1）：十态词汇无法诚实传达拒绝，显式否决态先于 UI 暴露。
-  "consent-refused",
-] as const;
-
-export type PayswapControlSurfaceDisplayState = (typeof CONTROL_SURFACE_DISPLAY_STATES)[number];
-
-/** executionStage 闭集（basis 面 —— none = 执行权威快照缺席）。 */
-export const CONTROL_SURFACE_EXECUTION_STAGES = [
-  "none",
-  "eligible-unprovisioned",
-  "submitted",
-  "read-back-pending",
-  "reconciled",
-  "indeterminate",
-] as const;
-
-export type PayswapControlSurfaceExecutionStage = (typeof CONTROL_SURFACE_EXECUTION_STAGES)[number];
-
-/** consent.state 闭集（快照域 —— 枚举外 = control_surface_input_invalid）。 */
-export const CONTROL_SURFACE_CONSENT_STATES = ["outstanding", "granted", "refused"] as const;
-
-export type PayswapControlSurfaceConsentState = (typeof CONTROL_SURFACE_CONSENT_STATES)[number];
-
-/** reconciliation.verdict 闭集（D2 对账权威词汇 —— settled/failed 皆权威结局）。 */
-export const CONTROL_SURFACE_RECONCILIATION_VERDICTS = ["settled", "failed"] as const;
-
-export type PayswapControlSurfaceReconciliationVerdict =
-  (typeof CONTROL_SURFACE_RECONCILIATION_VERDICTS)[number];
-
-/** recipientRefusalCode 闭集（I-a 更正 —— resolveRecipientRecord refused code 原词直载 basis）。 */
-export const CONTROL_SURFACE_RECIPIENT_REFUSAL_CODES = [
-  "recipient_absent",
-  "recipient_unverified",
-  "recipient_revoked",
-  "recipient_pseudo_ref_refused",
-  "recipient_input_invalid",
-  "recipient_unreadable",
-] as const;
-
-export type PayswapControlSurfaceRecipientRefusalCode =
-  (typeof CONTROL_SURFACE_RECIPIENT_REFUSAL_CODES)[number];
+export {
+  CONTROL_SURFACE_CONSENT_STATES,
+  CONTROL_SURFACE_DISPLAY_STATES,
+  CONTROL_SURFACE_EXECUTION_STAGES,
+  CONTROL_SURFACE_RECIPIENT_REFUSAL_CODES,
+  CONTROL_SURFACE_RECONCILIATION_VERDICTS,
+} from "@zcode/shared/payswap";
+export type {
+  PayswapControlSurfaceConsentState,
+  PayswapControlSurfaceDisplayState,
+  PayswapControlSurfaceExecutionStage,
+  PayswapControlSurfaceRecipientRefusalCode,
+  PayswapControlSurfaceReconciliationVerdict,
+} from "@zcode/shared/payswap";
 
 // ---------------------------------------------------------------------------
 // 输入 / 视图 / 结局类型（wire 面单一事实源 —— 全部经 handle 面消费）

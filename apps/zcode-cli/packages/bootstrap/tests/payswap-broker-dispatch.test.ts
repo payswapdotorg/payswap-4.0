@@ -903,10 +903,15 @@ describe("P2.2 slice 3 — account-overview real-data half (pure dispatch, all p
       liveStateReader: () => ENABLED_OPTED_IN,
       accountOverviewReader: () => [overviewProjection()],
     });
-    // 写准入 op（P8 §6）不进本循环 —— 它不携带读域三码语义，其 strict 契约
-    // 面（request_invalid on 空参数）已由上方电池钉住；dispatch 臂随 §6 lane 落地。
+    // 写准入 op（P8 §6）与控制面读 op（P8 wave I-b）不进本循环 —— 前者不携带读域
+    // 三码语义（strict 契约面 request_invalid on 空参数已由上方电池钉住；dispatch 臂
+    // 随 §6 lane 落地），后者的 intentId 是未知键（strict params 恰 {intentIds?} ——
+    // 其契约面由 control-surface 电池钉住；seam 缺席时合法聚合参数仍答三码终态拒绝）。
     const fiveOps = PAYSWAP_BROKER_OPS.filter(
-      (op) => op !== "get_account_overview" && op !== "submit_provider_write",
+      (op) =>
+        op !== "get_account_overview" &&
+        op !== "submit_provider_write" &&
+        op !== "get_control_surface",
     );
     for (const op of fiveOps) {
       const params: Record<string, unknown> = op === "compile_intent" ? { description: "pay the bill" } : { intentId: "intent-1" };

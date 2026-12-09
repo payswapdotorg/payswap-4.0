@@ -71,7 +71,10 @@ import {
 import { payswapEligibilityAnswerSchema } from "./eligibility-answer.js";
 import { payswapEligibilityQuerySchema } from "./eligibility-query.js";
 import { PAYSWAP_INTENT_REFUSAL_CODES } from "./intent-codes.js";
-import { payswapOpportunityDiscoverySchema, type PayswapOpportunityDiscoveryWireData } from "./opportunity.js";
+import {
+  payswapOpportunityDiscoverySchema,
+  type PayswapOpportunityDiscoveryWireData,
+} from "./opportunity.js";
 import {
   payswapIntentCompileParamsSchema,
   type PayswapIntentCheckData,
@@ -85,6 +88,11 @@ import {
   payswapWorkspaceOverviewSchema,
   type PayswapWorkspaceOverviewWire,
 } from "./workspace-overview.js";
+import {
+  payswapControlSurfaceAssembleResultSchema,
+  payswapControlSurfaceParamsSchema,
+  type PayswapControlSurfaceAssembleResultWire,
+} from "./control-surface.js";
 
 // ---------------------------------------------------------------------------
 // 消息闭集（法则 1）
@@ -102,6 +110,8 @@ const opSchema = z.enum([
   "discover_routes",
   "discover_opportunities",
   "workspace_overview",
+  // P8 wave I-b-1：控制面读缝 op（additive 版本化臂 —— workspace_overview 同款）。
+  "control_surface",
 ]);
 const sessionIdSchema = z.string().min(1);
 
@@ -186,6 +196,15 @@ export type PayswapReaderBridgeRequest =
       readonly sessionId: string;
       readonly resolvedScope: PayswapResolvedIntentScope;
       readonly connectionIds?: readonly string[];
+    }
+  | {
+      /** P8 wave I-b-1：控制面读缝请求 —— 法则全文住 control-surface.ts「P8 wave I-b-1」。 */
+      readonly kind: typeof PAYSWAP_READER_BRIDGE_REQUEST_KIND;
+      readonly callId: string;
+      readonly op: "control_surface";
+      readonly sessionId: string;
+      readonly resolvedScope: PayswapResolvedIntentScope;
+      readonly intentIds?: readonly string[];
     };
 
 /** 响应信封携带的 op 闭集（与请求 op 同集 —— 中继不读，两端各校）。 */
@@ -196,7 +215,8 @@ type PayswapReaderBridgeOp =
   | "check_intent_eligibility"
   | "discover_routes"
   | "discover_opportunities"
-  | "workspace_overview";
+  | "workspace_overview"
+  | "control_surface";
 
 export type PayswapReaderBridgeResponse =
   | {
@@ -215,9 +235,7 @@ export type PayswapReaderBridgeResponse =
       readonly message: string;
     };
 
-export type PayswapReaderBridgeMessage =
-  | PayswapReaderBridgeRequest
-  | PayswapReaderBridgeResponse;
+export type PayswapReaderBridgeMessage = PayswapReaderBridgeRequest | PayswapReaderBridgeResponse;
 
 /**
  * Addendum B 第 2 跳的 stdio 载波方法：桥消息作为不透明载荷装在通知帧的 params 里
@@ -319,6 +337,17 @@ export const payswapReaderBridgeRequestSchema = z.discriminatedUnion("op", [
       connectionIds: payswapWorkspaceConnectionIdsSchema.optional(),
     })
     .strict(),
+  // P8 wave I-b-1：intentIds 法则单一事实源内嵌（违例 → 静默忽略，法则 4 同款）。
+  z
+    .object({
+      kind: z.literal(PAYSWAP_READER_BRIDGE_REQUEST_KIND),
+      callId: callIdSchema,
+      op: z.literal("control_surface"),
+      sessionId: sessionIdSchema,
+      resolvedScope: payswapResolvedIntentScopeSchema,
+      intentIds: payswapControlSurfaceParamsSchema.shape.intentIds,
+    })
+    .strict(),
 ]);
 
 /**
@@ -373,15 +402,11 @@ const intentRefusalValueSchema = z
 const intentCompiledSummaryValueSchema = z
   .object({
     kind: z.string().min(1),
-    amount: z
-      .object({ value: z.string().min(1), currency: z.string().min(3).max(3) })
-      .strict(),
+    amount: z.object({ value: z.string().min(1), currency: z.string().min(3).max(3) }).strict(),
     purpose: z.string().min(1),
     operation: z.string().min(1),
     recipientId: z.string().min(1),
-    sender: z
-      .object({ providerId: z.string().min(1), connectionId: z.string().min(1) })
-      .strict(),
+    sender: z.object({ providerId: z.string().min(1), connectionId: z.string().min(1) }).strict(),
     rail: z.string().min(1).optional(),
     deadline: z.string().min(1).optional(),
     maxTotalCost: z
@@ -412,9 +437,7 @@ export const payswapReaderBridgeIntentCompileValueSchema = z.discriminatedUnion(
       kind: z.literal("refused"),
       refusal: z.union([
         intentRefusalValueSchema,
-        z
-          .object({ code: z.literal("intent_unknown"), message: z.string().min(1) })
-          .strict(),
+        z.object({ code: z.literal("intent_unknown"), message: z.string().min(1) }).strict(),
       ]),
     })
     .strict(),
@@ -437,9 +460,7 @@ export const payswapReaderBridgeIntentCheckValueSchema = z.discriminatedUnion("k
   z
     .object({
       kind: z.literal("refused"),
-      refusal: z
-        .object({ code: z.literal("intent_unknown"), message: z.string().min(1) })
-        .strict(),
+      refusal: z.object({ code: z.literal("intent_unknown"), message: z.string().min(1) }).strict(),
     })
     .strict(),
 ]);
@@ -454,9 +475,7 @@ export const payswapReaderBridgeOpportunityValueSchema = z.discriminatedUnion("k
   z
     .object({
       kind: z.literal("refused"),
-      refusal: z
-        .object({ code: z.literal("intent_unknown"), message: z.string().min(1) })
-        .strict(),
+      refusal: z.object({ code: z.literal("intent_unknown"), message: z.string().min(1) }).strict(),
     })
     .strict(),
 ]);
@@ -523,9 +542,10 @@ export const PAYSWAP_READER_BRIDGE_DEFAULT_INTENT_TIMEOUT_MS = 60_000;
  */
 export const PAYSWAP_READER_BRIDGE_DEFAULT_WORKSPACE_TIMEOUT_MS = 300_000;
 
-export function payswapReaderBridgeValueSchemaFor(
-  op: PayswapReaderBridgeRequest["op"],
-): z.ZodType {
+/** control surface 面的缩放缺省（ms；P8 wave I-b 桥时限 —— 纯本地 durable 读；调整需实测记录）。 */
+export const PAYSWAP_READER_BRIDGE_DEFAULT_CONTROL_SURFACE_TIMEOUT_MS = 60_000;
+
+export function payswapReaderBridgeValueSchemaFor(op: PayswapReaderBridgeRequest["op"]): z.ZodType {
   switch (op) {
     case "overview":
       return payswapReaderBridgeOverviewValueSchema;
@@ -542,6 +562,8 @@ export function payswapReaderBridgeValueSchemaFor(
     case "workspace_overview":
       // P8 wave A2：值法则 = wave A wire（两端口各校一次 —— 法则 4 + stub 再校）。
       return payswapWorkspaceOverviewSchema;
+    case "control_surface":
+      return payswapControlSurfaceAssembleResultSchema;
   }
 }
 
@@ -595,6 +617,11 @@ export interface PayswapReaderBridgeServerOptions {
     input: { connectionIds?: readonly string[] },
     context: { sessionId: string; resolvedScope: PayswapResolvedIntentScope },
   ): Promise<PayswapWorkspaceOverviewWire>;
+  /** P8 wave I-b-1：控制面 face —— 属主门原样 + refused 臂原值上网（法则全文住 control-surface.ts）。 */
+  controlSurfaceReader?(
+    input: { intentIds?: readonly string[] },
+    context: { sessionId: string; resolvedScope: PayswapResolvedIntentScope },
+  ): Promise<PayswapControlSurfaceAssembleResultWire>;
 }
 
 export interface PayswapReaderBridgeServer {
@@ -687,13 +714,29 @@ export function servePayswapReaderBridge(
               return;
             }
             value = await options.workspaceOverviewReader(
-              parsed.connectionIds === undefined
-                ? {}
-                : { connectionIds: parsed.connectionIds },
+              parsed.connectionIds === undefined ? {} : { connectionIds: parsed.connectionIds },
               {
                 sessionId: parsed.sessionId,
                 resolvedScope: parsed.resolvedScope,
               },
+            );
+          } else if (parsed.op === "control_surface") {
+            if (options.controlSurfaceReader === undefined) {
+              // 法则 4 同款：face 未接线是配置事实 —— 诚实 reader_error。
+              options.port.post({
+                kind: PAYSWAP_READER_BRIDGE_RESPONSE_KIND,
+                callId: parsed.callId,
+                op: parsed.op,
+                ok: false,
+                code: "reader_error",
+                message: "control surface face is not wired on this bridge server",
+              });
+              return;
+            }
+            // P8 wave I-b-1：refused 臂 = assemble 结果原值上网（typed 权威答案）。
+            value = await options.controlSurfaceReader(
+              parsed.intentIds === undefined ? {} : { intentIds: parsed.intentIds },
+              { sessionId: parsed.sessionId, resolvedScope: parsed.resolvedScope },
             );
           } else {
             if (options.intentOpportunityReader === undefined) {

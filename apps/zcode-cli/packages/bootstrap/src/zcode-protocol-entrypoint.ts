@@ -15,6 +15,7 @@ import {
   PAYSWAP_READER_BRIDGE_NOTIFICATION_METHOD,
   ZCODE_PAYSWAP_READER_BRIDGE_ENV,
   payswapIntentUnknown,
+  PAYSWAP_CONTROL_SURFACE_SCHEMA_VERSION,
 } from "@zcode/shared/payswap";
 import {
   createMcpAdapterConnectionPool,
@@ -353,6 +354,39 @@ export async function runZCodeProtocolAgent(
               context.workspaceKey === undefined
                 ? Promise.reject(new Error("payswap workspace overview: the host resolved no workspace scope"))
                 : activePayswapReaderBridgeClient.workspaceOverview(input.connectionIds, context.sessionId, { principalId: PAYSWAP_LOCAL_DESKTOP_PRINCIPAL_ID, workspaceKey: context.workspaceKey }),
+            // P8 wave I-b（shared CONTRACT「P8 wave I-b」scope 法则的 agent host 半）：
+            // 控制面读缝的桥形绑定 —— 同上：host 解析、结果跨桥。dispatch 在
+            // workspaceKey 缺席时已先行拒绝（三码终态），此处的 reject 是皮带扣（永不
+            // 在无 scope 时发桥请求）。assemble 结果的 refused 臂（门拒绝/溢出）= typed
+            // 值透传；input_invalid（装配缺陷）= 抛出 → dispatch internal_error。
+            controlSurfaceReader: (input, context) =>
+              context.workspaceKey === undefined
+                ? Promise.reject(new Error("payswap control surface: the host resolved no workspace scope"))
+                : activePayswapReaderBridgeClient
+                    .controlSurface({
+                      sessionId: context.sessionId,
+                      resolvedScope: { principalId: PAYSWAP_LOCAL_DESKTOP_PRINCIPAL_ID, workspaceKey: context.workspaceKey },
+                      ...(input.intentIds === undefined ? {} : { intentIds: input.intentIds }),
+                    })
+                    .then((result) => {
+                      if (result.status === "refused") {
+                        if (result.code === "control_surface_input_invalid") {
+                          throw new Error("payswap control surface: host assembly produced an invalid input");
+                        }
+                        return { kind: "refused", code: result.code };
+                      }
+                      // no-secrets 投影（I-b 输出法则）：wire view 恰 { schemaVersion,
+                      // generatedAt, workspaceId, items } —— principalId 永不上 wire。
+                      return {
+                        kind: "surface",
+                        view: {
+                          schemaVersion: PAYSWAP_CONTROL_SURFACE_SCHEMA_VERSION,
+                          generatedAt: result.surface.generatedAt,
+                          workspaceId: result.surface.workspaceId,
+                          items: result.surface.items,
+                        },
+                      };
+                    }),
             // P5 wave E: liveStateReader — per-dispatch read of the CLI config plugin opt-in state.
             liveStateReader: () =>
               readPayswapLiveStateFromConfig(

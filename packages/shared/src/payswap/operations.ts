@@ -9,6 +9,10 @@
  * `authorizationId` 不是 Wave 1 已知键 —— §7.4 的 dormant grant hook 在 Wave 2 只
  * 存在于 dispatch 层的预留设计里，schema 层按未知键拒绝（绝不到达任何 grant 逻辑）。
  *
+ * P8 wave I-b（2026-12-09）：闭集第八 op `get_control_surface` 的 params 单一事实源
+ * 在 shared `control-surface.ts`（`payswapControlSurfaceParamsSchema` —— 恰
+ * `{ intentIds?: string[] }` strict；模型永不自定访问范围、永不供权威快照）。
+ *
  * 三码法则（§7.3）的单一事实源在插件契约（`PayswapRefusalCode`）；本文件给出
  * **broker 侧**的业务拒绝 data（§6.2：业务拒绝骑在 `data` 里，与桥接错误
  * （§6.3）永不混淆）。插件侧 Wave 1 快照拒绝（`snapshotRefusal`）与其消息同文 ——
@@ -29,6 +33,7 @@ import type { PayswapBrokerOp } from "./envelope.js";
 import { PAYSWAP_BROKER_OPS } from "./envelope.js";
 import { PAYSWAP_RETIRED_SEQS_MAX } from "./replay.js";
 import { payswapOperationRequestSchema } from "./operation-contract.js";
+import { payswapControlSurfaceParamsSchema } from "./control-surface.js";
 import {
   payswapIsoDateTimeSchema,
   payswapMoneyNonNegativeSchema,
@@ -116,10 +121,12 @@ export const payswapAccountOverviewParamsSchema = z
       ),
     workspace: z
       .object({
-        connectionIds: payswapWorkspaceConnectionIdsSchema.optional().describe(
-          "Explicit connection ids to read, in the requested order (1–32, no duplicates). " +
-            "Omit to aggregate every connected account.",
-        ),
+        connectionIds: payswapWorkspaceConnectionIdsSchema
+          .optional()
+          .describe(
+            "Explicit connection ids to read, in the requested order (1–32, no duplicates). " +
+              "Omit to aggregate every connected account.",
+          ),
       })
       .strict()
       .optional()
@@ -133,10 +140,9 @@ export const payswapAccountOverviewParamsSchema = z
     message: "connectionId and workspace are mutually exclusive",
   });
 
-/** 闭集 dispatch 表的 per-op params（§7.1 六读操作 + P8 §6 写 op submit_provider_write）。 */
-export const PAYSWAP_OPERATION_PARAMS_SCHEMAS: Readonly<
-  Record<PayswapBrokerOp, z.ZodType>
-> = {
+/** 闭集 dispatch 表的 per-op params（§7.1 六读操作 + P8 §6 写 op submit_provider_write
+ *  + P8 wave I-b 读 op get_control_surface）。 */
+export const PAYSWAP_OPERATION_PARAMS_SCHEMAS: Readonly<Record<PayswapBrokerOp, z.ZodType>> = {
   compile_intent: payswapIntentCompileParamsSchema,
   check_eligibility: intentIdParams,
   discover_routes: intentIdParams,
@@ -146,6 +152,10 @@ export const PAYSWAP_OPERATION_PARAMS_SCHEMAS: Readonly<
   /** P8 §6 —— 写路径唯一准入/派发 op：wire 形状 = P8 请求契约本体（closed
    *  strict schema；模型可带的面 = 契约面，无 raw endpoint 参数）。 */
   submit_provider_write: payswapOperationRequestSchema,
+  /** P8 wave I-b —— 版本化闭契约读操作（统一资金移动控制面投影；params 单一事实源
+   *  = shared control-surface.ts；read-only 恰一法则：零写入、零 provider 触达、
+   *  零授权副作用）。 */
+  get_control_surface: payswapControlSurfaceParamsSchema,
 };
 
 /**

@@ -42,7 +42,7 @@ import { ensurePayswapPluginDist } from "./payswap-plugin-build.js";
  * 工具信封。每一行都是真实子进程 + 真实监听器/中继 —— 无 mock。
  *
  * 行组（威胁模型 §9）：
- * 1. 链 happy path + T2/T3 live-flip + 六工具 + §8 会话行 + disable 撤销臂；
+ * 1. 链 happy path + T2/T3 live-flip + 七工具 + §8 会话行 + disable 撤销臂；
  * 2. N-rows：N19（冒名配置零凭据）、N20（跨实例 token）、N22（重启后 stale endpoint
  *    不可达）；
  * 3. 响应认证行（§6.5(4)）：伪造/篡改/重放/跨实例/上一 boot/降级（未签名、未知版本）/
@@ -60,11 +60,12 @@ import { ensurePayswapPluginDist } from "./payswap-plugin-build.js";
 
 const PAYSWAP_PLUGIN_ID = `payswap@${ZCODE_OFFICIAL_PLUGIN_MARKETPLACE}`;
 const GATEWAY_SERVER_KEY = "plugin:payswap:gateway";
-const SIX_TOOLS = [
+const SEVEN_TOOLS = [
   "payswap_check_eligibility",
   "payswap_compile_intent",
   "payswap_discover_routes",
   "payswap_get_account_overview",
+  "payswap_get_control_surface",
   "payswap_get_execution_status",
   "payswap_request_authorization",
 ];
@@ -593,9 +594,9 @@ describe("payswap complete chain (contract §12; threat model §9; production ho
     expect(child.tuple.hostId).toBe(harness.bootState.hostId);
     expect(child.tuple.verifyKeyBase64).toBe(exportPublicKeyBase64(harness.bootState.keyPair.publicKey));
 
-    // 六工具照常枚举（宿主派发不改变工具面）。
+    // 七工具照常枚举（宿主派发不改变工具面）。
     const tools = await child.client.listTools();
-    expect(tools.tools.map((tool) => tool.name).sort()).toEqual(SIX_TOOLS);
+    expect(tools.tools.map((tool) => tool.name).sort()).toEqual(SEVEN_TOOLS);
 
     // S1（live：enabled、未 opt-in）：not_opted_in —— 注意子进程 env 快照是 false，
     // broker live 状态先答 S1；翻转到 opted-in 后同子进程下一次调用答 S2（T2/T3 live-flip）。

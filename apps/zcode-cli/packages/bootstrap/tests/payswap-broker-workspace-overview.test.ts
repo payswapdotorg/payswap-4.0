@@ -4,7 +4,8 @@
  * broker dispatch 的 workspace 臂（闭集 op `get_account_overview` 的 additive 版本化臂）。
  *
  * 被测法则（normative）：
- * 1. **闭集不扩（N21）**：工作区概览骑在既有闭集 op 上 —— `PAYSWAP_BROKER_OPS` 仍恰六枚；
+ * 1. **闭集不扩（N21）**：工作区概览骑在既有闭集 op 上 —— 概览臂不新增 op（op 表的
+ *    版本化扩展随 2026-12-08/09 的 submit_provider_write/get_control_surface 立法；
  *    params v2 = v1 键不动 + additive 可选键 `workspace`。
  * 2. **输入法则（单一事实源 `payswapAccountOverviewParamsSchema`）**：`workspace` 与
  *    `connectionId` 互斥；`connectionIds` 每项非空、长度 ≤ 32、重复即拒；模型永不在 params
@@ -195,10 +196,13 @@ const notConnected = {
 // ---------------------------------------------------------------------------
 
 describe("P8 wave A2 — the account-overview params law (shared single source of truth)", () => {
-  it("A2-1a: the closed op table still holds exactly six operations — the workspace view is an arm, never a seventh op (N21)", () => {
-    // 版本化闭集扩展（2026-12-08）：六读 + submit_provider_write 写 op —— 七。
-expect(PAYSWAP_BROKER_OPS).toHaveLength(7);
+  it("A2-1a: the closed op table — the workspace view is an arm, never its own op (N21)", () => {
+    // 版本化闭集扩展（2026-12-08 七 submit_provider_write；2026-12-09 八
+    // get_control_surface —— P8 wave I-b 立法）。本 battery 的论点不变：工作区概览
+    // 是既有 op 的臂，从不自占 op 位。
+expect(PAYSWAP_BROKER_OPS).toHaveLength(8);
 expect(PAYSWAP_BROKER_OPS).toContain("submit_provider_write");
+expect(PAYSWAP_BROKER_OPS).toContain("get_control_surface");
     expect(PAYSWAP_OPERATION_PARAMS_SCHEMAS.get_account_overview).toBe(payswapAccountOverviewParamsSchema);
   });
 
