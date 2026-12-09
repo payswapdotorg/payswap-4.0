@@ -6,16 +6,19 @@
  *   不重排名、不聚合金额数学、不新建 intent/opportunity/grant/executor/evidence 权威。
  * - **§7 生产读缝接线（服务半）**：fail-closed 自身输入先于门；门 = 组装必经第一步
  *   resolveProtectedDataState —— access ≠ allowed 整体拒绝（原词透传，零 item）。
- * - **十态闭集显示词汇（handoff §8 表原词）**：candidate-route（地板）/ evidence-backed /
+ * - **十一态闭集显示词汇（handoff §8 表原词 + I-a 更正 consent-refused）**：candidate-route（地板）/ evidence-backed /
  *   offer-outstanding / consent-outstanding / authorized / execution-not-provisioned /
- *   submitted / read-back-pending / reconciled / indeterminate。
- * - **先序 = 单遍首中**（事实先于缺失、缺失先于伪造）：reconciliation →
- *   read-back-pending → submitted → execution-not-provisioned → offer-outstanding →
- *   consent-outstanding → authorized → evidence-backed → candidate-route 地板。
- *   反伪造：route 居首而 grant 缺席永不 authorized。
- * - **basis 面（机器可读 why，七域闭集）**：routePresent / recipientVerified /
- *   grantPresent / consentOutstanding / offerOutstanding / executionStage /
- *   reconciliationVerdict。
+ *   submitted / read-back-pending / reconciled / indeterminate / consent-refused。
+ * - **先序 = 单遍首中**（事实先于缺失、缺失先于伪造；I-a 更正后）：reconciliation →
+ *   read-back-pending → submitted → consent-refused 否决层 → execution-not-provisioned →
+ *   offer-outstanding → consent-outstanding → authorized（recipient 权威门控）→ evidence-backed →
+ *   candidate-route 地板。反伪造：route 居首而 grant 缺席永不 authorized；refused consent
+ *   永不显示为 authorization 且不被任何非执行证据静默复活（恢复授权仅经 consent 权威
+ *   显式 re-consent）；recipient 权威未立（缺席/未验证/已撤销/不可读）时 grant 永不
+ *   authorized（handoff §2 强制更正，2026-12-07）。
+ * - **basis 面（机器可读 why，九域闭集 —— I-a 更正 +2 域）**：routePresent / recipientVerified /
+ *   grantPresent / consentOutstanding / consentRefused / offerOutstanding / executionStage /
+ *   reconciliationVerdict / recipientRefusalCode（resolver refused code 原词）。
  * - **纯读面**：零写入、零新增 IO（唯 sibling gate / recipient resolve）、无时钟
  *   （now 由 caller 供；generatedAt = now 逐字）；重启存活；workspace 等值贯穿。
  * - recipient 验证恒经 resolveRecipientRecord 当席解析（workspace 等值）—— 任何
@@ -30,7 +33,7 @@ import type { PayswapDurableRecipientFaces } from "./durableStateRecipient.js";
 // 闭集词汇（handoff §8 表原词 —— 枚举外不存在；运行时 fail-closed 校验）
 // ---------------------------------------------------------------------------
 
-/** 十态闭集显示词汇（handoff §8 表原词）。 */
+/** 十一态闭集显示词汇（handoff §8 表原词 + I-a 更正 consent-refused 否决态）。 */
 export const CONTROL_SURFACE_DISPLAY_STATES = [
   "candidate-route",
   "evidence-backed",
@@ -42,6 +45,8 @@ export const CONTROL_SURFACE_DISPLAY_STATES = [
   "read-back-pending",
   "reconciled",
   "indeterminate",
+  // I-a 更正新增（handoff §2.1）：十态词汇无法诚实传达拒绝，显式否决态先于 UI 暴露。
+  "consent-refused",
 ] as const;
 
 export type PayswapControlSurfaceDisplayState = (typeof CONTROL_SURFACE_DISPLAY_STATES)[number];
@@ -68,6 +73,19 @@ export const CONTROL_SURFACE_RECONCILIATION_VERDICTS = ["settled", "failed"] as 
 
 export type PayswapControlSurfaceReconciliationVerdict =
   (typeof CONTROL_SURFACE_RECONCILIATION_VERDICTS)[number];
+
+/** recipientRefusalCode 闭集（I-a 更正 —— resolveRecipientRecord refused code 原词直载 basis）。 */
+export const CONTROL_SURFACE_RECIPIENT_REFUSAL_CODES = [
+  "recipient_absent",
+  "recipient_unverified",
+  "recipient_revoked",
+  "recipient_pseudo_ref_refused",
+  "recipient_input_invalid",
+  "recipient_unreadable",
+] as const;
+
+export type PayswapControlSurfaceRecipientRefusalCode =
+  (typeof CONTROL_SURFACE_RECIPIENT_REFUSAL_CODES)[number];
 
 // ---------------------------------------------------------------------------
 // 输入 / 视图 / 结局类型（wire 面单一事实源 —— 全部经 handle 面消费）
@@ -124,9 +142,13 @@ export interface PayswapControlSurfaceItemBasis {
   readonly recipientVerified: boolean;
   readonly grantPresent: boolean;
   readonly consentOutstanding: boolean;
+  /** I-a 更正（handoff §2.1）：consent.state = refused 的机器可读否决事实。 */
+  readonly consentRefused: boolean;
   readonly offerOutstanding: boolean;
   readonly executionStage: PayswapControlSurfaceExecutionStage;
   readonly reconciliationVerdict: PayswapControlSurfaceReconciliationVerdict | null;
+  /** I-a 更正（handoff §2.2）：recipient 拒绝原因原词；未供 recipientId 或解析 ok 时为 null。 */
+  readonly recipientRefusalCode: PayswapControlSurfaceRecipientRefusalCode | null;
 }
 
 export interface PayswapControlSurfaceItem {
@@ -249,16 +271,30 @@ function deriveControlSurfaceItem(
 ): PayswapControlSurfaceItem {
   // 逐 candidate recipient 权威：验证恒经 resolveRecipientRecord 当席解析
   // （workspace 等值）—— 任何 refused code = 非证据支撑（非全读拒绝）。
+  // I-a 更正（handoff §2.2）：refused code 原词载入 basis.recipientRefusalCode
+  // （九域机器可读 why），且 authorized 增设 recipient 权威门控 —— 当前修订缺席/
+  // 未验证/已撤销/不可读时任何 grant 快照不得显示 authorized（陈旧修订法则：
+  // 绑定旧修订的 grant 在当前修订未验证时同理失效；host 不信任 caller 布尔）。
   let recipientVerified = false;
+  let recipientRefusalCode: PayswapControlSurfaceRecipientRefusalCode | null = null;
   if (item.recipientId !== undefined) {
-    recipientVerified =
-      context.resolveRecipientRecord({
-        workspaceId: context.workspaceId,
-        recipientId: item.recipientId,
-      }).status === "ok";
+    const resolved = context.resolveRecipientRecord({
+      workspaceId: context.workspaceId,
+      recipientId: item.recipientId,
+    });
+    if (resolved.status === "ok") {
+      recipientVerified = true;
+    } else {
+      // resolver refused code 闭集与 CONTROL_SURFACE_RECIPIENT_REFUSAL_CODES 精确
+      // 同构（类型层面锁定）；resolver 新增 code 时此处 typecheck 即断（fail-closed）。
+      recipientRefusalCode = resolved.code;
+    }
   }
   const grantPresent = item.grant !== undefined && item.grant.valid === true;
   const consentOutstanding = item.consent?.state === "outstanding";
+  // I-a 更正（handoff §2.1）：refused consent = 显式否决事实 —— 非 outstanding 的
+  // 对偶缺席，独立机器可读（basis.consentRefused）。
+  const consentRefused = item.consent?.state === "refused";
   const offerOutstanding = item.offer !== undefined && item.offer.committed === false;
 
   // execution 阶段（事实先于缺失 —— 结局证据权威，快照缺席不贬低事实）。
@@ -276,8 +312,12 @@ function deriveControlSurfaceItem(
     executionStage = "eligible-unprovisioned";
   }
 
-  // 十态先序 = 单遍首中（handoff §8 表序 —— 反伪造：route 居首而 grant 缺席
-  // 永不 authorized；敌意快照按先序显示更早 outstanding 态）。
+  // 十一态先序 = 单遍首中（handoff §8 表序 + I-a 更正 —— 反伪造：route 居首而
+  // grant 缺席永不 authorized；敌意快照按先序显示更早 outstanding 态；refused
+  // consent = 否决层，位于历史执行事实之后、一切未决/授权态之前 —— 否决不被
+  // offer committed / eligibility 通过 / route 在场 / grant 在场等非执行证据静默
+  // 复活，恢复授权仅经 consent 权威显式 re-consent；authorized 另设 recipient
+  // 权威门控）。
   let displayState: PayswapControlSurfaceDisplayState;
   if (executionStage === "reconciled") {
     displayState = "reconciled";
@@ -287,13 +327,18 @@ function deriveControlSurfaceItem(
     displayState = "read-back-pending";
   } else if (executionStage === "submitted") {
     displayState = "submitted";
+  } else if (consentRefused) {
+    // I-a 更正否决层（handoff §2.1）：refused consent 永不显示为 authorization。
+    displayState = "consent-refused";
   } else if (executionStage === "eligible-unprovisioned") {
     displayState = "execution-not-provisioned";
   } else if (offerOutstanding) {
     displayState = "offer-outstanding";
   } else if (consentOutstanding) {
     displayState = "consent-outstanding";
-  } else if (grantPresent) {
+  } else if (grantPresent && (item.recipientId === undefined || recipientVerified)) {
+    // I-a 更正门控（handoff §2.2）：recipient 权威未立（缺席/未验证/已撤销/
+    // 不可读）时 grant 永不显示 authorized —— 不信任 caller 布尔。
     displayState = "authorized";
   } else if (recipientVerified) {
     displayState = "evidence-backed";
@@ -311,9 +356,11 @@ function deriveControlSurfaceItem(
       recipientVerified,
       grantPresent,
       consentOutstanding,
+      consentRefused,
       offerOutstanding,
       executionStage,
       reconciliationVerdict,
+      recipientRefusalCode,
     },
   };
 }

@@ -196,7 +196,9 @@ const notConnected = {
 
 describe("P8 wave A2 — the account-overview params law (shared single source of truth)", () => {
   it("A2-1a: the closed op table still holds exactly six operations — the workspace view is an arm, never a seventh op (N21)", () => {
-    expect(PAYSWAP_BROKER_OPS).toHaveLength(6);
+    // 版本化闭集扩展（2026-12-08）：六读 + submit_provider_write 写 op —— 七。
+expect(PAYSWAP_BROKER_OPS).toHaveLength(7);
+expect(PAYSWAP_BROKER_OPS).toContain("submit_provider_write");
     expect(PAYSWAP_OPERATION_PARAMS_SCHEMAS.get_account_overview).toBe(payswapAccountOverviewParamsSchema);
   });
 

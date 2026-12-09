@@ -119,6 +119,11 @@ export type PayswapEvidenceAppendInput =
       readonly outcome: "settled" | "failed" | "no-record" | "pending" | "unknown";
       readonly providerRef?: string;
       readonly settledAt?: string;
+      /**
+       * P8 §2B —— provider 实际结算金额与币种（settled 读回时携带；对账据此与
+       * authoritative route leg 的期望金额比对，缺位 = 不可判定的结算主张）。
+       */
+      readonly settledAmount?: { readonly value: string; readonly currency: string };
       readonly reason?: string;
       readonly note?: string;
     }
@@ -221,7 +226,7 @@ const PAYLOAD_SPEC: Readonly<Record<PayswapEvidenceEventKind, PayloadSpec>> = {
   },
   "read-back": {
     required: ["kind", "at", "legId", "idempotencyKey", "outcome"],
-    optional: ["providerRef", "settledAt", "reason", "note"],
+    optional: ["providerRef", "settledAt", "settledAmount", "reason", "note"],
     strings: ["at", "legId", "idempotencyKey"],
     optionalStrings: ["providerRef", "settledAt", "reason", "note"],
   },
@@ -270,15 +275,23 @@ function payloadValid(kind: PayswapEvidenceEventKind, record: Record<string, unk
       return false;
     }
   }
-  if (kind === "leg-submitted") {
-    const amount = record.amount;
-    if (typeof amount !== "object" || amount === null) return false;
-    const amountKeys = Object.keys(amount);
-    if (amountKeys.length !== 2 || !amountKeys.includes("value") || !amountKeys.includes("currency")) return false;
-    const amountRecord = amount as Record<string, unknown>;
-    if (typeof amountRecord.value !== "string" || typeof amountRecord.currency !== "string") return false;
+  if (kind === "leg-submitted" && !moneyShapeValid(record.amount)) return false;
+  // P8 §2B：settledAmount（在场时）与 leg-submitted 的 amount 同一形状闭合。
+  if (kind === "read-back" && record.settledAmount !== undefined && !moneyShapeValid(record.settledAmount)) {
+    return false;
   }
   return true;
+}
+
+/** 嵌套金额形状：恰 {value, currency}，二者均为字符串（缺/多字段 = 敌对载荷）。 */
+function moneyShapeValid(amount: unknown): boolean {
+  if (typeof amount !== "object" || amount === null) return false;
+  const amountKeys = Object.keys(amount as Record<string, unknown>);
+  if (amountKeys.length !== 2 || !amountKeys.includes("value") || !amountKeys.includes("currency")) {
+    return false;
+  }
+  const amountRecord = amount as Record<string, unknown>;
+  return typeof amountRecord.value === "string" && typeof amountRecord.currency === "string";
 }
 
 /**
@@ -378,10 +391,15 @@ function buildRecord(
         idempotencyKey: raw.idempotencyKey as string,
         outcome: raw.outcome as "settled" | "failed" | "no-record" | "pending" | "unknown",
       };
+      const settledAmount = raw.settledAmount as { value: string; currency: string } | undefined;
       return {
         ...base,
         ...(typeof raw.providerRef === "string" ? { providerRef: raw.providerRef } : {}),
         ...(typeof raw.settledAt === "string" ? { settledAt: raw.settledAt } : {}),
+        // P8 §2B：嵌套 settledAmount 深拷贝 —— 与 caller 脱钩（同 leg-submitted amount）。
+        ...(settledAmount !== undefined
+          ? { settledAmount: { value: settledAmount.value, currency: settledAmount.currency } }
+          : {}),
         ...(typeof raw.reason === "string" ? { reason: raw.reason } : {}),
         ...(typeof raw.note === "string" ? { note: raw.note } : {}),
       };
@@ -402,10 +420,16 @@ function buildRecord(
   }
 }
 
-/** 拷贝语义：records()/append 返回的都是拷贝（嵌套 amount 一并拷贝）。 */
+/** 拷贝语义：records()/append 返回的都是拷贝（嵌套 amount/settledAmount 一并拷贝）。 */
 function cloneEvidenceRecord(record: PayswapEvidenceEventRecord): PayswapEvidenceEventRecord {
   if (record.kind === "leg-submitted") {
     return { ...record, amount: { value: record.amount.value, currency: record.amount.currency } };
+  }
+  if (record.kind === "read-back" && record.settledAmount !== undefined) {
+    return {
+      ...record,
+      settledAmount: { value: record.settledAmount.value, currency: record.settledAmount.currency },
+    };
   }
   return { ...record };
 }

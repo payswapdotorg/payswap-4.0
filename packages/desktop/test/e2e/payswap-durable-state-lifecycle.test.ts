@@ -57,6 +57,7 @@ interface DurableStateSurface {
         kind: "settled";
         providerRef: string;
         settledAt: string;
+        settledAmount: { value: string; currency: string };
       }>;
     };
     now: string;
@@ -120,6 +121,9 @@ async function durableBridge<T>(command: string, payload?: unknown): Promise<T> 
                   kind: "settled",
                   providerRef: `provider-${input.idempotencyKey}`,
                   settledAt: params.now,
+                  // P8 §2B：settled 主张必须携带实际结算额（该腿期望金额 10.00 USD
+                  // —— 证据里的 leg-submitted）；无金额主张按新法则永不关闭。
+                  settledAmount: { value: "10.00", currency: "USD" },
                 };
               },
             },

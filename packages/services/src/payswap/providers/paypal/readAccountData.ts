@@ -46,6 +46,7 @@
 
 import type { ApiClient, ApiRequestInit } from "@zcode/shared";
 import {
+  PAYSWAP_ISO4217_MINOR_UNIT_EXPONENTS,
   PAYSWAP_PAYPAL_AUTH_SPEC,
   type PayswapAccountDataReadInput,
   type PayswapReadonlyCategoryResult,
@@ -64,16 +65,9 @@ const TRANSACTION_WINDOW_DAYS = 31;
  * 确认 minor unit 关系「100 或 1000」；指数值经 ISO 4217 表核验 —— USD/EUR/GBP/
  * NGN 2、JPY 0、KWD 3）。表外货币 = 类别 unavailable（诚实 fail-closed）。
  */
-const ISO4217_EXPONENTS: Readonly<Record<string, number>> = {
-  USD: 2,
-  EUR: 2,
-  GBP: 2,
-  NGN: 2,
-  CAD: 2,
-  AUD: 2,
-  JPY: 0,
-  KWD: 3,
-};
+// 唯一实现：指数表在 `@zcode/shared/payswap` 的 money-units（读写适配层共用）。
+// 本地别名保留以免改动既有调用点；新增货币只在那里加，不得在此复制一份。
+const ISO4217_EXPONENTS = PAYSWAP_ISO4217_MINOR_UNIT_EXPONENTS;
 
 export interface PayswapPaypalDataReadDependencies {
   /** HTTP transport（缺省 = globalThis.fetch + AbortController 超时执行）。 */

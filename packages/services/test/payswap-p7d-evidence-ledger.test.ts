@@ -719,6 +719,7 @@ describe("P7 wave D — authoritative read-back, reconciliation and the append-o
       kind: "settled",
       providerRef: "prov-d7",
       settledAt: "2026-12-02T13:00:00.000Z",
+      settledAmount: { value: "10.00", currency: "USD" },
     }));
     const reconciliation = await reconcilePayswapExecution({
       evidence,
@@ -792,6 +793,7 @@ describe("P7 wave D — authoritative read-back, reconciliation and the append-o
       kind: "settled",
       providerRef: "prov-d8",
       settledAt: "2026-12-02T15:00:00.000Z",
+      settledAmount: { value: "10.00", currency: "USD" },
     }));
     const second = await reconcilePayswapExecution({ evidence, readBack: secondReadBack.port, now: "2026-12-02T16:00:00.000Z" });
     expect(second.kind).toBe("reconciled");
@@ -828,6 +830,7 @@ describe("P7 wave D — authoritative read-back, reconciliation and the append-o
       kind: "settled",
       providerRef: "prov-d9",
       settledAt: "2026-12-02T13:00:00.000Z",
+      settledAmount: { value: "10.00", currency: "USD" },
     }));
     const reconciliation = await reconcilePayswapExecution({ evidence, readBack: readBack.port, now: "2026-12-02T14:00:00.000Z" });
     expect(reconciliation.kind).toBe("reconciled");
@@ -885,6 +888,7 @@ describe("P7 wave D — authoritative read-back, reconciliation and the append-o
       kind: "settled",
       providerRef: "prov-d11",
       settledAt: "2026-12-02T15:00:00.000Z",
+      settledAmount: { value: "10.00", currency: "USD" },
     }));
     const second = await reconcilePayswapExecution({ evidence, readBack: secondReadBack.port, now: "2026-12-02T15:30:00.000Z" });
     expect(second.kind).toBe("reconciled");
@@ -918,7 +922,7 @@ describe("P7 wave D — authoritative read-back, reconciliation and the append-o
     });
     const closeReadBack = createReadBackDouble((key): PayswapReadBackOutcome =>
       key === "key-d12a"
-        ? { kind: "settled", providerRef: "prov-d12a", settledAt: "2026-12-02T13:00:00.000Z" }
+        ? { kind: "settled", providerRef: "prov-d12a", settledAt: "2026-12-02T13:00:00.000Z", settledAmount: { value: "10.00", currency: "USD" } }
         : { kind: "unknown", note: "still-unclear" },
     );
     const first = await reconcilePayswapExecution({ evidence, readBack: closeReadBack.port, now: "2026-12-02T14:00:00.000Z" });
@@ -928,7 +932,7 @@ describe("P7 wave D — authoritative read-back, reconciliation and the append-o
     expect(first.legs.find((leg) => leg.idempotencyKey === "key-d12b")).toMatchObject({ verdict: "indeterminate" });
     // 第二轮：d12a 已终结 —— 绝不再问；d12b 开放 —— 重问并关闭。
     const secondReadBack = createReadBackDouble((key): PayswapReadBackOutcome =>
-      key === "key-d12a" ? { kind: "pending", note: "must-not-be-asked" } : { kind: "settled", providerRef: "prov-d12b", settledAt: "2026-12-02T15:00:00.000Z" },
+      key === "key-d12a" ? { kind: "pending", note: "must-not-be-asked" } : { kind: "settled", providerRef: "prov-d12b", settledAt: "2026-12-02T15:00:00.000Z", settledAmount: { value: "10.00", currency: "USD" } },
     );
     const second = await reconcilePayswapExecution({ evidence, readBack: secondReadBack.port, now: "2026-12-02T15:30:00.000Z" });
     expect(second.kind).toBe("reconciled");
@@ -953,6 +957,7 @@ describe("P7 wave D — authoritative read-back, reconciliation and the append-o
       kind: "settled",
       providerRef: "prov-d13",
       settledAt: "2026-12-02T13:00:00.000Z",
+      settledAmount: { value: "10.00", currency: "USD" },
     }));
     const reconciliation = await reconcilePayswapExecution({ evidence, readBack: readBack.port, now: "2026-12-02T14:00:00.000Z" });
     expect(reconciliation).toMatchObject({ kind: "reconciled", legs: [] });
@@ -974,11 +979,20 @@ describe("P7 wave D — authoritative read-back, reconciliation and the append-o
     if (unknownOutcome === undefined) return;
     const legKey = unknownOutcome.idempotencyKey;
     const legId = unknownOutcome.legId;
-    const readBack = createReadBackDouble(() => ({
-      kind: "settled",
-      providerRef: "prov-d14",
-      settledAt: "2026-12-02T13:00:00.000Z",
-    }));
+    const readBack = createReadBackDouble((key): PayswapReadBackOutcome => {
+      // P8 §2B：settled 主张必须携带实际结算额 —— 回放该腿自己的期望金额（对账把
+      // 两者比对；金额一致才允许 settled 关闭）。
+      const submitted = fx.evidence
+        .records()
+        .find((record) => record.kind === "leg-submitted" && record.idempotencyKey === key);
+      return {
+        kind: "settled",
+        providerRef: "prov-d14",
+        settledAt: "2026-12-02T13:00:00.000Z",
+        settledAmount:
+          submitted === undefined ? { value: "10.00", currency: "USD" } : { ...submitted.amount },
+      };
+    });
     const reconciliation = await reconcilePayswapExecution({
       evidence: fx.evidence,
       readBack: readBack.port,
