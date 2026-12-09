@@ -112,6 +112,7 @@
   "packages/desktop/test/payswap-account-runtime-wiring-opportunity.test.ts",
   "packages/desktop/test/payswap-account-runtime-wiring.test.ts",
   "packages/desktop/test/payswap-account-runtime-wiring-control-surface.test.ts",
+  "packages/desktop/test/payswap-control-surface-adversarial.test.ts",
   "packages/desktop/test/payswap-custodian-provisioning-fail-closed.test.ts",
   "packages/desktop/test/payswap-p6-production-journey.test.ts",
   "packages/desktop/test/payswap-p8a2-production-journey.test.ts",
