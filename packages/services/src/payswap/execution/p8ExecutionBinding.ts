@@ -35,6 +35,7 @@ import {
   type PayswapExecutionAttemptInput,
   type PayswapExecutionEvidenceInput,
 } from "../authorization/executionAuthority.js";
+import type { PayswapRouteVerdict } from "../route/routeEvaluation.js";
 
 export const PAYSWAP_EXECUTION_BINDING_REFUSAL_CODES = [
   "binding_decision_missing",
@@ -92,12 +93,23 @@ export type PayswapExecutionBindingVerdict =
 /**
  * 把 P8 请求引用绑定到权威决策记录与 grant tuple。
  * `decisionRecord` 必须是 host 权威管线（opportunity/discovery）重导的当前 candidate。
+ *
+ * 缺陷修复（§6 首次端到端走通时暴露）—— 重问（`plannedAlready`）：恰一次法则要求
+ * 「重问重放在册结局、零 provider 触达」，而首次执行已原子消费 grant，green 不可能
+ * 再成立；绑定若坚持 green，恢复决策永不可达，重问恒被 `binding_grant_missing` 拒绝。
+ * `plannedAlready` 是 host 事实（该幂等键已在 durable 规划表登记）—— 为 true 时 grant
+ * 步接受**同一授权记录**（非 green 亦可；仍须属于本 payer 与本次意图，下方 tuple 检查
+ * 原样），绑定的用途只剩「为恢复决策复算同一指纹」。安全性：恢复法则在规划在册状态
+ * 下永不答 submit（replay / read-back / 不重提交）；P7 authorizeOperation 的原子消费
+ * 仍是唯一执行后盾。
  */
 export function verifyPayswapDecisionBinding(input: {
   readonly decisionRecord: PayswapOpportunityCandidate;
   readonly refs: PayswapExecutionBindingRefs;
   readonly grantRecords: readonly PayswapGrantRecord[];
   readonly nowMs: number;
+  /** 该幂等键已在 durable 规划表登记（重问）—— 见上：grant 不要求 green。 */
+  readonly plannedAlready?: boolean;
 }): PayswapExecutionBindingVerdict {
   const { decisionRecord, refs, grantRecords, nowMs } = input;
 
@@ -219,9 +231,10 @@ export function verifyPayswapDecisionBinding(input: {
   }
 
   // ---- 8) grant tuple 恰一：green + authorizationId + 幂等键同源 ----
+  const payerPrincipalId = leg.payer.principalId;
   const search = findGreenPayswapExecutionGrant({
     records: grantRecords,
-    payer: leg.payer.principalId,
+    payer: payerPrincipalId,
     obligation: {
       intentId: refs.intentId,
       intentRevision: refs.intentRevision,
@@ -229,14 +242,26 @@ export function verifyPayswapDecisionBinding(input: {
     },
     nowMs,
   });
-  if (search.kind !== "green") {
+  // 重问（plannedAlready）：非 green 的同一授权记录亦可绑 —— 归属（本 payer + 本次
+  // 意图）与下方 tuple 检查原样；不拿别人的授权充数。
+  const stored = input.plannedAlready === true
+    ? grantRecords.find(
+        (record) =>
+          record.authorizationId === refs.authorizationId &&
+          record.principal === payerPrincipalId &&
+          record.tuple.intent !== undefined &&
+          record.tuple.intent.intentId === refs.intentId &&
+          record.tuple.intent.intentRevision === refs.intentRevision,
+      )
+    : undefined;
+  const grant = search.kind === "green" ? search.record : stored;
+  if (grant === undefined) {
     return refused("binding_grant_missing", {
       intentId: refs.intentId,
       payerPartyKey: leg.payer.principalId,
-      reason: search.reason,
+      reason: search.kind === "refused" ? search.reason : "no_grant",
     });
   }
-  const grant = search.record;
   if (grant.authorizationId !== refs.authorizationId) {
     return refused("binding_grant_mismatch", {
       authoritative: grant.authorizationId,
@@ -291,12 +316,21 @@ export function buildPayswapExecutionAttemptInput(input: {
   readonly evidence: ReadonlyArray<PayswapExecutionEvidenceInput>;
   readonly workspaceId?: string;
   readonly operationId: string;
+  /**
+   * 结算路由裁决（P7 执行权威 stage 5「逐腿重导绿」的输入）。缺省修复（P8 §6 首次
+   * 真实走通 host 链时暴露）：此前装配面从不携带裁决，权威恒答
+   * `execution_leg_ineligible / verdict_missing` —— P7 无 provider-write 通路，只有
+   * 手工构造裁决的电池能满足该 stage。裁决必须来自调用方的权威派生（决策记录自带的
+   * settlementVerdict = 与记录同批的 P5 evaluator 输出），本函数只透传、绝不自造。
+   */
+  readonly routeVerdict?: PayswapRouteVerdict;
 }): PayswapExecutionAttemptInput & { readonly operationId: string } {
   return {
     now: input.now,
     attemptedIntent: { intentId: input.refs.intentId, intentRevision: input.refs.intentRevision },
     decisionRecord: input.decisionRecord,
     evidence: input.evidence,
+    ...(input.routeVerdict === undefined ? {} : { routeVerdict: input.routeVerdict }),
     ...(input.workspaceId === undefined ? {} : { workspaceId: input.workspaceId }),
     operationId: input.operationId,
   };

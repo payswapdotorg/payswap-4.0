@@ -17,6 +17,12 @@
  *   恰一个写 op、服务端 options 恰一个写方法 —— 1:1（shared account-reader-bridge.ts）。
  * - **审批前置**：host 的批准裁决来自既有批准流（proposal records）—— 无已批准
  *   proposal 覆盖该精确规划操作 = typed `approval_required` 结局，**永不执行**。
+ * - **审批臂次序**：引用权威优先 —— 不绑定权威记录的请求 = typed 绑定拒绝；仅当引用
+ *   逐项绑定而只差授权事实（binding_grant_missing）时，「无已批准 proposal」答
+ *   `approval_required`（grant 只由已批准 proposal 铸造，否则该臂永被绑定拒绝遮蔽）。
+ * - **恰一次重问**：幂等键已在 durable 规划表登记 = 重问 —— 绑定接受已消费的同一授权
+ *   记录（恢复法则在规划在册状态下永不答 submit），attempt 取在册规划的值（指纹不随
+ *   重问漂移），结局由恢复决策重放在册结局、零 provider 触达。
  * - **unknown ≠ failed**：腿投影三态原样；恢复的 read_back_before_submit 臂先读回、
  *   绝不盲目重提交。
  * - **零凭据/零 raw provider 面**：凭据解析住装配注入的 adapter（resolveCredential），
@@ -31,6 +37,7 @@ import type {
   PayswapFinalStatus,
   PayswapGrantLedger,
   PayswapOperationRequest,
+  PayswapOpportunityCandidate,
   PayswapProviderAdapterRegistry,
   PayswapProviderSubmitOutcome,
   PayswapProposalRecord,
@@ -54,6 +61,7 @@ import {
   createPayswapProviderLegPort,
   createPayswapProviderReadBackPort,
   planDigestOf,
+  payswapRouteEvaluationSchema,
   verifyPayswapDecisionBinding,
   buildPayswapExecutionAttemptInput,
   type PayswapCapabilityRecord,
@@ -62,6 +70,7 @@ import {
   type PayswapExecutionBindingRefs,
   type PayswapExecutionEvidenceInput,
   type PayswapIntentRuntime,
+  type PayswapRouteVerdict,
 } from "@zcode/services/node";
 
 /** 宿主权威的连接事实（环境/能力记录 —— 永不从请求采纳）。 */
@@ -168,6 +177,30 @@ function resultKindOf(
   }
 }
 
+/**
+ * 决策记录自带的结算路由裁决 → P7 执行权威 stage 5 的输入（「逐腿重导绿」）。
+ *
+ * 缺省修复（P8 §6 首次真实走通 host 链时暴露）：写宿主链从不给执行权威携带裁决，
+ * 权威恒答 `execution_leg_ineligible / verdict_missing` —— P7 无 provider-write 通路，
+ * 此前只有手工构造裁决的电池能满足该 stage。裁决的权威来源 = 决策记录自身的
+ * `settlementVerdict`：它与记录**同批**由 P5 `evaluatePayswapRoutes` 导出（逐腿真实
+ * eligibility 答案），故与记录自洽 —— 绝不另造裁决、绝不用候选 state 代替。
+ * wire 面是松类型记录（shared `z.record(z.string(), z.unknown())`）—— 以 evaluator 自己
+ * 的 zod 形状收窄；形状不合法或 routeId 与记录的结算路由不符 = 不带裁决进入引擎
+ * （引擎自答 typed `execution_leg_ineligible / verdict_missing` —— fail-closed，永不以
+ * 残缺或异路由的裁决放行）。纯函数：无 IO、无时钟。
+ */
+export function narrowPayswapSettlementVerdict(
+  decisionRecord: PayswapOpportunityCandidate,
+): PayswapRouteVerdict | undefined {
+  const route = decisionRecord.settlementRoute;
+  if (route === null) return undefined;
+  const parsed = payswapRouteEvaluationSchema.shape.verdicts.element.safeParse(
+    decisionRecord.settlementVerdict,
+  );
+  return parsed.success && parsed.data.routeId === route.routeId ? parsed.data : undefined;
+}
+
 export function createPayswapProviderWriteFace(deps: {
   readonly writeExecution: PayswapDesktopWriteExecutionDependencies;
   readonly intentRuntime: PayswapIntentRuntime | null;
@@ -247,13 +280,48 @@ export function createPayswapProviderWriteFace(deps: {
       capabilityRevision: request.account.capabilityRevision,
       idempotencyKey: request.idempotency.key,
     };
+    // 重问（§6 恰一次）：该幂等键已在 durable 规划表登记 —— 绑定不要求 green grant
+    //（首次执行已原子消费）；绑定的用途 = 为恢复决策复算同一指纹。
+    const storedPlan = durableState.plannedOperations.lookup(request.idempotency.key);
     const binding = verifyPayswapDecisionBinding({
       decisionRecord,
       refs,
       grantRecords: deps.writeExecution.grantLedger().records(),
       nowMs,
+      ...(storedPlan === null ? {} : { plannedAlready: true }),
     });
     if (binding.kind === "refused") {
+      // 审批臂次序（缺陷修复，§6 首次端到端走通时暴露）：binding_grant_missing 且仅此码
+      // = 引用已逐项绑定权威记录（绑定面的引用检查全过），只差可执行的授权事实 ——
+      // grant 只由已批准 proposal 铸造，故此刻「无已批准 proposal」是 approval_required
+      //（结局不是错误；永不执行；零 durable 触达）。其余绑定拒绝 = 引用本身不权威，
+      // typed 拒绝优先 —— 陈旧引用不得被改述成「等待批准」。
+      if (binding.code === "binding_grant_missing") {
+        const approval = approvalVerdictFromProposals({
+          proposals: deps.writeExecution.approvalProposals(),
+          request,
+          nowMs,
+        });
+        if (approval.kind === "missing") {
+          return {
+            kind: "approval_required",
+            message:
+              "No approved proposal covers this exact planned operation. The operation was not executed; request authorization first.",
+          };
+        }
+        if (approval.kind === "denied") {
+          return refusal(
+            "approval_denied",
+            "the proposal covering this exact planned operation was denied",
+          );
+        }
+        if (approval.kind === "expired") {
+          return refusal(
+            "approval_expired",
+            "the proposal covering this exact planned operation expired",
+          );
+        }
+      }
       return refusal(
         binding.code,
         "the request references do not bind the authoritative decision record",
@@ -295,6 +363,12 @@ export function createPayswapProviderWriteFace(deps: {
       },
       environment,
       capability: connectionFacts.capability,
+      // 目的码（契约 3.0.0 / I24）：权威意图的 purpose —— 取自绑定腿的资格查询（与
+      // 资格引擎逐类裁决的同一批约束）。请求没有 purpose 字段；缺省修复（§6 首次端到端
+      // 走通时暴露）：不供给则记录带 purpose 限制时能力门答 capability_purpose_unknown。
+      ...(leg.eligibilityQuery.constraints.purpose === undefined
+        ? {}
+        : { purpose: leg.eligibilityQuery.constraints.purpose }),
       beneficiary,
       fee: null,
       approval: approvalVerdictFromProposals({
@@ -302,7 +376,10 @@ export function createPayswapProviderWriteFace(deps: {
         request,
         nowMs,
       }),
-      attempt: priorSubmissions.length + 1,
+      // attempt（缺陷修复）：规划在册时取在册规划的 attempt —— 重问呈递的是同一操作
+      // 身份，指纹（planDigestOf 覆盖全部提交字段）必须与在册一致；按证据行数递增会让
+      // 合法重问的指纹漂移，被恢复法则误判为 replay_detected。
+      attempt: storedPlan?.attempt ?? priorSubmissions.length + 1,
     };
 
     // ---- (d) 规划（纯函数 —— 全部门在此复核）----
@@ -438,12 +515,16 @@ export function createPayswapProviderWriteFace(deps: {
           plans: durableState.plannedOperations,
         }),
       });
+      // stage 5「逐腿重导绿」：裁决取决策记录自带的同批 settlementVerdict；收窄失败 =
+      // 不带裁决 → 引擎自答 typed execution_leg_ineligible / verdict_missing（fail-closed）。
+      const routeVerdict = narrowPayswapSettlementVerdict(decisionRecord);
       const verdict = await saga.executeRoute(
         buildPayswapExecutionAttemptInput({
           decisionRecord,
           refs,
           now: nowIso,
           evidence: evidenceInputs,
+          ...(routeVerdict === undefined ? {} : { routeVerdict }),
           workspaceId: grant.workspaceId,
           operationId: submission.operationId,
         }),

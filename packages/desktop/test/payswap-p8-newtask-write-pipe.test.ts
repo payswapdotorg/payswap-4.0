@@ -42,7 +42,6 @@ import {
   type PayswapFinancialIntent,
   type PayswapGrantRecord,
   type PayswapOperationRequest,
-  type PayswapReaderBridgeServer,
 } from "@zcode/shared/payswap";
 import { createPayswapReaderBridgeClient } from "@zcode/shared/payswap";
 import { setDataBaseDir } from "@zcode/services/node";
@@ -93,6 +92,24 @@ function pairedPorts() {
   return [makeSide(0), makeSide(1)] as const;
 }
 
+/**
+ * 已佐证的能力条目：结算腿的每个约束维度（currency / purpose / recipientKind）都必须
+ * 由**结构化同维度 restriction** 作答 —— 能力记录是 provider read-back 的证据，某维度
+ * 无 restriction = eligibility_constraint_unevidenced（unknown = unavailable，不乐观
+ * 默认），腿永不绿、P7 执行权威 stage 5 拒绝。allow 名单 = 本 battery 的事实。
+ */
+function evidencedOperation(operation: string): PayswapCapabilityRecord["operations"][number] {
+  return {
+    operation,
+    status: "enabled",
+    restrictions: [
+      { kind: "currency", allow: ["USD"] },
+      { kind: "purpose", allow: ["family_support"] },
+      { kind: "recipientKind", allow: ["verified-recipient"] },
+    ],
+  };
+}
+
 function capabilityRecord(connectionId: string): PayswapCapabilityRecord {
   return {
     providerId: "stripe",
@@ -107,9 +124,9 @@ function capabilityRecord(connectionId: string): PayswapCapabilityRecord {
       hasCapabilityEvidence: true,
     },
     operations: [
-      { operation: "collections.read", status: "enabled", restrictions: [] },
-      { operation: "transfers.create", status: "enabled", restrictions: [] },
-      { operation: "collections.create", status: "enabled", restrictions: [] },
+      evidencedOperation("collections.read"),
+      evidencedOperation("transfers.create"),
+      evidencedOperation("collections.create"),
     ],
   };
 }
@@ -181,7 +198,7 @@ interface WritePipeFixture {
 function validWriteRequest(): PayswapOperationRequest {
   const intent = { intentId: PRIMARY_INTENT_ID, intentRevision: 1, routeId: "rt-standalone", legId: "leg-standalone", factsDigest: "facts-standalone" };
   return {
-    contractVersion: "2.0.0",
+    contractVersion: "3.0.0",
     operation: "transfers.create",
     provider: "stripe",
     environment: "sandbox",
@@ -238,14 +255,17 @@ function assembleWritePipe(options: { readonly withWriteFace: boolean }): WriteP
               };
             },
             async readBack(ref) {
-              // 按幂等键定位的权威读回 —— 返回与提交金额一致的 settled（fake adapter）。
+              // 按幂等键定位的权威读回 —— 返回与提交金额一致的 settled（fake adapter：
+              // 金额取自规划派生的提交命令，而非测试硬编码 —— 对账面比的是提交金额）。
               void ref;
+              const last = submitted.at(-1) as { amount?: { value: string; currency: string } } | undefined;
+              if (last?.amount === undefined) throw new Error("fake adapter: read-back before any submission");
               return {
                 kind: "settled",
                 providerRef: { canonicalKind: "transfer", providerObjectId: "tr_w1" },
                 providerStatus: "paid",
                 settledAt: NOW,
-                settledAmount: { value: "60.00", currency: "USD" },
+                settledAmount: { value: last.amount.value, currency: last.amount.currency },
               };
             },
           });
@@ -339,6 +359,11 @@ async function discoverResidualLeg(
       currency: "USD",
       senderConnectionId: "conn-w1",
       recipientId: "party-w2",
+      // 写管线法则：权威腿的 providerOperation = survivor intent 的有效操作。映射 v1 的
+      // kind→操作全是读半操作（send → collections.read）—— 可执行的腿必须在 compile 时
+      // 显式提名写操作，且提名须被 sender 能力记录佐证（否则 compile 答
+      // intent_operation_unsupported；未提名的腿对写请求恒答 binding_operation_mismatch）。
+      operation: "transfers.create",
       purpose: { code: "family_support" },
     },
     "sess-w",
@@ -362,6 +387,9 @@ async function discoverResidualLeg(
   );
   expect(leg).toBeDefined();
   if (leg === undefined) throw new Error("no connected-account leg for the primary payer");
+  // 前提自证：发现的权威腿必须携带可执行的写操作（否则写请求恒答
+  // binding_operation_mismatch —— 绑定法则第 6 项，绝不对读半腿执行写）。
+  expect(leg.providerOperation).toBe("transfers.create");
   const obligation = candidate.obligations.find((row) => row.intentId === compiled.intentId);
   if (obligation === undefined) throw new Error("no obligation for the primary intent");
   return {
@@ -424,11 +452,58 @@ function approveThroughFlow(tuple: PayswapAuthorizationTuple): {
   };
 }
 
+/** 结算腿的授权 tuple（与 discoverResidualLeg 的事实同源）。 */
+function authorizationTupleFor(facts: RouteFacts): PayswapAuthorizationTuple {
+  return {
+    principal: SCOPE.principalId,
+    source: { connectionId: "conn-w1", accountId: "acct_1" },
+    recipient: { recipientId: "party-w2", evidenceRef: "ev-party-w2" },
+    amount: { value: facts.amountValue, currency: facts.amountCurrency },
+    purpose: "family_support",
+    route: {
+      legs: [
+        {
+          legId: facts.legId,
+          provider: "stripe",
+          recipientId: "party-w2",
+          amount: facts.amountValue,
+          currency: facts.amountCurrency,
+          idempotencyKey: payswapLegIdempotencyKey(
+            { intentId: facts.intentId, intentRevision: 1 },
+            facts.legId,
+          ),
+        },
+      ],
+    },
+    fees: { maxTotalFees: "1.00" },
+    intent: { intentId: facts.intentId, intentRevision: 1, factsDigest: facts.factsDigest },
+    expiresAt: NOW_MS + 3_600_000,
+  };
+}
+
+/**
+ * 未铸 grant 的引用替身 —— 供「引用逐项绑定权威记录、只差授权事实」的臂使用
+ *（authorizationId 任意：grant 缺席本身是该臂的前提）。
+ */
+function unapprovedGrantRef(tuple: PayswapAuthorizationTuple): PayswapGrantRecord {
+  return {
+    authorizationId: "auth-unapproved",
+    sequence: 1,
+    tuple,
+    tupleDigest: payswapTupleDigest(tuple),
+    principal: SCOPE.principalId,
+    workspaceId: SCOPE.workspaceKey,
+    issuedAt: NOW_MS,
+    expiresAt: NOW_MS + 3_600_000,
+    status: "approved" as never,
+  } as unknown as PayswapGrantRecord;
+}
+
 function buildRequest(facts: RouteFacts, tuple: PayswapAuthorizationTuple, grant: PayswapGrantRecord): PayswapOperationRequest {
   const tupleLeg = tuple.route.legs.find((row) => row.legId === facts.legId);
   if (tupleLeg === undefined) throw new Error("tuple does not carry the route leg");
   return {
-    contractVersion: "2.0.0",
+    contractVersion: "3.0.0",
     operation: "transfers.create",
     provider: "stripe",
     environment: "sandbox",
@@ -599,23 +674,9 @@ describe("P8 §6 — New Task write pipe through the desktop bridge (end-to-end 
     expect(issued.status).toBe("issued");
     fixture.mutable.ledger = handle.ledger;
     fixture.mutable.proposals = () => flow.proposals();
-    const request = buildRequest(
-      facts,
-      tuple,
-      // 无已铸 grant —— authorizationId 引用卡提案（绑定面在 grant 阶段拒绝之前，
-      // 审批裁决在 host 上下文装配时先回答 approval_required）。
-      {
-        authorizationId: "auth-unapproved",
-        sequence: 1,
-        tuple,
-        tupleDigest: payswapTupleDigest(tuple),
-        principal: SCOPE.principalId,
-        workspaceId: SCOPE.workspaceKey,
-        issuedAt: NOW_MS,
-        expiresAt: NOW_MS + 3_600_000,
-        status: "approved" as never,
-      } as unknown as PayswapGrantRecord,
-    );
+    // 无已铸 grant：引用逐项绑定权威记录，只差授权事实（binding_grant_missing）——
+    // grant 只由已批准 proposal 铸造，故此刻「无已批准 proposal」= approval_required。
+    const request = buildRequest(facts, tuple, unapprovedGrantRef(tuple));
 
     const outcome = await fixture.client.submitProviderWrite(request, "sess-w", SCOPE);
 
@@ -624,6 +685,84 @@ describe("P8 §6 — New Task write pipe through the desktop bridge (end-to-end 
     expect(fixture.submitted).toHaveLength(0);
     expect(fixture.runtime.durableState.readEvidence()).toEqual({ status: "ok", records: [] });
     expect(fixture.runtime.durableState.plannedOperations.size()).toBe(0);
+  });
+
+  it("refuses (typed approval_denied, never executes) when the covering proposal was denied", async () => {
+    // 审批臂次序（缺陷修复回归钉）：否定性裁决是 typed refused —— 不是
+    // approval_required，也不是被授权缺席遮蔽的 binding_grant_missing；绝不执行。
+    const fixture = assembleWritePipe({ withWriteFace: true });
+    const facts = await discoverResidualLeg(fixture.client);
+    const tuple = authorizationTupleFor(facts);
+    const handle = createPayswapGrantLedger({ now: () => NOW_MS });
+    const flow = createPayswapApprovalFlow({
+      now: () => NOW_MS,
+      challengePort: createPayswapCardInstanceChallengeStore({ now: () => NOW_MS }),
+      financialMode: () => ({ active: true }),
+      ledger: handle.ledger,
+      minter: handle.minter,
+      trustedAppOrigins: ["http://localhost:5173"],
+    });
+    const issued = flow.issueProposal({
+      tuple,
+      workspaceId: SCOPE.workspaceKey,
+      target: { kind: "card_instance", webContentsId: 1, principal: SCOPE.principalId },
+    });
+    expect(issued.status).toBe("issued");
+    if (issued.status !== "issued") return;
+    const denied = flow.resolveApproval({
+      event: {
+        proposalId: issued.proposal.proposalId,
+        challengeId: issued.cardPayload.challenge.challengeId,
+        challengeSecret: issued.cardPayload.challenge.secret,
+        decision: "deny",
+      },
+      sender: {
+        kind: "desktop_frame",
+        webContentsId: 1,
+        isMainFrame: true,
+        frameUrl: "http://localhost:5173/index.html",
+      },
+    });
+    expect(denied.status).toBe("denied");
+    fixture.mutable.ledger = handle.ledger;
+    fixture.mutable.proposals = () => flow.proposals();
+    const request = buildRequest(facts, tuple, unapprovedGrantRef(tuple));
+
+    const outcome = await fixture.client.submitProviderWrite(request, "sess-w", SCOPE);
+
+    expect(outcome).toMatchObject({ kind: "refused", refusal: { code: "approval_denied" } });
+    expect(fixture.submitted).toHaveLength(0);
+    expect(fixture.runtime.durableState.readEvidence()).toEqual({ status: "ok", records: [] });
+    expect(fixture.runtime.durableState.plannedOperations.size()).toBe(0);
+  });
+
+  it("never re-executes under a consumed grant: a drifted re-ask is refused and touches nothing", async () => {
+    // plannedAlready 放宽的安全补面：重问绑定的是**同一**操作 —— 载荷漂移（同腿异金额）
+    // 与权威腿不符，typed 绑定拒绝；已消费的 grant 不能被改头换面再用一次。
+    const fixture = assembleWritePipe({ withWriteFace: true });
+    const facts = await discoverResidualLeg(fixture.client);
+    const tuple = authorizationTupleFor(facts);
+    const approved = approveThroughFlow(tuple);
+    fixture.mutable.ledger = approved.ledger;
+    fixture.mutable.proposals = approved.proposals;
+    const request = buildRequest(facts, tuple, approved.grant);
+    const first = await fixture.client.submitProviderWrite(request, "sess-w", SCOPE);
+    expect(first.kind).toBe("reconciled");
+
+    const drifted = await fixture.client.submitProviderWrite(
+      {
+        ...request,
+        subject: {
+          ...request.subject,
+          money: { value: "999.00", currency: facts.amountCurrency },
+        },
+      },
+      "sess-w",
+      SCOPE,
+    );
+
+    expect(drifted).toMatchObject({ kind: "refused", refusal: { code: "binding_amount_mismatch" } });
+    expect(fixture.submitted).toHaveLength(1);
   });
 
   it("refuses a request whose references do not bind the authoritative decision record (typed, zero provider touch)", async () => {
