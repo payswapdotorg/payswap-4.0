@@ -211,7 +211,7 @@ describe("comparePayswapAmount", () => {
 describe("capability gate — unknown and unevaluable restrictions fail closed", () => {
   it("refuses a restriction kind the gate does not evaluate", () => {
     // 旧行为：default 分支 return null（= 满足）—— restricted 记录因此可能放行。
-    for (const kind of ["method", "entitlement", "purpose", "rate-limit", "other"] as const) {
+    for (const kind of ["method", "entitlement", "rate-limit", "other"] as const) {
       expectsRefusal(
         gate({ record: restricted([{ kind, allow: ["something"] }]) }),
         "capability_restriction_not_evaluated",
@@ -250,6 +250,70 @@ describe("capability gate — unknown and unevaluable restrictions fail closed",
     expectsRefusal(
       gate({ record: restricted([{ kind: "feeCap" }]) }),
       "capability_restriction_not_evaluated",
+    );
+  });
+});
+
+describe("capability gate — purpose and recipient kind share the eligibility engine's domains", () => {
+  // 缺陷修复回归钉（契约 3.0.0；不变量 I23/I24）：资格引擎要求结算腿查询的 purpose /
+  // recipientKind 有同类结构化 restriction，写能力门此前把 purpose 当「未求值」、把
+  // recipientKind 读成 provider 目的地类别 —— 同一条记录无法同时满足两法。
+  it("permits the restrictions a settlement leg's eligibility query requires", () => {
+    const record = restricted([
+      { kind: "currency", allow: ["USD"] },
+      { kind: "purpose", allow: ["family_support"] },
+      { kind: "recipientKind", allow: ["verified-recipient"] },
+    ]);
+    expect(gate({ record, purpose: "family_support" })).toEqual({ kind: "permitted" });
+  });
+
+  it("refuses a purpose the provider evidence denies or does not list", () => {
+    expectsRefusal(
+      gate({ record: restricted([{ kind: "purpose", allow: ["invoice_payment"] }]), purpose: "family_support" }),
+      "capability_purpose_not_allowed",
+    );
+    expectsRefusal(
+      gate({ record: restricted([{ kind: "purpose", deny: ["family_support"] }]), purpose: "family_support" }),
+      "capability_purpose_not_allowed",
+    );
+  });
+
+  it("refuses a purpose restriction when the host resolved no intent purpose", () => {
+    // 请求没有 purpose 字段 —— host 没解析出权威目的码时不得当作满足。
+    expectsRefusal(
+      gate({ record: restricted([{ kind: "purpose", allow: ["family_support"] }]) }),
+      "capability_purpose_unknown",
+    );
+  });
+
+  it("reads recipientKind in the recipient-kind domain, not the provider destination kind", () => {
+    // fixture 收款方的 destinationKind 是 connect_account；接收方类别法则值域 = verified-recipient。
+    expect(
+      gate({ record: restricted([{ kind: "recipientKind", allow: ["verified-recipient"] }]) }),
+    ).toEqual({ kind: "permitted" });
+    expectsRefusal(
+      gate({ record: restricted([{ kind: "recipientKind", deny: ["verified-recipient"] }]) }),
+      "capability_destination_not_allowed",
+    );
+  });
+
+  it("does not evaluate a recipientKind restriction for a beneficiary the host has not verified", () => {
+    expectsRefusal(
+      gate({
+        operation: "collections.create",
+        beneficiaryRequired: false,
+        beneficiary: beneficiary({ verified: false }),
+        record: capabilityRecord({
+          operations: [
+            {
+              operation: "collections.create",
+              status: "enabled",
+              restrictions: [{ kind: "recipientKind", allow: ["verified-recipient"] }],
+            },
+          ],
+        }),
+      }),
+      "beneficiary_unverified",
     );
   });
 });

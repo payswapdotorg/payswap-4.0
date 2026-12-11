@@ -16,8 +16,12 @@
  *   （live gate 由 operator 单独控制，见 roadmap §10）。
  */
 
-/** 契约版本。破坏性变更必须升 minor→major；本版为 P7 腿契约 v1 的扩展。 */
-export const PAYSWAP_OPERATION_CONTRACT_VERSION = "2.0.0" as const;
+/**
+ * 契约版本。破坏性变更必须升 minor→major；本版为 P7 腿契约 v1 的扩展。
+ * 3.0.0：能力门新增两枚拒绝码 + `purpose` 进入求值集 + `recipientKind` 值域更正
+ * （operation-contract-v2 §10 —— 新拒绝码与语义变更 = major）。
+ */
+export const PAYSWAP_OPERATION_CONTRACT_VERSION = "3.0.0" as const;
 export type PayswapOperationContractVersion = typeof PAYSWAP_OPERATION_CONTRACT_VERSION;
 
 export const PAYSWAP_PSP_PROVIDERS = ["stripe", "paypal", "paystack"] as const;

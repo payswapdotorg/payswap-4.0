@@ -14,7 +14,7 @@ const KEY = "idem_0123456789abcdef0123456789abcdef";
 
 function plan(overrides: Partial<PayswapProviderSubmission> = {}): PayswapProviderSubmission {
   return {
-    contractVersion: "2.0.0",
+    contractVersion: "3.0.0",
     operation: "transfers.create",
     provider: "stripe",
     environment: "sandbox",
