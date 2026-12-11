@@ -17,7 +17,7 @@
 # volume, replay-isolated networking (--network none; the PaySwap/browser
 # specs need no external network), and spec selection via ZCODE_E2E_SPEC.
 #
-# The battery (12 specs, two storage-environment legs):
+# The battery (13 specs, two storage-environment legs):
 # - payswap-approval-card: the D12.7 real-window approval rows (channel
 #   fail-closed, T3 live flip, the full card flow, N15 replay, deny +
 #   wrong-secret, forged-sender, T7 item 3 card-face arm).
@@ -25,6 +25,14 @@
 #   S1 Class-A surface through the real plugin-ui sandbox guest → T6
 #   declared-boolean option → T2 opt-in → T4 disable → T5 uninstall →
 #   restore (the marketplace pipeline end to end).
+# - payswap-control-surface-panel (P8-I-b): the control-surface panel's native
+#   journey — real Settings enable/opt-in, durable protected-data gate refusal
+#   (`protected_data_never_opted_in`), empty aggregate = `not_connected`, two
+#   candidate workspaces seeded with durable projections + recipient registry
+#   (rendered intent identity proves the real workspaceKey), evidence-backed /
+#   candidate-route rows with the nine-domain basis, opt-out / revoke replacing
+#   the whole view with zero items, explicit re-consent, and full Electron
+#   restart survival.
 # - payswap-durable-state-lifecycle (P8-D3): the durable-state journey through
 #   the production assembly — fixed `<dataRoot>/payswap/payswap-state.sqlite`,
 #   execution-evidence append, deterministic read-back reconciliation,
@@ -92,7 +100,7 @@ jobs:
       matrix:
         # 存储环境腿（见上方 workflow 头注释）：absent = 历史 fallback-only 证明；
         # gnome-libsecret = 真实 Libsecret 后端（存储四臂执行）。两腿都跑全部
-        # 12 spec；不 fail-fast（一腿环境性红不应取消另一腿的证据收集）。
+        # 13 spec；不 fail-fast（一腿环境性红不应取消另一腿的证据收集）。
         secretService: ["absent", "gnome-libsecret"]
     steps:
       - uses: actions/checkout@v4
@@ -131,6 +139,7 @@ jobs:
             ./test/e2e/payswap-approval-card.test.ts,
             ./test/e2e/payswap-plugin-lifecycle.test.ts,
             ./test/e2e/payswap-durable-state-lifecycle.test.ts,
+            ./test/e2e/payswap-control-surface-panel.test.ts,
             ./test/e2e/payswap-connection-ui.test.ts,
             ./test/e2e/browser-empty-state-deferred-guest.test.ts,
             ./test/e2e/browser-human-viewport-preference.test.ts,
