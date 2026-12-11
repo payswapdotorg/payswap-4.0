@@ -93,6 +93,9 @@ export function withPayswapCardPush(
     grants() {
       return host.grants();
     },
+    grantLedger() {
+      return host.grantLedger();
+    },
     authorizeOperation(input) {
       return host.authorizeOperation(input);
     },

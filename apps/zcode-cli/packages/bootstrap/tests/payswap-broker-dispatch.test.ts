@@ -17,6 +17,7 @@ import {
   type PayswapInstanceRegistryEntry,
 } from "@zcode/shared/payswap";
 import { afterEach, describe, expect, it } from "vitest";
+import { baseRequest } from "./payswap-operation-support.js";
 import {
   bootPayswapBroker,
   createPayswapBrokerDispatch,
@@ -1484,5 +1485,154 @@ describe("P4 wave 4 — check_eligibility intent-resolution wire law (W11)", () 
       description: "pay",
       rogue: true,
     }).success).toBe(false);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// P8 §6（New Task 写管线）—— submit_provider_write 的自有准入臂（reader fallbacks 之前）
+// ---------------------------------------------------------------------------
+
+describe("P8 §6 — submit_provider_write dispatch arm (own admission arm, not the reader-fallback structure)", () => {
+  const ENABLED_OPTED_IN: PayswapBrokerLiveState = { pluginEnabled: true, financialWorkspace: true };
+  const ENABLED_NOT_OPTED_IN: PayswapBrokerLiveState = { pluginEnabled: true, financialWorkspace: false };
+  const DISABLED: PayswapBrokerLiveState = { pluginEnabled: false, financialWorkspace: true };
+  const WRITE_CONTEXT = { sessionId: "sess-write", workspaceKey: "ws-write" };
+
+  function dispatchWith(
+    options: Parameters<typeof createPayswapBrokerDispatch>[0] = {},
+  ): ReturnType<typeof createPayswapBrokerDispatch> {
+    return createPayswapBrokerDispatch(options);
+  }
+
+  async function writeCall(
+    dispatch: ReturnType<typeof createPayswapBrokerDispatch>,
+    overrides: { workspaceKey?: string; instanceBinding?: "live" | "disabled_revocation" } = {},
+  ): Promise<Awaited<ReturnType<ReturnType<typeof createPayswapBrokerDispatch>["resolveRequest"]>>> {
+    return dispatch.resolveRequest(
+      {
+        instanceId: randomUUID(),
+        seq: 7,
+        op: "submit_provider_write",
+        params: baseRequest() as unknown as Record<string, unknown>,
+        sessionId: WRITE_CONTEXT.sessionId,
+        ...(overrides.workspaceKey !== undefined ? { workspaceKey: overrides.workspaceKey } : {}),
+      },
+      overrides.instanceBinding === undefined ? undefined : { instanceBinding: overrides.instanceBinding },
+    );
+  }
+
+  it("answers the three-code default (not_connected) when the live state was never read", async () => {
+    const result = await writeCall(dispatchWith());
+    expect(result.kind).toBe("dispatched");
+    if (result.kind === "dispatched") {
+      const data = result.body.data as { refusal?: { code: string } };
+      expect(data.refusal?.code).toBe("not_connected");
+    }
+  });
+
+  it("keeps the honest fail-closed terminal refusal when the write seam is absent (enabled + opted-in, state read)", async () => {
+    const result = await writeCall(dispatchWith({ liveStateReader: () => ENABLED_OPTED_IN }), {
+      workspaceKey: WRITE_CONTEXT.workspaceKey,
+    });
+    expect(result.kind).toBe("dispatched");
+    if (result.kind === "dispatched") {
+      const data = result.body.data as { refusal?: { code: string } };
+      expect(data.refusal?.code).toBe("not_connected");
+    }
+  });
+
+  it("answers not_opted_in before any data path (three-code law precedes the write seam)", async () => {
+    const executed: unknown[] = [];
+    const result = await writeCall(
+      dispatchWith({
+        liveStateReader: () => ENABLED_NOT_OPTED_IN,
+        providerWriteExecutor: async () => {
+          executed.push("reached");
+          return { kind: "approval_required", message: "must never run" };
+        },
+      }),
+      { workspaceKey: WRITE_CONTEXT.workspaceKey },
+    );
+    expect(executed).toHaveLength(0);
+    expect(result.kind).toBe("dispatched");
+    if (result.kind === "dispatched") {
+      const data = result.body.data as { refusal?: { code: string } };
+      expect(data.refusal?.code).toBe("not_opted_in");
+    }
+  });
+
+  it("answers financial_mode_disabled on the disable-revocation binding (D5.6 precedes the reader)", async () => {
+    const executed: unknown[] = [];
+    const result = await writeCall(
+      dispatchWith({
+        liveStateReader: () => ENABLED_OPTED_IN,
+        providerWriteExecutor: async () => {
+          executed.push("reached");
+          return { kind: "approval_required", message: "must never run" };
+        },
+      }),
+      { workspaceKey: WRITE_CONTEXT.workspaceKey, instanceBinding: "disabled_revocation" },
+    );
+    expect(executed).toHaveLength(0);
+    expect(result.kind).toBe("dispatched");
+    if (result.kind === "dispatched") {
+      const data = result.body.data as { refusal?: { code: string } };
+      expect(data.refusal?.code).toBe("financial_mode_disabled");
+    }
+  });
+
+  it("never adopts scope from params: no resolved workspaceKey leaves the arm unreachable (terminal three-code refusal)", async () => {
+    const executed: unknown[] = [];
+    const result = await writeCall(
+      dispatchWith({
+        liveStateReader: () => ENABLED_OPTED_IN,
+        providerWriteExecutor: async () => {
+          executed.push("reached");
+          return { kind: "approval_required", message: "must never run" };
+        },
+      }),
+    );
+    expect(executed).toHaveLength(0);
+    expect(result.kind).toBe("dispatched");
+    if (result.kind === "dispatched") {
+      const data = result.body.data as { refusal?: { code: string } };
+      expect(data.refusal?.code).toBe("not_connected");
+    }
+  });
+
+  it("delegates to the write seam with the schema-parsed request and the resolved context (outcome passes verbatim)", async () => {
+    const seen: Array<{ request: unknown; context: unknown }> = [];
+    const outcome = { kind: "approval_required", message: "no approved proposal covers this operation" } as const;
+    const result = await writeCall(
+      dispatchWith({
+        liveStateReader: () => ENABLED_OPTED_IN,
+        accountOverviewReader: () => [overviewProjection()],
+        providerWriteExecutor: async (request, context) => {
+          seen.push({ request, context });
+          return outcome;
+        },
+      }),
+      { workspaceKey: WRITE_CONTEXT.workspaceKey },
+    );
+    expect(seen).toHaveLength(1);
+    expect(seen[0]!.context).toEqual(WRITE_CONTEXT);
+    expect((seen[0]!.request as { operation: string }).operation).toBe("transfers.create");
+    expect(result.kind).toBe("dispatched");
+    if (result.kind === "dispatched") {
+      expect(result.body.data).toEqual(outcome);
+    }
+  });
+
+  it("maps a throwing write seam to the typed internal_error (no detail leaks)", async () => {
+    const result = await writeCall(
+      dispatchWith({
+        liveStateReader: () => ENABLED_OPTED_IN,
+        providerWriteExecutor: async () => {
+          throw new Error("internal host chain detail must not leak");
+        },
+      }),
+      { workspaceKey: WRITE_CONTEXT.workspaceKey },
+    );
+    expect(result).toEqual({ kind: "refused", code: "internal_error", retryable: false });
   });
 });

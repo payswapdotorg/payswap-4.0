@@ -117,6 +117,7 @@
   "packages/desktop/test/payswap-custodian-provisioning-fail-closed.test.ts",
   "packages/desktop/test/payswap-p6-production-journey.test.ts",
   "packages/desktop/test/payswap-p8a2-production-journey.test.ts",
+  "packages/desktop/test/payswap-p8-newtask-write-pipe.test.ts",
   "packages/desktop/test/payswap-p8d3-production-journey.test.ts",
   "packages/desktop/test/payswap-participant-ref-resolver.test.ts",
   "packages/desktop/test/payswap-paypal-connection-ipc.test.ts",

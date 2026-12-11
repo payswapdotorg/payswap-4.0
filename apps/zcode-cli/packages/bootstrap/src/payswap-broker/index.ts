@@ -30,6 +30,7 @@ export {
   type PayswapIntentEligibilityReader,
   type PayswapLiveStateReader,
   type PayswapOpportunityDiscovery,
+  type PayswapProviderWriteExecutor,
   type PayswapRequestContext,
   type PayswapRouteDiscovery,
   type PayswapWorkspaceOverviewReader,

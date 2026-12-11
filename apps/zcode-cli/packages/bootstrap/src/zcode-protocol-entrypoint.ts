@@ -387,6 +387,14 @@ export async function runZCodeProtocolAgent(
                         },
                       };
                     }),
+            // P8 §6（New Task 写管线）：provider 写 seam 的桥形绑定 —— 同上（host 解析、
+            // 结果跨桥）。dispatch 在 workspaceKey 缺席时已先行拒绝（写臂不可达），此处
+            // 的 reject 是皮带扣（永不在无 scope 时发桥请求）。stub 一切失败 = throw →
+            // §7.3 internal_error，与读 seams 同门。
+            providerWriteExecutor: (request, context) =>
+              context.workspaceKey === undefined
+                ? Promise.reject(new Error("payswap provider write: the host resolved no workspace scope"))
+                : activePayswapReaderBridgeClient.submitProviderWrite(request, context.sessionId, { principalId: PAYSWAP_LOCAL_DESKTOP_PRINCIPAL_ID, workspaceKey: context.workspaceKey }),
             // P5 wave E: liveStateReader — per-dispatch read of the CLI config plugin opt-in state.
             liveStateReader: () =>
               readPayswapLiveStateFromConfig(

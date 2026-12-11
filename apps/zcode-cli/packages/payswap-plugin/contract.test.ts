@@ -21,9 +21,11 @@ describe("payswap-plugin contract", () => {
     expect(PAYSWAP_PLUGIN_OUTPUTS).toEqual([".zcode-plugin/plugin.json", "dist/server.mjs"]);
   });
 
-  it("registers exactly six tools and three Class-A surfaces behind the opt-in", () => {
+  it("registers exactly seven tools and three Class-A surfaces behind the opt-in", () => {
     const { tools, surfaces, optInOption } = exampleOfficialPayswapPlugin();
-    expect(tools).toHaveLength(6);
+    // P8 §6：七工具闭集 —— 六读 + 恰一写工具（submit_provider_write）。
+    expect(tools).toHaveLength(7);
+    expect(tools).toContain("payswap_submit_provider_write");
     expect(surfaces).toEqual(["workspace", "route-plan", "evidence"]);
     expect(optInOption).toBe(PAYSWAP_OPT_IN_OPTION);
     // authorization 卡是 Class B（host 渲染）——永不作为插件表面声明（N25）。

@@ -287,6 +287,15 @@ export {
   type PayswapPlannedOperationStore,
   type PayswapProviderLegPortDeps,
 } from "./execution/p8ProviderLegPort.js";
+export { planDigestOf } from "./durableStatePlannedOperations.js";
+// P8 §6（New Task 写管线）：Stripe 写适配层 —— 桌面写宿主链的 provider adapter 注册半
+// （adapter 只做映射；凭据解析/账户定位依赖由装配侧注入 —— 见模块头法则）。
+export {
+  createStripeWriteAdapter,
+  PAYSWAP_STRIPE_WRITE_OPERATIONS,
+  type PayswapStripeCredentialSlot,
+  type PayswapStripeWriteDependencies,
+} from "./providers/stripe/writeOperations.js";
 export {
   createPayswapProviderReadBackPort,
   PAYSWAP_READ_BACK_BRIDGE_NOTE_PREFIX,

@@ -7,6 +7,7 @@ import {
   payswapAccountOverviewParamsSchema,
   payswapControlSurfaceParamsSchema,
   payswapIntentCompileParamsSchema,
+  payswapOperationRequestSchema,
 } from "@zcode/shared/payswap";
 import {
   PANEL_MIME_TYPE,
@@ -30,8 +31,9 @@ import { renderPanelHtml } from "./panels.ts";
 /**
  * PaySwap MCP server（Wave 2 Step 7：五键组在 env → 经认证 broker 桥的 thin proxy）。
  *
- * - 六个 `payswap_*` 工具全部注册（模型可见、`readOnlyHint`、无 `alwaysLoad` —— S1 的
- *   upstream 默认 deferral 语义，附录 §2 表格 S1 行）。
+ * - 七个 `payswap_*` 工具全部注册（模型可见、无 `alwaysLoad` —— S1 的 upstream 默认
+ *   deferral 语义，附录 §2 表格 S1 行；读工具带 `readOnlyHint`，P8 §6 写工具不带 ——
+ *   写面永不伪装只读）。
  * - 三个 Class A `ui://` 面板资源（信息性；authorization 卡是 Class B，由 host 渲染——
  *   本 server 永不提供授权内容，N25）。
  * - **bridge 模式（§0 迁移）**：受信注入的五键组在 env 时，工具经 bridge 调 broker
@@ -234,6 +236,30 @@ export function createPayswapServer(options: PayswapServerOptions = {}): McpServ
     },
     toolHandler(TOOL_NAMES[6]) as never,
   );
+  server.registerTool(
+    TOOL_NAMES[7],
+    {
+      title: "Submit a provider write operation",
+      description:
+        "Submit an approved PaySwap provider write operation (the New Task write path) to the " +
+        "host execution authority. The input is the versioned operation request contract " +
+        "(closed schema): every field must reference host-issued facts — intent/route/leg " +
+        "binding, authorization and approval references, and the idempotency key derived from " +
+        "the authorization tuple. Never fabricate any field; never pass credentials, raw " +
+        "provider endpoints or unverified beneficiary claims. The typed answer reports the " +
+        "outcome (refused / approval_required / halted / executed / reconciled) with an honest " +
+        "final status: provider acknowledgement is never settlement, an unknown outcome is " +
+        "never a failure, and a contradiction always needs operator review. " +
+        "This tool can move money within the authorized scope — it is never read-only. " +
+        REFUSAL_NOTE,
+      // P8 §6：inputSchema = shared 操作请求契约**本体**（§7.1 1:1 结构映射 —— 不是手写
+      // 复本）：closed strict + 需求表 superRefine 的输入法则在工具面即生效（模型可带的
+      // 面 = 契约面；无 raw endpoint 参数、无凭据键）。
+      inputSchema: payswapOperationRequestSchema,
+    },
+    toolHandler(TOOL_NAMES[7]) as never,
+  );
+
   for (const surface of SURFACES) {
     server.registerResource(
       surface.id,

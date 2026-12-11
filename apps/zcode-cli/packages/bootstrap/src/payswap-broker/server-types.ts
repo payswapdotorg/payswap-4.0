@@ -18,6 +18,7 @@ import type {
   PayswapControlSurfaceReader,
   PayswapIntentCompiler,
   PayswapOpportunityDiscovery,
+  PayswapProviderWriteExecutor,
   PayswapRouteDiscovery,
   PayswapWorkspaceOverviewReader,
   PayswapIntentEligibilityReader,
@@ -115,6 +116,11 @@ export interface PayswapBrokerServerOptions {
    * boot 同名透传；见 dispatch.ts。缺省 → 三码终态拒绝（诚实 fail-closed）。
    */
   controlSurfaceReader?: PayswapControlSurfaceReader;
+  /**
+   * provider 写 seam（P8 §6；boot 同名透传；见 dispatch.ts）—— 本 broker 的唯一写路径。
+   * 缺省 → submit_provider_write 无执行路径（三码拒绝，诚实 fail-closed）。
+   */
+  providerWriteExecutor?: PayswapProviderWriteExecutor;
   /**
    * §8.1 会话 resolver（Step 5，ADR-8 D8.2）：live 实例请求的 sessionId hint 经此权威
    * 下游解析。**缺省 = fail-closed**（无 resolver → 一切 live 请求 session_unresolvable

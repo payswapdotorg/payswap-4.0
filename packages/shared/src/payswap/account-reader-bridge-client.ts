@@ -10,6 +10,8 @@ import type { PayswapAccountOverviewDetail } from "./account-data.js";
 import type { PayswapOpportunityDiscoveryWireData } from "./opportunity.js";
 import type { PayswapWorkspaceOverviewWire } from "./workspace-overview.js";
 import type { PayswapControlSurfaceAssembleResultWire } from "./control-surface.js";
+import type { PayswapOperationRequest } from "./operation-contract.js";
+import type { PayswapWriteOutcomeWire } from "./write-outcome.js";
 import type {
   PayswapIntentCheckData,
   PayswapIntentCompileData,
@@ -23,6 +25,7 @@ import {
   PAYSWAP_READER_BRIDGE_DEFAULT_INTENT_TIMEOUT_MS,
   PAYSWAP_READER_BRIDGE_DEFAULT_TIMEOUT_MS,
   PAYSWAP_READER_BRIDGE_DEFAULT_WORKSPACE_TIMEOUT_MS,
+  PAYSWAP_READER_BRIDGE_DEFAULT_WRITE_TIMEOUT_MS,
   PAYSWAP_READER_BRIDGE_REQUEST_KIND,
   PayswapReaderBridgeError,
   payswapReaderBridgeResponseEnvelopeSchema,
@@ -92,6 +95,16 @@ export interface PayswapReaderBridgeClient {
     resolvedScope: PayswapResolvedIntentScope;
     intentIds?: readonly string[];
   }): Promise<PayswapControlSurfaceAssembleResultWire>;
+  /**
+   * P8 §6（New Task 写管线）：provider 写面的桥形态 —— 本桥 stub 的**唯一写方法**（与
+   * 服务端恰一写 face 1:1）。request 原样过契约 schema（两端各校一次）；值过写结局
+   * 五臂 schema（再校一次）。
+   */
+  submitProviderWrite(
+    request: PayswapOperationRequest,
+    sessionId: string,
+    resolvedScope: PayswapResolvedIntentScope,
+  ): Promise<PayswapWriteOutcomeWire>;
   /** 端口终结：全部挂起 port_closed、退订、后续呼叫立即拒绝。 */
   dispose(): void;
 }
@@ -151,6 +164,8 @@ export function createPayswapReaderBridgeClient(
           : request.op === "control_surface"
             ? // P8 wave I-b：专用缩放缺省（纯本地 durable 读 —— 60 s）。
               PAYSWAP_READER_BRIDGE_DEFAULT_CONTROL_SURFACE_TIMEOUT_MS
+          : request.op === "submit_provider_write"
+            ? PAYSWAP_READER_BRIDGE_DEFAULT_WRITE_TIMEOUT_MS
             : request.op === "compile_intent" ||
                 request.op === "check_intent_eligibility" ||
                 request.op === "discover_routes" ||
@@ -264,6 +279,17 @@ export function createPayswapReaderBridgeClient(
         sessionId: hintSessionId,
         resolvedScope,
         ...(intentIds === undefined ? {} : { intentIds }),
+      }),
+    // P8 §6：写面桥形态（唯一写方法）—— request 已是解析后的契约形状（dispatch 侧
+    // 先过同一 schema；桥两端 deep 校验是形状纪律，不是业务裁决）。
+    submitProviderWrite: (request, sessionId, resolvedScope) =>
+      call<PayswapWriteOutcomeWire>({
+        kind: PAYSWAP_READER_BRIDGE_REQUEST_KIND,
+        callId: mintCallId(),
+        op: "submit_provider_write",
+        sessionId,
+        resolvedScope,
+        request,
       }),
     dispose() {
       disposed = true;

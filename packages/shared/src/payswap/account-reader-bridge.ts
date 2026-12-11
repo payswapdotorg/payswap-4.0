@@ -57,6 +57,14 @@
  * 触达 desktop main 的统一工作区概览 face —— 它是**首个携带 host 解析 scope 的账户读
  * 面**（resolved-not-asserted：desktop main 没有会话 oracle，scope 由 agent host 解析后
  * 跨桥；桥不改写不裁决）；值法则 = `payswapWorkspaceOverviewSchema`（wave A wire 逐字）。
+ *
+ * P8 §6（handoff TL 设计 —— New Task 写管线）：`submit_provider_write` 是本桥的**唯一写
+ * 面**（读操作留在既有读 op；写操作恰一个 op + 恰一个服务端 face —— 「服务端永不接受
+ * 第二个写面」的闭集实现）：请求 deep 校验 = P8 请求契约本体（`payswapOperationRequestSchema`
+ * —— closed strict；无 raw endpoint 参数、无凭据），响应值法则 = `payswapWriteOutcomeValueSchema`
+ * （shared write-outcome.ts 五臂）。写面可选：缺席时对已过形状校验的写请求答诚实
+ * `reader_error`（法则 4 同款 —— 配置事实，不伪装 timeout）。桥不裁决写路径的任何业务门
+ * （三码/审批/规划）—— 它们住 dispatch 与 desktop host 链；桥只做形状校验与值透传。
  */
 
 import { z } from "zod";
@@ -93,6 +101,8 @@ import {
   payswapControlSurfaceParamsSchema,
   type PayswapControlSurfaceAssembleResultWire,
 } from "./control-surface.js";
+import { payswapOperationRequestSchema, type PayswapOperationRequest } from "./operation-contract.js";
+import { payswapWriteOutcomeValueSchema, type PayswapWriteOutcomeWire } from "./write-outcome.js";
 
 // ---------------------------------------------------------------------------
 // 消息闭集（法则 1）
@@ -112,6 +122,7 @@ const opSchema = z.enum([
   "workspace_overview",
   // P8 wave I-b-1：控制面读缝 op（additive 版本化臂 —— workspace_overview 同款）。
   "control_surface",
+  "submit_provider_write",
 ]);
 const sessionIdSchema = z.string().min(1);
 
@@ -205,6 +216,20 @@ export type PayswapReaderBridgeRequest =
       readonly sessionId: string;
       readonly resolvedScope: PayswapResolvedIntentScope;
       readonly intentIds?: readonly string[];
+    }
+  | {
+      /**
+       * P8 §6（New Task 写管线）：provider 写请求 —— 本桥的**唯一写面**。`request`
+       * 深校验 = P8 请求契约本体（closed strict —— dispatch 已先过同一 schema，
+       * 生产通路永不见此分支）；写路径的业务门（三码/审批/规划/租约）住 dispatch
+       * 与 desktop host 链，桥零裁决。
+       */
+      readonly kind: typeof PAYSWAP_READER_BRIDGE_REQUEST_KIND;
+      readonly callId: string;
+      readonly op: "submit_provider_write";
+      readonly sessionId: string;
+      readonly resolvedScope: PayswapResolvedIntentScope;
+      readonly request: PayswapOperationRequest;
     };
 
 /** 响应信封携带的 op 闭集（与请求 op 同集 —— 中继不读，两端各校）。 */
@@ -216,7 +241,8 @@ type PayswapReaderBridgeOp =
   | "discover_routes"
   | "discover_opportunities"
   | "workspace_overview"
-  | "control_surface";
+  | "control_surface"
+  | "submit_provider_write";
 
 export type PayswapReaderBridgeResponse =
   | {
@@ -346,6 +372,17 @@ export const payswapReaderBridgeRequestSchema = z.discriminatedUnion("op", [
       sessionId: sessionIdSchema,
       resolvedScope: payswapResolvedIntentScopeSchema,
       intentIds: payswapControlSurfaceParamsSchema.shape.intentIds,
+    })
+    .strict(),
+  // P8 §6：写请求 —— request 深校验 = P8 请求契约本体（单一事实源内嵌，永不复制）。
+  z
+    .object({
+      kind: z.literal(PAYSWAP_READER_BRIDGE_REQUEST_KIND),
+      callId: callIdSchema,
+      op: z.literal("submit_provider_write"),
+      sessionId: sessionIdSchema,
+      resolvedScope: payswapResolvedIntentScopeSchema,
+      request: payswapOperationRequestSchema,
     })
     .strict(),
 ]);
@@ -545,6 +582,14 @@ export const PAYSWAP_READER_BRIDGE_DEFAULT_WORKSPACE_TIMEOUT_MS = 300_000;
 /** control surface 面的缩放缺省（ms；P8 wave I-b 桥时限 —— 纯本地 durable 读；调整需实测记录）。 */
 export const PAYSWAP_READER_BRIDGE_DEFAULT_CONTROL_SURFACE_TIMEOUT_MS = 60_000;
 
+/**
+ * 写面的缩放缺省（ms；P8 §6）—— 该面 = 规划/绑定（本地 durable 读，毫秒级）+ provider
+ * 提交（adapter 时限 ≤20 s 量级）+ 权威读回（逐腿 ≤20 s）+ 对账（本地追加）。有界的
+ * 5 分钟：覆盖多腿提交+读回的最坏情形或远多于此的正常时延。更慢的写以诚实 `timeout`
+ * 收场（提交侧幂等键在册 —— 调用方读回重问，绝不重提交），永不挂死。
+ */
+export const PAYSWAP_READER_BRIDGE_DEFAULT_WRITE_TIMEOUT_MS = 300_000;
+
 export function payswapReaderBridgeValueSchemaFor(op: PayswapReaderBridgeRequest["op"]): z.ZodType {
   switch (op) {
     case "overview":
@@ -564,6 +609,9 @@ export function payswapReaderBridgeValueSchemaFor(op: PayswapReaderBridgeRequest
       return payswapWorkspaceOverviewSchema;
     case "control_surface":
       return payswapControlSurfaceAssembleResultSchema;
+    case "submit_provider_write":
+      // P8 §6：值法则 = 写结局五臂（dispatch 数据半与 desktop host 链同一份）。
+      return payswapWriteOutcomeValueSchema;
   }
 }
 
@@ -622,6 +670,16 @@ export interface PayswapReaderBridgeServerOptions {
     input: { intentIds?: readonly string[] },
     context: { sessionId: string; resolvedScope: PayswapResolvedIntentScope },
   ): Promise<PayswapControlSurfaceAssembleResultWire>;
+  /**
+   * P8 §6（New Task 写管线）：provider 写 face —— 本桥的**唯一写面**（服务端永不接受
+   * 第二个写面：请求 op 闭集恰一个写 op，本 options 恰一个写方法 —— 二者 1:1）。缺席
+   * 语义同其它可选 face：诚实 `reader_error`（配置事实，法则 4）。context 携带跨桥的
+   * host 解析 scope（desktop host 链的 principal/workspace 来源 —— 解析-not-声明）。
+   */
+  submitProviderWrite?(
+    request: PayswapOperationRequest,
+    context: { sessionId: string; resolvedScope: PayswapResolvedIntentScope },
+  ): Promise<PayswapWriteOutcomeWire>;
 }
 
 export interface PayswapReaderBridgeServer {
@@ -738,6 +796,24 @@ export function servePayswapReaderBridge(
               parsed.intentIds === undefined ? {} : { intentIds: parsed.intentIds },
               { sessionId: parsed.sessionId, resolvedScope: parsed.resolvedScope },
             );
+          } else if (parsed.op === "submit_provider_write") {
+            if (options.submitProviderWrite === undefined) {
+              // P8 §6：写 face 未接线是配置事实 —— 诚实 reader_error（法则 4 同款；
+              // 不伪装 timeout，让配置缺口操作员可见）。
+              options.port.post({
+                kind: PAYSWAP_READER_BRIDGE_RESPONSE_KIND,
+                callId: parsed.callId,
+                op: parsed.op,
+                ok: false,
+                code: "reader_error",
+                message: "provider write face is not wired on this bridge server",
+              });
+              return;
+            }
+            value = await options.submitProviderWrite(parsed.request, {
+              sessionId: parsed.sessionId,
+              resolvedScope: parsed.resolvedScope,
+            });
           } else {
             if (options.intentOpportunityReader === undefined) {
               options.port.post({
