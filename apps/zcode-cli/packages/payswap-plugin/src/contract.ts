@@ -2,7 +2,7 @@
  * PaySwap 插件契约（Wave 1 骨架）。
  *
  * 纪律（P0 附录 §9，normative）：MCP server 进程不持有任何金融状态、凭据或账本访问。
- * 六个 `payswap_*` 工具是 thin proxy；真实数据与拒绝判定属于 host 侧 broker（附录 §3.2）。
+ * 七个 `payswap_*` 工具是 thin proxy；真实数据与拒绝判定属于 host 侧 broker（附录 §3.2）。
  * Wave 1 没有 broker：refusal 判定基于启动时的 `PAYSWAP_FINANCIAL_WORKSPACE` env 快照
  * （来自 manifest `${user_config.financialWorkspace}` 解析），live-flip 语义（T2/T3）由
  * Wave 2 的 broker 实现——本文件的行为与 broker 语义结构等价（相同的 typed codes）。
