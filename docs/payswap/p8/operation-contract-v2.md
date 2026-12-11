@@ -143,16 +143,36 @@ capability record presence and ownership → revision freshness → operation de
 status → restrictions.
 
 **An unevaluated restriction is a refusal, not a pass.** The gate evaluates `amount`, `currency`,
-`country`, `destination`, `recipientKind` and `feeCap`. Any other declared kind — `method`,
-`chain`, `token`, `wallet`, `contractOperation`, `finality`, `product`, `entitlement`, `purpose`,
+`country`, `destination`, `recipientKind`, `purpose` and `feeCap`. Any other declared kind —
+`method`, `chain`, `token`, `wallet`, `contractOperation`, `finality`, `product`, `entitlement`,
 `rate-limit`, `other` — refuses with `capability_restriction_not_evaluated`. A provider whose
 conformance work actually enforces one of those must model it as an evaluated kind (or drop the
 record's claim), not rely on the gate guessing.
 
 **A missing fact needed to evaluate a restriction is a refusal, not a pass.** Separate codes make
 the gap actionable: `capability_country_unknown`, `capability_amount_unknown`,
-`capability_currency_unknown`, `capability_destination_unknown`, `capability_fee_unknown`. A
-`restricted` operation with no restriction detail at all is `capability_operation_restricted`.
+`capability_currency_unknown`, `capability_destination_unknown`, `capability_fee_unknown`,
+`capability_purpose_unknown`. A `restricted` operation with no restriction detail at all is
+`capability_operation_restricted`.
+
+**The gate must be satisfiable together with eligibility (3.0.0).** The P5 eligibility engine
+requires a same-kind structured restriction for every constraint a settlement leg queries, and every
+leg the intent compiler and the opportunity assembly produce queries `purpose` (the intent's purpose
+code) and `recipientKind=verified-recipient`. Both laws read the *same* operation entry, so a gate
+that refused those two kinds made them unsatisfiable at once: with the restriction the write gate
+refused, without it eligibility refused `eligibility_constraint_unevidenced` — no capability record
+could carry a write through a discovery-derived leg. The gate therefore evaluates:
+
+- `purpose` — against the purpose code of the authoritative intent, which the host takes from the
+  bound leg's eligibility query. The request has no purpose field and cannot influence the verdict.
+  A `purpose` restriction with no host-resolved purpose is `capability_purpose_unknown`; a denied or
+  unlisted purpose is `capability_purpose_not_allowed`.
+- `recipientKind` — in PaySwap's recipient-kind domain (`verified-recipient`), the same domain the
+  eligibility engine adjudicates, and only for a beneficiary the host has verified. The beneficiary's
+  provider destination kind is not a recipient kind; `destination` remains the kind that carries it.
+
+Agreement with the eligibility engine is an invariant (I23), not a coincidence: an operation entry
+the engine answers `eligible` for a leg's query must not be refused by the write gate as unevaluated.
 
 Amount comparison is decimal-string comparison, never floating point — `9.99 < 10.00` and
 `10.0 == 10.00` must both hold, and amounts above 2^53 must not compare silently wrong. The fee
@@ -201,15 +221,27 @@ Two consequences worth stating plainly:
 | I16 | Evidence failure after dispatch forces a recovery-required verdict (`unknown_do_not_resubmit`); the saga refuses `executed` on any append failure |
 | I17 | The environment comes from the host connection record; a request that disagrees is `environment_mismatch` and never selects an adapter or credential store |
 | I18 | A restriction kind the gate does not evaluate refuses (`capability_restriction_not_evaluated`), never "satisfied" |
-| I19 | A missing fact needed to evaluate a restriction refuses with its own code (`capability_country_unknown`, `…_amount_unknown`, `…_currency_unknown`, `…_destination_unknown`, `…_fee_unknown`) |
+| I19 | A missing fact needed to evaluate a restriction refuses with its own code (`capability_country_unknown`, `…_amount_unknown`, `…_currency_unknown`, `…_destination_unknown`, `…_fee_unknown`, `…_purpose_unknown`) |
 | I20 | A fingerprint with no recorded outcome reads back under the same identity first and never resubmits |
 | I21 | Concurrent attempts on one idempotency key are mutually exclusive (`operation_in_flight`); a stale reservation is reclaimable |
 | I22 | The shared package exports no executor: dispatch, grant consumption and evidence remain P7's |
+| I23 | Gate/eligibility agreement: an operation entry the P5 eligibility engine answers `eligible` for a settlement leg's query (`currency`, `purpose`, `recipientKind`) is not refused by the capability gate as unevaluated when the host supplies the same facts — one record must be able to satisfy both laws |
+| I24 | A `purpose` restriction is evaluated against the host-resolved intent purpose only; the request carries no purpose, and a record carrying the restriction refuses `capability_purpose_unknown` when the host resolved none |
 
 ## 10. Change control
 
 Additive non-breaking field → minor version. A new operation, a new outcome member, a new refusal
 code, or any changed meaning → major version, and all three adapters re-run against conformance.
+
+**3.0.0 (2026-12-11)** — two new refusal codes (`capability_purpose_not_allowed`,
+`capability_purpose_unknown`); `purpose` moved from the unevaluated set into the evaluated set; the
+`recipientKind` value domain was corrected to PaySwap's recipient kind. New codes and changed
+meaning make this a major version under the rule above. It was found by the first decision-bound
+write to run end to end through the §6 New Task pipe (refused
+`capability_restriction_not_evaluated` on a record the eligibility engine accepts); the gate battery
+and the eligibility battery had each been self-consistent in isolation and never met on one record.
+Adapters map submissions and outcomes and never read gate verdicts, so no adapter code changed; the
+adapter batteries re-run against the bumped contract version as the conformance re-check.
 
 **Known gap, stated rather than implied:** the JSON Schema emitter from the first draft did not move
 into the repository, so there is no `check:schema` gate yet and the schema is not CI-guarded. Until

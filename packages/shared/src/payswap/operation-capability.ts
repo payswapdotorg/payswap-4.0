@@ -7,9 +7,15 @@
  * - **不支持 = 拒绝，不是降级**：provider 未声明的操作、`unavailable` 状态、
  *   未满足的限制条件，一律 typed refusal，绝不「尽力尝试」。
  * - **未求值的限制 = 拒绝**（P8 review Finding 1）：限制类别不在本模块的求值集内，
- *   或求值所必需的事实缺失（无账户国、无金额、无费用、无收款方目的地），一律拒绝。
- *   旧实现把这些情况回 `null`（= 满足），于是「restricted 但没人检查」变成了放行 ——
- *   那是 fail open，与 P8 的全部前提相反。
+ *   或求值所必需的事实缺失（无账户国、无金额、无费用、无收款方目的地、无目的码），
+ *   一律拒绝。旧实现把这些情况回 `null`（= 满足），于是「restricted 但没人检查」变成了
+ *   放行 —— 那是 fail open，与 P8 的全部前提相反。
+ * - **与资格引擎同记录可满足**（契约 3.0.0；不变量 I23）：P5 资格引擎要求结算腿查询的
+ *   每个约束维度都有同类结构化 restriction，而编译器/机会装配产出的腿恒查询 `purpose`
+ *   与 `recipientKind`。两门读同一条操作条目 —— 本门若把这两类当「未求值」，带证据写门
+ *   拒绝、不带证据资格拒绝，任何记录都过不了发现产出的腿（「P4 词汇补全」同一缺陷类）。
+ *   故 `purpose` 进求值集（值 = host 解析的权威意图目的码，请求无该字段 —— I24）；
+ *   `recipientKind` 用接收方证据类值域（与资格引擎同域），不读 provider 目的地类别。
  * - **证据版本化**：能力记录带 revision；请求断言 revision 与当前不一致即
  *   `capability_revision_stale`（陈旧证据不得用于放行资金）。
  * - **收款方核验来自 host**：`verified` 只能由 recipient registry 给出；契约层
@@ -40,6 +46,9 @@ export const PAYSWAP_OPERATION_REFUSAL_CODES = [
   "capability_country_not_allowed",
   /** 存在国家限制，但 host 未解析出账户国 —— 无法证明在界内。 */
   "capability_country_unknown",
+  "capability_purpose_not_allowed",
+  /** 存在 purpose 限制，但 host 未解析出权威意图目的码 —— 无法证明在允许集内。 */
+  "capability_purpose_unknown",
   "capability_destination_not_allowed",
   /** 存在目的地限制，但没有已解析的收款方目的地。 */
   "capability_destination_unknown",
@@ -95,8 +104,16 @@ export const PAYSWAP_EVALUATED_RESTRICTION_KINDS = [
   "country",
   "destination",
   "recipientKind",
+  "purpose",
   "feeCap",
 ] as const;
+
+/**
+ * PaySwap 接收方证据类（doc 12 §3 接收方行）—— 能力记录 `recipientKind` 限制与资格引擎
+ * 约束共用的法则值域，只有 host 已核验的收款方成立。provider 目的地类别由 `destination`
+ * 限制承载，不是接收方类别。
+ */
+const VERIFIED_RECIPIENT_KIND = "verified-recipient";
 
 export interface PayswapCapabilityRestriction {
   readonly kind: PayswapCapabilityRestrictionKind;
@@ -143,6 +160,11 @@ export interface PayswapCapabilityGateInput {
   readonly money?: PayswapMoney;
   /** host 的费用报价（不是模型给的）—— feeCap 限制的唯一输入。 */
   readonly fee?: PayswapMoney;
+  /**
+   * host 解析的权威意图目的码（绑定腿的 eligibilityQuery）—— `purpose` 限制的唯一输入。
+   * 请求没有 purpose 字段；缺省而记录带该限制 = `capability_purpose_unknown`。
+   */
+  readonly purpose?: string;
   readonly beneficiary?: PayswapResolvedBeneficiary | null;
   readonly beneficiaryRequired: boolean;
   readonly accountCountry?: string;
@@ -280,12 +302,35 @@ function evaluateRestriction(
           "destination restriction declared but no resolved beneficiary",
         );
       }
-      const value = restriction.kind === "destination" ? target.providerDestinationId : target.destinationKind;
+      // recipientKind 的值域 = 接收方证据类（与资格引擎同域）—— 不是 provider 目的地
+      // 类别；且只有 host 已核验的收款方才是 verified-recipient。
+      if (restriction.kind === "recipientKind" && !target.verified) {
+        return refused(
+          "beneficiary_unverified",
+          "recipientKind",
+          "recipient-kind restriction declared but the beneficiary is not host-verified",
+        );
+      }
+      const value = restriction.kind === "destination" ? target.providerDestinationId : VERIFIED_RECIPIENT_KIND;
       if (restriction.deny?.includes(value) === true) {
         return refused("capability_destination_not_allowed", restriction.kind, `${value} is denied`);
       }
       if (restriction.allow !== undefined && !restriction.allow.includes(value)) {
         return refused("capability_destination_not_allowed", restriction.kind, `${value} is not in the allow list`);
+      }
+      return null;
+    }
+    case "purpose": {
+      // 目的码只来自 host（权威意图的 purpose）；host 没解析出目的码时不得当作满足。
+      const purpose = input.purpose;
+      if (purpose === undefined) {
+        return refused("capability_purpose_unknown", "purpose", "purpose restriction declared but no host-resolved intent purpose");
+      }
+      if (restriction.deny?.includes(purpose) === true) {
+        return refused("capability_purpose_not_allowed", "purpose", `${purpose} is denied`);
+      }
+      if (restriction.allow !== undefined && !restriction.allow.includes(purpose)) {
+        return refused("capability_purpose_not_allowed", "purpose", `${purpose} is not in the allow list`);
       }
       return null;
     }

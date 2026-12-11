@@ -77,7 +77,7 @@ const CONTRACT_IDEMPOTENCY_KEY = deriveIdempotencyKeyFor(BASE_TUPLE);
 /** 合法请求（outbound transfer，amount 50.00 USD，fee 1.50 USD）。 */
 export function baseRequest(): PayswapOperationRequest {
   return payswapOperationRequestSchema.parse({
-    contractVersion: "2.0.0",
+    contractVersion: "3.0.0",
     operation: "transfers.create",
     provider: "stripe",
     environment: "sandbox",

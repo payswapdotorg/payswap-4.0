@@ -140,6 +140,41 @@ describe("write planning — host facts are authoritative", () => {
       "capability",
     );
   });
+
+  it("feeds the host-resolved intent purpose into purpose restrictions (the request has none)", () => {
+    // 契约 3.0.0 / I24：purpose 的值只来自 host —— 资格引擎要求结算腿查询的该维度有证据。
+    const entry = {
+      operation: "transfers.create",
+      status: "enabled" as const,
+      restrictions: [{ kind: "purpose" as const, allow: ["family_support"] }],
+    };
+    expect(
+      plan({
+        host: hostContext({ capability: capabilityRecord({ operations: [entry] }), purpose: "family_support" }),
+      }).kind,
+    ).toBe("planned");
+    expectsRefusal(
+      plan({
+        host: hostContext({ capability: capabilityRecord({ operations: [entry] }), purpose: "invoice_payment" }),
+      }),
+      "capability_purpose_not_allowed",
+      "capability",
+    );
+    expectsRefusal(
+      plan({ host: hostContext({ capability: capabilityRecord({ operations: [entry] }) }) }),
+      "capability_purpose_unknown",
+      "capability",
+    );
+  });
+
+  it("gives the request no way to state a purpose", () => {
+    // I24：请求契约里不存在该键 —— 模型无法用请求影响 purpose 裁决。
+    const raw = baseRequest() as unknown as Record<string, unknown>;
+    expect("purpose" in raw).toBe(false);
+    expect(() =>
+      shared.payswapOperationRequestSchema.parse({ ...raw, purpose: "family_support" }),
+    ).toThrow();
+  });
 });
 
 describe("write planning — approval binding", () => {

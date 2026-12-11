@@ -77,7 +77,7 @@ export type PayswapApprovalVerdict =
 
 /**
  * host 侧解析出的事实 —— 模型永远不提供其中任何一项。环境、账户国、收款方核验、
- * 费用报价、审批裁决、当前 attempt 全部来自 host 的存储与 P7 账本。
+ * 费用报价、意图目的码、审批裁决、当前 attempt 全部来自 host 的存储与 P7 账本。
  */
 export interface PayswapWriteHostContext {
   readonly principal: PayswapPrincipalRef;
@@ -89,6 +89,11 @@ export interface PayswapWriteHostContext {
   readonly beneficiary: PayswapResolvedBeneficiary | null;
   /** host 的费用报价（模型不得填写）。 */
   readonly fee: PayswapMoney | null;
+  /**
+   * host 解析的权威意图目的码（绑定腿 eligibilityQuery 的 purpose 约束）—— `purpose`
+   * 限制的唯一输入；请求没有 purpose 字段（契约 3.0.0 / I24）。
+   */
+  readonly purpose?: string;
   readonly approval: PayswapApprovalVerdict;
   /** 该 grant 下的第几次提交 —— 由账本/证据决定，不是计数器。 */
   readonly attempt: number;
@@ -154,7 +159,7 @@ export function planPayswapWrite(input: PayswapWritePlanningInput): PayswapWrite
     });
   }
 
-  // ---- 3. 能力门（用 host 的环境、费用与收款方）----
+  // ---- 3. 能力门（用 host 的环境、费用、收款方与目的码）----
   const requirement = PAYSWAP_OPERATION_REQUIREMENTS[request.operation as PayswapOperationId];
   if (requirement.kind === "read") {
     // 契约已排除读操作；防御性兜底（旧快照/手工构造的 request）。
@@ -171,6 +176,7 @@ export function planPayswapWrite(input: PayswapWritePlanningInput): PayswapWrite
     ...(money === null ? {} : { money }),
     ...(host.fee === null ? {} : { fee: host.fee }),
     ...(host.accountCountry === undefined ? {} : { accountCountry: host.accountCountry }),
+    ...(host.purpose === undefined ? {} : { purpose: host.purpose }),
     beneficiaryRequired: requirement.requiresBeneficiary,
     beneficiary: host.beneficiary,
   });
