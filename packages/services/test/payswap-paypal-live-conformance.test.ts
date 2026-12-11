@@ -14,9 +14,10 @@
  *    无能力读回面 —— 绝不伪造能力证据），状态 connected。
  * 3. **概览 = 生产路径上的四类别对话读**：getOverviewData（真实 runtime 的读回
  *    路由 + 数据路由）→ detail 携 typed 能力缺口，四类别照读、各自 typed 作答 ——
- *    全新 sandbox 账户的真实空态：balance / payment_objects 的官方封套键
- *    （balances / transaction_details）缺席 → adapter fail-closed typed
- *    unavailable（无伪造空投影；账户携带数据时的 ok 行为已由单元电池钉住）；
+ *    balance / payment_objects 按**官方封套是否在场**如实作答（共享 sandbox
+ *    账户的状态随时间变化）：balances / transaction_details 键缺席 → adapter
+ *    fail-closed typed unavailable（无伪造空投影）；键在场（P8 写旅程收款后）
+ *    → ok + redacted 投影。两臂都是真实 API 证明 —— 本行不钉「账户此刻为空」；
  *    disputes 封套在场（items: []）→ ok 空行投影；customers → refused
  *    （unsupported_operation —— 官方无列表端点，provider 缺席事实，零触达）。
  * 4. **安全行**：伪造 secret 对 → 真实 401（token 端点）→ expired（唯一
@@ -100,11 +101,39 @@ afterAll(async () => {
           payswapAccountOverviewDetailSchema.safeParse(JSON.parse(JSON.stringify(overviewRow))).success,
         ).toBe(true);
 
-        // 全新 sandbox 账户的真实空态：官方封套的 balances 键缺席 → adapter
-        // fail-closed typed unavailable（无伪造空投影）。
-        expect(overviewRow.data.balance.status).toBe("unavailable");
-        // 同款真实空态：transaction_details 键缺席 → typed unavailable。
-        expect(overviewRow.data.payment_objects.status).toBe("unavailable");
+        // 共享 sandbox 账户的状态随时间变化（P8 写旅程收款后 balances 封套在场）——
+        // 本行钉的是「按官方封套如实作答」，不是「账户此刻为空」：键缺席 = typed
+        // unavailable（无伪造空投影）；键在场 = ok + redacted 投影。两臂都必须形状诚实。
+        // 缺陷修复：此前把空态钉死为唯一合法结局 —— 账户一旦有数据，真实 API 的诚实
+        // ok 行反而让本电池红（供给 env 的机器上 pre-push 链恒失败）。
+        const balance = overviewRow.data.balance;
+        if (balance.status === "ok") {
+          expect(Array.isArray(balance.data.available)).toBe(true);
+          expect(Array.isArray(balance.data.pending)).toBe(true);
+          for (const row of balance.data.available) {
+            expect(typeof row.amount).toBe("string");
+            expect(typeof row.currency).toBe("string");
+          }
+        } else if (balance.status === "unavailable") {
+          expect(typeof balance.detail).toBe("string");
+        } else {
+          expect(balance.status).toBe("unavailable");
+        }
+        // payment_objects 同款两臂：transaction_details 键缺席 = typed unavailable；
+        // 在场 = ok 行投影。
+        const paymentObjects = overviewRow.data.payment_objects;
+        if (paymentObjects.status === "ok") {
+          expect(Array.isArray(paymentObjects.data)).toBe(true);
+          for (const row of paymentObjects.data) {
+            expect(typeof row.id).toBe("string");
+            expect(typeof row.amount).toBe("string");
+            expect(typeof row.currency).toBe("string");
+          }
+        } else if (paymentObjects.status === "unavailable") {
+          expect(typeof paymentObjects.detail).toBe("string");
+        } else {
+          expect(paymentObjects.status).toBe("unavailable");
+        }
         // customers：官方无列表端点 —— 零触达直拒（provider 缺席事实，pin 在案）。
         expect(overviewRow.data.customers.status).toBe("refused");
         if (overviewRow.data.customers.status === "refused") {
