@@ -76,13 +76,7 @@ import {
   payswapAccountOverviewDetailSchema,
   type PayswapAccountOverviewDetail,
 } from "./account-data.js";
-import { payswapEligibilityAnswerSchema } from "./eligibility-answer.js";
-import { payswapEligibilityQuerySchema } from "./eligibility-query.js";
-import { PAYSWAP_INTENT_REFUSAL_CODES } from "./intent-codes.js";
-import {
-  payswapOpportunityDiscoverySchema,
-  type PayswapOpportunityDiscoveryWireData,
-} from "./opportunity.js";
+import { type PayswapOpportunityDiscoveryWireData } from "./opportunity.js";
 import {
   payswapIntentCompileParamsSchema,
   type PayswapIntentCheckData,
@@ -103,6 +97,11 @@ import {
 } from "./control-surface.js";
 import { payswapOperationRequestSchema, type PayswapOperationRequest } from "./operation-contract.js";
 import { payswapWriteOutcomeValueSchema, type PayswapWriteOutcomeWire } from "./write-outcome.js";
+import {
+  payswapReaderBridgeIntentCheckValueSchema,
+  payswapReaderBridgeIntentCompileValueSchema,
+  payswapReaderBridgeOpportunityValueSchema,
+} from "./account-reader-bridge-intent-values.js";
 
 // ---------------------------------------------------------------------------
 // 消息闭集（法则 1）
@@ -421,101 +420,16 @@ export const payswapReaderBridgeOverviewValueSchema = z.array(
 export const payswapReaderBridgeDetailValueSchema = payswapAccountOverviewDetailSchema;
 
 // ---------------------------------------------------------------------------
-// P5 wave A —— intent 值法则（叶子 schema 单一事实源复用；形状的 TS 单一事实源是
-// shared operations.ts 的接口 —— 本节只是传输校验层，永不改写语义）
+// P5 wave A —— intent 值法则（compile / check / discover 的传输校验层）。住在
+// account-reader-bridge-intent-values.ts（P8 §6 写面入桥后本文件越过 800 行架构
+// 上限 —— 拆分不改公开导出面：同名再导出）。
 // ---------------------------------------------------------------------------
 
-const clarificationRequestsValueSchema = z.array(
-  z.object({ field: z.string().min(1), reason: z.string().min(1) }).strict(),
-);
-
-const intentRefusalValueSchema = z
-  .object({
-    code: z.enum(PAYSWAP_INTENT_REFUSAL_CODES),
-    message: z.string().min(1),
-  })
-  .strict();
-
-const intentCompiledSummaryValueSchema = z
-  .object({
-    kind: z.string().min(1),
-    amount: z.object({ value: z.string().min(1), currency: z.string().min(3).max(3) }).strict(),
-    purpose: z.string().min(1),
-    operation: z.string().min(1),
-    recipientId: z.string().min(1),
-    sender: z.object({ providerId: z.string().min(1), connectionId: z.string().min(1) }).strict(),
-    rail: z.string().min(1).optional(),
-    deadline: z.string().min(1).optional(),
-    maxTotalCost: z
-      .object({ value: z.string().min(1), currency: z.string().min(3).max(3) })
-      .strict()
-      .optional(),
-  })
-  .strict();
-
-/** compile 响应值法则（三臂 union —— 与 dispatch seam 输出同形，法则 2 透传）。 */
-export const payswapReaderBridgeIntentCompileValueSchema = z.discriminatedUnion("kind", [
-  z
-    .object({
-      kind: z.literal("compiled"),
-      intentId: z.string().min(1),
-      summary: intentCompiledSummaryValueSchema,
-      eligibilityQuery: payswapEligibilityQuerySchema,
-    })
-    .strict(),
-  z
-    .object({
-      kind: z.literal("clarification"),
-      requests: clarificationRequestsValueSchema,
-    })
-    .strict(),
-  z
-    .object({
-      kind: z.literal("refused"),
-      refusal: z.union([
-        intentRefusalValueSchema,
-        z.object({ code: z.literal("intent_unknown"), message: z.string().min(1) }).strict(),
-      ]),
-    })
-    .strict(),
-]);
-
-/** check_eligibility 响应值法则（含 intent_unknown 拒绝值 —— 法则 2 透传）。 */
-export const payswapReaderBridgeIntentCheckValueSchema = z.discriminatedUnion("kind", [
-  z
-    .object({
-      kind: z.literal("eligibility"),
-      answer: payswapEligibilityAnswerSchema,
-    })
-    .strict(),
-  z
-    .object({
-      kind: z.literal("clarification"),
-      requests: clarificationRequestsValueSchema,
-    })
-    .strict(),
-  z
-    .object({
-      kind: z.literal("refused"),
-      refusal: z.object({ code: z.literal("intent_unknown"), message: z.string().min(1) }).strict(),
-    })
-    .strict(),
-]);
-
-/**
- * P6 wave O/O2 —— discover_opportunities 响应值法则（叶子 schema 单一事实源复用
- * = shared opportunity.ts 的 `payswapOpportunityDiscoverySchema`；refused 臂 =
- * intent_unknown —— 与 route 面同款透传）。
- */
-export const payswapReaderBridgeOpportunityValueSchema = z.discriminatedUnion("kind", [
-  payswapOpportunityDiscoverySchema,
-  z
-    .object({
-      kind: z.literal("refused"),
-      refusal: z.object({ code: z.literal("intent_unknown"), message: z.string().min(1) }).strict(),
-    })
-    .strict(),
-]);
+export {
+  payswapReaderBridgeIntentCompileValueSchema,
+  payswapReaderBridgeIntentCheckValueSchema,
+  payswapReaderBridgeOpportunityValueSchema,
+} from "./account-reader-bridge-intent-values.js";
 
 // ---------------------------------------------------------------------------
 // 端口结构面（法则 7：IO 全注入 —— Electron MessagePortMain / MessagePort 由装配
