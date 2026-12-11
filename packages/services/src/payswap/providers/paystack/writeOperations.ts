@@ -58,7 +58,6 @@ import type { ApiClient, ApiRequestInit } from "@zcode/shared";
 import {
   PAYSWAP_PAYSTACK_AUTH_SPEC,
   derivePayswapSecretKeyMode,
-  payswapFromMinorUnits,
   payswapToMinorUnits,
 } from "@zcode/shared/payswap";
 import type {
@@ -72,6 +71,7 @@ import type {
   PayswapProviderSubmitOutcome,
   PayswapReadBackOutcome,
 } from "@zcode/shared/payswap";
+import { classifyReadBack, readString } from "./writeReadBack.js";
 
 const DEFAULT_API_BASE = "https://api.paystack.co";
 const DEFAULT_TIMEOUT_MS = 20_000;
@@ -379,98 +379,6 @@ function readBackPath(kind: PayswapProviderObjectRef["canonicalKind"], reference
 }
 
 /**
- * 读回载荷 → 类型化结局。`settled` 只在对象自身表明资金已动时给出，且必须带
- * `settledAmount`；`settledAt` 是观测时刻，不是 provider 结算时刻。状态枚举按 facts
- * §2（transaction）/§6（transfer）完整已发布表映射（检索 2026-12-08）。
- */
-function classifyReadBack(
-  kind: PayswapProviderObjectRef["canonicalKind"],
-  data: unknown,
-  ref: PayswapProviderObjectRef,
-): PayswapReadBackOutcome {
-  if (typeof data !== "object" || data === null) {
-    return { kind: "unknown", note: "paystack read-back answered with status:true but no data object" };
-  }
-  const record = data as Record<string, unknown>;
-  const status = readString(record, "status") ?? "";
-
-  const settledFrom = (field: string): PayswapReadBackOutcome => {
-    const minor = readIntegerString(record, field);
-    const currency = readString(record, "currency");
-    if (minor === null || currency === null) {
-      return { kind: "unknown", note: `read-back lacks '${field}'/'currency' for settlement` };
-    }
-    const money = payswapFromMinorUnits(minor, currency.toUpperCase());
-    if (!money.ok) {
-      return { kind: "unknown", note: `cannot express '${field}' in ${currency}: ${money.code}` };
-    }
-    return {
-      kind: "settled",
-      providerRef: ref,
-      providerStatus: status,
-      settledAt: new Date().toISOString(),
-      settledAmount: { value: money.value, currency: currency.toUpperCase() },
-    };
-  };
-
-  if (kind === "collection") {
-    // facts §2 完整已发布表（无 refunded/cancelled/expired —— 退款浮出为 reversed）；
-    // success 金额按 facts §11 二次核验：data.amount（subunits）+ data.currency。
-    if (status === "success") return settledFrom("amount");
-    if (status === "ongoing" || status === "pending" || status === "processing" || status === "queued") {
-      return { kind: "pending", providerStatus: status };
-    }
-    if (status === "failed" || status === "abandoned") {
-      return { kind: "failed", reason: `provider_status:${status}`, providerStatus: status };
-    }
-    if (status === "reversed") {
-      // facts §2：「The transaction was reversed ... refunded, or a chargeback was logged.」
-      return { kind: "failed", reason: "transaction_reversed", providerStatus: status };
-    }
-    return { kind: "unknown", note: `unmapped transaction status '${status}'` };
-  }
-
-  if (kind === "transfer") {
-    // facts §6 完整枚举。`queued` 不是 transfer 状态（trap 7，只是响应 message）→ unmapped
-    // = unknown。conclusive：success/reversed/failed/abandoned/blocked/rejected；非结论：
-    // pending/otp/received。
-    if (status === "success") return settledFrom("amount");
-    if (status === "pending" || status === "otp" || status === "received") {
-      return { kind: "pending", providerStatus: status };
-    }
-    if (status === "failed") {
-      return { kind: "failed", reason: "provider_status:failed", providerStatus: status };
-    }
-    if (status === "reversed") {
-      // facts §6：「The transfer amount is returned. Merchant can retry later.」
-      return { kind: "failed", reason: "transfer_reversed", providerStatus: status };
-    }
-    if (status === "abandoned" || status === "blocked" || status === "rejected") {
-      return { kind: "failed", reason: `provider_status:${status}`, providerStatus: status };
-    }
-    return { kind: "unknown", note: `unmapped transfer status '${status}'` };
-  }
-
-  return { kind: "unknown", note: `no Paystack read classification for '${kind}'` };
-}
-
-function readString(body: unknown, key: string): string | null {
-  if (typeof body !== "object" || body === null) return null;
-  const value = (body as Record<string, unknown>)[key];
-  if (typeof value === "string" && value.length > 0) return value;
-  if (typeof value === "number" && Number.isFinite(value)) return String(value);
-  return null;
-}
-
-function readIntegerString(body: unknown, key: string): string | null {
-  if (typeof body !== "object" || body === null) return null;
-  const value = (body as Record<string, unknown>)[key];
-  if (typeof value === "number" && Number.isSafeInteger(value)) return String(value);
-  if (typeof value === "string" && /^\d+$/.test(value)) return value;
-  return null;
-}
-
-/**
  * 创建真实 Paystack 写适配层（`PayswapProviderAdapter` 的 Paystack 实现）。
  * 缺省无凭据 = typed 拒绝、零网络 —— 单测/装配面不受影响。
  */
@@ -589,7 +497,9 @@ export function createPaystackWriteAdapter(
       kind: "submitted",
       providerRef: {
         canonicalKind: "collection",
-        providerObjectId: readString(record, "id") ?? reference,
+        // 缺陷修复（同键恒同一身份）：以 reference 命名 —— 与首次 initialize 同一规则
+        //（verify 的定位键）。此前这里优先回数值 id，重问与首问对同一会话给出两个 id。
+        providerObjectId: readString(record, "reference") ?? reference,
       },
       // 诚实状态：verify 的 data.status 原样上抛；submitted 永不声称结算（operation-outcome 法则）。
       providerStatus: readString(record, "status") ?? "created",
@@ -699,11 +609,21 @@ export function createPaystackWriteAdapter(
       }
       if (response.status === 401) {
         // facts §9：无效凭据 401 Unauthorized —— 请求未生效，证明成立。
-        return { kind: "failed", code: "provider_authentication_failed", message: "HTTP 401" };
+        return {
+          kind: "failed",
+          code: "provider_authentication_failed",
+          message: envelope?.message ?? "HTTP 401",
+        };
       }
       if (response.status === 403) {
         // facts §9：restricted key 缺 scope → 403 —— 请求未生效。
-        return { kind: "failed", code: "provider_permission_denied", message: "HTTP 403" };
+        // 缺陷修复（live 探针 2026-12-11）：403 不止是 scope —— 真实 API 对**商户级**拒绝
+        // （「Currency not supported by merchant」）同样答 403 + status:false + message。
+        // HTTP 状态只证明「被拒、未生效」（failed）；带封套说明时以 provider 原文为准
+        //（不把币种未开通误述成 key 权限问题），无说明才按 facts §9 记权限缺失。
+        return envelope?.message
+          ? { kind: "failed", code: "provider_rejected_request", message: envelope.message }
+          : { kind: "failed", code: "provider_permission_denied", message: "HTTP 403" };
       }
       if (response.status === 400 || response.status === 404) {
         return {

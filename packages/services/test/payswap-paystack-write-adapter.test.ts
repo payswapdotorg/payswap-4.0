@@ -389,7 +389,10 @@ describe("Paystack write adapter — duplicate reference is an error, not a repl
     const outcome = await adapter.submit(submission());
     expect(outcome).toMatchObject({
       kind: "submitted",
-      providerRef: { canonicalKind: "collection", providerObjectId: "12345" },
+      // 缺陷修复回归钉：同一操作恒以**同一身份**命名 —— 首次 initialize 以 reference
+      //（verify 的定位键）标识 collection；duplicate 和解路径此前却优先回数值 id，
+      // 于是「重问」与「首问」对同一会话给出两个不同的 provider object id。
+      providerRef: { canonicalKind: "collection", providerObjectId: DERIVED },
       providerStatus: "pending",
     });
     // 恰一次 initialize + 恰一次按同一 reference 的 verify；绝不重发 initialize。
@@ -402,6 +405,29 @@ describe("Paystack write adapter — duplicate reference is an error, not a repl
     expect(captured[1]?.headers["Authorization"]).toBe(`Bearer ${TEST_KEY}`);
     const initializeCalls = captured.filter((call) => call.url.endsWith("/transaction/initialize"));
     expect(initializeCalls).toHaveLength(1);
+  });
+
+  it("names the collection identically on first submit and on duplicate reconciliation (one operation, one identity)", async () => {
+    const first = adapterWith([
+      {
+        status: 200,
+        body: {
+          status: true,
+          message: "Authorization URL created",
+          data: { authorization_url: "https://checkout.paystack.com/acc_fixture", access_code: "acc_fixture", reference: DERIVED },
+        },
+      },
+    ]);
+    const initial = await first.adapter.submit(submission());
+    const duplicate = adapterWith([
+      { status: 400, body: DUPLICATE_BODY },
+      { status: 200, body: VERIFY_BODY },
+    ]);
+    const reconciled = await duplicate.adapter.submit(submission());
+    expect(initial.kind).toBe("submitted");
+    expect(reconciled.kind).toBe("submitted");
+    if (initial.kind !== "submitted" || reconciled.kind !== "submitted") return;
+    expect(reconciled.providerRef).toEqual(initial.providerRef);
   });
 
   it("detects the duplicate by the documented message even when it arrives on HTTP 200 (status NOT STATED, facts Gap 1)", async () => {
@@ -505,17 +531,43 @@ describe("Paystack write adapter — outcome mapping", () => {
     }
   });
 
-  it("maps 401/403 to failed authentication/permission", async () => {
+  it("maps 401 to failed authentication and carries the provider's message", async () => {
     const unauthorized = adapterWith([{ status: 401, body: { status: false, message: "Invalid key" } }]);
-    expect(await unauthorized.adapter.submit(submission())).toMatchObject({
+    expect(await unauthorized.adapter.submit(submission())).toEqual({
       kind: "failed",
       code: "provider_authentication_failed",
+      message: "Invalid key",
     });
+  });
 
-    const forbidden = adapterWith([{ status: 403, body: { status: false, message: "Missing scope" } }]);
-    expect(await forbidden.adapter.submit(submission())).toMatchObject({
+  it("maps a 403 to failed and lets the provider's own message say why (403 is not only a scope signal)", async () => {
+    // 缺陷修复回归钉（live 探针 2026-12-11）：真实 API 对**商户级**拒绝同样答 403 +
+    // status:false + message ——「Currency not supported by merchant」（本商户未开通
+    // KES/ZAR 收款）。HTTP 403 只能证明「被拒、未生效」；一律记 provider_permission_denied
+    // 会把币种未开通误述成 key 权限问题，并丢掉 provider 自己的说明。带封套 message =
+    // 以原文为准（provider_rejected_request）；无封套说明才按 facts §9 记权限缺失。
+    const merchantRule = adapterWith([
+      { status: 403, body: { status: false, message: "Currency not supported by merchant" } },
+    ]);
+    expect(
+      await merchantRule.adapter.submit(submission({ amount: { value: "10.00", currency: "KES" } })),
+    ).toEqual({
+      kind: "failed",
+      code: "provider_rejected_request",
+      message: "Currency not supported by merchant",
+    });
+    const withMessage = adapterWith([{ status: 403, body: { status: false, message: "Missing scope" } }]);
+    expect(await withMessage.adapter.submit(submission())).toEqual({
+      kind: "failed",
+      code: "provider_rejected_request",
+      message: "Missing scope",
+    });
+    // 裸 403（无可读封套）：不发明原因 —— facts §9 的权限缺失。
+    const bare = adapterWith([{ status: 403, body: null }]);
+    expect(await bare.adapter.submit(submission())).toEqual({
       kind: "failed",
       code: "provider_permission_denied",
+      message: "HTTP 403",
     });
   });
 
@@ -620,10 +672,27 @@ describe("Paystack write adapter — read-back (authoritative; facts §2/§6/§1
     }
   });
 
-  it("reads failed/abandoned as failed and reversed as failed(transaction_reversed)", async () => {
+  it("reads an unpaid session's `abandoned` as pending, never as failed (it is the standing state of a payable session)", async () => {
+    // 缺陷修复回归钉（live 探针 2026-12-11）：fresh initialize 的未支付会话**立刻**读回
+    // abandoned —— 它是「客户尚未完成」的常态（facts §2「The customer hasn't completed
+    // the transaction」+ §3「Every transaction includes a link that can be used to complete
+    // payment」），会话仍可支付。映射为 failed 会让 host 把仍可支付的会话记成
+    // failed_not_settled（终局），而客户随后仍可能付款。
+    const { adapter } = readBackAdapter([
+      {
+        status: 200,
+        body: { status: true, message: "Verification successful", data: { id: 12345, status: "abandoned", amount: 5000, currency: "NGN" } },
+      },
+    ]);
+    expect(await adapter.readBack({ idempotencyKey: KEY, providerRef: COLLECTION_REF })).toEqual({
+      kind: "pending",
+      providerStatus: "abandoned",
+    });
+  });
+
+  it("reads a failed transaction as failed and a reversed one as failed(transaction_reversed)", async () => {
     const cases: readonly { status: string; reason: string }[] = [
       { status: "failed", reason: "provider_status:failed" },
-      { status: "abandoned", reason: "provider_status:abandoned" },
       { status: "reversed", reason: "transaction_reversed" },
     ];
     for (const testCase of cases) {
