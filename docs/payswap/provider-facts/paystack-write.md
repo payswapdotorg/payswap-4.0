@@ -1,8 +1,9 @@
-**P8 write-path facts · retrieved 2026-12-08 · backs [p8/provider-matrix.md](../p8/provider-matrix.md) · research evidence, not an acceptance record**
+**P8 write-path facts · retrieved 2026-12-08 · corrected against the live test-mode API 2026-12-11/12 (§12) · backs [p8/provider-matrix.md](../p8/provider-matrix.md) · research evidence, not an acceptance record**
 
 # Paystack payment-write operations — documented facts
 
 Official Paystack developer documentation only. All URLs accessed **2026-12-08**. Where the docs are silent this file says **NOT STATED**; nothing is inferred.
+Later retrievals and live observations are dated inline and collected in [§12](#12-live-verification-log-test-mode--sk_test_-key-no-real-funds). An observation is labelled as one and is never folded into a documented table as if the docs said it. One earlier entry of this file was wrong: §4 recorded no refund read-back endpoint (corrected 2026-12-12).
 Two official hosts are in use: `paystack.com/docs/...` (guides + older reference, often without required flags) and `paystack.com/docs/v2/api/...` (newer reference with explicit `required` markers). Conflicts are quoted, not reconciled.
 
 ## 1. Initialize transaction
@@ -23,6 +24,8 @@ Source: https://paystack.com/docs/v2/api/transaction, https://paystack.com/docs/
 | `split_code`, `subaccount`, `transaction_charge`, `bearer` | No | Split and subaccount controls |
 
 The guide agrees: "Email and amount are required." (https://paystack.com/docs/payments/accept-payments/, accessed 2026-12-08)
+
+**Observed live (test mode, 2026-12-11):** on one Ghanaian test business, `currency: KES` and `currency: ZAR` were refused — HTTP 403, `status: false`, `message: "Currency not supported by merchant"` — although both are in the documented enum. The enum says what the endpoint accepts; which of them one merchant can collect is merchant configuration, and **NOT STATED** is where that is configured. A restricted key's missing scope also answers 403 (§9), so the status code alone does not tell the two apart; the `message` does.
 
 **Role of `reference`.** Unique transaction identifier, used by Verify and the timeline endpoint. Optional: if omitted, Paystack generates one and returns it as `data.reference`. Must be unique per integration. The docs never describe it as a general-purpose idempotency key.
 
@@ -52,6 +55,10 @@ The envelope is `status` / `message` / `data`; the transaction state is `data.st
 | `success` | "The transaction was successfully processed." |
 
 Complete published table: no `refunded` value (a refunded payment surfaces as `reversed`), no `cancelled`, no `expired`. The List Transactions `status` filter is narrower — `success failed abandoned reversed` on v2, only `failed success abandoned` on the older reference — so `pending`, `ongoing`, `processing` and `queued` cannot be filtered.
+
+**Observed live, absent from the published table (test mode, 2026-12-11/12):** a paid transaction reads `reversal-pending` while a refund on it is in flight, and `reversed` once the refund is `processed`. §4's refund table names this state in its "Resulting transaction status" column ("Reversal Pending") without listing it as a `data.status` value. It is non-final in both directions — refund `processed` → `reversed`, refund `failed` → back to `success`. Observed for one GHS 10.00 test payment: refund created 2026-12-11T23:29:42Z; `reversal-pending` read at about 23:30Z; `refunded_at` 23:45:05Z; `reversed` read 2026-12-12T10:01Z. Whether the filter enum accepts it is **NOT STATED**.
+
+**Observed live (test mode, 2026-12-11):** a freshly initialized, unpaid session reads `abandoned` at once, and the same session was paid at the hosted checkout afterwards. `abandoned` is the standing state of a payable session, not a verdict that it can no longer be paid.
 
 ## 3. Payment completion: initialize does not move money
 
@@ -99,6 +106,16 @@ Sources: https://paystack.com/docs/api/refund/, https://paystack.com/docs/paymen
 Plus `needs-attention`, referenced only by the retry endpoint ("Retry a refund with a `needs-attention` status"; validation error `Invalid Refund state, refund status should be "needs-attention"`) and absent from that table. `reversed` is **not** a documented refund status, despite the `reversed_at` field.
 
 Timing: "When a refund is marked as `processed`, it may still take up to 10 business days for customers to receive their funds."
+
+**Read-back endpoints (correction, 2026-12-12).** The 2026-12-08 retrieval of this section recorded `POST /refund` only, and the adapter treated every refund read-back as `unknown`. That was wrong. https://paystack.com/docs/api/refund/ retrieved 2026-12-12 lists four endpoints: Create Refund, Retry Refund (`POST /refund/retry_with_customer_details/{id}`), **List Refunds** and **Fetch Refund**. Which of the two readings matched the page on 2026-12-08 cannot be established; the live API answered both read endpoints on 2026-12-12.
+
+| Refund read-back | Documented (page retrieved 2026-12-12) | Observed live (test mode, 2026-12-12) |
+|---|---|---|
+| Fetch | `GET https://api.paystack.co/refund/:id` — "Get details of a refund on your integration"; path parameter "The ID of the initiated refund" | HTTP 200, `status: true`, `message: "Refund retrieved"`; `data.status` `processed`, `data.amount` `1000`, `data.currency` `GHS`, `data.refunded_at` set, `data.transaction` the transaction's numeric id |
+| List | `GET https://api.paystack.co/refund` — "List refunds available on your integration"; query filters described as "The transaction ID of the refunded transaction", two date bounds, a page size (default 50) and a page number | HTTP 200 with `data[]` and a `meta` object (`total`, `perPage`, `page`, `pageCount`, …) |
+| Unknown id | — | HTTP 404, `status: false`, `message: "Refund not found"` |
+
+Fetch and List carry the same `data.status` as the create response; the page's sample responses show `pending` and `processed`. A sample `pending` row carries a non-null `refunded_at`, so `refunded_at` alone is not a settlement signal — the status is. **NOT STATED:** whether List and Fetch are immediately consistent with Create.
 
 **Deduplication: NOT STATED.** The create body has no `reference` and no idempotency parameter; the only identifiers are `transaction` (input) and the refund `id` (output). The v2 response *example* shows `"reference": "my-refund-001"`, but `reference` is not in the request schema or field list — an inconsistency, not a key. **NOT STATED:** what happens if the same transaction is refunded twice.
 
@@ -167,6 +184,8 @@ The v2 filter enum matches exactly: `pending success failed otp abandoned revers
 
 **Trap:** `queued` is **not** a transfer status, even though responses say `message: "Transfer has been queued"`. Approval flow: `received` → your URL returns 200 → `pending`, or 400 → `rejected`; no response in "a few seconds" → `blocked`. Wrong OTP → `failed`; OTP unused 30 minutes → `abandoned`.
 
+**Observed live (test mode, 2026-12-12): a starter business cannot initiate third-party payouts.** `POST /transfer` for a test-domain `ghipss` recipient (GHS 1.00) answered HTTP 400, `status: false`, no `data` object, `message: "You cannot initiate third party payouts as a starter business"`. The balance was unchanged. The pages retrieved 2026-12-08 do not say that business type gates transfers — **NOT STATED**. It is an account-level restriction: no request shape changes it, so on such an account a transfer's request mapping and its typed refusal can be exercised, but never its settlement.
+
 ## 7. Idempotency
 
 **No dedicated idempotency-key header is documented.** Paystack is reference-based, not key-based.
@@ -224,6 +243,13 @@ Sources: https://paystack.com/docs/api/authentication/, https://paystack.com/doc
 | Recipients (NG) | "Nigerian merchants can use a regular bank account to create a transfer recipient when testing in test mode" |
 
 The caveat is non-exhaustive: "The test environment aims to closely mirror live behavior, but not all features are available."
+
+Two differences the caveat covers but the table did not list (observed live 2026-12-11/12, not documented):
+
+| Test-mode difference | Observed behavior |
+|---|---|
+| Transfers on a starter business | Not always a success: HTTP 400, `status: false`, "You cannot initiate third party payouts as a starter business" (§6) |
+| A currency the merchant has not enabled | Initialize answers HTTP 403, "Currency not supported by merchant" (§1) |
 
 ## 9. Authentication and permissions
 
@@ -305,6 +331,15 @@ Distinct from initialize, which returns only `authorization_url`, `access_code`,
 | Push | `transfer.success`, `transfer.failed`, `transfer.reversed` |
 | Caveat | Verify during validation fails because "the transfer hasn't been created"; webhooks are recommended over polling |
 
+| Refunds | Documented answer (page retrieved 2026-12-12; see §4) |
+|---|---|
+| Fetch | `GET https://api.paystack.co/refund/:id` — by the refund id the create call returned |
+| List | `GET https://api.paystack.co/refund` — filterable by the refunded transaction's id |
+| Field | `data.status` — the refund status table in §4 |
+| Indirect | The refunded transaction itself reads `reversal-pending`, then `reversed` (§2): it says that a refund is in flight or done, never how much was refunded |
+
+The 2026-12-08 retrieval of this section listed payments and transfers only; refunds were added on 2026-12-12.
+
 Trust rules: a callback visit is not proof of payment; top-level `status: true` "is **not** the status of the transaction"; and "always confirm that you haven't already delivered value for that transaction to avoid double fulfillments."
 
 ## Surprises and traps
@@ -317,12 +352,20 @@ Trust rules: a callback visit is not proof of payment; top-level `status: true` 
 6. **`needs-attention` is a real refund state missing from the refund status table**, appearing only in the retry endpoint.
 7. **Transfer `queued` is a message, not a status.** `data.status` is `pending`, `otp`, etc.; the filter enum has no `queued`.
 8. **Retry semantics are inverted between payments and transfers.** Transfers require reusing the reference to avoid double credit; payments reject a reused reference. One shared retry helper will break one of them.
-9. **Test transfers always succeed**, so failure, reversal and OTP paths cannot be exercised via transfers in test mode; and test mode is a dashboard switch with no API equivalent.
+9. **Test transfers always succeed**, so failure, reversal and OTP paths cannot be exercised via transfers in test mode; and test mode is a dashboard switch with no API equivalent. That holds only for an account allowed to transfer at all: a starter business is refused before any processing (§6, observed 2026-12-12).
 10. **XOF is in the currency table but not in the initialize enum** — the only subunit-less currency is also the only one missing.
 11. **Recipient creation silently reuses duplicates.** A second create with a different `name` returns the old recipient, so a name change can appear to succeed while changing nothing.
 12. **Account verification is an obligation, not a gate.** Docs require it but never state that creation or transfer fails without it.
 13. **The two doc hosts disagree on recipient required fields.** v2 requires `account_number` and `bank_code` unconditionally; the older page exempts `type: authorization`.
 14. **Reference character sets differ.** Payments allow `- . =` + alphanumerics; transfers allow `- _` + lowercase alphanumerics. One shared generator will emit invalid transfers when it uses uppercase or `.`/`=`.
+
+The traps below come from the live test-mode runs of 2026-12-11/12 (§12), not from the docs:
+
+15. **A refund rewrites the refunded transaction's status.** After a full refund the paid transaction no longer reads `success`: it reads `reversal-pending`, then `reversed`. A read of a collection made after refunding it answers "reversed", not "settled" (§2). Anything that re-reads an already-reconciled collection must not re-judge it from that answer.
+16. **`reversal-pending` is a real transaction state missing from the status table.** Only the refund guide's "Resulting transaction status" column names it.
+17. **Merchant-level refusals arrive as ordinary API errors.** A currency the merchant has not enabled → HTTP 403 with "Currency not supported by merchant" (KES and ZAR on a Ghanaian test business, 2026-12-11); a starter business's transfer → HTTP 400 (2026-12-12). Neither is a key problem, and reading the 403 as "permission denied" would misreport the first.
+18. **`abandoned` does not mean unpayable.** A session that read `abandoned` right after initialize was paid at the checkout afterwards (2026-12-11). Treating it as a final failure closes a session the customer can still complete.
+19. **A refund is readable, and this file said it was not.** Fetch and List Refund are documented (§4, corrected 2026-12-12). An adapter note that repeated the old claim made every refund read-back `unknown`.
 
 ## Gaps recorded as NOT STATED
 
@@ -339,9 +382,43 @@ Trust rules: a callback visit is not proof of payment; top-level `status: true` 
 | 9 | Whether XOF can be passed to Initialize Transaction | NOT STATED — enum omits it |
 | 10 | Per-endpoint/per-amount scoping for restricted keys | NOT STATED — resource-level only |
 | 11 | Whether recipient creation fails on unverified accounts | NOT STATED |
+| 12 | Which business types may initiate transfers, and whether test mode can simulate it | NOT STATED — observed: a starter business is refused (§6) |
+| 13 | Whether `reversal-pending` is accepted by the List Transactions `status` filter | NOT STATED — absent from the published table |
+| 14 | Whether List / Fetch Refund are immediately consistent with Create | NOT STATED |
+| 15 | Where a merchant enables additional currencies | NOT STATED in the API docs — observed: KES and ZAR refused for one merchant |
 
 ## Suggested next checks
 
 - Read Paystack's linked OpenAPI spec (`github.com/PaystackOSS/openapi`) for refund `reference`, transfer required flags, or an idempotency header — that would resolve gaps 3, 4 and 5 from a machine-readable official artifact.
 - Check the API changelog for transfer `queued` or refund `needs-attention`, to date when the doc tables fell behind the API.
 - Transfer min/max is not in the developer docs; the dashboard or support centre is the only likely source.
+- Gap 1 closes on the next live run by recording the raw HTTP status of a duplicate initialize (the adapter reconciles by the documented message on any status).
+- A transfer's settlement can only be exercised once the account owner upgrades the business from starter (§6). That is an account action, not a code change.
+
+## 12. Live verification log (test mode — `sk_test_` key, no real funds)
+
+Not documentation: what the API answered to `payswap-paystack-write-live-conformance.test.ts` and to read-only probes. One Ghanaian Paystack **test** business (a starter business). Amounts are test money. Keys, headers and URLs with credentials were never written down; only outcome shapes were.
+
+| Date (UTC) | Call | Answer |
+|---|---|---|
+| 2026-12-11 | `POST /transaction/initialize`, GHS 10.00 | `authorization_url`, `access_code`, `reference` echoed; no status field |
+| 2026-12-11 | The same `reference` again | Duplicate-reference error, no replay; verify by the same reference finds the original session (no second session created) |
+| 2026-12-11 | `GET /transaction/verify/{reference}` of the unpaid session | `data.status` `abandoned` |
+| 2026-12-11 | `POST /transaction/initialize`, KES 10.00 and ZAR 10.00 | HTTP 403, `status: false`, "Currency not supported by merchant" |
+| 2026-12-11 | Test card at the hosted checkout, on a session that had read `abandoned` | Paid; verify reads `success`, `amount` 1000, `currency` `GHS`, `paid_at` 2026-12-11T23:29:25Z |
+| 2026-12-11 | `POST /refund` (full; `transaction` = the reference) | Refund created (`id` returned), `status` `pending` |
+| 2026-12-11 | `GET /transaction/verify/{reference}` right after | `data.status` `reversal-pending` |
+| 2026-12-12 | `GET /refund/{id}` | HTTP 200; `status` `processed`, `amount` 1000, `currency` `GHS`, `refunded_at` 2026-12-11T23:45:05.000Z, `fully_deducted` 1 |
+| 2026-12-12 | `GET /refund?perPage=50` | HTTP 200; `data[]` and a `meta` object; one row at that time |
+| 2026-12-12 | `GET /refund/1` (no such refund) | HTTP 404; `status: false`; "Refund not found" |
+| 2026-12-12 | `GET /transaction/verify/{reference}` | `data.status` `reversed` |
+| 2026-12-12 | `POST /transfer`, GHS 1.00, test-domain recipient | HTTP 400; `status: false`; "You cannot initiate third party payouts as a starter business"; no `data` |
+| 2026-12-12 | `GET /balance` after the transfer attempts | GHS 12.00, unchanged |
+| 2026-12-12 | A second session: initialize → the same `reference` again → unpaid verify → KES and ZAR | The same answers as the 2026-12-11 rows above, this time recorded as outcome shapes by the journey itself |
+| 2026-12-12 | The second session paid at the hosted checkout, then `GET /transaction/verify/{reference}` | `success`, `amount` 1000, `currency` `GHS` |
+| 2026-12-12 10:14:38Z | `POST /refund` on it (full), then `GET /refund/{id}` and the transaction one second later | Refund `id` returned, `status` `pending`, `refunded_at` null; transaction `reversal-pending` |
+| 2026-12-12 | The same phase run again on that session | Nothing submitted: `GET /refund?perPage=50` lists two refunds for two paid sessions |
+| 2026-12-12 10:25:58Z | `GET /refund/{id}` of the second refund | `status` `processing`, `refunded_at` null; the transaction still `reversal-pending` |
+| 2026-12-12 | The second refund and its transaction, after `refunded_at` | `status` `processed`, `refunded_at` 10:30:05Z (created 10:14:38Z — 15 min 27 s, against 15 min 23 s for the first); transaction `reversed` |
+
+What the runs did **not** establish: a transfer that settles (refused at the account level); the refund states `failed` and `needs-attention` (never produced); a partial refund; a chargeback reversal; the raw HTTP status of the duplicate-reference error; any KES, ZAR or NGN collection. The adapter's rows for those rest on the documented tables and on unit fixtures, not on a live answer.
