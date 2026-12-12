@@ -241,6 +241,7 @@
   "packages/services/test/payswap-paystack-live-conformance.test.ts",
   "packages/services/test/payswap-paystack-provider.test.ts",
   "packages/services/test/payswap-paystack-write-adapter.test.ts",
+  "packages/services/test/payswap-paystack-write-live-conformance.test.ts",
   "packages/services/test/payswap-production-offer-economics.test.ts",
   "packages/services/test/payswap-protocol-contract.test.ts",
   "packages/services/test/payswap-protocol-host.test.ts",
