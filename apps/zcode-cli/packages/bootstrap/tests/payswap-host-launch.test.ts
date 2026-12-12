@@ -47,7 +47,7 @@ describe("payswap production host launch (real zcode.cjs entrypoint + __zcode-pl
 
   // 与 payswap-plugin/contract.ts 单一事实源机械一致的内联契约（独立于被测插件包，
   // ios-simulator 内联 fixture 同款纪律；payswap-launch-path.test.ts 同款清单）。
-  const SEVEN_TOOLS = [
+  const EIGHT_TOOLS = [
     "payswap_check_eligibility",
     "payswap_compile_intent",
     "payswap_discover_routes",
@@ -55,6 +55,8 @@ describe("payswap production host launch (real zcode.cjs entrypoint + __zcode-pl
     "payswap_get_control_surface",
     "payswap_get_execution_status",
     "payswap_request_authorization",
+    // P8 §6：唯一能经 host 执行权威动钱的工具（写面 —— 不带 readOnlyHint）。
+    "payswap_submit_provider_write",
   ];
   const THREE_SURFACE_URIS = [
     "ui://payswap/evidence.html",
@@ -196,9 +198,9 @@ describe("payswap production host launch (real zcode.cjs entrypoint + __zcode-pl
     const client = await connectProductionHost(false, "payswap-host-launch-s1");
     try {
       // 经 CLI 入口派发（main.ts → runPluginHostCommand → import server.mjs → main()）
-      // 后，MCP 服务必须照常回答：七个工具一个不少。
+      // 后，MCP 服务必须照常回答：八个工具一个不少。
       const tools = await client.listTools();
-      expect(tools.tools.map((tool) => tool.name).sort()).toEqual(SEVEN_TOOLS);
+      expect(tools.tools.map((tool) => tool.name).sort()).toEqual(EIGHT_TOOLS);
 
       // S1（已启用、未 opt-in）：数据读取与意图编译在真实宿主路径上仍是 typed refusal，
       // 信封永不携带账户信息。
@@ -246,7 +248,7 @@ describe("payswap production host launch (real zcode.cjs entrypoint + __zcode-pl
     const client = await connectProductionHost(true, "payswap-host-launch-s2");
     try {
       const tools = await client.listTools();
-      expect(tools.tools.map((tool) => tool.name).sort()).toEqual(SEVEN_TOOLS);
+      expect(tools.tools.map((tool) => tool.name).sort()).toEqual(EIGHT_TOOLS);
 
       // S2（已 opt-in、无已连接账户——Wave 1 没有 broker）：not_connected，仍无任何数据。
       const result = await client.callTool({
