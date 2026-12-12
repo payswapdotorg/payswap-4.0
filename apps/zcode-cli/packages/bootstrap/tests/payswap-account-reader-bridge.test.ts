@@ -21,14 +21,20 @@
 
 import { describe, expect, it, vi } from "vitest";
 import {
+  PAYSWAP_READER_BRIDGE_REQUEST_KIND,
   createPayswapReaderBridgeClient,
   payswapAccountOverviewDetailSchema,
   payswapAccountRefusalSchema,
   payswapReaderBridgeOverviewValueSchema,
   PayswapReaderBridgeError,
+  payswapFinalStatusViewOf,
+  payswapReaderBridgeRequestSchema,
+  payswapReaderBridgeValueSchemaFor,
+  payswapWriteOutcomeValueSchema,
   servePayswapReaderBridge,
   type PayswapReaderBridgePort,
 } from "@zcode/shared/payswap";
+import { baseRequest } from "./payswap-operation-support.js";
 import type {
   PayswapAccountOverviewDetail,
   PayswapConnectionStatusProjection,
@@ -474,5 +480,132 @@ describe("payswap account reader bridge (ADR-P2-2 slice 6) — the law", () => {
     await Promise.all([slow, fast]);
     expect(arrivalOrder).toEqual(["ordered-1", "ordered-2"]); // 响应序 = 请求序
     server.stop();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// P8 §6（New Task 写管线）—— 本桥唯一写面的法则半（桥不裁决业务门；形状 + 值透传）
+// ---------------------------------------------------------------------------
+
+describe("payswap account reader bridge — the single provider write face (P8 §6)", () => {
+  it("write round-trip: the schema-parsed request crosses the bridge and the typed outcome passes as data (law 1/2)", async () => {
+    const requests: unknown[] = [];
+    const { server, client } = assemble();
+    void server;
+    // assemble() 不带写 face —— 直接构造带写 face 的服务端（独立配对端口）。
+    const [serverPort, clientPort] = createPairedPorts();
+    const writeServer = servePayswapReaderBridge({
+      port: serverPort,
+      accountOverviewReader: () => Promise.resolve([PROJECTION_A]),
+      accountDetailReader: () => Promise.resolve(detailArm()),
+      submitProviderWrite: async (request, context) => {
+        requests.push({ request, context });
+        return {
+          kind: "approval_required",
+          message: "No approved proposal covers this exact planned operation.",
+        };
+      },
+    });
+    const writeClient = createPayswapReaderBridgeClient({ port: clientPort, timeoutMs: 2_000 });
+    const outcome = await writeClient.submitProviderWrite(baseRequest(), "sess-w", {
+      principalId: "prn-local",
+      workspaceKey: "ws-write",
+    });
+    expect(outcome).toEqual({
+      kind: "approval_required",
+      message: "No approved proposal covers this exact planned operation.",
+    });
+    expect(requests).toHaveLength(1);
+    const seen = requests[0] as { context: { resolvedScope: { workspaceKey: string } }; request: { operation: string } };
+    expect(seen.context.resolvedScope.workspaceKey).toBe("ws-write");
+    expect(seen.request.operation).toBe("transfers.create");
+    writeServer.stop();
+    writeClient.dispose();
+  });
+
+  it("the write face is optional: absence answers the honest reader_error (a configuration fact, never a fake timeout) (law 4)", async () => {
+    const { client } = assemble();
+    await expectBridgeError(
+      client.submitProviderWrite(baseRequest(), "sess-w", {
+        principalId: "prn-local",
+        workspaceKey: "ws-write",
+      }),
+      "reader_error",
+    );
+  });
+
+  it("a throwing write face relays as reader_error with the operator-readable message (law 3)", async () => {
+    const [serverPort, clientPort] = createPairedPorts();
+    const writeServer = servePayswapReaderBridge({
+      port: serverPort,
+      accountOverviewReader: () => Promise.resolve([PROJECTION_A]),
+      accountDetailReader: () => Promise.resolve(detailArm()),
+      submitProviderWrite: async () => {
+        throw new Error("host chain detail");
+      },
+    });
+    const writeClient = createPayswapReaderBridgeClient({ port: clientPort, timeoutMs: 2_000 });
+    await expectBridgeError(
+      writeClient.submitProviderWrite(baseRequest(), "sess-w", {
+        principalId: "prn-local",
+        workspaceKey: "ws-write",
+      }),
+      "reader_error",
+    );
+    writeServer.stop();
+    writeClient.dispose();
+  });
+
+  it("a schema-invalid write request is silently ignored (dispatch already refused the same shape; no face call, no answer) (law 4)", async () => {
+    const calls: unknown[] = [];
+    const [serverPort, clientPort] = createPairedPorts();
+    const writeServer = servePayswapReaderBridge({
+      port: serverPort,
+      accountOverviewReader: () => Promise.resolve([PROJECTION_A]),
+      accountDetailReader: () => Promise.resolve(detailArm()),
+      submitProviderWrite: async (request) => {
+        calls.push(request);
+        return { kind: "approval_required", message: "must never run" };
+      },
+    });
+    const writeClient = createPayswapReaderBridgeClient({ port: clientPort, timeoutMs: 250 });
+    const invalid = JSON.parse(JSON.stringify(baseRequest())) as Record<string, unknown>;
+    delete invalid.idempotency; // 契约必填域缺席 = strict schema 拒绝 → 请求非法
+    await expectBridgeError(
+      writeClient.submitProviderWrite(
+        invalid as unknown as Parameters<typeof writeClient.submitProviderWrite>[0],
+        "sess-w",
+        { principalId: "prn-local", workspaceKey: "ws-write" },
+      ),
+      "timeout",
+    );
+    expect(calls).toHaveLength(0);
+    writeServer.stop();
+    writeClient.dispose();
+  });
+
+  it("structural pin: exactly one write op exists in the bridge closed set — a second write op name is unrepresentable (no second write face)", async () => {
+    // 请求闭集：submit_provider_write 恰一枚 —— 任何第二个写名字在判别联合层即死。
+    const probe = {
+      kind: PAYSWAP_READER_BRIDGE_REQUEST_KIND,
+      callId: "probe",
+      op: "submit_provider_write_2",
+      sessionId: "sess-w",
+      resolvedScope: { principalId: "p", workspaceKey: "w" },
+      request: baseRequest(),
+    };
+    expect(payswapReaderBridgeRequestSchema.safeParse(probe).success).toBe(false);
+    // 值法则接线：写 op 的 per-op 值 schema = 写结局五臂（单一事实源 write-outcome.ts）。
+    const outcomeValue = payswapWriteOutcomeValueSchema.parse({
+      kind: "reconciled",
+      legs: [],
+      reconciledLegs: [],
+      finalStatus: payswapFinalStatusViewOf("settled"),
+    });
+    expect(payswapReaderBridgeValueSchemaFor("submit_provider_write").safeParse(outcomeValue).success).toBe(
+      true,
+    );
+    // 服务端恰一写 face：调用已上方面（round-trip 臂）；类型面上 options 的写方法恰
+    // submitProviderWrite 一枚 —— 第二写面在编译期不可表达（TS 面 pin 注释）。
   });
 });

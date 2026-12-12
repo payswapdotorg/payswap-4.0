@@ -56,6 +56,7 @@ import type {
   PayswapIntentEligibilityReader,
   PayswapLiveStateReader,
   PayswapOpportunityDiscovery,
+  PayswapProviderWriteExecutor,
   PayswapRouteDiscovery,
   PayswapWorkspaceOverviewReader,
   PayswapControlSurfaceReader,
@@ -128,6 +129,12 @@ export interface PayswapBrokerCoordinatorOptions {
    * 生产绑定经 reader 桥客户端到 desktop main 的 durable 控制面组装 face。
    */
   controlSurfaceReader?: PayswapControlSurfaceReader;
+  /**
+   * provider 写 seam（P8 §6）：submit_provider_write 的宿主执行面，经 boot/server 同名缝
+   * 转发到 dispatch 自有准入臂（三码门之内）。缺省 → 写 op 无执行路径（三码终态拒绝，
+   * 诚实 fail-closed）。生产绑定经 reader 桥客户端到 desktop main 的写宿主链。
+   */
+  providerWriteExecutor?: PayswapProviderWriteExecutor;
   /**
    * intent-compiler seam（P5 wave A）：compile_intent 的宿主数据面，经 boot/server 同名缝
    * 转发到 dispatch 数据路径（仍在三码门之内）。缺省 → compile 无数据路径（三码拒答，
@@ -278,6 +285,10 @@ export function createPayswapBrokerCoordinator(
         // P8 wave I-b：control-surface seam 同款条件展开转发（漏转发 = 三码终态拒绝）。
         ...(options.controlSurfaceReader !== undefined
           ? { controlSurfaceReader: options.controlSurfaceReader }
+          : {}),
+        // P8 §6：provider 写 seam 同款条件展开转发（漏转发 = 写 op 恒答三码终态拒绝）。
+        ...(options.providerWriteExecutor !== undefined
+          ? { providerWriteExecutor: options.providerWriteExecutor }
           : {}),
         sessionScopeResolver: sessionScopeFacade,
         ...(options.entityWorkspaceResolver !== undefined

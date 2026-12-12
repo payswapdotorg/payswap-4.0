@@ -301,6 +301,14 @@ import {
   type PayswapDesktopConnectionsInstallation,
 } from "./payswap/index.js";
 import { provisionDesktopCustodianBridge } from "./payswap/custodianClient.js";
+// P8 §6（New Task 写管线）：写 adapter 注册表 + Stripe 写适配层 + PSP 凭据键模板 ——
+// 写宿主链的 host 装配输入（adapter 依赖接线见 installDesktopPayswapConnections 的
+// writeExecution 注释）。
+import {
+  createPayswapProviderAdapterRegistry,
+  payswapPspSecretCredentialKey,
+} from "@zcode/shared/payswap";
+import { createStripeWriteAdapter } from "@zcode/services/node";
 import { buildPayswapReaderBridgeSpawnOptions } from "./payswap/readerBridgeSpawnOptions.js";
 
 registerLocalMediaPreviewScheme(protocol, [
@@ -2189,7 +2197,7 @@ app.whenReady().then(async () => {
   // origin + T3 financialMode live 读 + 卡面推送。通道无条件注册是安全的（无 pending
   // proposal 的事件 typed proposal_unknown，fail-closed）；受信 origin 每次解析事件前
   // 现读主窗口 URL（无窗口/空 URL = 空集 = 全拒）。
-  installDesktopPayswapApproval({
+  const payswapApprovalRegistration = installDesktopPayswapApproval({
     getMainWindowFrameUrl: () =>
       getApplicationWindowsExcludingCuaIndicator()[0]?.webContents.getURL() ?? "",
   });
@@ -2219,6 +2227,14 @@ app.whenReady().then(async () => {
   // 注册/修订的用户面（Settings → recipients）是 P8 的交付，落地前冷启动空表 =
   // 编译面诚实的 recipient 拒绝（绝不伪造证据）。
   const payswapRecipientRegistry = createPayswapRecipientEvidenceRegistry();
+  // P5 wave W（WW5）：生产 intent 证据 resolver 工厂提升为命名量 —— 意图面与 P8 §6 写
+  // 链的连接事实读取半共用同一 sender 能力推导（单一推导路径，永不两份）。
+  const payswapIntentResolvers = createPayswapProductionIntentResolvers({
+    getAccountService: async () =>
+      (await payswapConnectionsInstallation.runtime.getRuntime()).accountService,
+    now: () => new Date().toISOString(),
+    recipientRegistry: payswapRecipientRegistry,
+  });
   let payswapConnectionsInstallation: PayswapDesktopConnectionsInstallation;
   payswapConnectionsInstallation = installDesktopPayswapConnections({
     getMainWindowFrameUrl: () =>
@@ -2229,17 +2245,59 @@ app.whenReady().then(async () => {
         : {}),
       credentialCustody: process.platform === "win32" ? "custodian-required" : "legacy",
     },
-    intentResolvers: createPayswapProductionIntentResolvers({
-      getAccountService: async () =>
-        (await payswapConnectionsInstallation.runtime.getRuntime()).accountService,
-      now: () => new Date().toISOString(),
-      recipientRegistry: payswapRecipientRegistry,
-    }),
+    intentResolvers: payswapIntentResolvers,
     onWarmupError: (error) => {
       logger.warn("[payswap] connection key warmup failed (fail-safe, empty env):", error);
     },
     onInternalError: (error) => {
       logger.warn("[payswap] connection channel internal error:", error);
+    },
+    // P8 §6（New Task 写管线）：写宿主链注入面 —— grant ledger = 批准流的同一实例
+    //（单一账本）；批准裁决读批准流 proposal records；写 adapter 注册表恰一注册
+    // Stripe 写适配层（resolveCredential 经凭据服务 fail-closed 读取；resolveAccount
+    // 接 durable 规划存储 —— adapter 依赖文档的 host 侧接线）。destination 解析
+    //（providerDestinationId 的权威源）尚无生产源 —— fail-closed null（outbound 写
+    // 在规划门诚实拒绝；collection 类操作不受影响）。
+    writeExecution: {
+      grantLedger: () => payswapApprovalRegistration.host.grantLedger(),
+      approvalProposals: () => payswapApprovalRegistration.host.proposals(),
+      resolveAdapterRegistry: () => {
+        const registry = createPayswapProviderAdapterRegistry();
+        registry.register(
+          createStripeWriteAdapter({
+            resolveCredential: (slot) =>
+              createCredentialService().load(
+                payswapPspSecretCredentialKey("stripe", slot.connectedAccountId, "api-key"),
+              ),
+            resolveAccount: (idempotencyKey) => {
+              const plan = payswapConnectionsInstallation.runtime.durableState.plannedOperations.lookup(idempotencyKey);
+              return plan === null
+                ? null
+                : {
+                    connectedAccountId: plan.connectedAccountId,
+                    providerAccountId: plan.providerAccountId,
+                    environment: plan.environment,
+                  };
+            },
+          }),
+        );
+        return registry;
+      },
+      resolveConnectionFacts: async (connectionId) => {
+        const service = (await payswapConnectionsInstallation.runtime.getRuntime()).accountService;
+        const projections = await service.listConnections();
+        const projection = projections.find((row) => row.connectionId === connectionId);
+        if (projection === undefined || projection.status !== "connected") return null;
+        // sender 能力记录 = 生产 resolver 的同一推导（getOverviewData 验证读 + 类别读
+        // → wave 1 纯推导；推导降级 = null → 规划门诚实拒绝，绝不伪造能力证据）。
+        return {
+          mode: projection.mode,
+          providerId: projection.providerId,
+          status: projection.status,
+          capability: await payswapIntentResolvers.resolveSenderCapability(connectionId),
+        };
+      },
+      resolveBeneficiary: async () => null,
     },
   });
   // P2.2 slice 9（ADR-P2-2 Addendum B）：连接装配持有受监督运行时 —— 窗口 host spawn

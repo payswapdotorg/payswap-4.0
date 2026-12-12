@@ -233,6 +233,71 @@ describe("P8 §2D — P8 request references bind to the authoritative decision r
     expect(verdict.grant.authorizationId).toBe(refs.authorizationId);
   });
 
+  it("binds a consumed grant only when the idempotency key is already planned (§6 exactly-once re-ask)", () => {
+    // 缺陷修复回归钉（§6 首次端到端走通时暴露）：重问时首次执行已原子消费 grant，
+    // green 不可能再成立 —— 绑定若坚持 green，恢复决策（重放在册结局）永不可达，
+    // 重问恒被 binding_grant_missing 拒绝。plannedAlready 是 host 事实（该幂等键已在
+    // durable 规划表登记）；恢复法则在规划在册状态下永不答 submit。
+    const fixture = authorityFixture();
+    const refs = refsFromAuthority(fixture);
+    const consumed = fixture.grantRecords.map((record) =>
+      record.authorizationId === refs.authorizationId
+        ? { ...record, consumedAt: NOW_MS + 1 }
+        : record,
+    );
+    // 未声明 plannedAlready：已消费 grant 仍然拒绝（既有法则原样）。
+    const strict = verifyPayswapDecisionBinding({
+      decisionRecord: fixture.candidate,
+      refs,
+      grantRecords: consumed,
+      nowMs: NOW_MS,
+    });
+    expect(strict.kind).toBe("refused");
+    if (strict.kind === "refused") expect(strict.code).toBe("binding_grant_missing");
+
+    // 声明 plannedAlready：同一授权记录可绑（用途 = 为恢复决策复算同一指纹）。
+    const bound = verifyPayswapDecisionBinding({
+      decisionRecord: fixture.candidate,
+      refs,
+      grantRecords: consumed,
+      nowMs: NOW_MS,
+      plannedAlready: true,
+    });
+    expect(bound.kind).toBe("bound");
+    if (bound.kind !== "bound") return;
+    expect(bound.leg.legId).toBe(refs.legId);
+    expect(bound.grant.authorizationId).toBe(refs.authorizationId);
+    expect(bound.grant.consumedAt).toBe(NOW_MS + 1);
+  });
+
+  it("still refuses a re-ask whose grant record is absent or belongs to another authorization", () => {
+    // plannedAlready 不放宽归属：账本里没有该授权记录（无从复算指纹）或引用了别的
+    // authorizationId（不拿别人的授权充数）—— 都 typed 拒绝；tuple 检查原样。
+    const fixture = authorityFixture();
+    const refs = refsFromAuthority(fixture);
+    const absent = verifyPayswapDecisionBinding({
+      decisionRecord: fixture.candidate,
+      refs,
+      grantRecords: fixture.grantRecords.filter(
+        (record) => record.authorizationId !== refs.authorizationId,
+      ),
+      nowMs: NOW_MS,
+      plannedAlready: true,
+    });
+    expect(absent.kind).toBe("refused");
+    if (absent.kind === "refused") expect(absent.code).toBe("binding_grant_missing");
+
+    const foreign = verifyPayswapDecisionBinding({
+      decisionRecord: fixture.candidate,
+      refs: { ...refs, authorizationId: "auth-of-another-grant" },
+      grantRecords: fixture.grantRecords.map((record) => ({ ...record, consumedAt: NOW_MS + 1 })),
+      nowMs: NOW_MS,
+      plannedAlready: true,
+    });
+    expect(foreign.kind).toBe("refused");
+    if (foreign.kind === "refused") expect(foreign.code).toBe("binding_grant_missing");
+  });
+
   it("rejects a stale intent revision and a foreign facts digest", () => {
     const fixture = authorityFixture();
     const base = refsFromAuthority(fixture);

@@ -3647,6 +3647,9 @@ export {
   createPayswapProviderReadBackPort,
   verifyPayswapDecisionBinding,
   buildPayswapExecutionAttemptInput,
+  type PayswapExecutionBindingRefs,
+  type PayswapExecutionBindingRefusalCode,
+  type PayswapExecutionBindingVerdict,
   PAYSWAP_EXECUTION_BINDING_REFUSAL_CODES,
   PAYSWAP_LEG_BRIDGE_FAILURE_CODES,
   PAYSWAP_READ_BACK_BRIDGE_NOTE_PREFIX,
@@ -3655,6 +3658,16 @@ export {
   type PayswapPlannedOperationStore,
   type PayswapProviderLegPortDeps,
   type PayswapProviderReadBackPortDeps,
+} from "#src/payswap/index.js";
+// PaySwap P8 §6 (New Task write pipe): the Stripe write adapter (provider mapping half;
+// credential/account resolution dependencies are injected by the assembly side) and the
+// durable planned-operation replay anchor digest (the §2C fingerprint space).
+export {
+  createStripeWriteAdapter,
+  PAYSWAP_STRIPE_WRITE_OPERATIONS,
+  planDigestOf,
+  type PayswapStripeCredentialSlot,
+  type PayswapStripeWriteDependencies,
 } from "#src/payswap/index.js";
 
 

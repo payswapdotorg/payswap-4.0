@@ -6,9 +6,11 @@ import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import {
+  PAYSWAP_OPERATION_CONTRACT_VERSION,
   canonicalJsonStringify,
   exportPublicKeyBase64,
   mintBrokerBootState,
+  payswapLegIdempotencyKey,
   requestLineDigest,
   type PayswapBrokerBootState,
   type PayswapBrokerOp,
@@ -92,6 +94,43 @@ function bootMaterial(): { bootState: PayswapBrokerBootState; tuple: Record<stri
       PAYSWAP_BROKER_HOST_ID: bootState.hostId,
       PAYSWAP_BROKER_VERIFY_KEY: exportPublicKeyBase64(bootState.keyPair.publicKey),
     },
+  };
+}
+
+/**
+ * P8 §6 写工具的 **schema 合法**请求（契约闭集内；引用全为 host 铸造事实的占位）。
+ * 1:1 表曾缺写工具的输入行 —— 工具被以空参数调用，在工具面即被 SDK 以协议错误拒收，
+ * `payswap_submit_provider_write → submit_provider_write` 的 op 映射从未被证明（#181 CI）。
+ */
+function validWriteRequest(): Record<string, unknown> {
+  const intent = {
+    intentId: "01926f1a-7c3b-7e21-8a9b-4c1d2e3f4a5b",
+    intentRevision: 1,
+    routeId: "rt-standalone",
+    legId: "leg-standalone",
+    factsDigest: "facts-standalone",
+  };
+  return {
+    contractVersion: PAYSWAP_OPERATION_CONTRACT_VERSION,
+    operation: "transfers.create",
+    provider: "stripe",
+    environment: "sandbox",
+    principal: { principalId: "prn-standalone", workspaceId: "ws-standalone" },
+    account: { connectionId: "conn-standalone", providerAccountId: "acct_1", capabilityRevision: 3 },
+    subject: {
+      kind: "outbound",
+      money: { value: "60.00", currency: "USD" },
+      beneficiary: { beneficiaryId: "party-w2", revision: 2 },
+    },
+    fees: { basis: "none", amount: { value: "0.00", currency: "USD" }, disclosedAt: "2026-12-11T12:00:00.000Z" },
+    intent,
+    authorization: { authorizationId: "auth-standalone", grantId: "auth-standalone", grantSequence: 1 },
+    approval: { approvalId: "apv-standalone", cardDigest: "0".repeat(64) },
+    idempotency: {
+      key: payswapLegIdempotencyKey({ intentId: intent.intentId, intentRevision: 1 }, intent.legId),
+      derivationVersion: 1,
+    },
+    requestedAt: "2026-12-11T12:00:00.000Z",
   };
 }
 
@@ -264,7 +303,7 @@ describe("payswap plugin bridge wiring (contract §0 migration, §6.2, §7.1; AD
     expect(sent.instanceId).toBe(tuple.PAYSWAP_BROKER_INSTANCE_ID);
   });
 
-  it("bridge mode: every tool maps 1:1 onto its operation (§7.1 closed table, versioned op-7 extension)", async () => {
+  it("bridge mode: every tool maps 1:1 onto its operation (§7.1 closed table, versioned op-7 + op-8 extensions)", async () => {
     const peer = await startTestPeer();
     activePeer = peer;
     const { bootState, tuple } = bootMaterial();
@@ -290,6 +329,8 @@ describe("payswap plugin bridge wiring (contract §0 migration, §6.2, §7.1; AD
       payswap_get_execution_status: { executionId: "e-1" },
       payswap_get_account_overview: {},
       payswap_get_control_surface: {},
+      // P8 §6：写工具带 schema 合法的请求 —— 请求契约 1:1 原样过桥（params = 请求本体）。
+      payswap_submit_provider_write: validWriteRequest(),
     };
     for (const tool of TOOL_NAMES) {
       const result = await connection.client.callTool({
@@ -308,7 +349,11 @@ describe("payswap plugin bridge wiring (contract §0 migration, §6.2, §7.1; AD
       "get_control_surface",
       "get_execution_status",
       "request_authorization",
+      "submit_provider_write",
     ]);
+    // 写请求过桥 1:1：params 恰为调用方给出的请求本体（桥永不改写、永不补字段）。
+    const writeLine = peer.requests.map((line) => JSON.parse(line) as Record<string, unknown>).find((line) => line.op === "submit_provider_write");
+    expect(writeLine?.params).toEqual(validWriteRequest());
   });
 
   it("bridge mode without a session hint: typed bridge_failure(session_hint_missing) — never a business refusal", async () => {

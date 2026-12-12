@@ -38,7 +38,7 @@ const GATEWAY_SERVER_KEY = "plugin:payswap:gateway";
 
 // 预期的外部契约（与 payswap-plugin/contract.ts 的单一事实源机械一致；此处内联，
 // 让断言独立于被测插件包——ios-simulator 内联 fixture 的同款纪律）。
-const SEVEN_TOOLS = [
+const EIGHT_TOOLS = [
   "payswap_check_eligibility",
   "payswap_compile_intent",
   "payswap_discover_routes",
@@ -46,6 +46,8 @@ const SEVEN_TOOLS = [
   "payswap_get_control_surface",
   "payswap_get_execution_status",
   "payswap_request_authorization",
+  // P8 §6：唯一能经 host 执行权威动钱的工具（写面 —— 不带 readOnlyHint）。
+  "payswap_submit_provider_write",
 ];
 const THREE_SURFACE_URIS = [
   "ui://payswap/evidence.html",
@@ -228,7 +230,7 @@ describe("payswap official-plugin launch path (definition → build → seed →
     const client = await connectGateway(false, "payswap-launch-s1");
     try {
       const tools = await client.listTools();
-      expect(tools.tools.map((tool) => tool.name).sort()).toEqual(SEVEN_TOOLS);
+      expect(tools.tools.map((tool) => tool.name).sort()).toEqual(EIGHT_TOOLS);
 
       // 未 opt-in（S1）：数据读取与意图编译都拒绝，信封永不携带账户信息。
       const refusals = await Promise.all([
@@ -275,7 +277,7 @@ describe("payswap official-plugin launch path (definition → build → seed →
     const client = await connectGateway(true, "payswap-launch-s2");
     try {
       const tools = await client.listTools();
-      expect(tools.tools.map((tool) => tool.name).sort()).toEqual(SEVEN_TOOLS);
+      expect(tools.tools.map((tool) => tool.name).sort()).toEqual(EIGHT_TOOLS);
       // 已 opt-in、尚无已连接账户（Wave 1 无 broker）：not_connected（S2），仍无任何数据。
       const result = await client.callTool({
         arguments: {},

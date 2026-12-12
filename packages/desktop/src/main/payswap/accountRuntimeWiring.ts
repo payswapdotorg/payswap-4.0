@@ -77,6 +77,7 @@ import type {
   PayswapParticipantCapabilityEvidence,
   PayswapRouteParticipantOffer,
 } from "@zcode/shared/payswap";
+import type { PayswapFinancialIntent } from "@zcode/services/node";
 import {
   createPayswapAccountRuntime,
   createPayswapControlSurfaceAssembly,
@@ -95,6 +96,10 @@ import {
 import { randomBytes } from "node:crypto";
 import { warmupPayswapPspRuntimeEnv, type PayswapPspWarmupResult } from "./accountWarmup.js";
 import type { PayswapPspKeyStore } from "./pspCredentialKeyStore.js";
+import {
+  createPayswapProviderWriteFace,
+  type PayswapDesktopWriteExecutionDependencies,
+} from "./writeExecutionFace.js";
 
 /** host 从已解析会话解析出的意图作用域（D4 —— 永不来自模型输入）。 */
 export interface PayswapDesktopIntentScopeResolution {
@@ -123,6 +128,15 @@ export interface PayswapDesktopIntentResolvers {
   resolveParticipantOffers?: (routeId: string) => readonly PayswapRouteParticipantOffer[];
   /** wave V4 —— FX 换算证据读取半；缺席 = 诚实空。 */
   resolveFxConversions?: () => readonly PayswapRouteFxConversionEvidence[];
+  /**
+   * P8 §6（New Task 写管线）—— wave V7 跨主体聚合读取半的 desktop 透传：其他主体
+   * 在其自身 scope 已声明的 send intent（宿主聚合权威的读取半）。缺席 = 单主体
+   * 诚实空（desktop 生产边界维持 —— New Task 写路径经由它看到对手方义务）。
+   */
+  resolveCounterpartyIntents?: () => readonly {
+    readonly intent: PayswapFinancialIntent;
+    readonly scope: { readonly principalId: string; readonly workspaceKey: string };
+  }[];
 }
 
 export interface PayswapDesktopIntentRuntimeOptions {
@@ -194,6 +208,13 @@ export interface PayswapDesktopAccountRuntimeOptions {
    * 验证答 unable-to-verify 直到显式 provision）。
    */
   protocolTrustContext?: PayswapProtocolTrustContext;
+  /**
+   * P8 §6（New Task 写管线）—— 写宿主链的 host 注入面（grant ledger 读取半 = 批准流
+   * 的同一实例、批准流 proposal records、写 adapter 注册表、连接/recipient 权威读取半）。
+   * 在位 → 桥的 `submitProviderWrite` face 接线（服务端**唯一**写面 —— 永不第二个）；
+   * 缺席 → 写面不接线（桥的诚实 reader_error —— 配置事实，桥法则 4）。
+   */
+  writeExecution?: PayswapDesktopWriteExecutionDependencies;
 }
 
 export interface PayswapDesktopAccountRuntime {
@@ -295,6 +316,13 @@ export function createPayswapDesktopAccountRuntime(
           resolveParticipantOffers: (routeId) =>
             intentResolvers.resolveParticipantOffers?.(routeId) ?? [],
           resolveFxConversions: () => intentResolvers.resolveFxConversions?.() ?? [],
+          // P8 §6：wave V7 跨主体聚合读取半透传（缺席 = 单主体诚实空 —— P6 记录边界）。
+          ...(intentResolvers.resolveCounterpartyIntents === undefined
+            ? {}
+            : {
+                resolveCounterpartyIntents: () =>
+                  intentResolvers.resolveCounterpartyIntents!(),
+              }),
           now: intentNowSource,
           idMinter: options.intentRuntimeOptions?.idMinter ?? mintPayswapIntentId,
           ...(options.intentRuntimeOptions?.stalenessMs !== undefined
@@ -435,6 +463,24 @@ export function createPayswapDesktopAccountRuntime(
           };
           return wireResult;
         },
+        // P8 §6（New Task 写管线）：submitProviderWrite face —— 本桥服务端的**唯一**写面
+        // （桥请求闭集恰一个写 op 1:1；服务端永不接受第二个写面）。writeExecution 缺席 =
+        // 写面不接线（桥的诚实 reader_error）。face 内先过属主门，再按 host 链组合
+        // （绑定 → 规划 → 恢复 → 租约 → durable put → saga → 读回对账 → 五臂结局）。
+        ...(options.writeExecution === undefined
+          ? {}
+          : {
+              submitProviderWrite: (request, context) =>
+                createPayswapProviderWriteFace({
+                  writeExecution: options.writeExecution!,
+                  intentRuntime,
+                  durableState: () => getDurableState(),
+                })(request, {
+                  sessionId: context.sessionId,
+                  principalId: context.resolvedScope.principalId,
+                  workspaceKey: context.resolvedScope.workspaceKey,
+                }),
+            }),
         ...(intentRuntime === null
           ? {}
           : {

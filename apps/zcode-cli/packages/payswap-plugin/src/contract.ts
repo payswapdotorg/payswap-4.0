@@ -17,7 +17,7 @@ export const PANEL_MIME_TYPE = "text/html;profile=mcp-app";
 /** manifest `userConfig.financialWorkspace` 经 `${user_config.financialWorkspace}` 注入的 env 键。 */
 export const FINANCIAL_WORKSPACE_ENV = "PAYSWAP_FINANCIAL_WORKSPACE";
 
-/** 六读工具 + P8 §6/§I-b 扩展工具（交付物 05 §9；2026-12-08 七 + 2026-12-09 八）；顺序即注册顺序。 */
+/** 六读工具 + P8 §I-b 控制面工具（第七）+ P8 §6 写工具（第八，唯一非只读）（交付物 05 §9）；顺序即注册顺序。 */
 export const TOOL_NAMES = [
   "payswap_compile_intent",
   "payswap_check_eligibility",
@@ -27,6 +27,8 @@ export const TOOL_NAMES = [
   "payswap_get_account_overview",
   // P8 wave I-b（2026-12-09）：闭集第八 op 的工具面（payswap_ 前缀 1:1 ——§7.1）。
   "payswap_get_control_surface",
+  // P8 §6（New Task 写管线）：闭集第七 op 的工具面 —— 唯一非只读工具（payswap_ 前缀 1:1 ——§7.1）。
+  "payswap_submit_provider_write",
 ] as const;
 export type PayswapToolName = (typeof TOOL_NAMES)[number];
 

@@ -187,6 +187,12 @@ export interface PayswapDesktopApprovalHost {
   /** 审计/测试观察面。 */
   proposals(): readonly PayswapProposalRecord[];
   grants(): readonly PayswapGrantRecord[];
+  /**
+   * P8 §6（New Task 写管线）：配对 grant ledger 的读取半 —— 写宿主链的 authority/saga
+   * 用**同一实例**（单一账本；永不新建第二个）。只读消费面（records/authorizeOperation）；
+   * 铸造仍只经 approval flow。
+   */
+  grantLedger(): PayswapGrantLedger;
   /** enforcement seam 的进程内观察面（P7 executor 接线前）。 */
   authorizeOperation(input: {
     authorizationId?: string;
@@ -271,6 +277,10 @@ export function createPayswapDesktopApprovalHost(
 
     grants() {
       return ledgerHandle.ledger.records();
+    },
+
+    grantLedger() {
+      return ledgerHandle.ledger;
     },
 
     authorizeOperation(input) {

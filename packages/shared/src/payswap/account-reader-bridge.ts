@@ -57,6 +57,14 @@
  * 触达 desktop main 的统一工作区概览 face —— 它是**首个携带 host 解析 scope 的账户读
  * 面**（resolved-not-asserted：desktop main 没有会话 oracle，scope 由 agent host 解析后
  * 跨桥；桥不改写不裁决）；值法则 = `payswapWorkspaceOverviewSchema`（wave A wire 逐字）。
+ *
+ * P8 §6（handoff TL 设计 —— New Task 写管线）：`submit_provider_write` 是本桥的**唯一写
+ * 面**（读操作留在既有读 op；写操作恰一个 op + 恰一个服务端 face —— 「服务端永不接受
+ * 第二个写面」的闭集实现）：请求 deep 校验 = P8 请求契约本体（`payswapOperationRequestSchema`
+ * —— closed strict；无 raw endpoint 参数、无凭据），响应值法则 = `payswapWriteOutcomeValueSchema`
+ * （shared write-outcome.ts 五臂）。写面可选：缺席时对已过形状校验的写请求答诚实
+ * `reader_error`（法则 4 同款 —— 配置事实，不伪装 timeout）。桥不裁决写路径的任何业务门
+ * （三码/审批/规划）—— 它们住 dispatch 与 desktop host 链；桥只做形状校验与值透传。
  */
 
 import { z } from "zod";
@@ -68,13 +76,7 @@ import {
   payswapAccountOverviewDetailSchema,
   type PayswapAccountOverviewDetail,
 } from "./account-data.js";
-import { payswapEligibilityAnswerSchema } from "./eligibility-answer.js";
-import { payswapEligibilityQuerySchema } from "./eligibility-query.js";
-import { PAYSWAP_INTENT_REFUSAL_CODES } from "./intent-codes.js";
-import {
-  payswapOpportunityDiscoverySchema,
-  type PayswapOpportunityDiscoveryWireData,
-} from "./opportunity.js";
+import { type PayswapOpportunityDiscoveryWireData } from "./opportunity.js";
 import {
   payswapIntentCompileParamsSchema,
   type PayswapIntentCheckData,
@@ -93,6 +95,13 @@ import {
   payswapControlSurfaceParamsSchema,
   type PayswapControlSurfaceAssembleResultWire,
 } from "./control-surface.js";
+import { payswapOperationRequestSchema, type PayswapOperationRequest } from "./operation-contract.js";
+import { payswapWriteOutcomeValueSchema, type PayswapWriteOutcomeWire } from "./write-outcome.js";
+import {
+  payswapReaderBridgeIntentCheckValueSchema,
+  payswapReaderBridgeIntentCompileValueSchema,
+  payswapReaderBridgeOpportunityValueSchema,
+} from "./account-reader-bridge-intent-values.js";
 
 // ---------------------------------------------------------------------------
 // 消息闭集（法则 1）
@@ -112,6 +121,7 @@ const opSchema = z.enum([
   "workspace_overview",
   // P8 wave I-b-1：控制面读缝 op（additive 版本化臂 —— workspace_overview 同款）。
   "control_surface",
+  "submit_provider_write",
 ]);
 const sessionIdSchema = z.string().min(1);
 
@@ -205,6 +215,20 @@ export type PayswapReaderBridgeRequest =
       readonly sessionId: string;
       readonly resolvedScope: PayswapResolvedIntentScope;
       readonly intentIds?: readonly string[];
+    }
+  | {
+      /**
+       * P8 §6（New Task 写管线）：provider 写请求 —— 本桥的**唯一写面**。`request`
+       * 深校验 = P8 请求契约本体（closed strict —— dispatch 已先过同一 schema，
+       * 生产通路永不见此分支）；写路径的业务门（三码/审批/规划/租约）住 dispatch
+       * 与 desktop host 链，桥零裁决。
+       */
+      readonly kind: typeof PAYSWAP_READER_BRIDGE_REQUEST_KIND;
+      readonly callId: string;
+      readonly op: "submit_provider_write";
+      readonly sessionId: string;
+      readonly resolvedScope: PayswapResolvedIntentScope;
+      readonly request: PayswapOperationRequest;
     };
 
 /** 响应信封携带的 op 闭集（与请求 op 同集 —— 中继不读，两端各校）。 */
@@ -216,7 +240,8 @@ type PayswapReaderBridgeOp =
   | "discover_routes"
   | "discover_opportunities"
   | "workspace_overview"
-  | "control_surface";
+  | "control_surface"
+  | "submit_provider_write";
 
 export type PayswapReaderBridgeResponse =
   | {
@@ -348,6 +373,17 @@ export const payswapReaderBridgeRequestSchema = z.discriminatedUnion("op", [
       intentIds: payswapControlSurfaceParamsSchema.shape.intentIds,
     })
     .strict(),
+  // P8 §6：写请求 —— request 深校验 = P8 请求契约本体（单一事实源内嵌，永不复制）。
+  z
+    .object({
+      kind: z.literal(PAYSWAP_READER_BRIDGE_REQUEST_KIND),
+      callId: callIdSchema,
+      op: z.literal("submit_provider_write"),
+      sessionId: sessionIdSchema,
+      resolvedScope: payswapResolvedIntentScopeSchema,
+      request: payswapOperationRequestSchema,
+    })
+    .strict(),
 ]);
 
 /**
@@ -384,101 +420,16 @@ export const payswapReaderBridgeOverviewValueSchema = z.array(
 export const payswapReaderBridgeDetailValueSchema = payswapAccountOverviewDetailSchema;
 
 // ---------------------------------------------------------------------------
-// P5 wave A —— intent 值法则（叶子 schema 单一事实源复用；形状的 TS 单一事实源是
-// shared operations.ts 的接口 —— 本节只是传输校验层，永不改写语义）
+// P5 wave A —— intent 值法则（compile / check / discover 的传输校验层）。住在
+// account-reader-bridge-intent-values.ts（P8 §6 写面入桥后本文件越过 800 行架构
+// 上限 —— 拆分不改公开导出面：同名再导出）。
 // ---------------------------------------------------------------------------
 
-const clarificationRequestsValueSchema = z.array(
-  z.object({ field: z.string().min(1), reason: z.string().min(1) }).strict(),
-);
-
-const intentRefusalValueSchema = z
-  .object({
-    code: z.enum(PAYSWAP_INTENT_REFUSAL_CODES),
-    message: z.string().min(1),
-  })
-  .strict();
-
-const intentCompiledSummaryValueSchema = z
-  .object({
-    kind: z.string().min(1),
-    amount: z.object({ value: z.string().min(1), currency: z.string().min(3).max(3) }).strict(),
-    purpose: z.string().min(1),
-    operation: z.string().min(1),
-    recipientId: z.string().min(1),
-    sender: z.object({ providerId: z.string().min(1), connectionId: z.string().min(1) }).strict(),
-    rail: z.string().min(1).optional(),
-    deadline: z.string().min(1).optional(),
-    maxTotalCost: z
-      .object({ value: z.string().min(1), currency: z.string().min(3).max(3) })
-      .strict()
-      .optional(),
-  })
-  .strict();
-
-/** compile 响应值法则（三臂 union —— 与 dispatch seam 输出同形，法则 2 透传）。 */
-export const payswapReaderBridgeIntentCompileValueSchema = z.discriminatedUnion("kind", [
-  z
-    .object({
-      kind: z.literal("compiled"),
-      intentId: z.string().min(1),
-      summary: intentCompiledSummaryValueSchema,
-      eligibilityQuery: payswapEligibilityQuerySchema,
-    })
-    .strict(),
-  z
-    .object({
-      kind: z.literal("clarification"),
-      requests: clarificationRequestsValueSchema,
-    })
-    .strict(),
-  z
-    .object({
-      kind: z.literal("refused"),
-      refusal: z.union([
-        intentRefusalValueSchema,
-        z.object({ code: z.literal("intent_unknown"), message: z.string().min(1) }).strict(),
-      ]),
-    })
-    .strict(),
-]);
-
-/** check_eligibility 响应值法则（含 intent_unknown 拒绝值 —— 法则 2 透传）。 */
-export const payswapReaderBridgeIntentCheckValueSchema = z.discriminatedUnion("kind", [
-  z
-    .object({
-      kind: z.literal("eligibility"),
-      answer: payswapEligibilityAnswerSchema,
-    })
-    .strict(),
-  z
-    .object({
-      kind: z.literal("clarification"),
-      requests: clarificationRequestsValueSchema,
-    })
-    .strict(),
-  z
-    .object({
-      kind: z.literal("refused"),
-      refusal: z.object({ code: z.literal("intent_unknown"), message: z.string().min(1) }).strict(),
-    })
-    .strict(),
-]);
-
-/**
- * P6 wave O/O2 —— discover_opportunities 响应值法则（叶子 schema 单一事实源复用
- * = shared opportunity.ts 的 `payswapOpportunityDiscoverySchema`；refused 臂 =
- * intent_unknown —— 与 route 面同款透传）。
- */
-export const payswapReaderBridgeOpportunityValueSchema = z.discriminatedUnion("kind", [
-  payswapOpportunityDiscoverySchema,
-  z
-    .object({
-      kind: z.literal("refused"),
-      refusal: z.object({ code: z.literal("intent_unknown"), message: z.string().min(1) }).strict(),
-    })
-    .strict(),
-]);
+export {
+  payswapReaderBridgeIntentCompileValueSchema,
+  payswapReaderBridgeIntentCheckValueSchema,
+  payswapReaderBridgeOpportunityValueSchema,
+} from "./account-reader-bridge-intent-values.js";
 
 // ---------------------------------------------------------------------------
 // 端口结构面（法则 7：IO 全注入 —— Electron MessagePortMain / MessagePort 由装配
@@ -545,6 +496,14 @@ export const PAYSWAP_READER_BRIDGE_DEFAULT_WORKSPACE_TIMEOUT_MS = 300_000;
 /** control surface 面的缩放缺省（ms；P8 wave I-b 桥时限 —— 纯本地 durable 读；调整需实测记录）。 */
 export const PAYSWAP_READER_BRIDGE_DEFAULT_CONTROL_SURFACE_TIMEOUT_MS = 60_000;
 
+/**
+ * 写面的缩放缺省（ms；P8 §6）—— 该面 = 规划/绑定（本地 durable 读，毫秒级）+ provider
+ * 提交（adapter 时限 ≤20 s 量级）+ 权威读回（逐腿 ≤20 s）+ 对账（本地追加）。有界的
+ * 5 分钟：覆盖多腿提交+读回的最坏情形或远多于此的正常时延。更慢的写以诚实 `timeout`
+ * 收场（提交侧幂等键在册 —— 调用方读回重问，绝不重提交），永不挂死。
+ */
+export const PAYSWAP_READER_BRIDGE_DEFAULT_WRITE_TIMEOUT_MS = 300_000;
+
 export function payswapReaderBridgeValueSchemaFor(op: PayswapReaderBridgeRequest["op"]): z.ZodType {
   switch (op) {
     case "overview":
@@ -564,6 +523,9 @@ export function payswapReaderBridgeValueSchemaFor(op: PayswapReaderBridgeRequest
       return payswapWorkspaceOverviewSchema;
     case "control_surface":
       return payswapControlSurfaceAssembleResultSchema;
+    case "submit_provider_write":
+      // P8 §6：值法则 = 写结局五臂（dispatch 数据半与 desktop host 链同一份）。
+      return payswapWriteOutcomeValueSchema;
   }
 }
 
@@ -622,6 +584,16 @@ export interface PayswapReaderBridgeServerOptions {
     input: { intentIds?: readonly string[] },
     context: { sessionId: string; resolvedScope: PayswapResolvedIntentScope },
   ): Promise<PayswapControlSurfaceAssembleResultWire>;
+  /**
+   * P8 §6（New Task 写管线）：provider 写 face —— 本桥的**唯一写面**（服务端永不接受
+   * 第二个写面：请求 op 闭集恰一个写 op，本 options 恰一个写方法 —— 二者 1:1）。缺席
+   * 语义同其它可选 face：诚实 `reader_error`（配置事实，法则 4）。context 携带跨桥的
+   * host 解析 scope（desktop host 链的 principal/workspace 来源 —— 解析-not-声明）。
+   */
+  submitProviderWrite?(
+    request: PayswapOperationRequest,
+    context: { sessionId: string; resolvedScope: PayswapResolvedIntentScope },
+  ): Promise<PayswapWriteOutcomeWire>;
 }
 
 export interface PayswapReaderBridgeServer {
@@ -738,6 +710,24 @@ export function servePayswapReaderBridge(
               parsed.intentIds === undefined ? {} : { intentIds: parsed.intentIds },
               { sessionId: parsed.sessionId, resolvedScope: parsed.resolvedScope },
             );
+          } else if (parsed.op === "submit_provider_write") {
+            if (options.submitProviderWrite === undefined) {
+              // P8 §6：写 face 未接线是配置事实 —— 诚实 reader_error（法则 4 同款；
+              // 不伪装 timeout，让配置缺口操作员可见）。
+              options.port.post({
+                kind: PAYSWAP_READER_BRIDGE_RESPONSE_KIND,
+                callId: parsed.callId,
+                op: parsed.op,
+                ok: false,
+                code: "reader_error",
+                message: "provider write face is not wired on this bridge server",
+              });
+              return;
+            }
+            value = await options.submitProviderWrite(parsed.request, {
+              sessionId: parsed.sessionId,
+              resolvedScope: parsed.resolvedScope,
+            });
           } else {
             if (options.intentOpportunityReader === undefined) {
               options.port.post({

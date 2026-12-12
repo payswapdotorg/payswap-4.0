@@ -200,6 +200,24 @@ function callSiteOptionsObject(sourceFile: ts.SourceFile, callName: string): ts.
   return optionsArg && ts.isObjectLiteralExpression(optionsArg) ? optionsArg : undefined;
 }
 
+/** 同文件内 `const <name> = <initializer>` 的初始化式文本（无此声明 = undefined）。 */
+function declaratorInitializerOf(sourceFile: ts.SourceFile, name: string): string | undefined {
+  let initializer: ts.Expression | undefined;
+  const visit = (node: ts.Node): void => {
+    if (
+      ts.isVariableDeclaration(node) &&
+      ts.isIdentifier(node.name) &&
+      node.name.text === name &&
+      node.initializer !== undefined
+    ) {
+      initializer = node.initializer;
+    }
+    ts.forEachChild(node, visit);
+  };
+  ts.forEachChild(sourceFile, visit);
+  return initializer?.getText(sourceFile);
+}
+
 describe("desktop production assembly wiring law (P5 wave W, source law)", () => {
   it(
     "WW5 (RED at base: the bootstrap drops intentResolvers on the floor) — installDesktopPayswapConnections forwards intentResolvers into the supervised account runtime",
@@ -233,8 +251,20 @@ describe("desktop production assembly wiring law (P5 wave W, source law)", () =>
         (prop) => prop.name?.getText(sourceFile) === "intentResolvers",
       );
       expect(resolverProp).toBeDefined();
-      if (!resolverProp) return;
-      expect(resolverProp.getText(sourceFile)).toContain("createPayswapProductionIntentResolvers(");
+      if (!resolverProp || !ts.isPropertyAssignment(resolverProp)) return;
+      // 法则的实质：main entry 供给的恒是**生产工厂**。形态二选一 —— 行内调用，或
+      //（P8 §6）提升为同文件的命名量：写链的连接事实读取半与意图面共用同一 sender
+      // 能力推导（单一推导路径，永不两份）。命名量必须在同文件内由同一工厂初始化
+      // —— 提升为手写替身 / 别的工厂仍然红。
+      const initializer = resolverProp.initializer;
+      if (!ts.isIdentifier(initializer)) {
+        expect(initializer.getText(sourceFile)).toContain("createPayswapProductionIntentResolvers(");
+        return;
+      }
+      const declared = declaratorInitializerOf(sourceFile, initializer.text);
+      expect(declared).toBeDefined();
+      if (declared === undefined) return;
+      expect(declared).toContain("createPayswapProductionIntentResolvers(");
     },
   );
 

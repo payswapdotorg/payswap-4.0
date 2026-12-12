@@ -67,11 +67,13 @@ import {
   type PayswapConnectionStatusProjection,
   type PayswapControlSurfaceReadOutcome,
   type PayswapIntentCheckData,
+  type PayswapOperationRequest,
   type PayswapOpportunityDiscoveryWireData,
   type PayswapRouteDiscoveryWireData,
   type PayswapWorkspaceOverviewWire,
   type PayswapIntentCompileData,
   type PayswapIntentCompileParams,
+  type PayswapWriteOutcomeWire,
 } from "@zcode/shared/payswap";
 
 /** broker 观察到的 live 金融模式状态（§7.3 live 读，非子进程 env 快照）。 */
@@ -172,6 +174,20 @@ export type PayswapControlSurfaceReader = (
   input: { intentIds?: readonly string[] },
   context: PayswapRequestContext,
 ) => Promise<PayswapControlSurfaceReadOutcome>;
+/**
+ * P8 §6（New Task 写管线）：`submit_provider_write` 的宿主写 seam —— 本 broker 的唯一
+ * 写路径。输入是**已过 per-op strict schema 的解析请求**（P8 请求契约本体 —— dispatch
+ * 表已先拒形状违例；无 raw endpoint 参数、无凭据键），输出是写结局五臂 wire
+ * （shared write-outcome.ts）。与 reader seams 同门：仅当三码法则已判定 enabled +
+ * opted-in（not_connected 终态且状态**实读**）时被咨询；缺省（seam 缺席）→ 三码拒绝
+ * （诚实 fail-closed —— 写路径永不因 seam 缺席而伪装其它语义）；抛错 → internal_error
+ * （§6.3，无细节外泄）。写路径的业务门（审批/绑定/规划/租约）全部住 desktop host 链
+ * —— dispatch 只做准入（三码）与委托。
+ */
+export type PayswapProviderWriteExecutor = (
+  request: PayswapOperationRequest,
+  context: PayswapRequestContext,
+) => Promise<PayswapWriteOutcomeWire>;
 
 /**
  * P5 wave A：context.sessionId 是 §8 已解析 hint 的透传 —— scope 裁决住 host
@@ -251,6 +267,11 @@ export interface PayswapBrokerDispatchOptions {
   workspaceOverviewReader?: PayswapWorkspaceOverviewReader;
   /** control-surface seam（P8 wave I-b；缺省 → 三码终态拒绝，诚实 fail-closed）。 */
   controlSurfaceReader?: PayswapControlSurfaceReader;
+  /**
+   * provider 写 seam（P8 §6；缺省 → submit_provider_write 无执行路径，三码拒绝诚实
+   * fail-closed）。仅当三码法则已判定 enabled + opted-in 且状态**实读**时被咨询。
+   */
+  providerWriteExecutor?: PayswapProviderWriteExecutor;
 }
 
 export interface PayswapBrokerDispatch {
@@ -280,6 +301,7 @@ export function createPayswapBrokerDispatch(
   const opportunityDiscovery = options.opportunityDiscovery;
   const workspaceOverviewReader = options.workspaceOverviewReader;
   const controlSurfaceReader = options.controlSurfaceReader;
+  const providerWriteExecutor = options.providerWriteExecutor;
   return {
     async resolveRequest(request, context) {
       const schema = PAYSWAP_OPERATION_PARAMS_SCHEMAS[request.op as PayswapBrokerOp];
@@ -314,6 +336,39 @@ export function createPayswapBrokerDispatch(
           : !state.financialWorkspace
             ? "not_opted_in"
             : "not_connected";
+      }
+      // P8 §6（New Task 写管线）：写路径的自有准入臂 —— **在 reader fallbacks 之前**，
+      // 不进入三码 reader 臂结构。准入 = 三码法则原样（disabled_revocation →
+      // financial_mode_disabled；未实读 → not_connected 缺省；未 opt-in → not_opted_in），
+      // 拒绝时按惯例答三码业务拒绝。数据路径前提（与 intent seams 同门）：三码终态
+      // not_connected 且状态实读 + seam 在位 + §8 解析 outcome 在位（无解析 outcome =
+      // 臂不可达 —— 永不从 params 采纳 scope；答三码终态拒绝，workspace 臂同款）。
+      if (request.op === "submit_provider_write") {
+        if (
+          code !== "not_connected" ||
+          !stateWasRead ||
+          providerWriteExecutor === undefined ||
+          request.workspaceKey === undefined
+        ) {
+          return {
+            kind: "dispatched",
+            body: { ok: true, seq: request.seq, data: payswapBusinessRefusal(code) },
+          };
+        }
+        let data: PayswapWriteOutcomeWire;
+        try {
+          data = await providerWriteExecutor(params.data as PayswapOperationRequest, {
+            sessionId: request.sessionId,
+            workspaceKey: request.workspaceKey,
+          });
+        } catch {
+          // 写 seam 故障 = 未预期的 host 侧失败：typed internal_error，无细节外泄（§6.3）。
+          return { kind: "refused", code: "internal_error", retryable: false };
+        }
+        return {
+          kind: "dispatched",
+          body: { ok: true, seq: request.seq, data },
+        };
       }
       // P8 wave A2：workspace 臂 —— params 已过 per-op strict schema（互斥 / 重复 / 上限
       // 都已在此前拒为 request_invalid）。臂要求 seam 在位 + host 解析的 workspaceKey

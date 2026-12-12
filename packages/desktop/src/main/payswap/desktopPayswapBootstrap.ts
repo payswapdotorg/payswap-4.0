@@ -49,6 +49,7 @@ import {
   type PayswapDesktopIntentResolvers,
   type PayswapDesktopIntentRuntimeOptions,
 } from "./accountRuntimeWiring.js";
+import type { PayswapDesktopWriteExecutionDependencies } from "./writeExecutionFace.js";
 import { createPayswapReaderBridgePortMinter } from "./accountReaderBridgeEntry.js";
 import {
   createPayswapPspKeyStore,
@@ -170,6 +171,12 @@ export interface InstallDesktopPayswapConnectionsOptions {
    * 生产缺省 fail-closed 空集（全部验证答 unable-to-verify 直到显式 provision）。
    */
   protocolTrustContext?: PayswapProtocolTrustContext;
+  /**
+   * P8 §6（New Task 写管线）—— 写宿主链的 host 注入面（同名转发进受监督运行时；
+   * 缺席 = 写面不接线 —— 桥的诚实 reader_error）。grant ledger 必须是批准流的
+   * 同一实例（单一账本）。
+   */
+  writeExecution?: PayswapDesktopWriteExecutionDependencies;
   /** ipcMain（缺省 = Electron ipcMain；测试注入面）。 */
   ipcMain?: Pick<IpcMain, "handle" | "removeHandler">;
   /** 预热/internal 故障观察面（fail-safe 降级不抛出；此处可见）。 */
@@ -247,6 +254,8 @@ export function installDesktopPayswapConnections(
     ...(options.protocolTrustContext !== undefined
       ? { protocolTrustContext: options.protocolTrustContext }
       : {}),
+    // P8 §6：写宿主链注入面同名转发（缺席 = 写面不接线，桥的诚实 reader_error）。
+    ...(options.writeExecution !== undefined ? { writeExecution: options.writeExecution } : {}),
   });
   const registration = installPayswapDesktopConnectionIpc({
     ipcMain: options.ipcMain ?? ipcMain,
