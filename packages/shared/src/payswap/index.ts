@@ -92,5 +92,7 @@ export * from "./operation-recovery.js";
 // P8 §6（New Task 写管线）：submit_provider_write 的 wire 结局形状（dispatch 数据半、
 // reader 桥值法则与桌面 host 链的单一事实源）。
 export * from "./write-outcome.js";
+// P8 wave J（集成冻结 FIX-1）：provider 产生的客户下一步动作（闭集 + 允许表 + 校验门）。
+export * from "./customer-next-action.js";
 // 金额最小单位换算（ISO 4217 指数表）—— 写适配层与读适配层共用的**唯一**实现。
 export * from "./money-units.js";
