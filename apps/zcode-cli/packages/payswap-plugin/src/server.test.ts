@@ -5,9 +5,51 @@ import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { afterEach, describe, expect, it } from "vitest";
+import {
+  PAYSWAP_OPERATION_CONTRACT_VERSION,
+  payswapLegIdempotencyKey,
+  payswapOperationRequestSchema,
+} from "@zcode/shared/payswap";
 import { FINANCIAL_WORKSPACE_ENV, SURFACES, TOOL_NAMES } from "./contract.ts";
 import { renderPanelHtml } from "./panels.ts";
 import { createPayswapServer } from "./server.ts";
+
+/**
+ * P8 §6 写工具的 **schema 合法**请求（契约闭集内；引用全为 host 铸造事实的占位）。
+ * 用途：证明「合法的写在门后仍被 typed 拒绝」。不过契约的调用在工具面即被 SDK 以协议
+ * 错误拒收 —— 那条路径证明不了任何门；门法则只能用过了形状门的请求来钉。
+ */
+function validWriteRequest(): Record<string, unknown> {
+  const intent = {
+    intentId: "01926f1a-7c3b-7e21-8a9b-4c1d2e3f4a5b",
+    intentRevision: 1,
+    routeId: "rt-standalone",
+    legId: "leg-standalone",
+    factsDigest: "facts-standalone",
+  };
+  return {
+    contractVersion: PAYSWAP_OPERATION_CONTRACT_VERSION,
+    operation: "transfers.create",
+    provider: "stripe",
+    environment: "sandbox",
+    principal: { principalId: "prn-standalone", workspaceId: "ws-standalone" },
+    account: { connectionId: "conn-standalone", providerAccountId: "acct_1", capabilityRevision: 3 },
+    subject: {
+      kind: "outbound",
+      money: { value: "60.00", currency: "USD" },
+      beneficiary: { beneficiaryId: "party-w2", revision: 2 },
+    },
+    fees: { basis: "none", amount: { value: "0.00", currency: "USD" }, disclosedAt: "2026-12-11T12:00:00.000Z" },
+    intent,
+    authorization: { authorizationId: "auth-standalone", grantId: "auth-standalone", grantSequence: 1 },
+    approval: { approvalId: "apv-standalone", cardDigest: "0".repeat(64) },
+    idempotency: {
+      key: payswapLegIdempotencyKey({ intentId: intent.intentId, intentRevision: 1 }, intent.legId),
+      derivationVersion: 1,
+    },
+    requestedAt: "2026-12-11T12:00:00.000Z",
+  };
+}
 
 /**
  * Wave 1 工程测试：六工具注册 + typed refusal 语义（S1 `not_opted_in` / S2 `not_connected`）
@@ -67,7 +109,7 @@ afterEach(async () => {
 });
 
 describe("tool registration (S1 upstream default shape)", () => {
-  it("registers exactly the seven payswap_* tools, all readOnly-hinted", async () => {
+  it("registers exactly the eight payswap_* tools; only the two write faces are not readOnly-hinted", async () => {
     const { client, server } = await connectClient({ [FINANCIAL_WORKSPACE_ENV]: "false" });
     closer = async () => {
       await client.close();
@@ -76,11 +118,26 @@ describe("tool registration (S1 upstream default shape)", () => {
     const tools = await client.listTools();
     const names = tools.tools.map((tool) => tool.name);
     expect([...names].sort()).toEqual([...TOOL_NAMES].sort());
+    expect(names).toHaveLength(8);
+    // 非 read-only 的闭集：request_authorization（S1 纪律的既有例外 —— 它创建提案、
+    // 修改环境）与 P8 §6 的 submit_provider_write（唯一能经 host 执行权威动钱的工具
+    // —— 写面永不伪装只读）。其余一切工具必须带 readOnlyHint。
+    const writeFaces = new Set(["payswap_request_authorization", "payswap_submit_provider_write"]);
+    for (const name of writeFaces) expect(names, `${name} is registered`).toContain(name);
     for (const tool of tools.tools) {
-      // S1 纪律：readOnlyHint（request_authorization 除外——它创建提案，修改环境）。
-      if (tool.name === "payswap_request_authorization") continue;
-      expect(tool.annotations?.readOnlyHint, `${tool.name} should be readOnlyHint`).toBe(true);
+      if (writeFaces.has(tool.name)) {
+        expect(tool.annotations?.readOnlyHint, `${tool.name} must not pretend to be read-only`).not.toBe(true);
+      } else {
+        expect(tool.annotations?.readOnlyHint, `${tool.name} should be readOnlyHint`).toBe(true);
+      }
     }
+  });
+
+  it("the write tool's test request is contract-valid, so the gate tests below prove the gate and not the shape", () => {
+    // 缺陷修复回归钉（#181 CI）：typed-refusal 表曾没有写工具的行 —— 工具被以空参数
+    // 调用，在工具面即被 SDK 以协议错误拒收，「每个工具都 typed 拒绝」对写工具从未被证明。
+    const parsed = payswapOperationRequestSchema.safeParse(validWriteRequest());
+    expect(parsed.success, parsed.success ? undefined : parsed.error.message).toBe(true);
   });
 
   // P3（ADR-P2-1 修订 2026-11-24）：detail 原样透传给模型 —— 能力缺口的语义只能在
@@ -129,6 +186,9 @@ describe("typed refusals (P0 addendum §2.1 taxonomy)", () => {
         // P8 wave I-b：聚合模式（intentIds 缺席）是合法参数 —— 波 I-b seam 缺席
         // 时仍答快照三码终态拒绝（信封形状同款）。
         payswap_get_control_surface: {},
+        // P8 §6：写工具带 **schema 合法**的请求 —— 未 opt-in / 未连接时，一笔形状合法的写
+        // 同样被 typed 拒绝（门先于任何写面；写面永不因输入合法而越过门）。
+        payswap_submit_provider_write: validWriteRequest(),
       };
       for (const tool of TOOL_NAMES) {
         const result = await client.callTool({ name: tool, arguments: inputs[tool] });

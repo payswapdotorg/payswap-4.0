@@ -31,9 +31,10 @@ import { renderPanelHtml } from "./panels.ts";
 /**
  * PaySwap MCP server（Wave 2 Step 7：五键组在 env → 经认证 broker 桥的 thin proxy）。
  *
- * - 七个 `payswap_*` 工具全部注册（模型可见、无 `alwaysLoad` —— S1 的 upstream 默认
- *   deferral 语义，附录 §2 表格 S1 行；读工具带 `readOnlyHint`，P8 §6 写工具不带 ——
- *   写面永不伪装只读）。
+ * - 八个 `payswap_*` 工具全部注册（模型可见、无 `alwaysLoad` —— S1 的 upstream 默认
+ *   deferral 语义，附录 §2 表格 S1 行；读工具带 `readOnlyHint`，两个写面不带 ——
+ *   request_authorization 创建提案、P8 §6 的 submit_provider_write 经 host 动钱；写面永不
+ *   伪装只读）。
  * - 三个 Class A `ui://` 面板资源（信息性；authorization 卡是 Class B，由 host 渲染——
  *   本 server 永不提供授权内容，N25）。
  * - **bridge 模式（§0 迁移）**：受信注入的五键组在 env 时，工具经 bridge 调 broker
