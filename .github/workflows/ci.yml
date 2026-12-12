@@ -98,6 +98,7 @@ jobs:
           tests/payswap-stdio-bridge-port.test.ts
           tests/payswap-broker-intent-seam.test.ts
           tests/payswap-account-reader-bridge-intent.test.ts
+          tests/payswap-customer-next-action.test.ts
           tests/payswap-protocol-entrypoint-intent-binding.test.ts
           tests/payswap-route-contract.test.ts
 

@@ -1,4 +1,5 @@
 [
+  "apps/zcode-cli/packages/bootstrap/tests/payswap-customer-next-action.test.ts",
   "apps/zcode-cli/packages/bootstrap/tests/payswap-money-units.test.ts",
   "apps/zcode-cli/packages/bootstrap/tests/payswap-operation-capability.test.ts",
   "apps/zcode-cli/packages/bootstrap/tests/payswap-operation-contract.test.ts",
