@@ -1,9 +1,9 @@
 /**
- * PaySwap P8 — Paystack 写适配层的**读回分类半**（纯函数；facts §2/§6/§11）。
+ * PaySwap P8 — Paystack 写适配层的**读回分类半**（纯函数；facts §2/§4/§6/§11）。
  *
  * 从 writeOperations.ts 拆出（该文件顶到 800 行架构上限）；法则原样、行为不变 ——
  * `settled` 只在对象自身表明资金已动时给出且必须带 `settledAmount`；`unknown` 永不
- * 改写成 `failed`。状态枚举按 facts §2（transaction）/ §6（transfer）完整已发布表映射。
+ * 改写成 `failed`。状态枚举按 facts §2（transaction）/ §4（refund）/ §6（transfer）映射。
  */
 
 import { payswapFromMinorUnits } from "@zcode/shared/payswap";
@@ -61,7 +61,42 @@ export function classifyReadBack(
       // facts §2：「The transaction was reversed ... refunded, or a chargeback was logged.」
       return { kind: "failed", reason: "transaction_reversed", providerStatus: status };
     }
+    // 缺陷修复（live 旅程 2026-12-11/12）：退款途中的已付交易读回 `reversal-pending`
+    // —— 不在 §2 的枚举里，但 §4 的退款状态表把「Reversal Pending」记为退款
+    // pending/processing 时的交易状态：退款 processed → Reversed、退款 failed → 回到
+    // Success。两个去向都还开着 → 非终局 → pending（记 failed = 把尚未发生的逆转当成
+    // 已发生；记 settled = 在逆转途中声称资金在位；永久 unknown = 永远无法对账）。
+    if (status === "reversal-pending") {
+      return { kind: "pending", providerStatus: status };
+    }
     return { kind: "unknown", note: `unmapped transaction status '${status}'` };
+  }
+
+  if (kind === "refund") {
+    // facts §4（2026-12-12 更正：官方列有 Fetch Refund —— GET /refund/:id）。状态表取自
+    // 官方退款指南：pending / processing 非终局；processed =「Refund has successfully been
+    // processed by the processor」—— 对象自身表明资金已动（refunded_at；商户余额已扣）
+    // → settled，金额 = amount subunits（客户到账可再晚至 10 个工作日 —— facts trap 5，
+    // 与 Stripe 退款 succeeded 同一结算语义）。failed =「Your account is credited with
+    // refund amount」= 未生效 → failed。
+    if (status === "processed") return settledFrom("amount");
+    if (status === "pending" || status === "processing") {
+      return { kind: "pending", providerStatus: status };
+    }
+    if (status === "failed") {
+      return { kind: "failed", reason: "provider_status:failed", providerStatus: status };
+    }
+    // needs-attention：仅由 retry 端点记载 —— 需商户以客户银行资料重试。自身读回不会
+    // 自行了结、资金结局未定 → 具名 unknown（交 operator），不当 pending 轮询、不记 failed。
+    if (status === "needs-attention") {
+      return {
+        kind: "unknown",
+        note:
+          "refund status 'needs-attention': Paystack requires the merchant to retry it with the " +
+          "customer's bank details (provider facts §4); the funds outcome is not established.",
+      };
+    }
+    return { kind: "unknown", note: `unmapped refund status '${status}'` };
   }
 
   if (kind === "transfer") {

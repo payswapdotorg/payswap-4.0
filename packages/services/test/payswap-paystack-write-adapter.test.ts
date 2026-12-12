@@ -65,7 +65,7 @@ function fakeTransport(responses: readonly { status: number; body: unknown }[]) 
 
 function submission(overrides: Partial<PayswapProviderSubmission> = {}): PayswapProviderSubmission {
   return {
-    contractVersion: "2.0.0",
+    contractVersion: "3.0.0",
     operation: "collections.create",
     provider: "paystack",
     environment: "sandbox",
@@ -780,13 +780,108 @@ describe("Paystack write adapter — read-back (authoritative; facts §2/§6/§1
     });
   });
 
-  it("refuses to invent a refund read-back (facts §4: no documented endpoint) — unknown with the honest note", async () => {
-    const { adapter, captured } = readBackAdapter([{ status: 200, body: {} }]);
-    const outcome = await adapter.readBack({ idempotencyKey: KEY, providerRef: REFUND_REF });
-    expect(outcome.kind).toBe("unknown");
-    if (outcome.kind !== "unknown") return;
-    expect(outcome.note).toContain("no refund read-back endpoint");
-    expect(captured).toHaveLength(0);
+  it("reads a transaction whose refund is in flight as pending — `reversal-pending` is non-final in both directions", async () => {
+    // 缺陷修复回归钉（live 旅程 2026-12-11/12）：已付成的交易提交退款后立刻读回
+    // `reversal-pending`。它不在 facts §2 的已发布枚举里，但 facts §4 的退款状态表把
+    // 「Reversal Pending」记为退款 pending/processing 时的**交易**状态：退款 processed →
+    // Reversed；退款 failed → 回到 Success。两个去向都还开着 → pending（非终局）。
+    // live：2026-12-11T23:30Z 读回 reversal-pending，退款 23:45:05Z processed，
+    // 2026-12-12 同一交易读回 reversed —— 两次读回之间没有任何人工干预。
+    // 记 failed = 把尚未发生的逆转当成已发生；记 settled = 在逆转途中声称资金在位；
+    // 永久 unknown = 一个已记载的 provider 状态永远无法对账。
+    const { adapter } = readBackAdapter([
+      {
+        status: 200,
+        body: {
+          status: true,
+          message: "Verification successful",
+          data: { id: 12345, status: "reversal-pending", amount: 5000, currency: "NGN" },
+        },
+      },
+    ]);
+    expect(await adapter.readBack({ idempotencyKey: KEY, providerRef: COLLECTION_REF })).toEqual({
+      kind: "pending",
+      providerStatus: "reversal-pending",
+    });
+  });
+
+  it("reads a refund back by the documented Fetch Refund endpoint, by the refund id the submit returned", async () => {
+    // 缺陷修复（live 旅程 2026-12-12）：此前法则 9 / facts §4 记「退款无已记载读回端点」，
+    // 每一笔退款读回恒答 unknown（本用例的位置曾是一枚把该错误事实钉成法则的用例）。
+    // 官方 API 参考列有 GET /refund/:id（Fetch Refund）与 GET /refund（List Refunds）；
+    // 真实 API 对 2026-12-11 的测试退款答 200 + status:true + data.status "processed"
+    // + refunded_at。读回端点是已记载事实 —— 不是发明。
+    const { adapter, captured } = readBackAdapter([
+      {
+        status: 200,
+        body: {
+          status: true,
+          message: "Refund retrieved",
+          data: {
+            id: 19594465,
+            status: "processed",
+            amount: 1000,
+            currency: "GHS",
+            refunded_at: "2026-12-11T23:45:05.000Z",
+            fully_deducted: 1,
+          },
+        },
+      },
+    ]);
+    const refundRef: PayswapProviderObjectRef = { canonicalKind: "refund", providerObjectId: "19594465" };
+    const outcome = await adapter.readBack({ idempotencyKey: KEY, providerRef: refundRef });
+    expect(outcome).toMatchObject({
+      kind: "settled",
+      providerRef: refundRef,
+      providerStatus: "processed",
+      settledAmount: { value: "10.00", currency: "GHS" },
+    });
+    // 退款对象由 id 定位（提交答复给出的 data.id）—— 不是幂等键派生的 reference。
+    expect(captured[0]?.method).toBe("GET");
+    expect(captured[0]?.url).toBe("https://api.paystack.co/refund/19594465");
+  });
+
+  it("maps the refund status table: pending/processing → pending; failed → failed; needs-attention and unmapped stay unknown", async () => {
+    const refundRecord = (status: string) => ({ id: 4001, status, amount: 5000, currency: "NGN" });
+    for (const status of ["pending", "processing"] as const) {
+      const { adapter } = readBackAdapter([{ status: 200, body: { status: true, data: refundRecord(status) } }]);
+      expect(await adapter.readBack({ idempotencyKey: KEY, providerRef: REFUND_REF })).toEqual({
+        kind: "pending",
+        providerStatus: status,
+      });
+    }
+    // facts §4：「Refund cannot be processed. Your account is credited with refund amount.」
+    // —— 未生效（唯一能证明「没动钱」的退款终局）。
+    const failed = readBackAdapter([{ status: 200, body: { status: true, data: refundRecord("failed") } }]);
+    expect(await failed.adapter.readBack({ idempotencyKey: KEY, providerRef: REFUND_REF })).toEqual({
+      kind: "failed",
+      reason: "provider_status:failed",
+      providerStatus: "failed",
+    });
+    // needs-attention：仅由 retry 端点记载 —— 需商户以客户银行资料重试；自身读回不会
+    // 自行了结，资金结局未定 → 具名 unknown（交 operator），不当 pending 轮询、不记 failed。
+    const attention = readBackAdapter([{ status: 200, body: { status: true, data: refundRecord("needs-attention") } }]);
+    const attentionOutcome = await attention.adapter.readBack({ idempotencyKey: KEY, providerRef: REFUND_REF });
+    expect(attentionOutcome.kind).toBe("unknown");
+    if (attentionOutcome.kind !== "unknown") return;
+    expect(attentionOutcome.note).toContain("needs-attention");
+
+    // 表外状态不发明映射。
+    const unmapped = readBackAdapter([{ status: 200, body: { status: true, data: refundRecord("reversed") } }]);
+    expect((await unmapped.adapter.readBack({ idempotencyKey: KEY, providerRef: REFUND_REF })).kind).toBe("unknown");
+  });
+
+  it("never settles a processed refund it cannot state, and reports no-record for a refund id Paystack does not know", async () => {
+    // processed 但缺 amount/currency：说不出结算金额 = 不声称结算。
+    const mute = readBackAdapter([{ status: 200, body: { status: true, data: { id: 4001, status: "processed" } } }]);
+    const muteOutcome = await mute.adapter.readBack({ idempotencyKey: KEY, providerRef: REFUND_REF });
+    expect(muteOutcome.kind).toBe("unknown");
+
+    // live 2026-12-12：GET /refund/1 → HTTP 404 + status:false + "Refund not found"。
+    const missing = readBackAdapter([{ status: 404, body: { status: false, message: "Refund not found" } }]);
+    expect(await missing.adapter.readBack({ idempotencyKey: KEY, providerRef: REFUND_REF })).toEqual({
+      kind: "no-record",
+    });
   });
 
   it("refuses to guess without a canonical object kind, and when no plan resolves for the key", async () => {

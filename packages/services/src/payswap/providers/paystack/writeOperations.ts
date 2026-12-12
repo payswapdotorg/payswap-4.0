@@ -35,9 +35,12 @@
  *    2026-12-08）：提交契约无付款方 email 字段 → host 经 `resolvePayerEmail` 注入；
  *    缺席 = `payer_email_missing` typed 拒绝、**零网络**；绝不捏造、绝不从路由 id 推导。
  * 9. **读回是权威面**（facts §11）：collection → `/transaction/verify/{再派生 reference}`；
- *    transfer → `/transfer/verify/{reference}`（facts §11 主路径）；**refund 无已记载读回
- *    端点**（facts §4 仅 POST /refund）→ unknown + 诚实注记，绝不猜。data.status 按 facts
- *    §2/§6 全表映射；transfer 的 `queued` 不是状态（trap 7）→ unmapped = unknown。
+ *    transfer → `/transfer/verify/{reference}`（facts §11 主路径）；refund →
+ *    `/refund/{refund id}`（facts §4 —— 2026-12-12 更正：官方列有 Fetch Refund 与
+ *    List Refunds，真实 API 已证；此前记「refund 无已记载读回端点」是事实错误）。
+ *    data.status 按 facts §2/§4/§6 映射；collection 的 `reversal-pending` 是非终局
+ *    （facts §4「Reversal Pending」）→ pending；transfer 的 `queued` 不是状态
+ *    （trap 7）→ unmapped = unknown。
  * 10. **测试转账诚实声明**（facts §8）：官方「Test transfers always return success,
  *     because there is no processing involved」—— 测试响应只证明**请求映射**，不证明结算/
  *     失败/逆转；sandbox 验收必须单独证明 checkout/verify 路径（facts §8 测试卡表）。
@@ -371,10 +374,18 @@ function extractSubmittedRef(
   return code !== null ? { canonicalKind: "transfer", providerObjectId: code } : null;
 }
 
-/** 读回路径（facts §11；refund 无已记载端点 → null）。reference 由幂等键再派生。 */
-function readBackPath(kind: PayswapProviderObjectRef["canonicalKind"], reference: string): string | null {
-  if (kind === "collection") return `/transaction/verify/${encodeURIComponent(reference)}`;
-  if (kind === "transfer") return `/transfer/verify/${encodeURIComponent(reference)}`;
+/**
+ * 读回路径（facts §11 + facts §4）。collection / transfer 按幂等键再派生的 reference
+ * verify；refund 按提交答复给出的 refund id（Fetch Refund —— 缺陷修复 2026-12-12：此前
+ * 此处对 refund 恒答 null，每一笔退款读回都是 unknown）。
+ */
+function readBackPath(ref: PayswapProviderObjectRef, reference: string): string | null {
+  if (ref.canonicalKind === "collection") return `/transaction/verify/${encodeURIComponent(reference)}`;
+  if (ref.canonicalKind === "transfer") return `/transfer/verify/${encodeURIComponent(reference)}`;
+  if (ref.canonicalKind === "refund") {
+    const refundId = ref.providerObjectId.trim();
+    return refundId.length > 0 ? `/refund/${encodeURIComponent(refundId)}` : null;
+  }
   return null;
 }
 
@@ -651,21 +662,18 @@ export function createPaystackWriteAdapter(
             "the read-back reference alone does not say which family to query; pass the providerRef from dispatch.",
         };
       }
-      const kind = ref.providerRef.canonicalKind;
       const reference = derivePaystackReference(ref.idempotencyKey);
-      const path = readBackPath(kind, reference);
+      const path = readBackPath(ref.providerRef, reference);
       if (path === null) {
-        if (kind === "refund") {
-          // facts §4：官方只记载 POST /refund，无退款读回端点；matrix §5 把退款状态对账
-          // 划给 host（transaction record）。绝不猜。
-          return {
-            kind: "unknown",
-            note:
-              "Paystack documents no refund read-back endpoint (provider facts §4, retrieved 2026-12-08: " +
-              "POST /refund only); reconcile refund state from the transaction record before any retry.",
-          };
-        }
-        return { kind: "unknown", note: `no Paystack read path for '${kind}'` };
+        // refund 的定位键是提交答复给出的 refund id（providerRef.providerObjectId）——
+        // 不由幂等键派生、不猜；其余族（payout 等）Paystack 无对应读回端点。
+        return {
+          kind: "unknown",
+          note:
+            ref.providerRef.canonicalKind === "refund"
+              ? "the refund read-back needs the refund id the submit returned (providerRef.providerObjectId); pass the providerRef from dispatch."
+              : `no Paystack read path for '${ref.providerRef.canonicalKind}'`,
+        };
       }
       const slot = dependencies.resolveAccount ? dependencies.resolveAccount(ref.idempotencyKey) : null;
       if (slot === null) {
@@ -711,7 +719,7 @@ export function createPaystackWriteAdapter(
           note: "paystack read-back answered without the documented envelope or with status:false; no evidence.",
         };
       }
-      return classifyReadBack(kind, envelope.data, ref.providerRef);
+      return classifyReadBack(ref.providerRef.canonicalKind, envelope.data, ref.providerRef);
     },
   };
 }
