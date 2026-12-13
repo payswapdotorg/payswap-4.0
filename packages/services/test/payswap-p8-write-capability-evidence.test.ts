@@ -243,8 +243,11 @@ describe("Stripe write-capability evidence port — all documented faces capture
     // 真实沙盒账户上的诚实负例：payouts_enabled=false → restricted，理由指名读回面。
     expect(byOp["payouts.create"]?.status).toBe("restricted");
     expect(byOp["payouts.create"]?.reason).toContain("payouts_enabled");
-    // refunds.create 没有账户级读回面 —— 不发明条目（unknown = 记录无条目）。
-    expect(byOp["refunds.create"]).toBeUndefined();
+    // J-FIX-2：refunds.create 的账户级支持 = 已记载 API 可用性（无 capability 旗）
+    // —— 条目恒发 + 诚实 note（事务级资格归规划门的交易绑定证据）。
+    expect(byOp["refunds.create"]?.status).toBe("enabled");
+    expect(byOp["refunds.create"]?.reason).toContain("documented provider API support");
+    expect(byOp["refunds.create"]?.reason).toContain("transaction-specific eligibility is enforced at planning");
     expect(payswapWriteCapabilityEvidenceSchema.safeParse(evidence).success).toBe(true);
   });
 
@@ -338,10 +341,14 @@ describe("credential class is a fact, never a claim", () => {
     // 账户面读起来全部 enabled 也没用 —— 凭据边界压过账户面（保守序）。
     expect(operationsOf(evidence)["transfers.create"]?.status).toBe("enabled");
     const entries = derivePayswapWriteOperationCapabilities(evidence);
-    expect(entries).toHaveLength(5);
+    // J-FIX-2：refunds.create 条目在场（账户级已记载支持）—— 凭据受限保守压 restricted。
+    expect(entries).toHaveLength(6);
     for (const entry of entries) expect(entry.status).toBe("restricted");
-    // 无读回面的操作对受限键同样无条目（凭据事实不发明操作面）。
-    expect(entries.some((op) => op.operation === "refunds.create")).toBe(false);
+    const refunds = entries.find((op) => op.operation === "refunds.create");
+    expect(refunds?.status).toBe("restricted");
+    expect(refunds?.restrictions).toEqual(
+      expect.arrayContaining([expect.objectContaining({ kind: "entitlement" })]),
+    );
   });
 
   it("a custodian routing placeholder is never read as an unrestricted key class", async () => {
@@ -487,9 +494,16 @@ describe("one record satisfies both laws (I23/I24) — the write half rides the 
     if (record === null) throw new Error("record missing");
     expect(entryOf(record, "collections.read")?.status).toBe("enabled");
     expect(entryOf(record, "transfers.read")?.status).toBe("enabled");
-    // 写条目与读条目在同一记录里并存、互不覆盖。
+    // 写条目与读条目在同一记录里并存、互不覆盖（J-FIX-2 起 refunds.create 亦在场）。
     expect(writeEntries(record).map((op) => op.operation).sort()).toEqual(
-      ["collections.capture", "collections.confirm", "collections.create", "payouts.create", "transfers.create"].sort(),
+      [
+        "collections.capture",
+        "collections.confirm",
+        "collections.create",
+        "payouts.create",
+        "refunds.create",
+        "transfers.create",
+      ].sort(),
     );
     expect(record.evidence.hasCapabilityEvidence).toBe(true);
   });

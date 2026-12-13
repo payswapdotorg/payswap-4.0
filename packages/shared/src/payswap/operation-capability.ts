@@ -59,6 +59,12 @@ export const PAYSWAP_OPERATION_REFUSAL_CODES = [
   "beneficiary_unverified",
   "beneficiary_revision_stale",
   "beneficiary_not_payout_eligible",
+  /** J-FIX-2：reversal 类（refunds.create）要求交易绑定 —— 宿主未解析出绑定对象。 */
+  "transaction_binding_missing",
+  /** J-FIX-2：绑定对象不属于本账户 / 生命周期不容退款（未结算/失败/已取消）。 */
+  "transaction_binding_invalid",
+  /** J-FIX-2：请求金额超过剩余可退（已结算 − 已退 − pending；无金额 = 剩余为零）。 */
+  "refund_exceeds_remaining",
 ] as const;
 export type PayswapOperationRefusalCode = (typeof PAYSWAP_OPERATION_REFUSAL_CODES)[number];
 
@@ -153,6 +159,31 @@ export interface PayswapResolvedBeneficiary {
   readonly country?: string;
 }
 
+/**
+ * J-FIX-2（TL handoff 2026-12-13 §4）—— 交易绑定证据的宿主投影：reversal 类操作
+ * （refunds.create）的**事务级**权威唯一来源（provider 对象只读读回端口产物）。
+ * 与账户级操作支持（能力记录条目）分层 —— 记录说「provider API 支持退款」，
+ * 本投影说「这笔支付可退、可退多少」。金额均为 decimal Money value 字符串。
+ */
+export interface PayswapResolvedTransaction {
+  readonly providerObjectId: string;
+  /** 退款目标的规范类别（charge / collection）。 */
+  readonly canonicalKind: "charge" | "collection";
+  /** 对象在本连接账户名下（读回可达即存在；跨账户 id 答 404 → false）。 */
+  readonly owned: boolean;
+  /** 生命周期容许退款（已结算/已捕获；未结算/失败/已取消 = false）。 */
+  readonly lifecyclePermitsRefund: boolean;
+  readonly currency: string | null;
+  /** 已捕获金额（captured / amount_received）。 */
+  readonly settledAmount?: string;
+  /** 已成功退款合计（provider 面的 amount_refunded）。 */
+  readonly refundedAmount?: string;
+  /** pending 退款合计（refunds 列表 status=pending —— provider 已收单未决）。 */
+  readonly pendingRefundAmount?: string;
+  /** 剩余可退 = settled − refunded − pending（宿主计算 —— 门只做比较）。 */
+  readonly remainingRefundable?: string;
+}
+
 export interface PayswapCapabilityGateInput {
   readonly environment: PayswapOperationEnvironment;
   readonly operation: PayswapOperationId;
@@ -171,6 +202,14 @@ export interface PayswapCapabilityGateInput {
   readonly beneficiary?: PayswapResolvedBeneficiary | null;
   readonly beneficiaryRequired: boolean;
   readonly accountCountry?: string;
+  /**
+   * J-FIX-2 —— 事务绑定证据（reversal 类操作的**事务级**权威；宿主经 provider
+   * 对象只读读回端口解析）。`transactionRequired` = 需求表的 reversal 类信号
+   * （与 beneficiaryRequired 同源同纪律）；在位时门强制三段裁决：绑定在案 /
+   * 对象持有且生命周期容退 / 剩余可退覆盖请求金额。
+   */
+  readonly transaction?: PayswapResolvedTransaction | null;
+  readonly transactionRequired?: boolean;
 }
 
 export type PayswapCapabilityVerdict =
@@ -228,7 +267,61 @@ export function evaluatePayswapOperationCapability(
     return refused("capability_operation_restricted");
   }
 
-  // 8. 限制条件逐条求值（任何一条无法求值即拒绝）。
+  // 8. 事务绑定裁决（J-FIX-2，reversal 类专属 —— 先于限制求值：对象没绑对，
+  //     逐条限制没有裁决意义）。三段：在案 → 持有 + 生命周期 → 剩余可退。
+  //     refused 的第二参是 restrictionKind —— 事务面不是限制类别，note 走第三参。
+  if (input.transactionRequired === true) {
+    const transaction = input.transaction ?? null;
+    if (transaction === null) {
+      return refused(
+        "transaction_binding_missing",
+        undefined,
+        "transaction binding declared but the host resolved no bound provider object",
+      );
+    }
+    if (!transaction.owned || !transaction.lifecyclePermitsRefund) {
+      return refused(
+        "transaction_binding_invalid",
+        undefined,
+        !transaction.owned
+          ? "the bound provider object does not resolve under this connected account (not owned)"
+          : "the bound provider object's lifecycle does not permit a refund (unsettled, failed, or canceled)",
+      );
+    }
+    // 币种一致性：绑定支付结算币种 ≠ 请求币种 = 币种拒绝（复用既有码 —— 限制
+    // 求值只覆盖记录条目的限制，交易面币种是另一维事实）。
+    const requestedCurrency = input.money?.currency;
+    if (transaction.currency !== null && requestedCurrency !== undefined && requestedCurrency !== transaction.currency) {
+      return refused(
+        "capability_currency_not_allowed",
+        "currency",
+        `the bound payment settles in ${transaction.currency}, not ${requestedCurrency}`,
+      );
+    }
+    const requested = input.money?.value;
+    const remaining = transaction.remainingRefundable;
+    if (remaining === undefined) {
+      return refused(
+        "transaction_binding_invalid",
+        undefined,
+        "the transaction evidence carries no remaining-refundable amount (host resolved no settled total)",
+      );
+    }
+    if (requested === undefined) {
+      // 全额退款：剩余必须为正 —— 零剩余 = 无物可退。
+      if (comparePayswapAmount(remaining, "0") <= 0) {
+        return refused("refund_exceeds_remaining", undefined, "nothing remains refundable on the bound payment");
+      }
+    } else if (comparePayswapAmount(requested, remaining) > 0) {
+      return refused(
+        "refund_exceeds_remaining",
+        undefined,
+        `requested ${requested} exceeds the remaining refundable ${remaining}`,
+      );
+    }
+  }
+
+  // 9. 限制条件逐条求值（任何一条无法求值即拒绝）。
   for (const restriction of entry.restrictions) {
     const verdict = evaluateRestriction(restriction, input);
     if (verdict !== null) return verdict;

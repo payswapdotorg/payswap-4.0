@@ -21,7 +21,9 @@
  *    `capabilities.transfers`（或已记载的等价旗 `legacy_payments`：「The
  *    `legacy_payments` capability enables charges, payouts, and transfers」——
  *    Account capabilities，访问 2026-12-12）→ transfers.create。
- *    `refunds.create` **没有账户级读回面** —— 永不产条目（unknown；不凭相关旗推断）。
+ *    `refunds.create` 的**账户级**支持 = 已记载 provider API 可用性（无 capability
+ *    旗 —— J-FIX-2 起恒产条目 + 诚实 note）；**事务级**资格（对象绑定/生命周期/
+ *    剩余可退）由规划门的交易绑定证据裁决（J-FIX-2）。
  * 4. **面缺席/畸形 = unknown**：wire 上缺席或畸形的面不发明任何条目。true/active →
  *    enabled；pending → pending；false/inactive/未请求 → restricted（理由指名读回面）。
  * 5. **凭据类别是事实不是声明**（Restricted API keys，访问 2026-12-12）：secret key
@@ -115,7 +117,16 @@ export function captureStripeWriteOperationEvidence(body: unknown): PayswapWrite
   }
   const transfers = transfersConclusion(raw.capabilities);
   if (transfers !== null) push("transfers.create", transfers.status, transfers.reason);
-  // refunds.create：没有账户级读回面 —— 恒不产条目（法则 3）。
+  // J-FIX-2（TL handoff 2026-12-13 §4）：refunds.create 的**账户级**支持 = 已记载
+  // provider API 可用性（Stripe 退款无账户级 capability 旗 —— docs.stripe.com/refunds，
+  // accessed 2026-12-13；账户级旗不存在 ≠ 操作不存在）。条目恒发（enabled）+ 诚实
+  // note；凭据受限在推导层保守压为 restricted，**事务级**资格（对象绑定/生命周期/
+  // 剩余可退）由规划门的交易绑定证据裁决（J-FIX-2 门法则）。
+  push(
+    "refunds.create",
+    "enabled",
+    "documented provider API support (Stripe refunds carry no account-level capability flag — docs.stripe.com/refunds, accessed 2026-12-13); transaction-specific eligibility is enforced at planning",
+  );
   return operations;
 }
 

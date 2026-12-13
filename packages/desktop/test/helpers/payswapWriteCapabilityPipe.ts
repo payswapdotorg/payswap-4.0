@@ -176,6 +176,9 @@ export function assembleWriteCapabilityPipe(options: WriteCapabilityPipeOptions)
         capability: await productionResolvers.resolveSenderCapability(connectionId),
       };
     },
+    // J-FIX-2：交易绑定证据读取半 = 运行时的只读面（与 main/index.ts 同形 ——
+    // 凭据端口 + 托管路由 transport 同一层）。
+    resolveTransaction: async (input) => (await runtime.getRuntime()).transactionEvidence(input),
     ...(options.resolveBeneficiary === undefined ? {} : { resolveBeneficiary: options.resolveBeneficiary }),
   };
   const runtime = createPayswapDesktopAccountRuntime({

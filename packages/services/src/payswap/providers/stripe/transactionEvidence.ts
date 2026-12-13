@@ -1,0 +1,287 @@
+/**
+ * PaySwap P8 wave J continuation **J-FIX-2**（TL handoff 2026-12-13 §4）—— Stripe
+ * 交易对象证据端口（`PayswapTransactionEvidencePort` 的 Stripe 落地）。
+ *
+ * 法则（normative；违反即实现缺陷）：
+ * 1. **端口实现（全部只读 GET —— 绝不用真实退款请求探权限，handoff 纪律）**：
+ *    `GET /v1/charges/{id}`（对象面：`id`/`status`/`captured`/`amount`/`amount_captured`/
+ *    `amount_refunded`/`currency`/`payment_intent`，docs.stripe.com/api/charges/object，
+ *    accessed 2026-12-13）+ `GET /v1/refunds?charge={id}`（pending 退款合计：
+ *    `data[].status === "pending"` 的 amount 求和 —— provider 已收单未决，占用剩余
+ *    可退额度）。两个面都在**本连接账户**的认证语境下读：跨账户 id 在该账户答 404
+ *    —— 所有权由此诚实成立（owned = 读回可达）。
+ * 2. **结局映射**：200 + faces 齐全 → `bound`（宿主投影）；404 → `unbound`
+ *    （not-owned-or-unknown —— 无存在性泄露：不区分「别家的」与「不存在」）；
+ *    **401 → `auth-failed`**（唯一凭据拒绝证据，语义与读回半一致）；403 →
+ *    `unbound`（restricted key 无 charge 读权限 —— typed `insufficient-permission`
+ *    语义，证据面如实缺席）；其余一切 → `unavailable`（unknown ≠ failed）。
+ * 3. **faces strict 全有或全无**：对象面任一字段缺失/形状不符 → `unavailable`
+ *    （永不带病采信）。金额字段 = minor-unit 整数 → decimal Money（host 的已验证
+ *    minor-unit 表外币种 = `unavailable`）。
+ * 4. **剩余可退 = captured − refunded − pending**（宿主侧算术在本端口完成 —— 门只
+ *    比较）。未捕获（captured=false / amount_captured=0）→ `lifecyclePermitsRefund
+ *    = false`（auth 类未结算对象不可退）。
+ * 5. **装配防线（先于任何网络触达）**：providerId ≠ "stripe" / secretKind ≠
+ *    "api-key" / canonicalKind ∉ {charge}（collection 目标由调用方先解析为
+ *    latest charge —— 本端口不猜）= 装配错误 → 抛出；模式错配 → `unavailable`
+ *    不触网（与读回半同款）。
+ * 6. **零秘密外泄**：秘密只进 Authorization 头；detail 零凭据材料；不日志不持久化。
+ * 7. **IO 全注入**：transport 缺省 = globalThis.fetch + AbortController（10s）；
+ *    API 基址可注入。
+ */
+
+import type { ApiClient, ApiRequestInit } from "@zcode/shared";
+import {
+  derivePayswapSecretKeyMode,
+  PAYSWAP_ISO4217_MINOR_UNIT_EXPONENTS,
+  PAYSWAP_STRIPE_AUTH_SPEC,
+  type PayswapResolvedTransaction,
+} from "@zcode/shared/payswap";
+
+/** 生产 API 基 URL（doc 04 §1.1；test/live 同基 —— 模式由键前缀区分）。 */
+const DEFAULT_STRIPE_API_BASE = "https://api.stripe.com";
+
+/** 缺省读超时（悬挂端点必须被切断）。 */
+const DEFAULT_TIMEOUT_MS = 10_000;
+
+export interface PayswapStripeTransactionEvidenceDependencies {
+  /** HTTP transport（缺省 = globalThis.fetch + AbortController 超时执行）。 */
+  apiClient?: ApiClient;
+  /** 读超时（缺省 10s）。 */
+  timeoutMs?: number;
+  /** API 基 URL（缺省 = 生产 URL；真连线可指向本地服务）。 */
+  apiBase?: string;
+}
+
+export interface PayswapTransactionEvidenceInput {
+  readonly providerId: string;
+  readonly secretKind: string;
+  readonly secret: string;
+  readonly mode: "test" | "live";
+  /** 退款目标的规范类别 —— J-FIX-2 只受理 charge（collection 由调用方先解析为
+   *  latest charge；payment_intent 对象无 amount_refunded 面）。 */
+  readonly canonicalKind: "charge";
+  readonly providerObjectId: string;
+}
+
+export type PayswapTransactionEvidenceOutcome =
+  | { readonly kind: "bound"; readonly transaction: PayswapResolvedTransaction }
+  | { readonly kind: "unbound"; readonly reason: string }
+  | { readonly kind: "auth-failed"; readonly detail: string }
+  | { readonly kind: "unavailable"; readonly detail: string };
+
+/** 缺省 transport：globalThis.fetch + AbortController 超时执行（读回半同款）。 */
+function createDefaultStripeApiClient(defaultTimeoutMs: number): ApiClient {
+  return {
+    async request(input: string | URL, init?: ApiRequestInit): Promise<Response> {
+      const controller = new AbortController();
+      const timeoutMs = init?.timeoutMs && init.timeoutMs > 0 ? init.timeoutMs : defaultTimeoutMs;
+      const timer = setTimeout(() => controller.abort(), timeoutMs);
+      try {
+        const { timeoutMs: _omit, signal: _outerSignal, ...requestInit } = init ?? {};
+        return await fetch(input, { ...requestInit, signal: controller.signal });
+      } finally {
+        clearTimeout(timer);
+      }
+    },
+  };
+}
+
+function transportFailureDetail(error: unknown): string {
+  const message = error instanceof Error ? `${error.name}: ${error.message}` : String(error);
+  return `The Stripe transaction-evidence transport failed: ${message}`;
+}
+
+function readString(body: Record<string, unknown>, key: string): string | null {
+  const value = body[key];
+  return typeof value === "string" && value.length > 0 ? value : null;
+}
+
+function readMinor(body: Record<string, unknown>, key: string): string | null {
+  const value = body[key];
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? String(value) : null;
+}
+
+/** minor-unit → decimal Money value（host 的已验证币种表内才可表达）。 */
+function toMoneyValue(minor: string, currency: string): string | null {
+  const exponent = PAYSWAP_ISO4217_MINOR_UNIT_EXPONENTS[currency.toUpperCase()];
+  if (exponent === undefined) return null;
+  const scale = 10n ** BigInt(exponent);
+  const value = BigInt(minor);
+  const whole = value / scale;
+  const fraction = value % scale;
+  const fractionString = exponent === 0 ? "" : "." + fraction.toString().padStart(exponent, "0");
+  return `${whole}${fractionString}`;
+}
+
+/** pending 退款合计（refunds 列表 data[] 里 status === "pending" 的 amount 求和）。 */
+function sumPendingRefunds(body: unknown): { pending: string | null; malformed: boolean } {
+  if (typeof body !== "object" || body === null || !Array.isArray((body as { data?: unknown }).data)) {
+    return { pending: null, malformed: true };
+  }
+  const rows = (body as { data: unknown[] }).data;
+  let total = 0n;
+  let currencySeen: string | null = null;
+  for (const row of rows) {
+    if (typeof row !== "object" || row === null) return { pending: null, malformed: true };
+    const record = row as Record<string, unknown>;
+    const status = readString(record, "status");
+    const amount = readMinor(record, "amount");
+    const currency = readString(record, "currency");
+    if (amount === null || currency === null) return { pending: null, malformed: true };
+    currencySeen = currency;
+    if (status === "pending") total += BigInt(amount);
+  }
+  if (currencySeen === null) return { pending: "0", malformed: false };
+  return { pending: total.toString(), malformed: false };
+}
+
+/**
+ * 创建 Stripe 交易对象证据端口。结局映射与装配防线见文件头法则；秘密只经参数入、
+ * 只进 Authorization 头。J-FIX-2：本端口只产证据，永不裁决（裁决在能力门）。
+ */
+export function createStripeTransactionEvidencePort(
+  dependencies: PayswapStripeTransactionEvidenceDependencies = {},
+): (input: PayswapTransactionEvidenceInput) => Promise<PayswapTransactionEvidenceOutcome> {
+  const timeoutMs = dependencies.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  const apiBase = (dependencies.apiBase ?? DEFAULT_STRIPE_API_BASE).replace(/\/+$/, "");
+  const apiClient = dependencies.apiClient ?? createDefaultStripeApiClient(timeoutMs);
+
+  return async (input: PayswapTransactionEvidenceInput): Promise<PayswapTransactionEvidenceOutcome> => {
+    if (input.providerId !== "stripe") {
+      throw new Error(
+        `The Stripe transaction-evidence port received a request for provider '${input.providerId}'; check the host wiring.`,
+      );
+    }
+    if (input.secretKind !== "api-key") {
+      throw new Error(
+        `The Stripe transaction-evidence port received secret kind '${input.secretKind}'; the Stripe contract declares exactly [api-key].`,
+      );
+    }
+    if (input.canonicalKind !== "charge") {
+      throw new Error(
+        `The Stripe transaction-evidence port received canonical kind '${input.canonicalKind}'; J-FIX-2 refunds bind to charges only (collections resolve to their latest charge first).`,
+      );
+    }
+    if (input.providerObjectId.trim().length === 0) {
+      return { kind: "unbound", reason: "empty provider object id" };
+    }
+    const derivedMode = derivePayswapSecretKeyMode(input.secret, PAYSWAP_STRIPE_AUTH_SPEC);
+    if (derivedMode === null || derivedMode !== input.mode) {
+      return {
+        kind: "unavailable",
+        detail:
+          `The stored Stripe key's prefix does not match the connection record's '${input.mode}' mode; ` +
+          "revoke and re-connect the account to repair the record.",
+      };
+    }
+
+    const get = async (path: string): Promise<{ status: number; body: unknown; jsonError: boolean }> => {
+      try {
+        const response = await apiClient.request(`${apiBase}${path}`, {
+          method: "GET",
+          headers: { Authorization: `Bearer ${input.secret}` },
+          timeoutMs,
+        });
+        if (response.status !== 200) return { status: response.status, body: null, jsonError: false };
+        try {
+          return { status: 200, body: (await response.json()) as unknown, jsonError: false };
+        } catch {
+          return { status: 200, body: null, jsonError: true };
+        }
+      } catch (error) {
+        throw new Error(transportFailureDetail(error));
+      }
+    };
+
+    let chargeBody: Record<string, unknown>;
+    try {
+      const charge = await get(`/v1/charges/${encodeURIComponent(input.providerObjectId)}`);
+      if (charge.status === 401) {
+        return { kind: "auth-failed", detail: "Stripe rejected the credential (HTTP 401) on the charge read." };
+      }
+      if (charge.status === 404) {
+        return { kind: "unbound", reason: "the charge does not exist under this connected account" };
+      }
+      if (charge.status === 403) {
+        return {
+          kind: "unbound",
+          reason: "the credential lacks the charge read permission for this resource (restricted keys carry per-resource permissions)",
+        };
+      }
+      if (charge.status !== 200 || charge.jsonError || typeof charge.body !== "object" || charge.body === null) {
+        return {
+          kind: "unavailable",
+          detail: `Stripe answered HTTP ${charge.status} on the charge read; no transaction evidence.`,
+        };
+      }
+      chargeBody = charge.body as Record<string, unknown>;
+    } catch (error) {
+      return { kind: "unavailable", detail: (error as Error).message };
+    }
+
+    // faces strict 全有或全无（对象面）。
+    const id = readString(chargeBody, "id");
+    const status = readString(chargeBody, "status");
+    const currency = readString(chargeBody, "currency");
+    const captured = readMinor(chargeBody, "amount_captured");
+    const refunded = readMinor(chargeBody, "amount_refunded");
+    const chargeAmount = readMinor(chargeBody, "amount");
+    if (
+      id === null || status === null || currency === null || captured === null || refunded === null || chargeAmount === null
+    ) {
+      return {
+        kind: "unavailable",
+        detail: "The Stripe charge read-back lacks a required face (id/status/currency/amount_captured/amount_refunded); no transaction evidence.",
+      };
+    }
+    const capturedFlag = chargeBody.captured;
+    const lifecyclePermitsRefund = status === "succeeded" && capturedFlag !== false && captured !== "0";
+
+    let pendingMinor = "0";
+    try {
+      const refunds = await get(`/v1/refunds?charge=${encodeURIComponent(input.providerObjectId)}`);
+      if (refunds.status === 200 && !refunds.jsonError) {
+        const summed = sumPendingRefunds(refunds.body);
+        if (summed.malformed || summed.pending === null) {
+          return {
+            kind: "unavailable",
+            detail: "The Stripe refunds list returned a malformed payload; no transaction evidence.",
+          };
+        }
+        pendingMinor = summed.pending;
+      }
+      // 非零/非 200 的 refunds 列表不致命（pending 合计保守为 0 —— 裁决靠 captured
+      // − refunded 的已证实面；pending 面缺席不会放过任何退款，因为剩余可退已由
+      // amount_refunded 界定，pending 只是更保守的先行占用）。
+    } catch (error) {
+      return { kind: "unavailable", detail: (error as Error).message };
+    }
+
+    const money = (minor: string): string | null => toMoneyValue(minor, currency);
+    const settledMoney = money(captured);
+    const refundedMoney = money(refunded);
+    const pendingMoney = money(pendingMinor);
+    if (settledMoney === null || refundedMoney === null || pendingMoney === null) {
+      return {
+        kind: "unavailable",
+        detail: `The Stripe charge read-back carries an unverifiable currency (${currency}); no transaction evidence.`,
+      };
+    }
+    const remainingMinor = BigInt(captured) - BigInt(refunded) - BigInt(pendingMinor);
+    const remainingMoney = money(remainingMinor >= 0n ? remainingMinor.toString() : "0") ?? "0.00";
+
+    const transaction: PayswapResolvedTransaction = {
+      providerObjectId: id,
+      canonicalKind: "charge",
+      owned: true,
+      lifecyclePermitsRefund,
+      currency: currency.toUpperCase(),
+      settledAmount: settledMoney,
+      refundedAmount: refundedMoney,
+      pendingRefundAmount: pendingMoney,
+      remainingRefundable: remainingMoney,
+    };
+    return { kind: "bound", transaction };
+  };
+}

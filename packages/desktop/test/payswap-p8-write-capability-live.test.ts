@@ -146,8 +146,12 @@ suite("payswap P8 write-capability LIVE DoD (real api.stripe.com; env-provisione
       expect(transfer?.status).toBe("enabled");
       expect(transfer?.restrictions.map((row) => row.kind)).toEqual(["currency", "purpose", "recipientKind"]);
       expect(transfer?.restrictions.find((row) => row.kind === "currency")?.allow).toEqual([currency]);
-      // 诚实边界：refunds.create 无 /v1/account 读回面 → 无条目（unknown = 不支持）。
-      expect(record.operations.find((row) => row.operation === "refunds.create")).toBeUndefined();
+      // J-FIX-2：refunds.create 账户级支持 = 已记载 API 可用性（无 capability 旗）
+      // —— 真实记录条目在场 + 诚实 note；事务级资格归规划门的交易绑定证据。
+      const refunds = record.operations.find((row) => row.operation === "refunds.create");
+      expect(refunds, "refunds.create must be evidenced at the account level (documented API support)").toBeDefined();
+      expect(refunds?.status).toBe("enabled");
+      expect(refunds?.restrictions.map((row) => row.kind)).toEqual(["currency", "purpose", "recipientKind"]);
 
       // ---- 行 3：对手方 send 意图（真实推导记录佐证的显式提名；40 < 100 → 本地 survivor）----
       const counterpartyRecord = await fixture.productionResolvers.resolveSenderCapability(counterparty);
@@ -330,7 +334,7 @@ suite("payswap P8 write-capability LIVE DoD (real api.stripe.com; env-provisione
         expiresAt: PIPE_NOW_MS + 3_600_000,
       } as unknown as PayswapGrantRecord;
       const request: PayswapOperationRequest = {
-        contractVersion: "4.0.0",
+        contractVersion: "5.0.0",
         operation: "transfers.create",
         provider: "stripe",
         environment: "sandbox",

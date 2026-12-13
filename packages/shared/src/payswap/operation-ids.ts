@@ -25,8 +25,11 @@
  * `recipientKind` 权威主体 = 接收商户账户自身的已验证身份（读回 providerAccountId），
  * 入账收款自此可同时通过资格引擎与写能力门（无需人工受益人记录）；出款类路径
  * 逐字不变；destination 限制在无受益人操作上恒 fail-closed。语义变更 = major。
+ * 5.0.0（J-FIX-2）：reversal 类（refunds.create）新增事务级权威 —— 三个新拒绝码
+ * （transaction_binding_missing / transaction_binding_invalid /
+ * refund_exceeds_remaining）+ 门的事务绑定裁决段。新拒绝码 = major。
  */
-export const PAYSWAP_OPERATION_CONTRACT_VERSION = "4.0.0" as const;
+export const PAYSWAP_OPERATION_CONTRACT_VERSION = "5.0.0" as const;
 export type PayswapOperationContractVersion = typeof PAYSWAP_OPERATION_CONTRACT_VERSION;
 
 export const PAYSWAP_PSP_PROVIDERS = ["stripe", "paypal", "paystack"] as const;

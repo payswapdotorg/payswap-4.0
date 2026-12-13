@@ -2303,6 +2303,12 @@ app.whenReady().then(async () => {
         };
       },
       resolveBeneficiary: async () => null,
+      // J-FIX-2：交易绑定证据读取半 = 运行时的只读面（凭据端口 + 托管路由 transport
+      // 与读回同一层）—— reversal 类（refunds.create）的事务级权威（所有权/生命周期/
+      // 剩余可退）由此供给规划门；生产 GAP-3 前 resolveBeneficiary 恒 null 不影响
+      // 退款腿（refunds 无受益方）。
+      resolveTransaction: async (input) =>
+        (await payswapConnectionsInstallation.runtime.getRuntime()).transactionEvidence(input),
     },
   });
   // P2.2 slice 9（ADR-P2-2 Addendum B）：连接装配持有受监督运行时 —— 窗口 host spawn

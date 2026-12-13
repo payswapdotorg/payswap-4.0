@@ -32,11 +32,13 @@ import type { ApiClient } from "@zcode/shared";
 import type {
   PayswapAccountOverviewDetail,
   PayswapConnectionStatusProjection,
+  PayswapResolvedTransaction,
 } from "@zcode/shared/payswap";
 import {
   PAYSWAP_PAYPAL_AUTH_SPEC,
   PAYSWAP_PAYSTACK_AUTH_SPEC,
   PAYSWAP_STRIPE_AUTH_SPEC,
+  payswapPspSecretCredentialKey,
 } from "@zcode/shared/payswap";
 import { createCredentialService } from "../credential/credentialService.js";
 import {
@@ -64,6 +66,7 @@ import { createPayswapAccountReadBackRouter } from "./providers/readBackRouter.j
 import { createStripeAccountDataReadPort } from "./providers/stripe/readAccountData.js";
 import { createStripeAccountReadBackPort } from "./providers/stripe/readBackAccount.js";
 import { createStripeWriteCapabilityEvidencePort } from "./providers/stripe/writeCapabilityEvidence.js";
+import { createStripeTransactionEvidencePort } from "./providers/stripe/transactionEvidence.js";
 
 export interface PayswapAccountRuntimeDependencies {
   /** host 进程 env（缺省 = process.env；`ZCODE_PAYSWAP_PSP_KEY` 的交付通道）。 */
@@ -114,6 +117,19 @@ export interface PayswapAccountRuntime {
    * 不写连接状态）。宿主的写路径供图半（resolver 工厂）经本面取写证据。
    */
   readonly writeCapabilityEvidence: (connectionId: string) => Promise<PayswapWriteCapabilityEvidence | null>;
+  /**
+   * J-FIX-2 —— 交易绑定证据读取半（reversal 类的事务级权威；凭据端口 + 托管路由
+   * transport 与读回同一层 —— 秘密永不物化进宿主）。bound → 事务投影；
+   * unbound → owned:false 投影（门答 transaction_binding_invalid）；auth-failed /
+   * unavailable / 连接缺席或撤销 → null（门答 transaction_binding_missing）。
+   */
+  readonly transactionEvidence: (input: {
+    readonly connectionId: string;
+    readonly providerId: string;
+    readonly mode: "test" | "live";
+    readonly canonicalKind: "charge" | "collection";
+    readonly providerObjectId: string;
+  }) => Promise<PayswapResolvedTransaction | null>;
 }
 
 /**
@@ -304,10 +320,68 @@ export function createPayswapAccountRuntime(
         }
       : {}),
   });
+  // J-FIX-2（TL handoff 2026-12-13 §4）：交易绑定证据读取半 —— 同一凭据端口 +
+  // 同一 transport（托管下为标记路由 wrapper）；Stripe 落地（charges/{id} +
+  // refunds?charge= 只读面）。结局映射：bound → 事务投影；unbound → owned:false
+  // 投影（门答 binding_invalid）；auth-failed / unavailable / 连接缺席或撤销 /
+  // 秘密缺失 → null（门答 binding_missing）。永不裁决 —— 裁决在能力门。
+  const stripeTransactionEvidence = createStripeTransactionEvidencePort({
+    apiClient,
+    ...(dependencies.stripeApiBase
+      ? { apiBase: dependencies.stripeApiBase.replace(/\/+$/, "") }
+      : {}),
+  });
+  const transactionEvidence = async (input: {
+    connectionId: string;
+    providerId: string;
+    mode: "test" | "live";
+    canonicalKind: "charge" | "collection";
+    providerObjectId: string;
+  }): Promise<PayswapResolvedTransaction | null> => {
+    const record = await connectionStore.find(input.connectionId);
+    if (record === null || record.status === "revoked" || record.providerId !== input.providerId) return null;
+    const secretKind = record.secretKinds[0];
+    if (secretKind === undefined) return null;
+    const secret = await custodianCredentialPort.load(
+      payswapPspSecretCredentialKey(record.providerId, record.connectionId, secretKind),
+    );
+    if (secret === null) return null;
+    // collection 目标不猜（J-FIX-2 只绑定 charge；latest-charge 解析是调用方职责）
+    // —— owned:false 投影 = 门答 binding_invalid（typed，fail-closed）。
+    if (input.canonicalKind !== "charge") {
+      return {
+        providerObjectId: input.providerObjectId,
+        canonicalKind: "collection",
+        owned: false,
+        lifecyclePermitsRefund: false,
+        currency: null,
+      };
+    }
+    const outcome = await stripeTransactionEvidence({
+      providerId: input.providerId,
+      secretKind: "api-key",
+      secret,
+      mode: input.mode,
+      canonicalKind: "charge",
+      providerObjectId: input.providerObjectId,
+    });
+    if (outcome.kind === "bound") return outcome.transaction;
+    if (outcome.kind === "unbound") {
+      return {
+        providerObjectId: input.providerObjectId,
+        canonicalKind: "charge",
+        owned: false,
+        lifecyclePermitsRefund: false,
+        currency: null,
+      };
+    }
+    return null;
+  };
   return {
     accountService,
     accountOverviewReader: () => accountService.listConnections(),
     accountDetailReader: (connectionId: string) => accountService.getOverviewData({ connectionId }),
     writeCapabilityEvidence: readWriteCapabilityEvidence,
+    transactionEvidence,
   };
 }

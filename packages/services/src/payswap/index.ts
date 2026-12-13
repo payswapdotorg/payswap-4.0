@@ -100,6 +100,13 @@ export {
   createStripeWriteCapabilityEvidencePort,
   type PayswapStripeWriteCapabilityEvidenceDependencies,
 } from "./providers/stripe/writeCapabilityEvidence.js";
+// J-FIX-2：交易对象证据端口（Stripe 落地 —— charges/{id} + refunds?charge= 只读面）。
+export {
+  createStripeTransactionEvidencePort,
+  type PayswapStripeTransactionEvidenceDependencies,
+  type PayswapTransactionEvidenceInput,
+  type PayswapTransactionEvidenceOutcome,
+} from "./providers/stripe/transactionEvidence.js";
 export {
   createPayswapWriteCapabilityEvidenceReader,
   type PayswapWriteCapabilityEvidenceReaderDependencies,

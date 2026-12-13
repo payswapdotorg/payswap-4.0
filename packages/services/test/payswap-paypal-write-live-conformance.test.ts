@@ -50,7 +50,7 @@ function slot(): PayswapPaypalCredentialSlot {
 
 function submission(overrides: Partial<PayswapProviderSubmission> = {}): PayswapProviderSubmission {
   return {
-    contractVersion: "4.0.0",
+    contractVersion: "5.0.0",
     operation: "collections.create",
     provider: "paypal",
     environment: "sandbox",

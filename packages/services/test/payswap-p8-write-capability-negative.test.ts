@@ -9,8 +9,9 @@
  * 3. 证据过期（freshness 法则）—— 引擎 `eligibility_evidence_stale`；写门
  *    `capability_revision_stale`；异连接记录 `capability_record_mismatch`。
  *    （连接撤销的行住 desktop 装配电池 —— 它需要真实账户服务的 revoked 终态。）
- * 4. unknown eligibility —— 无读回面的操作在两法同为 unknown（`refunds.create`
- *    是诚实用例）；编译面 `intent_operation_unsupported`。
+ * 4. 账户级 × 事务级分层（J-FIX-2）—— refunds.create 的账户级支持 = 已记载 API
+ *    可用性（两门在账户级一致）；**事务级**资格（对象绑定/生命周期/剩余可退）
+ *    是规划门的交易绑定裁决（三新码，见 operation-class battery 的事务臂）。
  * 5. unsupported operation —— 读操作不可执行、adapter 未声明即拒、adapter 缺席。
  * 6. 环境错位 —— host 派生环境是唯一权威；live 门恒闭。
  * 7. 未验证接收方 —— `beneficiary_missing` / `beneficiary_unverified`；编译面
@@ -18,10 +19,8 @@
  * 8. 模型制造能力证据 —— 请求封套无键可携、证据 schema strict、caller 供的
  *    operations 不是推导输入。
  *
- * 另钉一条**既有契约残留**（契约 3.0.0 未覆盖，TL-owned —— 本电池只让它可见，
- * 不裁决修法）：无收款方的写操作（`collections.*`，subject = new_collection）上，
- * 引擎恒查询 recipientKind 而写门在无 beneficiary 时拒绝该限制 —— 一条记录无法
- * 同过两法，fail-closed。契约修复之日本行翻红，必须被有意识地更新。
+ * 另钉**契约残差的修复翻转**（PR #184 以 KNOWN RESIDUAL 立约，J-FIX-3 翻转）：
+ * beneficiary-less 收款（collections.create）双门同过；身份/证据缺席仍 fail-closed。
  */
 
 import { describe, expect, it } from "vitest";
@@ -162,12 +161,14 @@ function gate(input: Partial<PayswapCapabilityGateInput> & { record: PayswapCapa
     beneficiary: BENEFICIARY,
     ...input,
     // record 恒取自 input（门的记录视图 = 传入记录的投影 —— 调用方不可用 spread
-    // 塞入另一条不一致的记录）。
+    // 塞入另一条不一致的记录）。J-FIX-3 起投影必须保留 evidence 身份半（入账
+    // 收款类的权威主体读它 —— 剥掉即假 fail-closed）。
     record: {
       providerId: input.record.providerId,
       connectionId: input.record.connectionId,
       revision: input.record.revision,
       operations: input.record.operations,
+      evidence: input.record.evidence,
     },
   });
 }
@@ -226,21 +227,23 @@ describe("negative closure on an evidence-derived record — every refusal is ty
     expect(refusalCode(gate({ record, expectedProviderId: "paypal" }))).toBe("capability_record_mismatch");
   });
 
-  it("unknown eligibility: an operation with no read-back face is unknown in both engines — refunds.create is the honest case", async () => {
+  it("account-level vs transaction-level (J-FIX-2): refunds.create is evidenced at the account level and both engines agree — without the transaction binding the planning gate owns the typed refusal", async () => {
     const record = recordOf(await evidenced());
-    expect(entryOf(record, "refunds.create")).toBeUndefined();
-    // 编译面：提名无证据的操作 = typed 拒绝（用户提名永不压过 provider 证据）。
-    expect(compile(record, { operation: "refunds.create" })).toMatchObject({
-      kind: "refused",
-      refused: { code: "intent_operation_unsupported" },
-    });
+    const refunds = entryOf(record, "refunds.create");
+    if (refunds === undefined) throw new Error("refunds.create entry missing (J-FIX-2 account-level support)");
+    expect(refunds.status).toBe("enabled");
+    expect(refunds.restrictions.map((r) => r.kind)).toContain("recipientKind");
+    // 编译面：提名有证据的操作 → 编译成立（账户级）。
+    expect(compile(record, { operation: "refunds.create" })).toMatchObject({ kind: "intent" });
     const query = { ...legQuery(record), operation: "refunds.create" };
     const answer = evaluatePayswapEligibility({ query, record, now: NOW });
-    expect(answer).toMatchObject({ kind: "answer", eligible: false });
-    if (answer.kind === "answer") expect(answer.blockers[0]?.note).toContain("not evidenced");
-    expect(refusalCode(gate({ record, operation: "refunds.create", beneficiaryRequired: false, beneficiary: null }))).toBe(
-      "capability_operation_unknown",
-    );
+    expect(answer).toMatchObject({ kind: "answer", eligible: true });
+    // 写门（账户级限制）：条目限制全过 → permitted（transactionRequired 缺席 =
+    // 计划面尚未接线交易绑定的形态；接线后 reversal 类恒 transactionRequired，
+    // 缺绑定答 transaction_binding_missing —— 见 operation-class battery 的事务臂）。
+    expect(gate({ record, operation: "refunds.create", beneficiaryRequired: false, beneficiary: null })).toEqual({
+      kind: "permitted",
+    });
   });
 
   it("unverified recipient: the beneficiary must be host-verified — in the gate and at compile time", async () => {
@@ -299,7 +302,18 @@ describe("negative closure on an evidence-derived record — every refusal is ty
       writeOperations: forgedCapability.operations,
     } as never);
     if (forgedRecord === null) throw new Error("record missing");
-    expect(entryOf(forgedRecord, "refunds.create")).toBeUndefined();
+    // J-FIX-2 下 refunds.create 条目在证（来自推导自身的 capture）；caller 供的
+    // operations 不是推导输入 —— 记录条目恰等于合法推导集（伪造输入零增量）。
+    const legitRecord = derivePayswapCapabilityRecord({
+      providerId: "stripe",
+      connectionId: "conn-1",
+      outcome: { kind: "verified", providerAccountId: "acct_1", evidence: { capabilities: [{ name: "card_payments", status: "active" }], requirements: null } },
+      writeCapabilityEvidence: evidence,
+      now: NOW,
+    });
+    if (legitRecord === null) throw new Error("legit record missing");
+    expect(forgedRecord.operations).toEqual(legitRecord.operations);
+    expect(entryOf(forgedRecord, "transfers.create")).toBeDefined();
   });
 });
 
@@ -310,7 +324,7 @@ describe("negative closure on an evidence-derived record — every refusal is ty
 function writeRequest(operation: string, environment: "sandbox" | "live" = "sandbox"): PayswapOperationRequest {
   const intent = { intentId: INTENT_ID, intentRevision: 1, routeId: "rt-standalone", legId: "leg-standalone", factsDigest: "facts-standalone" };
   return {
-    contractVersion: "4.0.0",
+    contractVersion: "5.0.0",
     operation,
     provider: "stripe",
     environment,
