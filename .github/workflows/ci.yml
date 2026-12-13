@@ -194,6 +194,21 @@ jobs:
           packages/desktop/test/payswap-recipient-registry.test.ts
           packages/desktop/test/payswap-p6-production-journey.test.ts
 
+      # PaySwap P8 写管线法则电池的 PR CI 注册（P8 §6 New Task 写管线 + I23/I24 两门
+      # 一致 + P8 wave J GAP-1 写能力证据）。此前 gate-eligibility-agreement 与
+      # newtask-write-pipe 只在工程清单里、不在任何 CI 步骤（清单不是执行证据）——
+      # 本步一并补入。live DoD 电池 env 门控（无键整组跳过 —— CI 零网络，与 P3 的
+      # paystack/paypal live 行同一模式）。
+      - name: Payswap P8 write-pipe + write-capability-evidence law battery (root engineering project)
+        run: >
+          pnpm exec vitest run --project engineering
+          packages/services/test/payswap-p8-gate-eligibility-agreement.test.ts
+          packages/services/test/payswap-p8-write-capability-evidence.test.ts
+          packages/services/test/payswap-p8-write-capability-negative.test.ts
+          packages/desktop/test/payswap-p8-newtask-write-pipe.test.ts
+          packages/desktop/test/payswap-p8-write-capability-wiring.test.ts
+          packages/desktop/test/payswap-p8-write-capability-live.test.ts
+
       # PaySwap P1.6：server 侧 operator-principal 生产边界套件（真实 createHttpServer +
       # 真实 HTTP/WS 升级握手 + 0600 原子持久化；packages/server/vitest.config.ts 装配
       # 包内入口 —— 根配置的 projects 相对路径从包目录启动会错位）。

@@ -16,6 +16,12 @@
  *    stale 声明拒绝。
  * 6. **无权威外溢**：不铸造 grant、不路由、不触 provider、不写 ledger —— 只读
  *    证据面（结构断言由电池持有）。
+ * 7. **写半（P8 wave J GAP-1）**：可选输入 `writeCapabilityEvidence`（provider 证据
+ *    模块产出的 strict 证据）经 `derivePayswapWriteOperationCapabilities` 推导写
+ *    操作条目并按保守序并入**同一条**记录 —— 写条目与读条目骑同一 schema、同一
+ *    状态闭集（不二开词汇）；证据里没有的写操作不产条目（unknown）。typed 缺口
+ *    连接（capabilityGap / identityGap）下写证据不生效（缺口压倒一切）；证据
+ *    provider 与记录 provider 错配、或证据不合 strict schema = 装配错误 → 抛出。
  */
 
 import { z } from "zod";
@@ -27,61 +33,40 @@ import {
   type PayswapReadonlyCategory,
   type PayswapReadonlyCategoryResult,
 } from "@zcode/shared/payswap";
+// 共享词汇/形状住无依赖底座 capabilityTypes（registry 与写能力证据模块都单向指向
+// 它 —— 永不互相 import，架构无环）；此处 re-export 保持既有导入面不变。
+import {
+  payswapCapabilityRestrictionSchema,
+  payswapOperationCapabilitySchema,
+  PAYSWAP_CAPABILITY_OPERATION_STATUSES,
+  PAYSWAP_CAPABILITY_RESTRICTION_KINDS,
+  type PayswapCapabilityOperationStatus,
+  type PayswapCapabilityRestriction,
+  type PayswapCapabilityRestrictionKind,
+  type PayswapOperationCapability,
+} from "./capabilityTypes.js";
+import {
+  derivePayswapWriteOperationCapabilities,
+  payswapWriteCapabilityEvidenceSchema,
+  type PayswapWriteCapabilityEvidence,
+} from "./writeCapabilityEvidence.js";
+
+export {
+  payswapCapabilityRestrictionSchema,
+  payswapOperationCapabilitySchema,
+  PAYSWAP_CAPABILITY_OPERATION_STATUSES,
+  PAYSWAP_CAPABILITY_RESTRICTION_KINDS,
+};
+export type {
+  PayswapCapabilityOperationStatus,
+  PayswapCapabilityRestriction,
+  PayswapCapabilityRestrictionKind,
+  PayswapOperationCapability,
+};
 
 // ---------------------------------------------------------------------------
 // 记录 schema（doc 05 §4 形状；strict）
 // ---------------------------------------------------------------------------
-
-export const PAYSWAP_CAPABILITY_OPERATION_STATUSES = [
-  "enabled",
-  "available",
-  "pending",
-  "restricted",
-  "unavailable",
-] as const;
-export type PayswapCapabilityOperationStatus = (typeof PAYSWAP_CAPABILITY_OPERATION_STATUSES)[number];
-
-export const PAYSWAP_CAPABILITY_RESTRICTION_KINDS = [
-  "country",
-  "currency",
-  "method",
-  "chain",
-  "token",
-  "wallet",
-  "destination",
-  "contractOperation",
-  "feeCap",
-  "finality",
-  "amount",
-  "product",
-  "entitlement",
-  "purpose",
-  "recipientKind",
-  "rate-limit",
-  "other",
-] as const;
-export type PayswapCapabilityRestrictionKind = (typeof PAYSWAP_CAPABILITY_RESTRICTION_KINDS)[number];
-
-export const payswapCapabilityRestrictionSchema = z
-  .object({
-    kind: z.enum(PAYSWAP_CAPABILITY_RESTRICTION_KINDS),
-    note: z.string().min(1).optional(),
-    allow: z.array(z.string().min(1)).optional(),
-    deny: z.array(z.string().min(1)).optional(),
-    min: z.string().regex(/^-?\d+$/).optional(),
-    max: z.string().regex(/^-?\d+$/).optional(),
-  })
-  .strict();
-export type PayswapCapabilityRestriction = z.infer<typeof payswapCapabilityRestrictionSchema>;
-
-export const payswapOperationCapabilitySchema = z
-  .object({
-    operation: z.string().min(1),
-    status: z.enum(PAYSWAP_CAPABILITY_OPERATION_STATUSES),
-    restrictions: z.array(payswapCapabilityRestrictionSchema),
-  })
-  .strict();
-export type PayswapOperationCapability = z.infer<typeof payswapOperationCapabilitySchema>;
 
 export const payswapCapabilityRecordSchema = z
   .object({
@@ -148,6 +133,12 @@ export interface PayswapCapabilityDerivationInput {
   readonly outcome: PayswapAccountReadBackOutcome;
   /** 概览四类别结果（P3 getOverviewData 的 data 半；auth-failed/unavailable 读回时缺席）。 */
   readonly data?: Readonly<Record<PayswapReadonlyCategory, PayswapReadonlyCategoryResult>>;
+  /**
+   * P8 wave J GAP-1 —— 写能力证据（provider 证据模块的读面产物）。在场 → 写操作
+   * 条目并入本记录（法则 7）；缺席 = 写半无证据（记录只含读操作，写路径 typed
+   * 拒绝 capability_operation_unknown）。
+   */
+  readonly writeCapabilityEvidence?: PayswapWriteCapabilityEvidence;
   readonly now: string;
 }
 
@@ -192,6 +183,23 @@ function requirementsRestrictions(evidence: PayswapAccountCapabilityEvidence): P
   return [{ kind: "other", note: parts.join(" ") }];
 }
 
+/** 写半证据的装配防线：provider 必须等于记录 provider；形状必须合 strict schema。 */
+function parseWriteCapabilityEvidence(
+  evidence: PayswapWriteCapabilityEvidence,
+  providerId: string,
+): PayswapWriteCapabilityEvidence {
+  if (evidence.providerId !== providerId) {
+    throw new Error(
+      `capability derivation received write-capability evidence for provider '${evidence.providerId}' while deriving a '${providerId}' record`,
+    );
+  }
+  const parsed = payswapWriteCapabilityEvidenceSchema.safeParse(evidence);
+  if (!parsed.success) {
+    throw new Error(`capability derivation received write-capability evidence that violates the strict evidence schema: ${parsed.error.message}`);
+  }
+  return parsed.data;
+}
+
 /**
  * 从「读回结局 + 概览类别结果」推导一个不可变能力记录（纯函数）。
  * 非 verified 读回 → null（证据缺席不产生记录）；空 providerId/connectionId →
@@ -216,6 +224,12 @@ export function derivePayswapCapabilityRecord(
     (input.outcome.identityGap !== undefined
       ? `provider identity not exposed (${PAYSWAP_ACCOUNT_IDENTITY_GAP_CODE}); capability evidence unavailable`
       : undefined);
+  // 写半证据先过装配防线（先于一切推导）：provider 错配 / 不合 strict schema = 装配
+  // 错误（伪造或漂移的证据不得进入记录）。
+  const writeEvidence =
+    input.writeCapabilityEvidence === undefined
+      ? undefined
+      : parseWriteCapabilityEvidence(input.writeCapabilityEvidence, input.providerId);
 
   const byOperation = new Map<string, PayswapOperationCapability>();
   const upsert = (operation: string, status: PayswapCapabilityOperationStatus, restrictions: PayswapCapabilityRestriction[]) => {
@@ -290,7 +304,13 @@ export function derivePayswapCapabilityRecord(
         upsert(operation, status, requirementRestrictions);
       }
     }
+    // 写半（法则 7）：typed 缺口连接不走此臂 —— 缺口压倒一切，写证据不生效。
+    if (writeEvidence !== undefined) {
+      for (const entry of derivePayswapWriteOperationCapabilities(writeEvidence)) {
+        upsert(entry.operation, entry.status, entry.restrictions);
+      }
     }
+  }
   }
 
   if (byOperation.size === 0) {

@@ -3457,8 +3457,31 @@ export {
   PAYSWAP_CAPABILITY_OPERATION_VOCABULARY,
   payswapCapabilityRecordSchema,
   type PayswapCapabilityDerivationInput,
+  type PayswapOperationCapability,
+  type PayswapCapabilityOperationStatus,
   type PayswapCapabilityRecord,
   type PayswapCapabilityRegistry,
+  type PayswapCapabilityRestriction,
+} from "#src/payswap/index.js";
+// PaySwap P8 wave J GAP-1：写能力证据（shared CONTRACT「P8 wave J —— 写能力证据
+// （GAP-1）」—— provider 无关纯派生半 + 证据 strict schema + Stripe 证据端口 +
+// 运行时读取半；写操作条目骑既有 capability record schema 与既有状态闭集）。
+export {
+  captureStripeWriteOperationEvidence,
+  classifyStripeWriteCredential,
+  createPayswapWriteCapabilityEvidenceReader,
+  createStripeWriteCapabilityEvidencePort,
+  derivePayswapWriteOperationCapabilities,
+  payswapWriteCapabilityEvidenceSchema,
+  payswapWriteCredentialEvidenceSchema,
+  payswapWriteOperationEvidenceSchema,
+  type PayswapStripeWriteCapabilityEvidenceDependencies,
+  type PayswapWriteCapabilityEvidence,
+  type PayswapWriteCapabilityEvidenceOutcome,
+  type PayswapWriteCapabilityEvidencePort,
+  type PayswapWriteCapabilityEvidenceReaderDependencies,
+  type PayswapWriteCredentialEvidence,
+  type PayswapWriteOperationEvidence,
 } from "#src/payswap/index.js";
 // PaySwap P4 wave 2：确定性 eligibility 引擎（shared CONTRACT「P4 确定性
 // eligibility 引擎」—— 纯求值，证据 = wave 1 能力记录）。

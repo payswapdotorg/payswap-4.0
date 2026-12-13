@@ -11,8 +11,10 @@
  *    scope 跨桥到达。`resolveScope(sessionId)` 返回已解析 scope 或 null（未解析
  *    = intent_unknown，absence is not disclosure —— 永不从 hint 猜 principal）。
  * 2. **sender capability = 活账户运行时**（法则 B）：按连接现取最新能力记录
- *    （wave 1 注册表的读取半 —— 读回 + 类别读 = 推导输入）；连接缺席 / 读回
- *    auth-failed / unavailable → null（引擎的 evidence-unavailable，不编造）。
+ *    （wave 1 注册表的读取半 —— 读回 + 类别读 = 推导输入；P8 wave J GAP-1 起，
+ *    写能力证据读取半在位时写操作条目同批并入 —— 同一推导、同一条记录）；连接
+ *    缺席 / 读回 auth-failed / unavailable → null（引擎的 evidence-unavailable，
+ *    不编造）。
  * 3. **recipient / participants：无生产存储 → 恒 null / 空数组**（法则 C）——
  *    编译器 typed `recipient_evidence_required`：业务拒绝，不伪造证据。接收方
  *    证据存储是 P5 wave G（Worker A）的交付。
@@ -24,6 +26,7 @@ import {
 } from "@zcode/services/node";
 import type { PayswapAccountService } from "@zcode/services/node";
 import type { PayswapRouteFxConversionEvidence } from "@zcode/services/node";
+import type { PayswapWriteCapabilityEvidence } from "@zcode/services/node";
 import type { PayswapParticipantCapabilityEvidence, PayswapRouteParticipantOffer } from "@zcode/shared/payswap";
 import type { PayswapDesktopIntentResolvers } from "./accountRuntimeWiring.js";
 import type { PayswapVerifiedRecipientEvidenceRegistry } from "./recipientEvidenceRegistry.js";
@@ -44,6 +47,13 @@ export interface PayswapProductionIntentResolverDependencies {
   readonly resolveScope?: (sessionId: string) => PayswapResolvedIntentScope | null;
   /** 活账户服务（受监督运行时的单写者面 —— 读回现取）。 */
   readonly getAccountService: () => Promise<PayswapAccountService>;
+  /**
+   * P8 wave J GAP-1 —— 写能力证据读取半（运行时的只读面：同一凭据端口 + 托管路由
+   * transport）。在位 → sender 记录的写操作条目由 provider 证据推导（经真实读回 +
+   * 证据端口 + 纯推导，零硬编码能力），账户身份用读回真值；缺席 → 写半诚实未知
+   * （记录无写条目 —— 写路径 typed 拒绝，绝不乐观默认）。
+   */
+  readonly readWriteCapabilityEvidence?: (connectionId: string) => Promise<PayswapWriteCapabilityEvidence | null>;
   /** 时间源（能力记录推导的 declaredAt —— 与 intent 运行时同一注入时钟）。 */
   readonly now: () => string;
   /**
@@ -79,6 +89,34 @@ export function createPayswapProductionIntentResolvers(
         // refused / expired / revoked → 无证据（不编造）。
         return null;
       }
+      // P8 wave J GAP-1 —— 写能力证据读取半：读取半在位 → 写操作条目由 provider
+      // 证据推导并入同一条记录（同一 schema、同一状态闭集）；证据缺席 / 读取半
+      // 降级 / provider 错配 → 写半诚实未知（读半照常，绝不静默、绝不乐观默认）。
+      let writeCapabilityEvidence: PayswapWriteCapabilityEvidence | undefined;
+      let providerAccountId = "resolved-from-overview";
+      if (dependencies.readWriteCapabilityEvidence !== undefined) {
+        try {
+          const evidence = await dependencies.readWriteCapabilityEvidence(connectionId);
+          if (evidence !== null) {
+            if (evidence.providerId !== detail.connection.providerId) {
+              // 供图装配漂移 = 装配错误事实：写半诚实未知 + 可见上报（伪造或错接的
+              // 证据绝不进记录）。
+              console.error(
+                `[payswap] write-capability evidence provider mismatch ('${evidence.providerId}' vs connection provider '${detail.connection.providerId}'); write half stays unknown`,
+              );
+            } else {
+              writeCapabilityEvidence = evidence;
+              // 账户身份 = 读回真值（evidence 端口的读回产物）；证据面未读到身份
+              // （null）时保持读半的既有行为。
+              if (evidence.providerAccountId !== null) providerAccountId = evidence.providerAccountId;
+            }
+          }
+        } catch (error) {
+          // fail-safe 可见性（下方同一法则）：降级不抛出，但绝不静默 —— 读半照常、
+          // 写半 unknown（unknown ≠ enabled；写路径 typed 拒绝）。
+          console.error("[payswap] write-capability evidence resolution degraded (write half unknown):", error);
+        }
+      }
       // derive：verified 读回 + detail 的证据半 + 类别读 = 推导输入（wave 1 纯
       // 函数）。identityGap 只在 provider 官方不暴露身份时由 adapter 声明 ——
       // getOverviewData 的 detail 不携带 providerAccountId（内部状态），推导
@@ -92,9 +130,12 @@ export function createPayswapProductionIntentResolvers(
         connectionId,
         outcome: {
           kind: "verified",
-          providerAccountId: "resolved-from-overview",
+          providerAccountId,
           ...(detail.evidence !== undefined ? { evidence: detail.evidence } : {}),
         },
+        // 写能力证据是推导输入的顶层字段（与 outcome 并列 —— wave 1 推导面的形状），
+        // 不是 outcome 的一部分；放错位置会被静默丢弃（零写条目 = 写半 unknown）。
+        ...(writeCapabilityEvidence === undefined ? {} : { writeCapabilityEvidence }),
         data: detail.data,
         now: dependencies.now(),
       });

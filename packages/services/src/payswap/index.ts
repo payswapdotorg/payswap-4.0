@@ -68,9 +68,37 @@ export {
   payswapCapabilityRestrictionSchema,
   payswapCapabilityRecordSchema,
   type PayswapCapabilityDerivationInput,
+  type PayswapOperationCapability,
+  type PayswapCapabilityOperationStatus,
   type PayswapCapabilityRecord,
   type PayswapCapabilityRegistry,
+  type PayswapCapabilityRestriction,
 } from "./capability/capabilityRegistry.js";
+// P8 wave J GAP-1：写能力证据 —— provider 无关的纯派生半 + 证据 strict schema。
+export {
+  derivePayswapWriteOperationCapabilities,
+  payswapWriteCapabilityEvidenceSchema,
+  payswapWriteCredentialEvidenceSchema,
+  payswapWriteOperationEvidenceSchema,
+  type PayswapWriteCapabilityEvidence,
+  type PayswapWriteCredentialEvidence,
+  type PayswapWriteOperationEvidence,
+} from "./capability/writeCapabilityEvidence.js";
+// P8 wave J GAP-1：写能力证据端口（provider 中性类型面）。
+export type {
+  PayswapWriteCapabilityEvidenceOutcome,
+  PayswapWriteCapabilityEvidencePort,
+} from "./providers/writeCapabilityEvidencePort.js";
+export {
+  captureStripeWriteOperationEvidence,
+  classifyStripeWriteCredential,
+  createStripeWriteCapabilityEvidencePort,
+  type PayswapStripeWriteCapabilityEvidenceDependencies,
+} from "./providers/stripe/writeCapabilityEvidence.js";
+export {
+  createPayswapWriteCapabilityEvidenceReader,
+  type PayswapWriteCapabilityEvidenceReaderDependencies,
+} from "./accounts/writeCapabilityEvidenceReader.js";
 export {
   evaluatePayswapEligibility,
   payswapEligibilityAnswerSchema,

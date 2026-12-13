@@ -21,6 +21,11 @@
  * 5. **reader 面零转换**：reader 直接返回服务的投影/detail（法则保证无秘密），
  *    本模块永不包装、永不缓存、永不重试（每次调用现读 —— broker dispatch 的
  *    注入面纪律）。
+ * 6. **写能力证据读取半恰经本运行时（P8 wave J GAP-1）**：`writeCapabilityEvidence`
+ *    是只读面 —— 与读回端口**同一凭据端口与同一 transport**（托管路径下经标记
+ *    路由，宿主进程不持明文）；按连接现取 typed 证据或 null，永不写连接状态
+ *    （单一写者不变）。写半的证据必须走本面：在宿主另起 fetch 会绕开托管通道。
+ *    尚无证据模块的 provider（PayPal / Paystack）= 写半无证据（null，不猜）。
  */
 
 import type { ApiClient } from "@zcode/shared";
@@ -42,6 +47,8 @@ import {
   type PayswapCustodianBridge,
 } from "./accounts/accountService.js";
 import { createPayswapConnectionRecordStore } from "./accounts/connectionRecordStore.js";
+import { createPayswapWriteCapabilityEvidenceReader } from "./accounts/writeCapabilityEvidenceReader.js";
+import type { PayswapWriteCapabilityEvidence } from "./capability/writeCapabilityEvidence.js";
 import { createPaystackAccountReadBackPort } from "./providers/paystack/readBackAccount.js";
 import {
   createPaypalAccountReadBackPort,
@@ -56,6 +63,7 @@ import { createPayswapAccountDataReadRouter } from "./providers/readAccountDataR
 import { createPayswapAccountReadBackRouter } from "./providers/readBackRouter.js";
 import { createStripeAccountDataReadPort } from "./providers/stripe/readAccountData.js";
 import { createStripeAccountReadBackPort } from "./providers/stripe/readBackAccount.js";
+import { createStripeWriteCapabilityEvidencePort } from "./providers/stripe/writeCapabilityEvidence.js";
 
 export interface PayswapAccountRuntimeDependencies {
   /** host 进程 env（缺省 = process.env；`ZCODE_PAYSWAP_PSP_KEY` 的交付通道）。 */
@@ -101,6 +109,11 @@ export interface PayswapAccountRuntime {
   readonly accountOverviewReader: () => Promise<PayswapConnectionStatusProjection[]>;
   /** broker 的 detail reader 面（getOverviewData 的绑定 —— 每次调用现读）。 */
   readonly accountDetailReader: (connectionId: string) => Promise<PayswapAccountOverviewDetail>;
+  /**
+   * P8 wave J GAP-1 —— 写能力证据读取半（按连接现取 typed 证据或 null；只读，
+   * 不写连接状态）。宿主的写路径供图半（resolver 工厂）经本面取写证据。
+   */
+  readonly writeCapabilityEvidence: (connectionId: string) => Promise<PayswapWriteCapabilityEvidence | null>;
 }
 
 /**
@@ -267,9 +280,25 @@ export function createPayswapAccountRuntime(
     now: dependencies.now,
     mintConnectionId: dependencies.mintConnectionId,
   });
+  // P8 wave J GAP-1（法则 6）：写能力证据读取半 —— 与读回端口同一凭据端口
+  // （custodianCredentialPort）与同一 transport（apiClient —— 托管下为标记路由
+  // wrapper）。Stripe 落地；未注册的 provider 答 null（写半无证据，不猜）。
+  const readWriteCapabilityEvidence = createPayswapWriteCapabilityEvidenceReader({
+    connectionStore,
+    credentialPort: custodianCredentialPort,
+    byProvider: {
+      stripe: createStripeWriteCapabilityEvidencePort({
+        apiClient,
+        accountUrl: dependencies.stripeApiBase
+          ? `${dependencies.stripeApiBase.replace(/\/+$/, "")}/v1/account`
+          : undefined,
+      }),
+    },
+  });
   return {
     accountService,
     accountOverviewReader: () => accountService.listConnections(),
     accountDetailReader: (connectionId: string) => accountService.getOverviewData({ connectionId }),
+    writeCapabilityEvidence: readWriteCapabilityEvidence,
   };
 }
