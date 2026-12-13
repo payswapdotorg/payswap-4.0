@@ -358,7 +358,7 @@ function writeRequest(facts: RouteFacts, tuple: PayswapAuthorizationTuple, grant
   const tupleLeg = tuple.route.legs.find((row) => row.legId === facts.legId);
   if (tupleLeg === undefined) throw new Error("tuple does not carry the route leg");
   return {
-    contractVersion: "3.0.0",
+    contractVersion: "4.0.0",
     operation: "transfers.create",
     provider: "stripe",
     environment: "sandbox",

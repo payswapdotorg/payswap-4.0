@@ -330,7 +330,7 @@ suite("payswap P8 write-capability LIVE DoD (real api.stripe.com; env-provisione
         expiresAt: PIPE_NOW_MS + 3_600_000,
       } as unknown as PayswapGrantRecord;
       const request: PayswapOperationRequest = {
-        contractVersion: "3.0.0",
+        contractVersion: "4.0.0",
         operation: "transfers.create",
         provider: "stripe",
         environment: "sandbox",
