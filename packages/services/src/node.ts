@@ -3485,6 +3485,13 @@ export {
   type PayswapWriteCredentialEvidence,
   type PayswapWriteOperationEvidence,
 } from "#src/payswap/index.js";
+// PaySwap P8 wave J continuation J-FIX-2：交易对象证据端口（Stripe 落地）。
+export {
+  createStripeTransactionEvidencePort,
+  type PayswapStripeTransactionEvidenceDependencies,
+  type PayswapTransactionEvidenceInput,
+  type PayswapTransactionEvidenceOutcome,
+} from "#src/payswap/index.js";
 // PaySwap P4 wave 2：确定性 eligibility 引擎（shared CONTRACT「P4 确定性
 // eligibility 引擎」—— 纯求值，证据 = wave 1 能力记录）。
 export {

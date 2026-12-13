@@ -24,6 +24,7 @@ import {
   type PayswapCapabilityRecordView,
   type PayswapOperationRefusalCode,
   type PayswapResolvedBeneficiary,
+  type PayswapResolvedTransaction,
 } from "./operation-capability.js";
 import type {
   PayswapConnectedAccountRef,
@@ -87,6 +88,12 @@ export interface PayswapWriteHostContext {
   readonly accountCountry?: string;
   readonly capability: PayswapCapabilityRecordView | null;
   readonly beneficiary: PayswapResolvedBeneficiary | null;
+  /**
+   * J-FIX-2 —— 事务绑定证据（reversal 类的**事务级**权威；host 经 provider 对象
+   * 只读读回端口解析 —— 模型永远不提供）。`transactionRequired` 由需求表的
+   * reversal 类推导（与 beneficiaryRequired 同源同纪律），host 不参与选择。
+   */
+  readonly transaction?: PayswapResolvedTransaction | null;
   /** host 的费用报价（模型不得填写）。 */
   readonly fee: PayswapMoney | null;
   /**
@@ -179,6 +186,10 @@ export function planPayswapWrite(input: PayswapWritePlanningInput): PayswapWrite
     ...(host.purpose === undefined ? {} : { purpose: host.purpose }),
     beneficiaryRequired: requirement.requiresBeneficiary,
     beneficiary: host.beneficiary,
+    // J-FIX-2：reversal 类（refunds.create）要求事务绑定 —— 信号由需求表推导，
+    // 证据由宿主解析（模型没有可拨动的开关）。
+    transactionRequired: requirement.kind === "reversal",
+    ...(host.transaction === undefined ? {} : { transaction: host.transaction }),
   });
   if (capabilityVerdict.kind === "refused") {
     return {

@@ -43,6 +43,7 @@ import type {
   PayswapProposalRecord,
   PayswapReadBackOutcome,
   PayswapResolvedBeneficiary,
+  PayswapResolvedTransaction,
   PayswapWriteLegProjection,
   PayswapWriteOutcomeWire,
 } from "@zcode/shared/payswap";
@@ -56,6 +57,7 @@ import {
   payswapTupleDigest,
   planPayswapWrite,
 } from "@zcode/shared/payswap";
+import { resolveTransactionForReversal } from "./transactionBinding.js";
 import {
   createPayswapExecutionAuthority,
   createPayswapProviderLegPort,
@@ -111,6 +113,14 @@ export interface PayswapDesktopWriteExecutionDependencies {
     readonly recipientId: string;
     readonly revision: number;
   }) => Promise<PayswapResolvedBeneficiary | null> | PayswapResolvedBeneficiary | null;
+  /** J-FIX-2 —— 交易绑定证据读取半（reversal 类必需；法则住 transactionBinding.ts）。 */
+  readonly resolveTransaction?: (input: {
+    readonly connectionId: string;
+    readonly providerId: string;
+    readonly mode: "test" | "live";
+    readonly canonicalKind: "charge" | "collection";
+    readonly providerObjectId: string;
+  }) => Promise<PayswapResolvedTransaction | null>;
 }
 
 /** 桥 face 的请求上下文（agent host 解析的 scope —— 解析-not-声明）。 */
@@ -354,6 +364,14 @@ export function createPayswapProviderWriteFace(deps: {
         (record) =>
           record.kind === "leg-submitted" && record.idempotencyKey === request.idempotency.key,
       );
+    // J-FIX-2（TL handoff 2026-12-13 §4）：reversal 类（refunds.create）的事务级
+    // 权威解析（抽取模块 transactionBinding.ts —— 只解析不裁决；门答三新码）。
+    const transaction = await resolveTransactionForReversal({
+      request,
+      payerConnectionId: payer.connectionId,
+      mode: connectionFacts.mode,
+      resolveTransaction: deps.writeExecution.resolveTransaction,
+    });
     const hostContext = {
       principal: { principalId: payer.principalId, workspaceId: grant.workspaceId },
       account: {
@@ -370,6 +388,7 @@ export function createPayswapProviderWriteFace(deps: {
         ? {}
         : { purpose: leg.eligibilityQuery.constraints.purpose }),
       beneficiary,
+      ...(transaction !== null ? { transaction } : {}),
       fee: null,
       approval: approvalVerdictFromProposals({
         proposals: deps.writeExecution.approvalProposals(),

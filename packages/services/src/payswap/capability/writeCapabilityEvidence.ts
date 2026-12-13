@@ -82,9 +82,9 @@ export const payswapWriteOperationEvidenceSchema = z
     if (operation.status === "restricted" && operation.reason === undefined) {
       ctx.addIssue({ code: "custom", path: ["reason"], message: "a restricted operation must carry its reason" });
     }
-    if (operation.status !== "restricted" && operation.reason !== undefined) {
-      ctx.addIssue({ code: "custom", path: ["reason"], message: "only a restricted operation carries a reason" });
-    }
+    // J-FIX-2：非 restricted 条目可带**已记载事实引注**（如 refunds.create 的
+    // provider API 支持文档 —— 无账户级旗的操作其账户级支持就是文档面）；
+    // reason 永远是 provider 事实/文档引注，不是模型可写的自由文本。
   });
 export type PayswapWriteOperationEvidence = z.infer<typeof payswapWriteOperationEvidenceSchema>;
 

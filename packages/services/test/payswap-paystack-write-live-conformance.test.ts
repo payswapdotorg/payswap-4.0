@@ -162,7 +162,7 @@ function slot(): PayswapPaystackCredentialSlot {
 
 function submission(key: string, overrides: Partial<PayswapProviderSubmission> = {}): PayswapProviderSubmission {
   return {
-    contractVersion: "4.0.0",
+    contractVersion: "5.0.0",
     operation: "collections.create",
     provider: "paystack",
     environment: "sandbox",

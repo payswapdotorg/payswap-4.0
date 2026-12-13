@@ -358,7 +358,7 @@ function writeRequest(facts: RouteFacts, tuple: PayswapAuthorizationTuple, grant
   const tupleLeg = tuple.route.legs.find((row) => row.legId === facts.legId);
   if (tupleLeg === undefined) throw new Error("tuple does not carry the route leg");
   return {
-    contractVersion: "4.0.0",
+    contractVersion: "5.0.0",
     operation: "transfers.create",
     provider: "stripe",
     environment: "sandbox",
@@ -427,7 +427,14 @@ describe("production resolver factory derives the write half from provider evide
     expect(transfer?.restrictions[0]?.allow).toEqual(["USD"]);
     expect(entryOf(record, "collections.create")?.status).toBe("enabled");
     expect(entryOf(record, "payouts.create")?.status).toBe("restricted");
-    expect(entryOf(record, "refunds.create")).toBeUndefined();
+    // J-FIX-2：refunds.create 账户级支持 = 已记载 API 可用性（无 capability 旗）
+    // —— 条目在场 + 诚实 note；事务级资格归规划门的交易绑定证据。
+    expect(entryOf(record, "refunds.create")?.status).toBe("enabled");
+    expect(entryOf(record, "refunds.create")?.restrictions.map((r) => r.kind)).toEqual([
+      "currency",
+      "purpose",
+      "recipientKind",
+    ]);
     // 账户身份 = 读回真值，不是占位串。
     expect(record.evidence.providerAccountId).toBe(FIXTURE_ACCOUNT);
     // 读半推导照旧（真实形状下的其余条目；见头注 KNOWN RESIDUAL）。
@@ -504,8 +511,8 @@ describe("production resolver factory derives the write half from provider evide
     if (record === null) throw new Error("record missing");
     // 读半照常（rk_test_ 是合法 test 模式键 —— 读回与类别读都成功）。
     expect(entryOf(record, "transfers.read")?.status).toBe("enabled");
-    // 写半：键类别受限 → 全部写条目保守压成 restricted + entitlement 限制；
-    // refunds.create 无读回面 → 无条目。
+    // 写半：键类别受限 → 全部写条目保守压成 restricted + entitlement 限制
+    // （refunds.create 的账户级条目同压 —— J-FIX-2）。
     const entries = writeEntries(record);
     expect(entries.length).toBeGreaterThan(0);
     for (const entry of entries) expect(entry.status).toBe("restricted");
@@ -513,7 +520,10 @@ describe("production resolver factory derives the write half from provider evide
       status: "restricted",
       restrictions: expect.arrayContaining([expect.objectContaining({ kind: "entitlement" })]),
     });
-    expect(entryOf(record, "refunds.create")).toBeUndefined();
+    expect(entryOf(record, "refunds.create")).toMatchObject({
+      status: "restricted",
+      restrictions: expect.arrayContaining([expect.objectContaining({ kind: "entitlement" })]),
+    });
   });
 });
 
