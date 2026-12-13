@@ -131,12 +131,15 @@ export interface PayswapCapabilityOperationEntry {
   readonly restrictions: readonly PayswapCapabilityRestriction[];
 }
 
-/** 只读投影 —— capabilityRegistry 的记录满足这个形状即可接入。 */
+/** 只读投影 —— capabilityRegistry 的记录满足这个形状即可接入。J-FIX-3：可选的
+ *  证据身份半（读回 providerAccountId）—— 入账收款类操作的权威主体 = 接收商户
+ *  账户自身的已验证身份；null = 身份未验证（fail-closed）。 */
 export interface PayswapCapabilityRecordView {
   readonly providerId: string;
   readonly connectionId: string;
   readonly revision: number;
   readonly operations: readonly PayswapCapabilityOperationEntry[];
+  readonly evidence?: { readonly providerAccountId: string | null };
 }
 
 /** recipient registry 的当前投影 —— 核验结论的唯一来源。 */
@@ -296,6 +299,38 @@ function evaluateRestriction(
     case "recipientKind": {
       const target = input.beneficiary ?? null;
       if (target === null) {
+        // J-FIX-3（TL handoff 2026-12-13 §4）：操作类权威主体分流 —— beneficiary-less
+        // 操作类（initiation/authorization/capture/reversal；requiresBeneficiary ===
+        // false）不存在出款收款方。recipientKind 的权威主体 = **接收商户账户自身**
+        // （入账收款落的正是本连接账户）—— 权威证据 = 记录自身的已验证账户身份
+        // （读回 providerAccountId 非空）。destination 限制在没有受益人的操作上
+        // 永远无主体可评（入账收款无目的地）—— 即使身份已验证也 fail-closed。
+        // 出款类（requiresBeneficiary === true）路径逐字不变。
+        if (!input.beneficiaryRequired) {
+          const identityVerified =
+            typeof input.record?.evidence?.providerAccountId === "string" &&
+            input.record.evidence.providerAccountId.length > 0;
+          if (restriction.kind === "recipientKind" && identityVerified) {
+            if (
+              restriction.deny?.includes(VERIFIED_RECIPIENT_KIND) === true ||
+              restriction.allow?.includes(VERIFIED_RECIPIENT_KIND) === false
+            ) {
+              return refused(
+                "capability_destination_not_allowed",
+                "recipientKind",
+                `the receiving merchant account does not satisfy the recipient-kind restriction (${VERIFIED_RECIPIENT_KIND} required by the record)`,
+              );
+            }
+            return null;
+          }
+          return refused(
+            "capability_destination_unknown",
+            restriction.kind,
+            identityVerified
+              ? "a destination restriction has no subject on a beneficiary-less operation (inbound collections have no destination)"
+              : "inbound-collection authority requires the receiving merchant account's verified identity (read-back provider account id); the record carries none",
+          );
+        }
         return refused(
           "capability_destination_unknown",
           restriction.kind,

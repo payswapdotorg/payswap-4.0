@@ -310,7 +310,7 @@ describe("negative closure on an evidence-derived record — every refusal is ty
 function writeRequest(operation: string, environment: "sandbox" | "live" = "sandbox"): PayswapOperationRequest {
   const intent = { intentId: INTENT_ID, intentRevision: 1, routeId: "rt-standalone", legId: "leg-standalone", factsDigest: "facts-standalone" };
   return {
-    contractVersion: "3.0.0",
+    contractVersion: "4.0.0",
     operation,
     provider: "stripe",
     environment,
@@ -407,19 +407,26 @@ describe("planning gate on an evidence-derived record — environment and operat
 // 既有契约残留（绊线 —— 契约修复之日翻红）
 // ---------------------------------------------------------------------------
 
-describe("KNOWN RESIDUAL (contract 3.0.0, TL-owned): a beneficiary-less write operation cannot satisfy both laws on one record", () => {
-  it("collections.create: the engine demands recipientKind evidence, the write gate refuses that restriction without a beneficiary — fail-closed either way", async () => {
+// ---------------------------------------------------------------------------
+// J-FIX-3（TL handoff 2026-12-13 §4）—— 残差修复的翻转钉（本绊线在 PR #184 里
+// 以「TL 修复后此处变红即提醒同步」立约）：beneficiary-less collections.create
+// 自此**双门同过**（权威 = 记录自身的已验证账户身份），而身份未验证 / recipientKind
+// 证据缺席仍然 fail-closed。跨类全法则住 payswap-p8-operation-class-authority.test.ts。
+// ---------------------------------------------------------------------------
+
+describe("RESIDUAL FIXED (J-FIX-3, contract 4.0.0): a beneficiary-less collection now passes both gates — and still fails closed without identity", () => {
+  it("collections.create: both gates pass on the record's verified merchant identity; stripping identity or recipientKind fails closed either way", async () => {
     const record = recordOf(await evidenced());
     const entry = entryOf(record, "collections.create");
     if (entry === undefined) throw new Error("collections.create entry missing");
-    const kinds = entry.restrictions.map((r) => r.kind);
-    expect(kinds).toContain("recipientKind");
+    expect(entry.restrictions.map((r) => r.kind)).toContain("recipientKind");
     const collection = compile(record, { kind: "collect", operation: "collections.create" });
     if (collection.kind !== "intent") throw new Error(`expected a compiled intent, got ${JSON.stringify(collection)}`);
     const answer = evaluatePayswapEligibility({ query: collection.eligibilityQuery, record, now: NOW });
-    // 引擎：条目带 recipientKind → eligible。
+    // 资格引擎：条目带 recipientKind → eligible（不变）。
     expect(answer).toMatchObject({ kind: "answer", eligible: true });
-    // 写门：生产写面对 new_collection 主体供给 beneficiary: null → typed 拒绝。
+    // 写门（J-FIX-3）：权威主体 = 接收商户账户自身（记录 evidence.providerAccountId
+    // 非空）→ permitted —— 无人工受益人记录。
     expect(
       evaluatePayswapOperationCapability({
         environment: "sandbox",
@@ -432,8 +439,26 @@ describe("KNOWN RESIDUAL (contract 3.0.0, TL-owned): a beneficiary-less write op
         beneficiaryRequired: false,
         beneficiary: null,
       }),
+    ).toEqual({ kind: "permitted" });
+    // 身份未验证（providerAccountId null —— Paystack 式缺口）→ 写门 fail-closed。
+    const identityUnverified: PayswapCapabilityRecord = {
+      ...record,
+      evidence: { ...record.evidence, providerAccountId: null },
+    };
+    expect(
+      evaluatePayswapOperationCapability({
+        environment: "sandbox",
+        operation: "collections.create",
+        record: identityUnverified,
+        expectedConnectionId: "conn-1",
+        expectedProviderId: "stripe",
+        money: { value: "100.00", currency: "USD" },
+        purpose: PURPOSE,
+        beneficiaryRequired: false,
+        beneficiary: null,
+      }),
     ).toMatchObject({ kind: "refused", code: "capability_destination_unknown", restrictionKind: "recipientKind" });
-    // 去掉 recipientKind 则写门放行、引擎 unevidenced —— 两法仍不可同过。
+    // 去掉 recipientKind 则引擎 unevidenced（两门证据对称性不变）。
     const withoutRecipientKind: PayswapCapabilityRecord = {
       ...record,
       operations: record.operations.map((op) =>

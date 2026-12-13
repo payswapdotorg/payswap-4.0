@@ -20,8 +20,13 @@
  * 契约版本。破坏性变更必须升 minor→major；本版为 P7 腿契约 v1 的扩展。
  * 3.0.0：能力门新增两枚拒绝码 + `purpose` 进入求值集 + `recipientKind` 值域更正
  * （operation-contract-v2 §10 —— 新拒绝码与语义变更 = major）。
+ * 4.0.0（wave J continuation J-FIX-3，TL handoff 2026-12-13 §4）：操作类权威模型
+ * —— beneficiary-less 操作类（initiation/authorization/capture/reversal）的
+ * `recipientKind` 权威主体 = 接收商户账户自身的已验证身份（读回 providerAccountId），
+ * 入账收款自此可同时通过资格引擎与写能力门（无需人工受益人记录）；出款类路径
+ * 逐字不变；destination 限制在无受益人操作上恒 fail-closed。语义变更 = major。
  */
-export const PAYSWAP_OPERATION_CONTRACT_VERSION = "3.0.0" as const;
+export const PAYSWAP_OPERATION_CONTRACT_VERSION = "4.0.0" as const;
 export type PayswapOperationContractVersion = typeof PAYSWAP_OPERATION_CONTRACT_VERSION;
 
 export const PAYSWAP_PSP_PROVIDERS = ["stripe", "paypal", "paystack"] as const;
