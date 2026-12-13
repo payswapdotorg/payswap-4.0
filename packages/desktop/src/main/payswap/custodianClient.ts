@@ -27,6 +27,7 @@ import { existsSync } from "node:fs";
 import { getAppConfigDir } from "@zcode/services/node";
 import {
   createPayswapCustodianUnavailableError,
+  type PayswapCustodianAuthorityOutcome,
   type PayswapCustodianBridge,
 } from "@zcode/services/node";
 import { PAYSWAP_BROKER_HELPER_PATH_ENV_KEY } from "@zcode/shared/payswap";
@@ -86,6 +87,62 @@ function hostArgs(host?: string): string[] {
 }
 
 type ClientReply = { ok?: boolean; registered?: number; status?: number; body?: string };
+
+/** describe 应答的严格形状校验（v1.4/J-FIX-1 —— 信托边界：只有逐字段合法的元
+ *  数据才离开本函数；wire recordedAt = unix 秒，桥面换算 ISO 8601；任何越界
+ *  形状 = 伪造/漂移 → unavailable，绝不信托）。 */
+function parseDescribeReply(stdout: string): PayswapCustodianAuthorityOutcome {
+  let reply: {
+    ok?: unknown;
+    found?: unknown;
+    meta?: unknown;
+  };
+  try {
+    reply = JSON.parse(stdout) as typeof reply;
+  } catch {
+    return { kind: "unavailable", detail: "custodian describe reply is not JSON (hostile or drifted helper stdout)" };
+  }
+  if (reply.ok !== true || reply.found !== true) {
+    // found:false / ok:false = 托管无该槽的可描述权威（未记录 / 已 drop / 槽非法）
+    // —— 诚实缺席，不是不可用。
+    return { kind: "absent" };
+  }
+  const meta = reply.meta;
+  if (typeof meta !== "object" || meta === null) {
+    return { kind: "unavailable", detail: "custodian describe reply carries no metadata object" };
+  }
+  const raw = meta as Record<string, unknown>;
+  const slot = raw.slot;
+  const credentialClass = raw.class;
+  const mode = raw.mode;
+  const revision = raw.revision;
+  const recordedAt = raw.recordedAt;
+  if (typeof slot !== "string" || slot.length === 0) {
+    return { kind: "unavailable", detail: "custodian authority metadata slot is not a non-empty string" };
+  }
+  if (credentialClass !== "secret" && credentialClass !== "restricted" && credentialClass !== "unknown") {
+    return { kind: "unavailable", detail: "custodian authority metadata carries an undocumented credential class" };
+  }
+  if (mode !== "test" && mode !== "live" && mode !== null) {
+    return { kind: "unavailable", detail: "custodian authority metadata carries an undocumented environment" };
+  }
+  if (typeof revision !== "number" || !Number.isInteger(revision) || revision < 1) {
+    return { kind: "unavailable", detail: "custodian authority metadata revision is not a positive integer" };
+  }
+  if (typeof recordedAt !== "number" || !Number.isFinite(recordedAt) || recordedAt <= 0) {
+    return { kind: "unavailable", detail: "custodian authority metadata recordedAt is not a unix timestamp" };
+  }
+  return {
+    kind: "described",
+    metadata: {
+      slot,
+      credentialClass,
+      mode,
+      revision,
+      recordedAt: new Date(recordedAt * 1000).toISOString(),
+    },
+  };
+}
 
 /** 解析 helper 的 stdout reply（畸形 = 协议失败）。 */
 function parseReply(stdout: string): ClientReply {
@@ -278,6 +335,20 @@ export function provisionDesktopCustodianBridge(
           "custodian drop was not confirmed by the service (ok:false)",
         );
       }
+    },
+    /** v1.4（J-FIX-1）：托管自有凭据权威元数据读取（与 push/get/drop 同一执行器
+     *  与注册重试路径 —— 无第二通道）。非零退出 / 畸形 / 越界形状 = unavailable
+     *  （读面语义 unavailable，不崩溃、绝不信托）；found:false / ok:false =
+     *  absent（诚实缺席）。槽名是唯一 argv 携带面（非秘密）；stdin 恒空。 */
+    async describe(slot: string): Promise<PayswapCustodianAuthorityOutcome> {
+      const attempt = executeDataOp(helperPath, clientArgs, run, ["--custodian-describe", ...slotArgs(slot)]);
+      if (attempt.exitCode !== 0) {
+        return {
+          kind: "unavailable",
+          detail: "custodian describe failed (exit=" + attempt.exitCode + " reason=" + attempt.stderr.trim() + ")",
+        };
+      }
+      return parseDescribeReply(attempt.stdout);
     },
   };
   return { state: "active", bridge };

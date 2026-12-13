@@ -234,9 +234,21 @@ export function createStripeWriteCapabilityEvidencePort(
           "revoke and re-connect the account to repair the record.",
       };
     }
-    const credential = classifyStripeWriteCredential(input.secret);
-    if (credential === null) {
-      return { kind: "unavailable", detail: "The stored Stripe credential has no documented key class; no evidence." };
+    // J-FIX-1（TL handoff 2026-12-13 §4）：托管权威裁决在场 → 凭据证据**以裁决落地**
+    //（占位符永不自证权威 —— 它只是标记路由的 Bearer 载体；权威由托管元数据建立）。
+    // 无裁决 = 既有自分类行为逐字不变（legacy 拓扑）。
+    let credential: PayswapWriteCredentialEvidence;
+    if (input.credentialAuthorityVerdict !== undefined) {
+      credential =
+        input.credentialAuthorityVerdict.kind === "custodian-unrestricted"
+          ? { class: "unrestricted" }
+          : { class: "restricted", writeAccess: "unevidenced", note: input.credentialAuthorityVerdict.reason };
+    } else {
+      const classified = classifyStripeWriteCredential(input.secret);
+      if (classified === null) {
+        return { kind: "unavailable", detail: "The stored Stripe credential has no documented key class; no evidence." };
+      }
+      credential = classified;
     }
 
     let response: Response;

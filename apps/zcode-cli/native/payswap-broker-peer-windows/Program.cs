@@ -80,6 +80,7 @@ namespace PayswapBrokerPeerHelper
                 if (HasArgument(args, "--custodian-drop")) return CustodianClient(args, "drop");
                 if (HasArgument(args, "--custodian-post")) return CustodianClient(args, "post");
                 if (HasArgument(args, "--custodian-token-get")) return CustodianClient(args, "token-get");
+                if (HasArgument(args, "--custodian-describe")) return CustodianClient(args, "describe");
                 return RunRelay(args);
             }
             catch
@@ -1258,6 +1259,120 @@ namespace PayswapBrokerPeerHelper
             }
         }
 
+        // ------------------------------------------------------------------
+        // v1.4（J-FIX-1，TL handoff 2026-12-13 §4）—— 托管自有凭据权威元数据。
+        // push 时服务对**自己收下的明文**按已记载键形状表分类（单一权威 = 持有
+        // 秘密的一方；宿主只见合成占位符，永不推断）并把非秘密元数据绑定到槽。
+        // 宿主经 describe 取元数据建立/拒绝写权威 —— 受限键保持受限、unknown 形状
+        // 不猜、合成占位符永不成权威。持久化 = 每槽一枚 SYSTEM-DPAPI 元数据 blob
+        // （custodian-meta-slot-*.bin，与键 blob 同纪律：原子写 + 回读验证 +
+        // SYSTEM-only ACL；bootstrap 恢复；drop 同删）。
+        // ------------------------------------------------------------------
+
+        private sealed class CustodianSlotAuthorityMeta
+        {
+            public string Class;         // "secret" / "restricted" / "unknown"
+            public string Mode;          // "test" / "live" / null（unknown 形状无已记载环境）
+            public int Revision;         // 槽内 push 修订（重推 +1 —— 轮换使旧权威失效）
+            public long RecordedAtUnix;  // 服务记录时刻（unix 秒，UTC）
+        }
+
+        private static readonly Dictionary<string, CustodianSlotAuthorityMeta> CustodianSlotMetas = new Dictionary<string, CustodianSlotAuthorityMeta>();
+
+        private static long NowUnix()
+        {
+            return (long)(DateTime.UtcNow - new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalSeconds;
+        }
+
+        /** 命名槽的元数据 blob 路径（与键 blob 同目录；哈希输入 = 键 blob 文件名 +
+            槽名 —— 元数据与键保管同作用域：生产键 blob 路径固定 → 行为恒定；
+            console 探针每 server 独立 --blob → 元数据互不越 server 碰撞）。 */
+        private static string SlotMetaBlobPath(string slot)
+        {
+            using (var sha = new System.Security.Cryptography.SHA256Managed())
+            {
+                string keyBlobName = Path.GetFileName(custodianActiveKeyBlobFile);
+                byte[] hash = sha.ComputeHash(System.Text.Encoding.UTF8.GetBytes(keyBlobName + "\n" + slot));
+                var sb = new StringBuilder(hash.Length * 2);
+                for (int i = 0; i < 16; i++) sb.Append(hash[i].ToString("x2"));
+                return Path.GetDirectoryName(custodianActiveKeyBlobFile) + "\\custodian-meta-slot-" + sb.ToString() + ".bin";
+            }
+        }
+
+        /** v1.4 键形状分类（docs.stripe.com/keys，accessed 2026-12-13）。表面由槽的
+            提供者段决定（payswap:psp:<provider>:…）：stripe = 已记载表（sk_* =
+            secret 全权限、rk_* = restricted、test/live 编码在前缀）；其余提供者
+            （含非 stripe 形状的任何残留）= unknown / null —— 形状未记载，绝不猜。
+            旧版单槽（""）= v1.1 前的 Stripe-only 桌面遗留 → 按 stripe 表。 */
+        private static CustodianSlotAuthorityMeta ClassifyKeyForSlot(string slot, string key)
+        {
+            bool stripe = slot.Length == 0 || slot.StartsWith("payswap:psp:stripe:", StringComparison.Ordinal);
+            string cls = "unknown";
+            string mode = null;
+            if (stripe)
+            {
+                if (key.StartsWith("sk_test_", StringComparison.Ordinal)) { cls = "secret"; mode = "test"; }
+                else if (key.StartsWith("sk_live_", StringComparison.Ordinal)) { cls = "secret"; mode = "live"; }
+                else if (key.StartsWith("rk_test_", StringComparison.Ordinal)) { cls = "restricted"; mode = "test"; }
+                else if (key.StartsWith("rk_live_", StringComparison.Ordinal)) { cls = "restricted"; mode = "live"; }
+            }
+            return new CustodianSlotAuthorityMeta { Class = cls, Mode = mode, Revision = 1, RecordedAtUnix = NowUnix() };
+        }
+
+        /** v1.4 元数据 blob 恢复（bootstrap）：解包 → 严格 JSON 形状 → 内存面。
+            形状越界 = 不恢复（fail-closed —— 宿主 describe 答 absent）。 */
+        private static void RestoreCustodianSlotMetaBlob(string path)
+        {
+            try
+            {
+                byte[] blob = File.ReadAllBytes(path);
+                byte[] plain = CryptUnprotectBytes(blob);
+                string text = System.Text.Encoding.UTF8.GetString(plain);
+                string slot = ExtractJsonString(text, "{\"slot\":\"");
+                string cls = ExtractJsonString(text, "\",\"class\":\"");
+                if (slot == null || cls == null || !IsValidCustodianSlot(slot)) return;
+                if (cls != "secret" && cls != "restricted" && cls != "unknown") return;
+                string mode = null;
+                if (text.IndexOf("\"mode\":null", StringComparison.Ordinal) < 0)
+                {
+                    int modeKey = text.IndexOf("\"mode\":\"", StringComparison.Ordinal);
+                    if (modeKey >= 0)
+                    {
+                        int modeStart = modeKey + "\"mode\":\"".Length;
+                        int modeEnd = text.IndexOf('"', modeStart);
+                        if (modeEnd < 0) return;
+                        mode = text.Substring(modeStart, modeEnd - modeStart);
+                        if (mode != "test" && mode != "live") return;
+                    }
+                }
+                int revKey = text.IndexOf("\"revision\":", StringComparison.Ordinal);
+                int recKey = text.IndexOf("\"recordedAt\":", StringComparison.Ordinal);
+                if (revKey < 0 || recKey < 0) return;
+                int rev; long rec;
+                if (!int.TryParse(ExtractNumericField(text, revKey + "\"revision\":".Length), out rev)) return;
+                if (!long.TryParse(ExtractNumericField(text, recKey + "\"recordedAt\":".Length), out rec)) return;
+                if (rev < 1 || rec <= 0) return;
+                lock (CustodianStateLock)
+                {
+                    CustodianSlotMetas[slot] = new CustodianSlotAuthorityMeta { Class = cls, Mode = mode, Revision = rev, RecordedAtUnix = rec };
+                }
+                Diag("custodian:bootstrap-meta-restored slot-len=" + slot.Length + " revision=" + rev);
+            }
+            catch
+            {
+                Diag("custodian:bootstrap-meta-restore-failed");
+            }
+        }
+
+        /** 有界数字段提取（bootstrap 恢复专用 —— 数字字符最长界内截断）。 */
+        private static string ExtractNumericField(string text, int start)
+        {
+            if (start < 0 || start >= text.Length) return null;
+            int end = start;
+            while (end < text.Length && text[end] >= '0' && text[end] <= '9') end++;
+            return end == start ? null : text.Substring(start, end - start);
+        }
+
         /** 关闭在册主句柄（rebind / 服务停止时；句柄泄漏 = 内核对象滞留）。 */
         private static void CloseRegisteredMainHandle()
         {
@@ -1478,6 +1593,20 @@ namespace PayswapBrokerPeerHelper
             catch
             {
                 Diag("custodian:bootstrap-slot-scan-failed");
+            }
+            // v1.4（J-FIX-1）：凭据权威元数据 blob 恢复（与键 blob 同目录同纪律；
+            // 形状越界不恢复 —— fail-closed，宿主 describe 答 absent）。
+            try
+            {
+                string blobDir = Path.GetDirectoryName(custodianActiveKeyBlobFile);
+                foreach (string file in Directory.GetFiles(blobDir, "custodian-meta-slot-*.bin"))
+                {
+                    RestoreCustodianSlotMetaBlob(file);
+                }
+            }
+            catch
+            {
+                Diag("custodian:bootstrap-meta-scan-failed");
             }
 
             // token + endpoint 文件（SYSTEM + 记录用户 RW —— main 读 pipe+token；
@@ -1703,6 +1832,7 @@ namespace PayswapBrokerPeerHelper
             if (op == "get") { ServeCustodianGet(pipe, opLine); return; }
             if (op == "post") { ServeCustodianPost(pipe, opLine); return; }
             if (op == "token-get") { ServeCustodianTokenGet(pipe, opLine); return; }
+            if (op == "describe") { ServeCustodianDescribe(pipe, opLine); return; }
             Diag("custodian:op-unknown");
         }
 
@@ -1800,16 +1930,65 @@ namespace PayswapBrokerPeerHelper
                 WritePipeLine(pipe, "{\"v\":1,\"ok\":false,\"error\":\"persist-failed\"}");
                 return;
             }
-            lock (CustodianStateLock) { CustodianKeySlots[slot] = key; }
+            // v1.4（J-FIX-1）：凭据权威元数据与密钥保管**同生同灭** —— 分类 +
+            // 持久化（同 DPAPI/原子/回读/ACL 纪律）；失败 = 回滚密钥保管 +
+            // ok:false（绝不谎报 push 成功 —— 权威缺席的保管会让宿主 fail-closed，
+            // 但「保管在而元数据失」是不一致状态）。两 map 恰在同一锁内落定。
+            CustodianSlotAuthorityMeta meta;
+            lock (CustodianStateLock)
+            {
+                CustodianSlotAuthorityMeta prev;
+                CustodianSlotMetas.TryGetValue(slot, out prev);
+                meta = ClassifyKeyForSlot(slot, key);
+                meta.Revision = prev != null ? prev.Revision + 1 : 1;
+                meta.RecordedAtUnix = NowUnix();
+            }
+            try
+            {
+                string modeJson = meta.Mode == null ? "null" : "\"" + meta.Mode + "\"";
+                string metaJson = "{\"slot\":\"" + EscapeJson(slot) + "\",\"class\":\"" + meta.Class + "\",\"mode\":" + modeJson
+                    + ",\"revision\":" + meta.Revision.ToString(System.Globalization.CultureInfo.InvariantCulture)
+                    + ",\"recordedAt\":" + meta.RecordedAtUnix.ToString(System.Globalization.CultureInfo.InvariantCulture) + "}";
+                byte[] metaPlain = System.Text.Encoding.UTF8.GetBytes(metaJson);
+                byte[] metaBlob = CryptProtectBytes(metaPlain);
+                string metaBlobPath = SlotMetaBlobPath(slot);
+                string metaTmp = metaBlobPath + ".tmp";
+                File.WriteAllBytes(metaTmp, metaBlob);
+                if (File.Exists(metaBlobPath)) File.Replace(metaTmp, metaBlobPath, null);
+                else File.Move(metaTmp, metaBlobPath);
+                byte[] metaRoundtrip = CryptUnprotectBytes(File.ReadAllBytes(metaBlobPath));
+                if (metaRoundtrip.Length != metaPlain.Length)
+                {
+                    throw new InvalidOperationException("meta verify mismatch");
+                }
+                for (int i = 0; i < metaPlain.Length; i++)
+                {
+                    if (metaRoundtrip[i] != metaPlain[i]) throw new InvalidOperationException("meta verify mismatch");
+                }
+                HardenFileSystemOnly(metaBlobPath);
+                lock (CustodianStateLock)
+                {
+                    CustodianKeySlots[slot] = key;
+                    CustodianSlotMetas[slot] = meta;
+                }
+            }
+            catch
+            {
+                Diag("custodian:push-meta-persist-failed slot-len=" + slot.Length);
+                try { if (File.Exists(blobPath)) File.Delete(blobPath); } catch { }
+                lock (CustodianStateLock) { CustodianKeySlots.Remove(slot); CustodianSlotMetas.Remove(slot); }
+                WritePipeLine(pipe, "{\"v\":1,\"ok\":false,\"error\":\"meta-persist-failed\"}");
+                return;
+            }
             Diag(namedSlot
                 ? "custodian:push-ok slot=" + slot + " len=" + key.Length
                 : "custodian:push-ok len=" + key.Length);
             WritePipeLine(pipe, "{\"v\":1,\"ok\":true}");
         }
 
-        /** 持久托管 drop（A4）：清内存 → 删 blob → 证实不存在 → 才应答 ok。清除
-            不可证实 = ok:false（连接状态绝不被误认为成功撤销）。v1.1：可选 slot
-            （命名槽）；缺省 = 旧版单槽。 */
+        /** 持久托管 drop（A4）：清内存 → 删 blob（v1.4 起**含元数据 blob** —— 权威
+            与保管同灭）→ 证实不存在 → 才应答 ok。清除不可证实 = ok:false（连接
+            状态绝不被误认为成功撤销）。v1.1：可选 slot（命名槽）；缺省 = 旧版单槽。 */
         private static void ServeCustodianDrop(NamedPipeServerStream pipe, string opLine)
         {
             string slot = RequestedSlot(opLine);
@@ -1821,10 +2000,16 @@ namespace PayswapBrokerPeerHelper
             }
             bool namedSlot = slot.Length > 0;
             string blobPath = namedSlot ? SlotBlobPath(slot) : custodianActiveKeyBlobFile;
-            lock (CustodianStateLock) { CustodianKeySlots.Remove(slot); }
+            string metaBlobPath = SlotMetaBlobPath(slot);
+            lock (CustodianStateLock)
+            {
+                CustodianKeySlots.Remove(slot);
+                CustodianSlotMetas.Remove(slot);
+            }
             try
             {
                 if (File.Exists(blobPath)) File.Delete(blobPath);
+                if (File.Exists(metaBlobPath)) File.Delete(metaBlobPath);
             }
             catch
             {
@@ -1832,7 +2017,7 @@ namespace PayswapBrokerPeerHelper
                 WritePipeLine(pipe, "{\"v\":1,\"ok\":false,\"error\":\"drop-failed\"}");
                 return;
             }
-            if (File.Exists(blobPath))
+            if (File.Exists(blobPath) || File.Exists(metaBlobPath))
             {
                 Diag("custodian:drop-verify-failed");
                 WritePipeLine(pipe, "{\"v\":1,\"ok\":false,\"error\":\"drop-failed\"}");
@@ -1840,6 +2025,35 @@ namespace PayswapBrokerPeerHelper
             }
             Diag(namedSlot ? "custodian:drop-ok slot=" + slot : "custodian:drop-ok");
             WritePipeLine(pipe, "{\"v\":1,\"ok\":true}");
+        }
+
+        /** v1.4（J-FIX-1）凭据权威元数据 describe：应答 push 时记录的非秘密元数据
+            （槽回显/类别/模式/修订/时刻 —— 零明文材料离开服务）。槽未记录 =
+            found:false（诚实缺席；无存在性 oracle —— 非法槽与未知槽同答）。宿主
+            侧的槽绑定/环境/新鲜度复核在读取半（writeCapabilityEvidenceReader）。 */
+        private static void ServeCustodianDescribe(NamedPipeServerStream pipe, string opLine)
+        {
+            string slot = RequestedSlot(opLine);
+            if (slot.Length > 0 && !IsValidCustodianSlot(slot))
+            {
+                Diag("custodian:describe-slot-invalid len=" + slot.Length);
+                WritePipeLine(pipe, "{\"v\":1,\"ok\":false,\"error\":\"slot-invalid\"}");
+                return;
+            }
+            CustodianSlotAuthorityMeta meta;
+            lock (CustodianStateLock) { CustodianSlotMetas.TryGetValue(slot, out meta); }
+            if (meta == null)
+            {
+                Diag("custodian:describe-absent slot-len=" + slot.Length);
+                WritePipeLine(pipe, "{\"v\":1,\"ok\":true,\"found\":false}");
+                return;
+            }
+            string modeJson = meta.Mode == null ? "null" : "\"" + meta.Mode + "\"";
+            string metaJson = "{\"slot\":\"" + EscapeJson(slot) + "\",\"class\":\"" + meta.Class + "\",\"mode\":" + modeJson
+                + ",\"revision\":" + meta.Revision.ToString(System.Globalization.CultureInfo.InvariantCulture)
+                + ",\"recordedAt\":" + meta.RecordedAtUnix.ToString(System.Globalization.CultureInfo.InvariantCulture) + "}";
+            Diag("custodian:describe-ok class=" + meta.Class + " revision=" + meta.Revision);
+            WritePipeLine(pipe, "{\"v\":1,\"ok\":true,\"found\":true,\"meta\":" + metaJson + "}");
         }
 
         /** v1.2 有界 POST 代理（PayPal token 交换）：URL 恰在闭集内（两枚官方
@@ -2452,6 +2666,18 @@ namespace PayswapBrokerPeerHelper
                         ? "{\"op\":\"push\",\"key\":\"" + key + "\"}"
                         : "{\"op\":\"push\",\"slot\":\"" + slot.Replace("\\", "\\\\").Replace("\"", "\\\"") + "\",\"key\":\"" + key + "\"}";
                 }
+                else if (op == "describe")
+                {
+                    // v1.4（J-FIX-1）：凭据权威元数据读取 —— 槽名是唯一参数（非秘密）；
+                    // 应答 found:false / found:true+meta 原样透传（get/post 同族，
+                    // 非 ok:true 单语义）。
+                    string slot = parsed.ContainsKey("--slot") && !string.IsNullOrWhiteSpace(parsed["--slot"])
+                        ? parsed["--slot"]
+                        : null;
+                    opLine = slot == null
+                        ? "{\"op\":\"describe\"}"
+                        : "{\"op\":\"describe\",\"slot\":\"" + slot.Replace("\\", "\\\\").Replace("\"", "\\\"") + "\"}";
+                }
                 else if (op == "token-get")
                 {
                     // v1.3 PayPal 数据面托管臂：token 交换 + 数据 GET 都在服务端
@@ -2505,9 +2731,10 @@ namespace PayswapBrokerPeerHelper
                     Console.Error.WriteLine("custodian_client:protocol-failed");
                     return 72;
                 }
-                if (op == "get" || op == "post" || op == "token-get")
+                if (op == "get" || op == "post" || op == "token-get" || op == "describe")
                 {
-                    // get/post 应答 = {status, body} 结局（非 ok:true 语义）—— 原样交桌面（适配器按 status/body 映射）。
+                    // get/post/token-get/describe 应答 = 结局形状（非 ok:true 单语义
+                    // —— describe 的 found:false 是诚实缺席）—— 原样交桌面。
                     Console.Out.WriteLine(reply.Trim());
                     return 0;
                 }

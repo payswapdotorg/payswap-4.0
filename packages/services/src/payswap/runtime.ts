@@ -283,6 +283,9 @@ export function createPayswapAccountRuntime(
   // P8 wave J GAP-1（法则 6）：写能力证据读取半 —— 与读回端口同一凭据端口
   // （custodianCredentialPort）与同一 transport（apiClient —— 托管下为标记路由
   // wrapper）。Stripe 落地；未注册的 provider 答 null（写半无证据，不猜）。
+  // J-FIX-1（TL handoff 2026-12-13 §4）：托管桥在位 → 桥的 describe 面作为托管
+  // 自有凭据权威读取半接线 —— 凭据权威由托管元数据建立（push 时分类），占位符
+  // 永不自证权威；无桥（legacy 拓扑）= 既有保守自分类逐字不变。
   const readWriteCapabilityEvidence = createPayswapWriteCapabilityEvidenceReader({
     connectionStore,
     credentialPort: custodianCredentialPort,
@@ -294,6 +297,12 @@ export function createPayswapAccountRuntime(
           : undefined,
       }),
     },
+    ...(custodianBridge
+      ? {
+          credentialAuthority: (storageKey: string) => custodianBridge.describe(storageKey),
+          ...(dependencies.now ? { now: dependencies.now } : {}),
+        }
+      : {}),
   });
   return {
     accountService,

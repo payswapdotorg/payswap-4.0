@@ -506,6 +506,99 @@ async function batteryNamedSlots() {
 }
 
 
+// ---------------------------------------------------------------------------
+// Battery 8 — v1.4 custodian-owned credential authority (J-FIX-1, TL handoff
+// 2026-12-13 §4): the service classifies the plaintext it receives at push
+// (single authority = the holder of the secret) and binds non-secret metadata
+// to the slot (class / mode / revision / recordedAt). describe answers it to
+// registered peers. The host never infers authority from the synthetic
+// placeholder; restricted keys stay restricted; undocumented shapes stay
+// unknown (never guessed); authority dies with custody (drop → found:false);
+// an unknown slot answers found:false too (no existence oracle); the diag
+// file never carries key material.
+// ---------------------------------------------------------------------------
+async function batteryDescribeAuthority() {
+  const diagFile = path.join(workDir, "diag-describe.log");
+  const server = startConsoleServer({ testGate: "node", blob: path.join(workDir, "blob-describe.bin"), diag: diagFile });
+  const endpoint = waitForEndpoint(server.endpointFile);
+  if (endpoint === null) {
+    record("authority:server-start", false, "endpoint never appeared");
+    server.child.kill();
+    return;
+  }
+  const stripeSlot = "payswap:psp:stripe:33333333-3333-4333-8333-333333333333:api-key";
+  const paystackSlot = "payswap:psp:paystack:44444444-4444-4444-8444-444444444444:secret-key";
+  client(server.endpointFile, ["--custodian-register"]);
+
+  const pushSk = client(server.endpointFile, ["--custodian-push", "--slot", stripeSlot], "sk_test_" + "ab".repeat(20) + "\n");
+  record(
+    "authority:push-stripe-secret-ok",
+    pushSk.code === 0 && pushSk.out.includes('"ok":true'),
+    "exit=" + pushSk.code,
+  );
+  const dSk = client(server.endpointFile, ["--custodian-describe", "--slot", stripeSlot]);
+  let dSkMeta = null;
+  try { dSkMeta = JSON.parse(dSk.out).meta; } catch { }
+  record(
+    "authority:describe-stripe-secret",
+    dSk.code === 0 && dSk.out.includes('"found":true') && dSkMeta !== null &&
+      dSkMeta.slot === stripeSlot && dSkMeta.class === "secret" && dSkMeta.mode === "test" &&
+      dSkMeta.revision === 1 && typeof dSkMeta.recordedAt === "number" && dSkMeta.recordedAt > 0,
+    "exit=" + dSk.code + " (slot echo + class/mode/revision/recordedAt — never the key)",
+  );
+
+  const dropSk = client(server.endpointFile, ["--custodian-drop", "--slot", stripeSlot]);
+  const dDropped = client(server.endpointFile, ["--custodian-describe", "--slot", stripeSlot]);
+  record(
+    "authority:authority-dies-with-custody",
+    dropSk.code === 0 && dropSk.out.includes('"ok":true') && dDropped.code === 0 && dDropped.out.includes('"found":false'),
+    "drop exit=" + dropSk.code + ", describe exit=" + dDropped.code,
+  );
+
+  const pushRk = client(server.endpointFile, ["--custodian-push", "--slot", stripeSlot], "rk_test_" + "cd".repeat(20) + "\n");
+  const dRk = client(server.endpointFile, ["--custodian-describe", "--slot", stripeSlot]);
+  record(
+    "authority:restricted-key-stays-restricted",
+    pushRk.code === 0 && dRk.code === 0 && dRk.out.includes('"class":"restricted"') && dRk.out.includes('"mode":"test"'),
+    "rk_ push exit=" + pushRk.code + ", describe exit=" + dRk.code,
+  );
+
+  const pushPs = client(server.endpointFile, ["--custodian-push", "--slot", paystackSlot], "sk_test_" + "ef".repeat(20) + "\n");
+  const dPs = client(server.endpointFile, ["--custodian-describe", "--slot", paystackSlot]);
+  record(
+    "authority:non-stripe-provider-unknown-not-guessed",
+    pushPs.code === 0 && dPs.code === 0 && dPs.out.includes('"class":"unknown"') && dPs.out.includes('"mode":null'),
+    "paystack-slot push exit=" + pushPs.code + ", describe exit=" + dPs.code + " (shape undocumented for this provider — never inferred)",
+  );
+
+  const dUnknown = client(server.endpointFile, ["--custodian-describe", "--slot", "payswap:psp:stripe:conn-never-was:api-key"]);
+  record(
+    "authority:unknown-slot-found-false",
+    dUnknown.code === 0 && dUnknown.out.includes('"found":false'),
+    "exit=" + dUnknown.code + " (no existence oracle — illegal and unknown slots share one honest answer family)",
+  );
+
+  const pushLegacy = client(server.endpointFile, ["--custodian-push"], "sk_test_" + "12".repeat(20) + "\n");
+  const dLegacy = client(server.endpointFile, ["--custodian-describe"]);
+  record(
+    "authority:legacy-single-slot-stripe-table",
+    pushLegacy.code === 0 && dLegacy.code === 0 && dLegacy.out.includes('"found":true') && dLegacy.out.includes('"class":"secret"'),
+    "legacy push exit=" + pushLegacy.code + ", describe exit=" + dLegacy.code + " (the v1.1 single slot is the Stripe-only desktop legacy)",
+  );
+  // 清场（console 模式硬化后不可 Replace —— 后续 battery 的 legacy 臂需要 absent 态）。
+  const dropLegacy = client(server.endpointFile, ["--custodian-drop"]);
+  record("authority:legacy-cleanup-drop", dropLegacy.code === 0 && dropLegacy.out.includes('"ok":true'), "exit=" + dropLegacy.code);
+
+  const canaries = ["sk_test_" + "ab".repeat(20), "rk_test_" + "cd".repeat(20), "sk_test_" + "ef".repeat(20), "sk_test_" + "12".repeat(20)];
+  record(
+    "authority:diag-hygiene",
+    canaries.every((c) => !fileContains(diagFile, c)),
+    "diag must never carry key material (classification facts — class/revision — may appear; A2 discipline unchanged)",
+  );
+  server.child.kill();
+}
+
+
 
 
 // ---------------------------------------------------------------------------
@@ -634,6 +727,7 @@ async function main() {
     await batteryDurableCustody();
     await batteryImpersonationF6();
     await batteryNamedSlots();
+    await batteryDescribeAuthority();
     await require("./custodian-battery-w1.cjs")({
       record,
       client,
