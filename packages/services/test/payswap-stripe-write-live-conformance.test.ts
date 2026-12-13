@@ -36,7 +36,7 @@ function slot(): PayswapStripeCredentialSlot {
 
 function submission(overrides: Partial<PayswapProviderSubmission> = {}): PayswapProviderSubmission {
   return {
-    contractVersion: "5.0.0",
+    contractVersion: "5.1.0",
     operation: "collections.create",
     provider: "stripe",
     environment: "sandbox",

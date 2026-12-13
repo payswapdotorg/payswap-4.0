@@ -324,7 +324,7 @@ describe("negative closure on an evidence-derived record — every refusal is ty
 function writeRequest(operation: string, environment: "sandbox" | "live" = "sandbox"): PayswapOperationRequest {
   const intent = { intentId: INTENT_ID, intentRevision: 1, routeId: "rt-standalone", legId: "leg-standalone", factsDigest: "facts-standalone" };
   return {
-    contractVersion: "5.0.0",
+    contractVersion: "5.1.0",
     operation,
     provider: "stripe",
     environment,

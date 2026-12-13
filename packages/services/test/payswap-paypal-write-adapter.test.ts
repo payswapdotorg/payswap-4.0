@@ -69,7 +69,7 @@ function paypalTransport(writeReplies: readonly FakeReply[], tokenReplies?: read
 
 function submission(overrides: Partial<PayswapProviderSubmission> = {}): PayswapProviderSubmission {
   return {
-    contractVersion: "5.0.0",
+    contractVersion: "5.1.0",
     operation: "collections.create",
     provider: "paypal",
     environment: "sandbox",
