@@ -2232,6 +2232,11 @@ app.whenReady().then(async () => {
   const payswapIntentResolvers = createPayswapProductionIntentResolvers({
     getAccountService: async () =>
       (await payswapConnectionsInstallation.runtime.getRuntime()).accountService,
+    // P8 wave J GAP-1：写能力证据读取半 = 运行时的只读面（与读回端口同一凭据端口
+    // 与托管路由 transport）—— sender 记录的写操作条目自此经真实 provider 证据
+    // 推导（零 fixture、零硬编码能力；读取半降级 → 写半诚实未知 + 可见上报）。
+    readWriteCapabilityEvidence: async (connectionId) =>
+      (await payswapConnectionsInstallation.runtime.getRuntime()).writeCapabilityEvidence(connectionId),
     now: () => new Date().toISOString(),
     recipientRegistry: payswapRecipientRegistry,
   });
