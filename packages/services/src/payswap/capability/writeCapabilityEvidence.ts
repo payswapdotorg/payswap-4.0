@@ -67,15 +67,23 @@ export const payswapWriteCredentialEvidenceSchema = z.discriminatedUnion("class"
       note: z.string().min(1),
     })
     .strict(),
+  /** J-FIX-2 PayPal 波：client-credentials 对无 secret/restricted 分类学 —— 类别
+   *  诚实 unknown（操作级权威由 scope 映射承载；推导对 unknown 不做保守下压）。 */
+  z.object({ class: z.literal("unknown") }).strict(),
 ]);
 export type PayswapWriteCredentialEvidence = z.infer<typeof payswapWriteCredentialEvidenceSchema>;
 
-/** 逐操作读回结论：`restricted` 必携理由（指名读回面）；没有 `unknown` —— unknown 是「无条目」。 */
+/** 逐操作读回结论：`restricted` 必携理由（指名读回面）；没有 `unknown` —— unknown 是「无条目」。
+ *  J-FIX-2 PayPal 波：`currencyAllow` = **逐条目币种证据**（provider 已记载面派生的
+ *  ISO-4217 大写币种表 —— 如 PayPal balances 面的币种列表）。多币种 provider 无单值
+ *  default_currency；币种权威随条目走（derivation 用它构建 currency restriction ——
+ *  覆盖 defaultCurrency 单值路径）。缺席 = 币种证据不在本条目（defaultCurrency 承载）。 */
 export const payswapWriteOperationEvidenceSchema = z
   .object({
     operation: z.enum(PAYSWAP_WRITE_OPERATIONS),
     status: z.enum(["enabled", "pending", "restricted"]),
     reason: z.string().min(1).optional(),
+    currencyAllow: z.array(z.string().regex(/^[A-Z]{3}$/)).min(1).optional(),
   })
   .strict()
   .superRefine((operation, ctx) => {
@@ -187,7 +195,11 @@ export function derivePayswapWriteOperationCapabilities(
   const entries: PayswapOperationCapability[] = [];
   for (const operation of evidence.operations) {
     const restrictedByOperation = operation.status === RESTRICTED;
-    if (!restrictedByOperation && evidence.defaultCurrency === null) continue;
+    // J-FIX-2 PayPal 波：条目级 currencyAllow（多币种 provider 的币种证据随条目走）
+    // 在场时豁免 defaultCurrency 单值 skip —— 币种权威由条目承载，engine 的
+    // currency 约束照常有同类 restriction 可裁决。
+    const entryCurrencyAllow = operation.currencyAllow;
+    if (!restrictedByOperation && evidence.defaultCurrency === null && entryCurrencyAllow === undefined) continue;
     const restrictions: PayswapCapabilityRestriction[] = [];
     if (credential.class === "restricted") {
       restrictions.push({ kind: "entitlement", note: credential.note });
@@ -198,7 +210,10 @@ export function derivePayswapWriteOperationCapabilities(
         note: operation.reason ?? `provider read-back restricts '${operation.operation}'`,
       });
     }
-    if (evidence.defaultCurrency !== null) {
+    if (entryCurrencyAllow !== undefined) {
+      // 条目级币种证据（已记载面派生）—— 覆盖 defaultCurrency 单值路径。
+      restrictions.push({ kind: "currency", allow: [...entryCurrencyAllow] });
+    } else if (evidence.defaultCurrency !== null) {
       restrictions.push(currencyRestriction(evidence));
     }
     restrictions.push(PURPOSE_RESTRICTION, RECIPIENT_KIND_RESTRICTION);

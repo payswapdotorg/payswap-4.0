@@ -29,7 +29,7 @@
  * （transaction_binding_missing / transaction_binding_invalid /
  * refund_exceeds_remaining）+ 门的事务绑定裁决段。新拒绝码 = major。
  */
-export const PAYSWAP_OPERATION_CONTRACT_VERSION = "5.0.0" as const;
+export const PAYSWAP_OPERATION_CONTRACT_VERSION = "5.1.0" as const;
 export type PayswapOperationContractVersion = typeof PAYSWAP_OPERATION_CONTRACT_VERSION;
 
 export const PAYSWAP_PSP_PROVIDERS = ["stripe", "paypal", "paystack"] as const;

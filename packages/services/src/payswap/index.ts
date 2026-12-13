@@ -107,6 +107,13 @@ export {
   type PayswapTransactionEvidenceInput,
   type PayswapTransactionEvidenceOutcome,
 } from "./providers/stripe/transactionEvidence.js";
+// wave J continuation：PayPal 写能力证据端口（scope 映射 + balances 币种锚 + userinfo 身份）。
+export {
+  createPaypalCapabilityEvidencePort,
+  type PaypalCapabilityEvidenceInput,
+  type PaypalCapabilityEvidenceOutcome,
+  type PayswapPaypalCapabilityEvidenceDependencies,
+} from "./providers/paypal/capabilityEvidence.js";
 export {
   createPayswapWriteCapabilityEvidenceReader,
   type PayswapWriteCapabilityEvidenceReaderDependencies,

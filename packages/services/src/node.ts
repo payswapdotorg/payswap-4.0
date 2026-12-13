@@ -3492,6 +3492,13 @@ export {
   type PayswapTransactionEvidenceInput,
   type PayswapTransactionEvidenceOutcome,
 } from "#src/payswap/index.js";
+// wave J continuation：PayPal 写能力证据端口（scope 映射 + balances 币种锚 + userinfo 身份）。
+export {
+  createPaypalCapabilityEvidencePort,
+  type PaypalCapabilityEvidenceInput,
+  type PaypalCapabilityEvidenceOutcome,
+  type PayswapPaypalCapabilityEvidenceDependencies,
+} from "#src/payswap/index.js";
 // PaySwap P4 wave 2：确定性 eligibility 引擎（shared CONTRACT「P4 确定性
 // eligibility 引擎」—— 纯求值，证据 = wave 1 能力记录）。
 export {

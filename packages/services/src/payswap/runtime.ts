@@ -67,6 +67,7 @@ import { createStripeAccountDataReadPort } from "./providers/stripe/readAccountD
 import { createStripeAccountReadBackPort } from "./providers/stripe/readBackAccount.js";
 import { createStripeWriteCapabilityEvidencePort } from "./providers/stripe/writeCapabilityEvidence.js";
 import { createStripeTransactionEvidencePort } from "./providers/stripe/transactionEvidence.js";
+import { createPaypalCapabilityEvidencePort } from "./providers/paypal/capabilityEvidence.js";
 
 export interface PayswapAccountRuntimeDependencies {
   /** host 进程 env（缺省 = process.env；`ZCODE_PAYSWAP_PSP_KEY` 的交付通道）。 */
@@ -302,6 +303,16 @@ export function createPayswapAccountRuntime(
   // J-FIX-1（TL handoff 2026-12-13 §4）：托管桥在位 → 桥的 describe 面作为托管
   // 自有凭据权威读取半接线 —— 凭据权威由托管元数据建立（push 时分类），占位符
   // 永不自证权威；无桥（legacy 拓扑）= 既有保守自分类逐字不变。
+  // J-FIX-2 PayPal 波：PayPal 写能力证据端口（托管代理通道 —— v1.2 post 铸 token
+  // 读 scope（token 瞬态即弃）+ v1.3 tokenGet balances/userinfo）。非托管拓扑 =
+  // 端口缺席 → PayPal 写半诚实 unknown（托管通道是 PayPal 凭据对的唯一取用面）。
+  const paypalCapabilityEvidence = custodianBridge
+    ? createPaypalCapabilityEvidencePort({
+        post: (url, userSlot, passSlot, body) => custodianBridge.post(url, userSlot, passSlot, body),
+        tokenGet: (tokenUrl, userSlot, passSlot, dataUrl) =>
+          custodianBridge.tokenGet(tokenUrl, userSlot, passSlot, dataUrl),
+      })
+    : null;
   const readWriteCapabilityEvidence = createPayswapWriteCapabilityEvidenceReader({
     connectionStore,
     credentialPort: custodianCredentialPort,
@@ -320,6 +331,27 @@ export function createPayswapAccountRuntime(
         }
       : {}),
   });
+  // per-provider 写能力证据分发（single face —— resolver 工厂只认这一个入口）：
+  // stripe → J-FIX-1 读取半；paypal → J-FIX-2 PayPal 波端口；paystack → typed
+  // capability gap 维持（官方无能力面 —— 不发明等价旗，readBackAccount 已钉）。
+  const writeCapabilityEvidenceDispatch = async (
+    connectionId: string,
+  ): Promise<PayswapWriteCapabilityEvidence | null> => {
+    const record = await connectionStore.find(connectionId);
+    if (record === null || record.status === "revoked") return null;
+    if (record.providerId === "paypal") {
+      if (paypalCapabilityEvidence === null) return null;
+      const outcome = await paypalCapabilityEvidence({
+        providerId: "paypal",
+        mode: record.mode,
+        clientIdSlot: payswapPspSecretCredentialKey("paypal", record.connectionId, "client-id"),
+        clientSecretSlot: payswapPspSecretCredentialKey("paypal", record.connectionId, "client-secret"),
+      });
+      return outcome.kind === "evidenced" ? outcome.evidence : null;
+    }
+    if (record.providerId === "stripe") return readWriteCapabilityEvidence(connectionId);
+    return null;
+  };
   // J-FIX-2（TL handoff 2026-12-13 §4）：交易绑定证据读取半 —— 同一凭据端口 +
   // 同一 transport（托管下为标记路由 wrapper）；Stripe 落地（charges/{id} +
   // refunds?charge= 只读面）。结局映射：bound → 事务投影；unbound → owned:false
@@ -381,7 +413,7 @@ export function createPayswapAccountRuntime(
     accountService,
     accountOverviewReader: () => accountService.listConnections(),
     accountDetailReader: (connectionId: string) => accountService.getOverviewData({ connectionId }),
-    writeCapabilityEvidence: readWriteCapabilityEvidence,
+    writeCapabilityEvidence: writeCapabilityEvidenceDispatch,
     transactionEvidence,
   };
 }
