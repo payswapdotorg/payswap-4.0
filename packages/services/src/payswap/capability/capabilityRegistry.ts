@@ -278,39 +278,43 @@ export function derivePayswapCapabilityRecord(
     const evidence = input.outcome.evidence;
     if (evidence !== undefined) {
       const requirementRestrictions = requirementsRestrictions(evidence);
-    for (const capability of evidence.capabilities) {
-      const operations = PAYSWAP_CAPABILITY_OPERATION_VOCABULARY[capability.name];
-      if (operations === undefined) {
-        // provider 读回了词汇表之外的名字 —— 记录其存在但不映射为任何操作
-        // （不猜测）。证据记录在 collections.read 的 note 里（静态知识的唯一
-        // 合法位置），且不得提升任何操作状态。
-        const anchor = byOperation.get("collections.read") ?? {
-          operation: "collections.read",
-          status: "unavailable" as const,
-          restrictions: [],
-        };
-        upsert("collections.read", anchor.status, [
-          ...anchor.restrictions,
-          {
-            kind: "other" as const,
-            note: `provider capability '${capability.name}' (${capability.status}) has no PaySwap operation mapping; not interpreted`,
-          },
-        ]);
-        continue;
-      }
-      const status: PayswapCapabilityOperationStatus =
-        capability.status === "active" ? "enabled" : capability.status === "pending" ? "pending" : "unavailable";
-      for (const operation of operations) {
-        upsert(operation, status, requirementRestrictions);
+      for (const capability of evidence.capabilities) {
+        const operations = PAYSWAP_CAPABILITY_OPERATION_VOCABULARY[capability.name];
+        if (operations === undefined) {
+          // provider 读回了词汇表之外的名字 —— 记录其存在但不映射为任何操作
+          // （不猜测）。证据记录在 collections.read 的 note 里（静态知识的唯一
+          // 合法位置），且不得提升任何操作状态。
+          const anchor = byOperation.get("collections.read") ?? {
+            operation: "collections.read",
+            status: "unavailable" as const,
+            restrictions: [],
+          };
+          upsert("collections.read", anchor.status, [
+            ...anchor.restrictions,
+            {
+              kind: "other" as const,
+              note: `provider capability '${capability.name}' (${capability.status}) has no PaySwap operation mapping; not interpreted`,
+            },
+          ]);
+          continue;
+        }
+        const status: PayswapCapabilityOperationStatus =
+          capability.status === "active" ? "enabled" : capability.status === "pending" ? "pending" : "unavailable";
+        for (const operation of operations) {
+          upsert(operation, status, requirementRestrictions);
+        }
       }
     }
-    // 写半（法则 7）：typed 缺口连接不走此臂 —— 缺口压倒一切，写证据不生效。
+    // 写半（法则 7，J-FIX-1 修复：此块曾在 PR #184 中被错位嵌进上面的
+    // `if (evidence !== undefined)` 之内 —— 纯写证据（宿主 outcome 不带读回旗，
+    // 托管路径的真实形状）从不并入，推导恒 null。回归绊线 =
+    // payswap-p8-write-capability-authority.test.ts 臂 1/端到端臂）：typed 缺口
+    // 连接不走此臂 —— 缺口压倒一切，写证据不生效。
     if (writeEvidence !== undefined) {
       for (const entry of derivePayswapWriteOperationCapabilities(writeEvidence)) {
         upsert(entry.operation, entry.status, entry.restrictions);
       }
     }
-  }
   }
 
   if (byOperation.size === 0) {

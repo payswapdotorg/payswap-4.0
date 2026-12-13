@@ -26,6 +26,8 @@ export {
   type PayswapAccountCredentialPort,
   type PayswapAccountService,
   type PayswapAccountServiceDependencies,
+  type PayswapCustodianAuthorityMetadata,
+  type PayswapCustodianAuthorityOutcome,
 } from "./accounts/accountService.js";
 export {
   createPayswapConnectionRecordStore,
@@ -84,8 +86,11 @@ export {
   type PayswapWriteCredentialEvidence,
   type PayswapWriteOperationEvidence,
 } from "./capability/writeCapabilityEvidence.js";
-// P8 wave J GAP-1：写能力证据端口（provider 中性类型面）。
+// P8 wave J GAP-1：写能力证据端口（provider 中性类型面）。J-FIX-1：托管权威裁决
+// 随端口输入下行（读取半复核 → 端口落地）。
 export type {
+  PayswapCredentialAuthorityVerdict,
+  PayswapWriteCapabilityEvidenceInput,
   PayswapWriteCapabilityEvidenceOutcome,
   PayswapWriteCapabilityEvidencePort,
 } from "./providers/writeCapabilityEvidencePort.js";

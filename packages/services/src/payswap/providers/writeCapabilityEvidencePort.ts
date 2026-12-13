@@ -20,6 +20,22 @@ export type PayswapWriteCapabilityEvidenceOutcome =
   | { readonly kind: "auth-failed"; readonly detail: string }
   | { readonly kind: "unavailable"; readonly detail: string };
 
+/**
+ * J-FIX-1（TL handoff 2026-12-13 §4）—— 托管权威裁决（读取半复核托管元数据后的
+ * 结论；端口照裁决落地凭据证据，不再从输入秘密自分类）：
+ * - `custodian-unrestricted` —— 托管记录的全权限键且槽/环境/新鲜度复核全过；
+ * - `restricted` —— 一切其余结局（受限键 / 槽不匹配 / 环境矛盾 / 超新鲜度界 /
+ *   权威缺席或不可用），reason = 操作员可读且零凭据材料的诚实理由。
+ */
+export type PayswapCredentialAuthorityVerdict =
+  | { readonly kind: "custodian-unrestricted" }
+  | { readonly kind: "restricted"; readonly reason: string };
+
+/** 端口输入 = 读回输入面 + 可选托管权威裁决（缺席 = 既有自分类行为逐字不变）。 */
+export interface PayswapWriteCapabilityEvidenceInput extends PayswapAccountReadBackInput {
+  readonly credentialAuthorityVerdict?: PayswapCredentialAuthorityVerdict;
+}
+
 export type PayswapWriteCapabilityEvidencePort = (
-  input: PayswapAccountReadBackInput,
+  input: PayswapWriteCapabilityEvidenceInput,
 ) => Promise<PayswapWriteCapabilityEvidenceOutcome>;

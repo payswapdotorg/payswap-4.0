@@ -93,7 +93,35 @@ export interface PayswapCustodianBridge {
   /** v1.3 token+data 代理：token 交换 + 数据 GET 服务端完成（access_token 瞬态）。 */
   tokenGet(tokenUrl: string, userSlot: string, passSlot: string, dataUrl: string): Promise<{ status: number; body: string }>;
   drop(slot?: string): Promise<void>;
+  /**
+   * v1.4（J-FIX-1，TL handoff 2026-12-13 §4）—— 托管自有凭据权威元数据：push 时
+   * 服务对**自己收下的明文**按已记载键形状表分类（stripe 槽：sk_* = secret 全权限、
+   * rk_* = restricted、test/live；非 stripe 槽 = unknown —— 不猜）并绑定槽记录
+   * （revision 每次 push 递增；recordedAt = 服务时钟）。describe 应答该元数据；
+   * 宿主据此建立/拒绝凭据权威，**永不从合成占位符推断**。三值结局（不可用 ≠ 缺席
+   * ≠ 在案）。
+   */
+  describe(slot: string): Promise<PayswapCustodianAuthorityOutcome>;
 }
+
+/** 托管凭据权威元数据（非秘密 —— 键形状/模式/修订/时刻；零明文材料）。 */
+export interface PayswapCustodianAuthorityMetadata {
+  /** 槽回显 —— 消费方必须与本方请求的存储键逐字比对（伪造/误路由复核）。 */
+  readonly slot: string;
+  /** 托管在 push 时记录的键类别（已记载形状表；unknown = 无已记载类别 —— 不猜）。 */
+  readonly credentialClass: "secret" | "restricted" | "unknown";
+  /** 键前缀编码的环境（unknown 类别时为 null —— 形状未记载）。 */
+  readonly mode: "test" | "live" | null;
+  /** 槽内 push 修订（每次重推 +1 —— 轮换使旧权威失效）。 */
+  readonly revision: number;
+  /** 服务记录时刻（ISO 8601；新鲜度上界由消费方执行）。 */
+  readonly recordedAt: string;
+}
+
+export type PayswapCustodianAuthorityOutcome =
+  | { readonly kind: "described"; readonly metadata: PayswapCustodianAuthorityMetadata }
+  | { readonly kind: "absent" }
+  | { readonly kind: "unavailable"; readonly detail: string };
 
 export const CUSTODIAN_SECRET_MARKER = "custodian-managed";
 

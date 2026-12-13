@@ -16,29 +16,55 @@
  *    永不携带凭据材料。
  * 4. **装配错误响亮**：provider 端口的装配防线抛出（providerId/secretKind 错配）
  *    原样上抛 —— 由调用方（resolver）降级并可见上报，不静默吞成「无写能力」。
- * 5. **IO 全注入**：连接 store / 凭据端口 / provider 端口表全部注入；无时钟。
+ * 5. **IO 全注入**：连接 store / 凭据端口 / provider 端口表全部注入；时钟仅随
+ *    权威面注入（法则 6 的新鲜度复核）。
+ * 6. **J-FIX-1 托管权威（TL handoff 2026-12-13 §4）**：权威读取半在位时，读取半
+ *    对托管元数据做**槽回显 / 环境 / 新鲜度**三重复核后产出权威裁决随端口输入
+ *    下行 —— 唯「托管记录的全权限键且复核全过」允许 unrestricted；其余一切结局
+ *    （受限键 / unknown 类别 / 槽不匹配 / 环境矛盾 / 超新鲜度界 / 缺席 / 不可用）
+ *    一律 restricted + 诚实理由 note。合成占位符永不建立权威（无权威面 = 既有
+ *    保守分类逐字不变；note 绝不带凭据材料 —— 槽名非秘密）。
  */
 
 import { payswapPspSecretCredentialKey } from "@zcode/shared/payswap";
 import type { PayswapConnectionRecordStore } from "./connectionRecordStore.js";
-import type { PayswapAccountCredentialPort } from "./accountService.js";
+import type { PayswapAccountCredentialPort, PayswapCustodianAuthorityOutcome } from "./accountService.js";
 import type { PayswapWriteCapabilityEvidence } from "../capability/writeCapabilityEvidence.js";
-import type { PayswapWriteCapabilityEvidencePort } from "../providers/writeCapabilityEvidencePort.js";
+import type {
+  PayswapCredentialAuthorityVerdict,
+  PayswapWriteCapabilityEvidencePort,
+} from "../providers/writeCapabilityEvidencePort.js";
+
+/** 托管权威元数据的新鲜度上界（缺省 24h —— 与能力记录 staleness 法则同族）。 */
+const DEFAULT_AUTHORITY_FRESHNESS_MS = 24 * 60 * 60 * 1000;
 
 export interface PayswapWriteCapabilityEvidenceReaderDependencies {
   readonly connectionStore: Pick<PayswapConnectionRecordStore, "find">;
   readonly credentialPort: Pick<PayswapAccountCredentialPort, "load">;
   /** per-provider 写能力证据端口（键 = providerId）。未注册的 provider = 写半无证据。 */
   readonly byProvider: Readonly<Record<string, PayswapWriteCapabilityEvidencePort>>;
+  /**
+   * J-FIX-1 —— 托管自有凭据权威读取半（真实装配 = `PayswapCustodianBridge.describe`
+   * 的运行时接线）。在位 → 凭据权威由托管元数据建立（法则 6）；缺席 → 既有保守
+   * 自分类（legacy 拓扑逐字不变）。
+   */
+  readonly credentialAuthority?: (storageKey: string) => Promise<PayswapCustodianAuthorityOutcome>;
+  /** 时钟（权威新鲜度复核；缺省 = 真实时钟）。 */
+  readonly now?: () => string;
+  /** 权威新鲜度上界（缺省 24h）。 */
+  readonly authorityFreshnessMs?: number;
 }
 
 /**
- * 创建写能力证据读取半：按连接现取 typed 证据或 null（法则 2）。
+ * 创建写能力证据读取半：按连接现取 typed 证据或 null（法则 2）。权威面在位时
+ * （法则 6）先复核托管元数据并把裁决随端口输入下行。
  */
 export function createPayswapWriteCapabilityEvidenceReader(
   dependencies: PayswapWriteCapabilityEvidenceReaderDependencies,
 ): (connectionId: string) => Promise<PayswapWriteCapabilityEvidence | null> {
-  const { connectionStore, credentialPort, byProvider } = dependencies;
+  const { connectionStore, credentialPort, byProvider, credentialAuthority } = dependencies;
+  const now = dependencies.now ?? (() => new Date().toISOString());
+  const freshnessMs = dependencies.authorityFreshnessMs ?? DEFAULT_AUTHORITY_FRESHNESS_MS;
   return async (connectionId) => {
     const record = await connectionStore.find(connectionId);
     if (record === null || record.status === "revoked") return null;
@@ -46,11 +72,66 @@ export function createPayswapWriteCapabilityEvidenceReader(
     if (port === undefined) return null;
     const secretKind = record.secretKinds[0];
     if (secretKind === undefined) return null;
-    const secret = await credentialPort.load(
-      payswapPspSecretCredentialKey(record.providerId, record.connectionId, secretKind),
-    );
+    const storageKey = payswapPspSecretCredentialKey(record.providerId, record.connectionId, secretKind);
+    const secret = await credentialPort.load(storageKey);
     if (secret === null) return null;
-    const outcome = await port({ providerId: record.providerId, mode: record.mode, secretKind, secret });
+    // 法则 6：托管权威复核（槽回显逐字比对 → 环境 → 新鲜度 → 类别）。任何不过 =
+    // restricted + 诚实理由。
+    let credentialAuthorityVerdict: PayswapCredentialAuthorityVerdict | undefined;
+    if (credentialAuthority !== undefined) {
+      const authority = await credentialAuthority(storageKey);
+      if (authority.kind === "unavailable") {
+        credentialAuthorityVerdict = {
+          kind: "restricted",
+          reason: `custodian credential authority unavailable (${authority.detail}); the write permission of the real key is unevidenced`,
+        };
+      } else if (authority.kind === "absent") {
+        credentialAuthorityVerdict = {
+          kind: "restricted",
+          reason:
+            "the custodian holds no describable credential authority for this slot (never recorded or revoked); write permission unevidenced",
+        };
+      } else {
+        const metadata = authority.metadata;
+        if (metadata.slot !== storageKey) {
+          credentialAuthorityVerdict = {
+            kind: "restricted",
+            reason:
+              "custodian metadata slot mismatch — the authority reply does not bind the requested storage key (forged or misrouted authority refused)",
+          };
+        } else if (metadata.mode !== null && metadata.mode !== record.mode) {
+          credentialAuthorityVerdict = {
+            kind: "restricted",
+            reason: `custodian-recorded environment '${metadata.mode}' does not match the connection mode '${record.mode}'`,
+          };
+        } else if (Date.parse(now()) - Date.parse(metadata.recordedAt) > freshnessMs) {
+          credentialAuthorityVerdict = {
+            kind: "restricted",
+            reason: `custodian authority metadata recorded at ${metadata.recordedAt} (revision ${metadata.revision}) exceeds the freshness bound; re-connect or re-push to refresh`,
+          };
+        } else if (metadata.credentialClass === "secret") {
+          credentialAuthorityVerdict = { kind: "custodian-unrestricted" };
+        } else if (metadata.credentialClass === "restricted") {
+          credentialAuthorityVerdict = {
+            kind: "restricted",
+            reason:
+              "custodian-recorded restricted key (rk_): Stripe exposes no read face for a key's own permission set, so its write permission is unevidenced",
+          };
+        } else {
+          credentialAuthorityVerdict = {
+            kind: "restricted",
+            reason: "the custodian recorded no documented key class for this credential shape; write permission unevidenced",
+          };
+        }
+      }
+    }
+    const outcome = await port({
+      providerId: record.providerId,
+      mode: record.mode,
+      secretKind,
+      secret,
+      ...(credentialAuthorityVerdict !== undefined ? { credentialAuthorityVerdict } : {}),
+    });
     return outcome.kind === "evidenced" ? outcome.evidence : null;
   };
 }

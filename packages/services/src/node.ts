@@ -155,6 +155,8 @@ export {
   type PayswapAccountCredentialPort,
   type PayswapAccountService,
   type PayswapAccountServiceDependencies,
+  type PayswapCustodianAuthorityMetadata,
+  type PayswapCustodianAuthorityOutcome,
 } from "#src/payswap/index.js";
 export {
   createPayswapConnectionRecordStore,
