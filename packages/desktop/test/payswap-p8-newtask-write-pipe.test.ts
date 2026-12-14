@@ -198,7 +198,7 @@ interface WritePipeFixture {
 function validWriteRequest(): PayswapOperationRequest {
   const intent = { intentId: PRIMARY_INTENT_ID, intentRevision: 1, routeId: "rt-standalone", legId: "leg-standalone", factsDigest: "facts-standalone" };
   return {
-    contractVersion: "5.1.0",
+    contractVersion: "5.2.0",
     operation: "transfers.create",
     provider: "stripe",
     environment: "sandbox",
@@ -503,7 +503,7 @@ function buildRequest(facts: RouteFacts, tuple: PayswapAuthorizationTuple, grant
   const tupleLeg = tuple.route.legs.find((row) => row.legId === facts.legId);
   if (tupleLeg === undefined) throw new Error("tuple does not carry the route leg");
   return {
-    contractVersion: "5.1.0",
+    contractVersion: "5.2.0",
     operation: "transfers.create",
     provider: "stripe",
     environment: "sandbox",

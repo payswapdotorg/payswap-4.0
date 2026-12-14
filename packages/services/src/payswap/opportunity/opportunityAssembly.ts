@@ -48,11 +48,15 @@ export function deriveDeterministicId(kind: string, tuple: readonly string[]): s
 
 /** P8 wave F：意图 factsDigest 单一派生（obligationRefOf 与旅程 durable 半共用 —— 永不漂移）。 */
 export function intentFactsDigestOf(intent: PayswapFinancialIntent): string {
+  // 无对手方的 collect（J-FIX-3 同源，contract 5.2.0）：recipient 分量以空串
+  // 入元组 —— 稳定且诚实（元组本就含唯一 intentId；重启重放读同一 intent JSON
+  // → 同一 digest）。
+  const recipientId = intent.recipient?.recipientId ?? "";
   return deriveDeterministicId("obligation-facts", [
     intent.intentId,
     String(intent.revision),
     intent.sender.principalId,
-    intent.recipient.recipientId,
+    recipientId,
     intent.amount.value,
     intent.amount.currency,
     intent.purpose.code,
@@ -65,7 +69,7 @@ export function obligationRefOf(input: PayswapObligationInput): PayswapObligatio
     intentId: intent.intentId,
     intentRevision: intent.revision,
     payerPartyKey: intent.sender.principalId,
-    beneficiaryPartyKey: intent.recipient.recipientId,
+    beneficiaryPartyKey: intent.recipient?.recipientId ?? "",
     amount: intent.amount,
     purpose: intent.purpose.code,
     factsDigest: intentFactsDigestOf(intent),

@@ -61,7 +61,7 @@ function fakeTransport(responses: readonly { status: number; body: unknown }[]) 
 
 function submission(overrides: Partial<PayswapProviderSubmission> = {}): PayswapProviderSubmission {
   return {
-    contractVersion: "5.1.0",
+    contractVersion: "5.2.0",
     operation: "transfers.create",
     provider: "stripe",
     environment: "sandbox",
