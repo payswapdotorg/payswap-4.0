@@ -190,8 +190,12 @@ describe("strict transaction evidence validation (J-FIX-10)", () => {
   });
 
   it("the strict-valid happy path still binds (baseline unchanged under strictness)", async () => {
+    // J-FIX-6 起形状 LIVE 一致：pending 退款在场的 charge 面 amount_refunded 已含
+    // pending（2026-12-14 实证）—— 剩余 = captured − refunded（不再减 pending）。
     const port = portWith((url) => {
-      if (url.includes("/v1/charges/")) return chargeResponse(VALID_CHARGE);
+      if (url.includes("/v1/charges/")) {
+        return chargeResponse({ ...VALID_CHARGE, amount_refunded: 2000, refunded: false });
+      }
       return refundsResponse([VALID_REFUND_ROW]);
     });
     const outcome = await run(port);
@@ -203,7 +207,7 @@ describe("strict transaction evidence validation (J-FIX-10)", () => {
         lifecyclePermitsRefund: true,
         currency: "USD",
         settledAmount: "100.00",
-        refundedAmount: "0.00",
+        refundedAmount: "20.00",
         pendingRefundAmount: "20.00",
         remainingRefundable: "80.00",
       },
