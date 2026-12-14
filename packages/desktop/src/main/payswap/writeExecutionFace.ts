@@ -49,6 +49,7 @@ import {
 
   decidePayswapRecovery,
 
+  evaluatePayswapOperationCapability,
   payswapFinalStatusViewOf,
   payswapLegIdempotencyKey,
   payswapTupleDigest,
@@ -474,12 +475,61 @@ export function createPayswapProviderWriteFace(deps: {
         at: nowMs,
       });
       if (scopeClaim.status === "held") {
+        // J-FIX-12（#192 裁决 2）：scope held 的早退发生在 try/finally 之前 ——
+        // 不先释放本请求已持有的操作级租约 = 同键永久 operation_in_flight。
+        // 先释放租约，再诚实拒绝（同键恢复重问可 reclaim，绝不滞留）。
+        durableState.reservations.release(submission.idempotencyKey);
         return refusal(
           "transaction_refund_in_flight",
           "another refund against this same payment is currently in flight; re-ask after it settles or fails",
         );
       }
+      // J-FIX-12（#192 裁决 1）：证据在预留**之前**读 —— 竞争退款可在两次读之间
+      // 完成，第二笔会用旧证据执行。预留获取之后、派发之前，按**新读**重跑剩余
+      // 可退门（旧证据永不直接派发；证据缺席 = typed 拒绝，双租约全释放）。
+      const freshTransaction = await resolveTransactionForReversal({
+        request,
+        payerConnectionId: payer.connectionId,
+        mode: connectionFacts.mode,
+        resolveTransaction: deps.writeExecution.resolveTransaction,
+      });
+      const reversalGate = evaluatePayswapOperationCapability({
+        environment,
+        operation: request.operation,
+        record: connectionFacts.capability,
+        expectedConnectionId: payer.connectionId,
+        expectedProviderId: request.provider,
+        expectedRevision: request.account.capabilityRevision,
+        ...(request.subject.money !== undefined && request.subject.money !== null
+          ? { money: request.subject.money }
+          : {}),
+        purpose: leg.eligibilityQuery.constraints.purpose ?? "business_payment",
+        beneficiaryRequired: false,
+        beneficiary: null,
+        transactionRequired: true,
+        transaction: freshTransaction,
+      });
+      if (freshTransaction === null || reversalGate.kind === "refused") {
+        durableState.reservations.release(submission.idempotencyKey);
+        durableState.reservations.release(refundScopeKey);
+        if (freshTransaction === null) {
+          return refusal(
+            "transaction_binding_missing",
+            "the refund target could not be re-resolved inside the charge-level reservation; nothing was dispatched",
+          );
+        }
+        return refusal(
+          reversalGate.kind === "refused" ? reversalGate.code : "transaction_binding_missing",
+          "the refund gate failed revalidation inside the charge-level reservation (a competing refund may have settled between the two evidence reads); nothing was dispatched",
+        );
+      }
     }
+    // J-FIX-12（#192 裁决 3）：scope 预留只在「未派发」或「结局已闭合」时释放；
+    // 派发后结局未决（pending/unknown/halted-有-unknown）保持 held —— 同键恢复重问
+    //（claim 同指纹 reclaim + 重读）是唯一清偿路径，竞争键在此期间一律
+    // transaction_refund_in_flight（未知结局绝不授权不安全竞争退款）。
+    let dispatchAttempted = false;
+    let outcomeClosed = false;
     try {
       if (recovery.action === "read_back_before_submit") {
         // 恢复法则：指纹在、结局不在 —— 先按同一身份读回，绝不重新提交。
@@ -489,9 +539,11 @@ export function createPayswapProviderWriteFace(deps: {
           evidence: durableState.evidence,
         }).readBackLeg({ idempotencyKey: submission.idempotencyKey });
         if (outcome.kind === "settled") {
+          outcomeClosed = true;
           return replayOutcome("settled", payer.principalId, durableState, submission.idempotencyKey);
         }
         if (outcome.kind === "failed") {
+          outcomeClosed = true;
           return replayOutcome(
             "failed_not_settled",
             leg.payer.principalId,
@@ -501,6 +553,7 @@ export function createPayswapProviderWriteFace(deps: {
         }
         // pending / unknown / no-record → 提交侧不可证明未生效 —— 如实答 awaiting
         // read-back（绝不重提交；no-record 交对账重问 —— 永不据此重提交）。
+        // 结局未决 → scope 预留保持 held（裁决 3）。
         return {
           kind: "executed",
           legs: priorLegProjections(durableState, submission.idempotencyKey, payer.principalId),
@@ -512,6 +565,7 @@ export function createPayswapProviderWriteFace(deps: {
 
       // ---- (g) 规划入册（durable —— 同键异指纹 = plan_replayed typed 拒绝）----
       durableState.plannedOperations.put(submission);
+      dispatchAttempted = true;
 
       // ---- (h)+(i) saga（P7 协调执行引擎 —— 唯一执行路径）----
       const adapter = deps.writeExecution.resolveAdapterRegistry().resolve(request.provider);
@@ -565,9 +619,12 @@ export function createPayswapProviderWriteFace(deps: {
       });
 
       if (verdict.kind === "refused") {
+        // 派发后的引擎拒绝 = 腿状态未闭合 —— scope 预留保持 held（裁决 3）。
         return refusal(verdict.code, "the coordinated execution engine refused the attempt", verdict.stage);
       }
       if (verdict.kind === "halted") {
+        // halted：只要存在 unknown 腿 = 未闭合 → scope 保持 held；全腿已决 = 闭合。
+        if (verdict.unknown.length === 0) outcomeClosed = true;
         return {
           kind: "halted",
           legs: [...verdict.completed, ...verdict.failed, ...verdict.unknown].map(projectLeg),
@@ -601,6 +658,7 @@ export function createPayswapProviderWriteFace(deps: {
       if (reconciled.kind === "refused") {
         // 对账缺席/篡改 = 诚实 typed 拒绝（提交结局仍以在册证据为准 —— 绝不伪造结算，
         // 也绝不把对账基础设施失败说成资金失败；调用方读回重问，绝不重提交）。
+        // 对账未跑成 = 结局未闭合 → scope 保持 held（裁决 3）。
         return refusal(
           reconciled.code,
           "the execution recorded its outcome, but the authoritative reconciliation could not run; do not resubmit",
@@ -626,14 +684,19 @@ export function createPayswapProviderWriteFace(deps: {
             candidate.verdict === "no-provider-record",
         );
       if (allClosed && !ownReconciledLegs.some((candidate) => candidate.contradiction)) {
+        outcomeClosed = true;
         return { kind: "reconciled", legs, reconciledLegs: ownReconciledLegs, finalStatus };
       }
+      // executed（对账未全闭合 / 有矛盾）= 未决 → scope 保持 held（裁决 3）。
       return { kind: "executed", legs, finalStatus };
     } finally {
       durableState.reservations.release(submission.idempotencyKey);
-      // J-FIX-7：charge 级预留随终态释放（成功/失败/恢复全出口）—— 下一笔退款
-      // 重读证据（外部退款经下轮 amount_refunded 观察即见）。
-      if (refundScopeKey !== null) durableState.reservations.release(refundScopeKey);
+      // J-FIX-7 + J-FIX-12：charge 级预留的释放法则 —— 未派发或结局已闭合才释放；
+      // 派发后未决保持 held（竞争键 = transaction_refund_in_flight，同键恢复重问
+      // reclaim 后重读是唯一清偿路径）。
+      if (refundScopeKey !== null && (!dispatchAttempted || outcomeClosed)) {
+        durableState.reservations.release(refundScopeKey);
+      }
     }
   };
 }
