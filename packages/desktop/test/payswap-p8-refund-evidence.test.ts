@@ -68,7 +68,8 @@ function chargeTransport(options: {
         return new Response(JSON.stringify(options.charge ?? {}), { status: 200 });
       }
       if (url.includes("/v1/refunds?")) {
-        return new Response(JSON.stringify(options.refunds ?? { data: [] }), { status: 200 });
+        // J-FIX-7 分页信封：单页形状（has_more=false —— 多页臂显式覆写）。
+        return new Response(JSON.stringify({ has_more: false, ...(options.refunds ?? { data: [] }) }), { status: 200 });
       }
       if (url.includes("/v1/account")) {
         return new Response(

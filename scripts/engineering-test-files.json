@@ -234,6 +234,7 @@
   "packages/services/test/payswap-p8-operation-class-authority.test.ts",
   "packages/desktop/test/payswap-p8-refund-evidence.test.ts",
   "packages/services/test/payswap-p8-refund-accounting.test.ts",
+  "packages/services/test/payswap-p8-refund-pagination.test.ts",
   "packages/services/test/payswap-p8-transaction-evidence-strict.test.ts",
   "packages/services/test/payswap-paypal-capability-evidence.test.ts",
   "packages/services/test/payswap-p8a-workspace-overview.test.ts",

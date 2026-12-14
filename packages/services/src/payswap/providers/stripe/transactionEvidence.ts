@@ -308,12 +308,80 @@ export function createStripeTransactionEvidencePort(
     let refundsIncomplete = false;
     let refundsIncompleteStatus: number | null = null;
     try {
-      const refunds = await get(`/v1/refunds?charge=${encodeURIComponent(input.providerObjectId)}`);
-      if (refunds.status === 401) {
-        return { kind: "auth-failed", detail: "Stripe rejected the credential (HTTP 401) on the refunds-list read." };
+      // J-FIX-7（TL handoff 2026-12-14 §4）：refunds 列表**完整分页读取** —— 退款
+      // 会计依赖全部行的观察；单页截断 = 不完整证据 → 拒绝授权。法则：信封严格
+      // 校验（data/has_more）、游标推进（starting_after = 末行 id）、重复退款 id
+      // （跨页重复 = 游标环/重复对象）拒绝、有界页数（超过 = 无法在界内建立完整
+      // 证据）。任何页失败 = typed unavailable（缺失的观察不是无害的观察）。
+      const MAX_REFUND_PAGES = 10;
+      const REFUND_PAGE_LIMIT = 100;
+      const allRows: unknown[] = [];
+      const seenRefundIds = new Set<string>();
+      let cursor: string | null = null;
+      let hasMore = true;
+      let pages = 0;
+      while (hasMore) {
+        pages += 1;
+        if (pages > MAX_REFUND_PAGES) {
+          return {
+            kind: "unavailable",
+            detail: `The Stripe refunds list exceeds the pagination bound (${MAX_REFUND_PAGES} pages); the complete refund accounting evidence cannot be established within bounds.`,
+          };
+        }
+        const pagePath =
+          `/v1/refunds?charge=${encodeURIComponent(input.providerObjectId)}&limit=${REFUND_PAGE_LIMIT}` +
+          (cursor === null ? "" : `&starting_after=${encodeURIComponent(cursor)}`);
+        const page = await get(pagePath);
+        if (page.status === 401) {
+          return { kind: "auth-failed", detail: "Stripe rejected the credential (HTTP 401) on the refunds-list read." };
+        }
+        if (page.status !== 200 || page.jsonError) {
+          // J-FIX-6：退款会计依赖完整列表观察 —— 列表读不到（非 200/畸形）= 证据
+          // 不完整 → unavailable（旧容忍「pending 保守 0」被架构师否决）。
+          refundsIncomplete = true;
+          refundsIncompleteStatus = page.status;
+          break;
+        }
+        const envelope = typeof page.body === "object" && page.body !== null ? (page.body as Record<string, unknown>) : null;
+        const rows = envelope !== null && Array.isArray(envelope.data) ? envelope.data : null;
+        const hasMoreFlag = envelope !== null ? envelope.has_more : undefined;
+        if (rows === null || typeof hasMoreFlag !== "boolean") {
+          return {
+            kind: "unavailable",
+            detail: "The Stripe refunds list returned a malformed pagination envelope; no transaction evidence.",
+          };
+        }
+        for (const row of rows) {
+          const refundId = typeof row === "object" && row !== null ? readString(row as Record<string, unknown>, "id") : null;
+          if (refundId === null) {
+            return {
+              kind: "unavailable",
+              detail: "A refunds row carries no id; no transaction evidence.",
+            };
+          }
+          if (seenRefundIds.has(refundId)) {
+            return {
+              kind: "unavailable",
+              detail: "The Stripe refunds list repeats a refund id across pages (cursor regression or duplicated object); no transaction evidence.",
+            };
+          }
+          seenRefundIds.add(refundId);
+          allRows.push(row);
+        }
+        hasMore = hasMoreFlag;
+        if (hasMore) {
+          const nextCursor = rows.length > 0 ? readString(rows.at(-1) as Record<string, unknown>, "id") : null;
+          if (nextCursor === null || nextCursor === cursor) {
+            return {
+              kind: "unavailable",
+              detail: "The Stripe refunds list cannot advance its pagination cursor (empty page or repeated cursor); no transaction evidence.",
+            };
+          }
+          cursor = nextCursor;
+        }
       }
-      if (refunds.status === 200 && !refunds.jsonError) {
-        const observation = validateAndSumRefundRows(refunds.body, currency, chargeAmount, refunded);
+      if (!refundsIncomplete) {
+        const observation = validateAndSumRefundRows({ data: allRows }, currency, chargeAmount, refunded);
         if (observation.failure !== null || observation.pending === null) {
           return {
             kind: "unavailable",
@@ -321,12 +389,6 @@ export function createStripeTransactionEvidencePort(
           };
         }
         pendingMinor = observation.pending;
-      } else {
-        // J-FIX-6（TL handoff 2026-12-14 §4）：退款会计依赖完整列表观察 —— 列表
-        // 读不到（非 200/畸形）= 证据不完整 → unavailable（旧容忍「pending 保守 0」
-        // 被架构师否决：缺失的观察不是无害的观察）。
-        refundsIncomplete = true;
-        refundsIncompleteStatus = refunds.status;
       }
     } catch (error) {
       refundsIncomplete = true;
