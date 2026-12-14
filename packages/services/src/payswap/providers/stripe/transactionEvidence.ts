@@ -22,12 +22,22 @@
  *    比较）。未捕获（captured=false / amount_captured=0）→ `lifecyclePermitsRefund
  *    = false`（auth 类未结算对象不可退）。
  * 5. **装配防线（先于任何网络触达）**：providerId ≠ "stripe" / secretKind ≠
- *    "api-key" / canonicalKind ∉ {charge}（collection 目标由调用方先解析为
- *    latest charge —— 本端口不猜）= 装配错误 → 抛出；模式错配 → `unavailable`
- *    不触网（与读回半同款）。
+ *    "api-key" = 装配错误 → 抛出；模式错配 → `unavailable` 不触网（与读回半同款）。
+ *    （J-FIX-9 修订：canonicalKind ∉ {charge} 的抛出已废除 —— collection 目标改由
+ *    法则 8 的受信解析段受理。）
  * 6. **零秘密外泄**：秘密只进 Authorization 头；detail 零凭据材料；不日志不持久化。
  * 7. **IO 全注入**：transport 缺省 = globalThis.fetch + AbortController（10s）；
  *    API 基址可注入。
+ * 8. **J-FIX-9 受信退款目标解析（TL handoff 2026-12-14）**：collection 目标在本端口
+ *    内解析 —— `GET /v1/payment_intents/{id}` 现读 → 严格面（id/currency/
+ *    `latest_charge`；docs.stripe.com/api/payment_intents/object，accessed
+ *    2026-12-14：「ID of the latest Charge object created by this PaymentIntent.
+ *    This property is `null` until PaymentIntent confirmation is attempted.」；旧
+ *    `charges` 列表字段已不在对象面 —— latest_charge 是唯一受信解析面）→ 有指针 =
+ *    以该 charge id 走法则 1 的 charge 路径（同段严格校验 + 退款会计）；null =
+ *    `bound` 且 lifecyclePermitsRefund=false（款项未动，门答 binding_invalid）。
+ *    目标 charge id 绝不采信请求断言 —— 只来自本连接凭据下的权威读回；PI/charge
+ *    两段的 id 回显逐字比对（J-FIX-10 同源）。
  */
 
 import type { ApiClient, ApiRequestInit } from "@zcode/shared";
@@ -58,9 +68,13 @@ export interface PayswapTransactionEvidenceInput {
   readonly secretKind: string;
   readonly secret: string;
   readonly mode: "test" | "live";
-  /** 退款目标的规范类别 —— J-FIX-2 只受理 charge（collection 由调用方先解析为
-   *  latest charge；payment_intent 对象无 amount_refunded 面）。 */
-  readonly canonicalKind: "charge";
+  /**
+   * 退款目标的规范类别。J-FIX-9：collection 目标在本端口内**受信解析** ——
+   * payment_intent 现读 → `latest_charge`（文档锚：PI 上最新 Charge 的 id；null =
+   * 未尝试 confirmation，款项未动）→ charge 现读。目标 charge id 绝不采信请求
+   * 断言 —— 只来自本连接凭据下的权威读回。
+   */
+  readonly canonicalKind: "charge" | "collection";
   readonly providerObjectId: string;
 }
 
@@ -193,11 +207,6 @@ export function createStripeTransactionEvidencePort(
         `The Stripe transaction-evidence port received secret kind '${input.secretKind}'; the Stripe contract declares exactly [api-key].`,
       );
     }
-    if (input.canonicalKind !== "charge") {
-      throw new Error(
-        `The Stripe transaction-evidence port received canonical kind '${input.canonicalKind}'; J-FIX-2 refunds bind to charges only (collections resolve to their latest charge first).`,
-      );
-    }
     if (input.providerObjectId.trim().length === 0) {
       return { kind: "unbound", reason: "empty provider object id" };
     }
@@ -229,9 +238,83 @@ export function createStripeTransactionEvidencePort(
       }
     };
 
+    // J-FIX-9：collection 目标受信解析段 —— payment_intent 现读（本连接凭据下）
+    // → 严格面（id/currency/latest_charge）→ latest_charge = null = 款项未动
+    // （owned 在案但生命周期不容退款 —— 门答 transaction_binding_invalid，typed
+    // fail-closed）；有指针 → 以该 charge id 走下方既有 charge 路径（同一段严格
+    // 校验与退款会计）。404/403 = 对象不存在于本连接账户（跨账户 id 不可达）→
+    // unbound。绝不采信请求断言之外的编造 —— 目标只来自权威读回。
+    let chargeId = input.providerObjectId;
+    if (input.canonicalKind === "collection") {
+      let pi: { status: number; body: unknown; jsonError: boolean };
+      try {
+        pi = await get(`/v1/payment_intents/${encodeURIComponent(input.providerObjectId)}`);
+      } catch (error) {
+        return { kind: "unavailable", detail: transportFailureDetail(error) };
+      }
+      if (pi.status === 401) {
+        return { kind: "auth-failed", detail: "Stripe rejected the credential (HTTP 401) on the payment-intent read." };
+      }
+      if (pi.status === 404) {
+        return { kind: "unbound", reason: "the payment intent does not exist under this connected account" };
+      }
+      if (pi.status === 403) {
+        return {
+          kind: "unbound",
+          reason:
+            "the credential lacks the payment-intent read permission for this resource (restricted keys carry per-resource permissions)",
+        };
+      }
+      if (pi.status !== 200 || pi.jsonError || typeof pi.body !== "object" || pi.body === null) {
+        return {
+          kind: "unavailable",
+          detail: `Stripe answered HTTP ${pi.status} on the payment-intent read; no transaction evidence.`,
+        };
+      }
+      const piBody = pi.body as Record<string, unknown>;
+      const piId = readString(piBody, "id");
+      const piCurrency = readString(piBody, "currency");
+      const latestCharge = piBody.latest_charge;
+      if (piId === null || piCurrency === null || (typeof latestCharge !== "string" && latestCharge !== null)) {
+        return {
+          kind: "unavailable",
+          detail:
+            "The Stripe payment-intent read-back lacks a required face (id/currency/latest_charge); no transaction evidence.",
+        };
+      }
+      // J-FIX-10 同源：返回对象身份逐字比对 —— 另一 payment intent 的合法形状不立权威。
+      if (piId !== input.providerObjectId) {
+        return {
+          kind: "unavailable",
+          detail:
+            "The Stripe payment-intent read-back returned a different payment-intent id than requested; no transaction evidence.",
+        };
+      }
+      if (latestCharge === null) {
+        const piMoney = toMoneyValue("0", piCurrency);
+        if (piMoney === null) {
+          return {
+            kind: "unavailable",
+            detail: `The Stripe payment-intent read-back carries an unverifiable currency (${piCurrency}); no transaction evidence.`,
+          };
+        }
+        return {
+          kind: "bound",
+          transaction: {
+            providerObjectId: piId,
+            canonicalKind: "collection",
+            owned: true,
+            lifecyclePermitsRefund: false,
+            currency: piCurrency.toUpperCase(),
+          },
+        };
+      }
+      chargeId = latestCharge;
+    }
+
     let chargeBody: Record<string, unknown>;
     try {
-      const charge = await get(`/v1/charges/${encodeURIComponent(input.providerObjectId)}`);
+      const charge = await get(`/v1/charges/${encodeURIComponent(chargeId)}`);
       if (charge.status === 401) {
         return { kind: "auth-failed", detail: "Stripe rejected the credential (HTTP 401) on the charge read." };
       }
@@ -270,8 +353,9 @@ export function createStripeTransactionEvidencePort(
         detail: "The Stripe charge read-back lacks a required face (id/status/currency/amount_captured/amount_refunded); no transaction evidence.",
       };
     }
-    // J-FIX-10：返回对象身份逐字比对 —— 另一 charge 的合法形状不立权威。
-    if (id !== input.providerObjectId) {
+    // J-FIX-10：返回对象身份逐字比对 —— 另一 charge 的合法形状不立权威（J-FIX-9：
+    // 解析段下行的目标 id 同样受此约束）。
+    if (id !== chargeId) {
       return {
         kind: "unavailable",
         detail: "The Stripe charge read-back returned a different charge id than requested; no transaction evidence.",
@@ -329,7 +413,7 @@ export function createStripeTransactionEvidencePort(
           };
         }
         const pagePath =
-          `/v1/refunds?charge=${encodeURIComponent(input.providerObjectId)}&limit=${REFUND_PAGE_LIMIT}` +
+          `/v1/refunds?charge=${encodeURIComponent(chargeId)}&limit=${REFUND_PAGE_LIMIT}` +
           (cursor === null ? "" : `&starting_after=${encodeURIComponent(cursor)}`);
         const page = await get(pagePath);
         if (page.status === 401) {
