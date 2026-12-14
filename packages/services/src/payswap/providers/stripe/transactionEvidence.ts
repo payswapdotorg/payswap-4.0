@@ -88,8 +88,10 @@ function createDefaultStripeApiClient(defaultTimeoutMs: number): ApiClient {
 }
 
 function transportFailureDetail(error: unknown): string {
-  const message = error instanceof Error ? `${error.name}: ${error.message}` : String(error);
-  return `The Stripe transaction-evidence transport failed: ${message}`;
+  // J-FIX-10 错误净化：只携带错误名 —— Error.message 可能嵌入 URL/头部/凭据材料，
+  // 永不进入操作员可读的 detail（语法与 retry 语义归 transport 实现者）。
+  const name = error instanceof Error ? error.name : typeof error;
+  return `The Stripe transaction-evidence transport failed (${name}).`;
 }
 
 function readString(body: Record<string, unknown>, key: string): string | null {
@@ -114,26 +116,50 @@ function toMoneyValue(minor: string, currency: string): string | null {
   return `${whole}${fractionString}`;
 }
 
-/** pending 退款合计（refunds 列表 data[] 里 status === "pending" 的 amount 求和）。 */
-function sumPendingRefunds(body: unknown): { pending: string | null; malformed: boolean } {
+/** J-FIX-10：refunds 列表行的**严格校验**（handoff §4 必备臂）—— 每行：status 在
+ *  文档闭集内（docs.stripe.com/api/refunds/object，accessed 2026-12-13：canceled /
+ *  failed / pending / requires_action / succeeded）、amount 非负安全整数、currency
+ *  与 charge 币种一致（异币种永不相加）、行金额不超过 charge 总额。任一违背 =
+ *  矛盾载荷 → failure 携操作员可读原因（端口答 unavailable，绝不带病采信）。
+ *  pending + requires_action 计入先行占用（保守 —— 语义精化归 J-FIX-6）。 */
+function validateAndSumRefundRows(
+  body: unknown,
+  chargeCurrency: string,
+  chargeAmountMinor: string,
+): { pending: string | null; failure: string | null } {
   if (typeof body !== "object" || body === null || !Array.isArray((body as { data?: unknown }).data)) {
-    return { pending: null, malformed: true };
+    return { pending: null, failure: "the refunds payload is not a list" };
   }
   const rows = (body as { data: unknown[] }).data;
-  let total = 0n;
-  let currencySeen: string | null = null;
+  const DOCUMENTED_REFUND_STATUSES = ["canceled", "failed", "pending", "requires_action", "succeeded"];
+  let pendingTotal = 0n;
   for (const row of rows) {
-    if (typeof row !== "object" || row === null) return { pending: null, malformed: true };
+    if (typeof row !== "object" || row === null) return { pending: null, failure: "a refunds row is not an object" };
     const record = row as Record<string, unknown>;
     const status = readString(record, "status");
     const amount = readMinor(record, "amount");
     const currency = readString(record, "currency");
-    if (amount === null || currency === null) return { pending: null, malformed: true };
-    currencySeen = currency;
-    if (status === "pending") total += BigInt(amount);
+    if (status === null || amount === null || currency === null) {
+      return { pending: null, failure: "a refunds row lacks a required face (status/amount/currency)" };
+    }
+    if (!DOCUMENTED_REFUND_STATUSES.includes(status)) {
+      return { pending: null, failure: `a refunds row carries an undocumented status ('${status}')` };
+    }
+    if (currency.toUpperCase() !== chargeCurrency.toUpperCase()) {
+      return { pending: null, failure: `a refunds row settles in '${currency}' while the charge settles in '${chargeCurrency}' — currencies are never summed` };
+    }
+    if (compareByBigInt(amount, chargeAmountMinor) > 0) {
+      return { pending: null, failure: "a refunds row exceeds the charge amount (impossible amount relationship)" };
+    }
+    if (status === "pending" || status === "requires_action") pendingTotal += BigInt(amount);
   }
-  if (currencySeen === null) return { pending: "0", malformed: false };
-  return { pending: total.toString(), malformed: false };
+  return { pending: pendingTotal.toString(), failure: null };
+}
+
+function compareByBigInt(a: string, b: string): number {
+  const av = BigInt(a);
+  const bv = BigInt(b);
+  return av < bv ? -1 : av > bv ? 1 : 0;
 }
 
 /**
@@ -217,7 +243,7 @@ export function createStripeTransactionEvidencePort(
       }
       chargeBody = charge.body as Record<string, unknown>;
     } catch (error) {
-      return { kind: "unavailable", detail: (error as Error).message };
+      return { kind: "unavailable", detail: transportFailureDetail(error) };
     }
 
     // faces strict 全有或全无（对象面）。
@@ -235,27 +261,58 @@ export function createStripeTransactionEvidencePort(
         detail: "The Stripe charge read-back lacks a required face (id/status/currency/amount_captured/amount_refunded); no transaction evidence.",
       };
     }
+    // J-FIX-10：返回对象身份逐字比对 —— 另一 charge 的合法形状不立权威。
+    if (id !== input.providerObjectId) {
+      return {
+        kind: "unavailable",
+        detail: "The Stripe charge read-back returned a different charge id than requested; no transaction evidence.",
+      };
+    }
+    // J-FIX-10：status 必须在文档闭集内（failed/pending/succeeded）—— 闭集外状态
+    // = 载荷与文档模型不符 → unavailable（绝不当成功或可退）。
+    if (status !== "succeeded" && status !== "pending" && status !== "failed") {
+      return {
+        kind: "unavailable",
+        detail: `The Stripe charge read-back carries an undocumented status ('${status}'); no transaction evidence.`,
+      };
+    }
+    // J-FIX-10：captured 必须是 boolean（文档锚：boolean 类型）—— 缺席/畸形 =
+    // 面不完整 → unavailable（无旗不证已捕获）。
     const capturedFlag = chargeBody.captured;
-    const lifecyclePermitsRefund = status === "succeeded" && capturedFlag !== false && captured !== "0";
+    if (typeof capturedFlag !== "boolean") {
+      return {
+        kind: "unavailable",
+        detail: "The Stripe charge read-back carries no boolean captured flag; whether the charge was captured cannot be established.",
+      };
+    }
+    // J-FIX-10：不可能金额关系 → unavailable（文档锚：amount_captured ≤ amount；
+    // amount_refunded ≤ amount）。
+    if (compareByBigInt(captured, chargeAmount) > 0 || compareByBigInt(refunded, chargeAmount) > 0) {
+      return {
+        kind: "unavailable",
+        detail: "The Stripe charge read-back carries contradictory amounts (captured/refunded exceed the charge amount); no transaction evidence.",
+      };
+    }
+    const lifecyclePermitsRefund = status === "succeeded" && capturedFlag === true;
 
     let pendingMinor = "0";
     try {
       const refunds = await get(`/v1/refunds?charge=${encodeURIComponent(input.providerObjectId)}`);
       if (refunds.status === 200 && !refunds.jsonError) {
-        const summed = sumPendingRefunds(refunds.body);
-        if (summed.malformed || summed.pending === null) {
+        const summed = validateAndSumRefundRows(refunds.body, currency, chargeAmount);
+        if (summed.failure !== null || summed.pending === null) {
           return {
             kind: "unavailable",
-            detail: "The Stripe refunds list returned a malformed payload; no transaction evidence.",
+            detail: `The Stripe refunds list failed strict validation: ${summed.failure ?? "malformed payload"}; no transaction evidence.`,
           };
         }
         pendingMinor = summed.pending;
       }
-      // 非零/非 200 的 refunds 列表不致命（pending 合计保守为 0 —— 裁决靠 captured
-      // − refunded 的已证实面；pending 面缺席不会放过任何退款，因为剩余可退已由
-      // amount_refunded 界定，pending 只是更保守的先行占用）。
+      // J-FIX-6 边界申报：非 200 的 refunds 列表目前仍容忍（pending 保守 0）——
+      // 完整证据语义（amount_refunded 是否含 pending、失败/取消行、列表失败一律
+      // unavailable）归 J-FIX-6 PR 收口。amount_refunded 恒为已证实下界。
     } catch (error) {
-      return { kind: "unavailable", detail: (error as Error).message };
+      return { kind: "unavailable", detail: transportFailureDetail(error) };
     }
 
     const money = (minor: string): string | null => toMoneyValue(minor, currency);
