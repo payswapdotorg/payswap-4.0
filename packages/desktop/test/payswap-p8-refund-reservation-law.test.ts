@@ -76,10 +76,11 @@ function transactionProjection(overrides: Partial<PayswapResolvedTransaction> = 
   };
 }
 
-/** 覆盖型决策记录（手造 —— binding 面逐项复核的权威形状）。 */
-function coveringCandidate(): PayswapOpportunityCandidate {
+/** 覆盖型决策记录（手造 —— binding 面逐项复核的权威形状）。按 intent 参数化
+ *  （canonical-scope 臂的第二个 intent 需要它自己的覆盖记录）。 */
+function coveringCandidateFor(intentId: string, legId: string, digest: string): PayswapOpportunityCandidate {
   const leg = {
-    legId: LEG_ID,
+    legId,
     dependsOn: [],
     payer: {
       kind: "connected-account" as const,
@@ -89,11 +90,15 @@ function coveringCandidate(): PayswapOpportunityCandidate {
       capabilityRevision: 2,
     },
     payee: {
-      kind: "connected-account" as const,
-      principalId: PAYSWAP_LOCAL_DESKTOP_PRINCIPAL_ID,
-      connectionId: "conn-w1",
-      providerId: "stripe",
-      capabilityRevision: 2,
+      kind: "verified-recipient" as const,
+      recipientId: "party-customer",
+      identity: {
+        evidenceRef: "ev-party-customer",
+        source: "provider-read-back" as const,
+        verifiedAt: NOW,
+      },
+      acceptances: [{ rail: { class: "card" as const } }],
+      freshnessBoundMs: 3_600_000,
     },
     rail: { class: "card" as const },
     providerOperation: "refunds.create",
@@ -113,13 +118,13 @@ function coveringCandidate(): PayswapOpportunityCandidate {
     settlementMode: "route_legs",
     obligations: [
       {
-        intentId: INTENT_ID,
+        intentId,
         intentRevision: 1,
         payerPartyKey: PAYSWAP_LOCAL_DESKTOP_PRINCIPAL_ID,
         beneficiaryPartyKey: "party-customer",
         amount: { value: REFUND_AMOUNT, currency: "USD" },
         purpose: "business_payment",
-        factsDigest: DIGEST,
+        factsDigest: digest,
       },
       {
         intentId: FILLER_INTENT_ID,
@@ -159,7 +164,7 @@ function coveringCandidate(): PayswapOpportunityCandidate {
     estimatesDistinguishedFromActuals: true,
     settlementRoute: {
       routeId: ROUTE_ID,
-      intentId: INTENT_ID,
+      intentId,
       kind: "direct",
       legs: [leg],
       routeFacts: {
@@ -175,8 +180,26 @@ function coveringCandidate(): PayswapOpportunityCandidate {
       },
       evidenceSnapshot: { senderCapabilityRevision: 2, recipientEvidenceVerifiedAt: NOW, registryRevision: 1 },
     },
-    settlementVerdict: {},
-    baselineRefs: [{ intentId: INTENT_ID, baselineRouteId: null, totalIncrementalCost: "0.00" }],
+    settlementVerdict: {
+      routeId: ROUTE_ID,
+      kind: 'direct',
+      baseline: false,
+      feasible: true,
+      commitmentsOutstanding: false,
+      blockers: [],
+      cost: {
+        principalAmount: '25.00',
+        grossLegVolume: '25.00',
+        legsTotal: '25.00',
+        feeCeilingTotal: '0.00',
+        compensationTotal: '0.00',
+        fxCostTotal: '0.00',
+        totalIncrementalCost: '0.00',
+        currency: 'USD',
+      },
+      legs: [{ legId, eligibility: 'eligible' }],
+    },
+    baselineRefs: [{ intentId, baselineRouteId: null, totalIncrementalCost: "0.00" }],
     economics: null,
     metrics: {
       legCount: 1,
@@ -192,11 +215,11 @@ function coveringCandidate(): PayswapOpportunityCandidate {
     rankingRationale: "single-leg refund serialization law fixture",
     tradeOffs: ["none"],
     fulfillmentProof: [
-      { intentId: INTENT_ID, coveredAmount: { value: REFUND_AMOUNT, currency: "USD" }, equation: "25.00 = 25.00" },
+      { intentId, coveredAmount: { value: REFUND_AMOUNT, currency: "USD" }, equation: "25.00 = 25.00" },
     ],
     evidenceSnapshot: {
       intentRevisions: [
-        { intentId: INTENT_ID, revision: 1 },
+        { intentId, revision: 1 },
         { intentId: FILLER_INTENT_ID, revision: 1 },
       ],
       settlementRouteId: ROUTE_ID,
@@ -204,8 +227,9 @@ function coveringCandidate(): PayswapOpportunityCandidate {
   } as unknown as PayswapOpportunityCandidate;
 }
 
-/** 退款 tuple（授权链与 collection 腿同构 —— intent 绑定到退款 leg）。 */
-function refundTuple(): PayswapAuthorizationTuple {
+/** 退款 tuple（授权链与 collection 腿同构 —— intent 绑定到退款 leg）。
+ *  可按 intentId 参数化（canonical-scope 臂用第二个 intent = 第二个幂等键）。 */
+function refundTupleFor(intentId: string, legId: string, digest: string): PayswapAuthorizationTuple {
   return {
     principal: PAYSWAP_LOCAL_DESKTOP_PRINCIPAL_ID,
     source: { connectionId: "conn-w1", accountId: "acct_1" },
@@ -215,22 +239,37 @@ function refundTuple(): PayswapAuthorizationTuple {
     route: {
       legs: [
         {
-          legId: LEG_ID,
+          legId,
           provider: "stripe",
           recipientId: "party-customer",
           amount: REFUND_AMOUNT,
           currency: "USD",
-          idempotencyKey: IDEMPOTENCY_KEY,
+          idempotencyKey: payswapLegIdempotencyKey({ intentId, intentRevision: 1 }, legId),
         },
       ],
     },
     fees: { maxTotalFees: "0.00" },
-    intent: { intentId: INTENT_ID, intentRevision: 1, factsDigest: DIGEST },
+    intent: { intentId, intentRevision: 1, factsDigest: digest },
     expiresAt: NOW_MS + 3_600_000,
   };
 }
 
-function refundRequest(grant: PayswapGrantRecord): ReturnType<typeof payswapOperationRequestSchema.parse> {
+function refundTuple(): PayswapAuthorizationTuple {
+  return refundTupleFor(INTENT_ID, LEG_ID, DIGEST);
+}
+
+function refundRequestFor(
+  grant: PayswapGrantRecord,
+  overrides: {
+    readonly intentId?: string;
+    readonly legId?: string;
+    readonly digest?: string;
+    readonly subject?: { canonicalKind: "charge" | "collection"; providerObjectId: string };
+  } = {},
+): ReturnType<typeof payswapOperationRequestSchema.parse> {
+  const intentId = overrides.intentId ?? INTENT_ID;
+  const legId = overrides.legId ?? LEG_ID;
+  const digest = overrides.digest ?? DIGEST;
   return payswapOperationRequestSchema.parse({
     contractVersion: "5.2.0",
     operation: "refunds.create",
@@ -240,20 +279,27 @@ function refundRequest(grant: PayswapGrantRecord): ReturnType<typeof payswapOper
     account: { connectionId: "conn-w1", providerAccountId: "acct_1", capabilityRevision: 2 },
     subject: {
       kind: "existing_object",
-      object: { canonicalKind: "charge", providerObjectId: CHARGE_ID },
+      object: overrides.subject ?? { canonicalKind: "charge", providerObjectId: CHARGE_ID },
       money: { value: REFUND_AMOUNT, currency: "USD" },
     },
     fees: { basis: "none", amount: { value: "0.00", currency: "USD" }, disclosedAt: NOW },
-    intent: { intentId: INTENT_ID, intentRevision: 1, routeId: ROUTE_ID, legId: LEG_ID, factsDigest: DIGEST },
+    intent: { intentId, intentRevision: 1, routeId: ROUTE_ID, legId, factsDigest: digest },
     authorization: {
       authorizationId: grant.authorizationId,
       grantId: grant.authorizationId,
       grantSequence: grant.sequence,
     },
-    approval: { approvalId: "apv-refund-law", cardDigest: payswapTupleDigest(refundTuple()) },
-    idempotency: { key: IDEMPOTENCY_KEY, derivationVersion: 1 },
+    approval: { approvalId: "apv-refund-law", cardDigest: payswapTupleDigest(refundTupleFor(intentId, legId, digest)) },
+    idempotency: {
+      key: payswapLegIdempotencyKey({ intentId, intentRevision: 1 }, legId),
+      derivationVersion: 1,
+    },
     requestedAt: NOW,
   });
+}
+
+function refundRequest(grant: PayswapGrantRecord): ReturnType<typeof payswapOperationRequestSchema.parse> {
+  return refundRequestFor(grant);
 }
 
 /** 含 refunds.create 条目的能力记录（门侧三限制与退款电池同形）。 */
@@ -286,6 +332,8 @@ describe("charge-level refund reservation law — the three #192 audit correctio
     readonly readBackKind: "settled" | "pending";
     readonly transactionQueue?: PayswapResolvedTransaction[];
   }) {
+    const control = { readBackKind: options.readBackKind };
+
     const dir = mkdtempSync(join(tmpdir(), "payswap-p8-refund-law-arm-"));
     createdDirs.push(dir);
     const durableState = createPayswapDurableStateProduction({ dataRoot: dir });
@@ -337,7 +385,7 @@ describe("charge-level refund reservation law — the three #192 audit correctio
             };
           },
           async readBack() {
-            if (options.readBackKind === "pending") {
+            if (control.readBackKind === "pending") {
               return {
                 kind: "pending",
                 providerRef: { canonicalKind: "refund", providerObjectId: "re_law1" },
@@ -368,25 +416,53 @@ describe("charge-level refund reservation law — the three #192 audit correctio
         return transactionProjectionDefault;
       },
     };
+    // 覆盖注册表：intentId → {legId, digest}（canonical-scope 臂注册第二个 intent）。
+    const coverages = new Map<string, { legId: string; digest: string }>([
+      [INTENT_ID, { legId: LEG_ID, digest: DIGEST }],
+    ]);
+    const stubRuntime = (durableStateOver: PayswapDurableStateProduction) =>
+      ({
+        discoverOpportunities: async (askedIntentId: string) => {
+          const coverage = coverages.get(askedIntentId);
+          if (coverage === undefined) {
+            return { kind: "refused" as const, refusal: { code: "intent_unknown", message: "no coverage" } };
+          }
+          return {
+            kind: "opportunities" as const,
+            primaryIntentId: askedIntentId,
+            consideredIntentIds: [askedIntentId, FILLER_INTENT_ID],
+            opportunities: [coveringCandidateFor(askedIntentId, coverage.legId, coverage.digest)],
+          };
+        },
+      }) as unknown as PayswapIntentRuntime;
     const face = createPayswapProviderWriteFace({
       writeExecution,
-      intentRuntime: {
-        discoverOpportunities: async () => ({
-          kind: "opportunities" as const,
-          primaryIntentId: INTENT_ID,
-          consideredIntentIds: [INTENT_ID, FILLER_INTENT_ID],
-          opportunities: [coveringCandidate()],
-        }),
-      } as unknown as PayswapIntentRuntime,
+      intentRuntime: stubRuntime(durableState),
       durableState: () => durableState,
     });
-    return {
+    const arm = {
       face,
+      coverages,
+      dir,
+      dataRoot: dir,
       request: refundRequest(resolution.grant),
       submitted,
       durableState,
       fingerprint: payswapTupleDigest(tuple),
+      control,
+      handle,
+      flow,
+      tuple,
+      resolution,
+      makeFace(durableStateOver: PayswapDurableStateProduction) {
+        return createPayswapProviderWriteFace({
+          writeExecution,
+          intentRuntime: stubRuntime(durableStateOver),
+          durableState: () => durableStateOver,
+        });
+      },
     };
+    return arm;
   }
 
   it("correction 2: a held charge-scope claim must release the operation lease before refusing — a leaked op lease bricks the same key forever", async () => {
@@ -466,5 +542,118 @@ describe("charge-level refund reservation law — the three #192 audit correctio
       at: NOW_MS + 3,
     });
     expect(retryProbe.status === "claimed" || retryProbe.status === "reclaimed_stale", JSON.stringify(retryProbe)).toBe(true);
+  });
+
+  it("recovery retention (J-FIX-14): a recovery re-ask with a still-pending provider outcome keeps the charge-level reservation held — the invocation-local dispatch flag must never release an unresolved prior effect", async () => {
+    const arm = buildRefundLawArm({ readBackKind: "pending" });
+    const ctx = {
+      principalId: PAYSWAP_LOCAL_DESKTOP_PRINCIPAL_ID,
+      sessionId: "sess-refund-law",
+      workspaceKey: "ws-refund-law",
+    };
+    // ---- 派发 1：提交 → 读回 pending → executed（未闭合）----
+    const first = await arm.face(arm.request, ctx);
+    expect(first.kind === "executed" || first.kind === "reconciled", JSON.stringify(first)).toBe(true);
+    // scope 未决 → held（竞争键封死）。
+    expect(
+      arm.durableState.reservations.claim({ idempotencyKey: REFUND_SCOPE_KEY, fingerprint: "competitor-key", at: NOW_MS + 1 }).status,
+    ).toBe("held");
+    // ---- 恢复重问（同键同指纹）：读回仍 pending → executed（仍未闭合）----
+    const recovered = await arm.face(arm.request, ctx);
+    expect(recovered.kind === "executed" || recovered.kind === "reconciled", JSON.stringify(recovered)).toBe(true);
+    // J-FIX-14 修正法则：恢复重问的局部 dispatch 旗为 false，但先前提交的未决效应
+    // 仍在 —— scope 必须保持 held（缺陷：局部旗释放了未决效应的保护）。
+    expect(
+      arm.durableState.reservations.claim({ idempotencyKey: REFUND_SCOPE_KEY, fingerprint: "competitor-key-2", at: NOW_MS + 2 }).status,
+    ).toBe("held");
+  });
+
+  it("recovery resolution (J-FIX-14): when the provider outcome resolves authoritatively, the recovery replay closes the effect and releases the protection — a competing refund becomes eligible", async () => {
+    const arm = buildRefundLawArm({ readBackKind: "pending" });
+    const ctx = {
+      principalId: PAYSWAP_LOCAL_DESKTOP_PRINCIPAL_ID,
+      sessionId: "sess-refund-law",
+      workspaceKey: "ws-refund-law",
+    };
+    const first = await arm.face(arm.request, ctx);
+    expect(first.kind === "executed" || first.kind === "reconciled", JSON.stringify(first)).toBe(true);
+    // 恢复重问（读回仍 pending → 保持 held）。
+    await arm.face(arm.request, ctx);
+    expect(
+      arm.durableState.reservations.claim({ idempotencyKey: REFUND_SCOPE_KEY, fingerprint: "competitor-a", at: NOW_MS + 2 }).status,
+    ).toBe("held");
+    // 权威解决：provider 读回翻为 settled → 恢复重问回放在册结局（闭合）。
+    arm.control.readBackKind = "settled";
+    const resolved = await arm.face(arm.request, ctx);
+    expect(resolved.kind, JSON.stringify(resolved)).toBe("executed");
+    expect(resolved.kind === "executed" && resolved.finalStatus.status).toBe("settled");
+    // 闭合 → scope 释放：竞争退款现在有资格（新幂等键可取 scope）。
+    expect(
+      arm.durableState.reservations.claim({ idempotencyKey: REFUND_SCOPE_KEY, fingerprint: "competitor-b", at: NOW_MS + 3 }).status,
+    ).toBe("claimed");
+  });
+
+  it("restart retention (J-FIX-14): a process restart does not remove unresolved-effect protection — the new process reclaims and keeps the scope held", async () => {
+    const arm = buildRefundLawArm({ readBackKind: "pending" });
+    const ctx = {
+      principalId: PAYSWAP_LOCAL_DESKTOP_PRINCIPAL_ID,
+      sessionId: "sess-refund-law",
+      workspaceKey: "ws-refund-law",
+    };
+    const first = await arm.face(arm.request, ctx);
+    expect(first.kind === "executed" || first.kind === "reconciled", JSON.stringify(first)).toBe(true);
+    // 重启：同一 dataRoot 上新建 durable state（sqlite 持久化）+ 新 face。
+    const restarted = arm.makeFace(createPayswapDurableStateProduction({ dataRoot: arm.dataRoot }));
+    const recovered = await restarted(arm.request, ctx);
+    expect(recovered.kind === "executed" || recovered.kind === "reconciled", JSON.stringify(recovered)).toBe(true);
+    // 重启后未决效应保护仍在：scope 保持 held。
+    expect(
+      arm.durableState.reservations.claim({ idempotencyKey: REFUND_SCOPE_KEY, fingerprint: "competitor-post-restart", at: NOW_MS + 4 }).status,
+    ).toBe("held");
+  });
+
+  it("canonical scope (J-FIX-14): a refund addressed via the collection (PI) and one via the charge resolve to the same protection scope — an unresolved refund blocks the canonically-equivalent competitor", async () => {
+    const arm = buildRefundLawArm({ readBackKind: "pending" });
+    const ctx = {
+      principalId: PAYSWAP_LOCAL_DESKTOP_PRINCIPAL_ID,
+      sessionId: "sess-refund-law",
+      workspaceKey: "ws-refund-law",
+    };
+    // 第一笔：charge 寻址，未决（scope = CHARGE_ID 键，held）。
+    const first = await arm.face(arm.request, ctx);
+    expect(first.kind === "executed" || first.kind === "reconciled", JSON.stringify(first)).toBe(true);
+    // 第二笔：不同 intent（不同幂等键）+ **collection（PI）寻址** —— J-FIX-9 的
+    // 受信解析把 PI 规范化为同一 charge → 同一 scope 键 → 竞争被同一保护封死。
+    const secondIntentId = "77777880-7777-7e70-9abc-000000000003";
+    const secondLegId = "leg-refund-canonical";
+    const secondDigest = "digest-canonical-v1";
+    const issued2 = arm.flow.issueProposal({
+      tuple: refundTupleFor(secondIntentId, secondLegId, secondDigest),
+      workspaceId: "ws-refund-law",
+      target: { kind: "card_instance" as const, webContentsId: 1, principal: PAYSWAP_LOCAL_DESKTOP_PRINCIPAL_ID },
+    });
+    if (issued2.status !== "issued") throw new Error("expected issued proposal 2");
+    const resolution2 = arm.flow.resolveApproval({
+      event: {
+        proposalId: issued2.proposal.proposalId,
+        challengeId: issued2.cardPayload.challenge.challengeId,
+        challengeSecret: issued2.cardPayload.challenge.secret,
+        decision: "approve" as const,
+      },
+      sender: { kind: "desktop_frame" as const, webContentsId: 1, isMainFrame: true, frameUrl: "http://localhost:5173/index.html" },
+    });
+    if (resolution2.status !== "approved") throw new Error("expected approved 2");
+    arm.coverages.set(secondIntentId, { legId: secondLegId, digest: secondDigest });
+    const secondRequest = refundRequestFor(resolution2.grant, {
+      intentId: secondIntentId,
+      legId: secondLegId,
+      digest: secondDigest,
+      subject: { canonicalKind: "collection", providerObjectId: "pi_canonical_1" },
+    });
+    const second = await arm.face(secondRequest, ctx);
+    expect(second, JSON.stringify(second)).toMatchObject({
+      kind: "refused",
+      refusal: { code: "transaction_refund_in_flight" },
+    });
   });
 });

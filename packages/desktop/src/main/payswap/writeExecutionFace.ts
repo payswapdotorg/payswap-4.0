@@ -468,7 +468,19 @@ export function createPayswapProviderWriteFace(deps: {
       request.operation === "refunds.create" && transaction !== null
         ? `payswap:refund-scope:${payer.connectionId}:${transaction.providerObjectId}`
         : null;
-    if (refundScopeKey !== null) {
+    // J-FIX-14（handoff 2026-12-15 §7）：**恢复重问不重取 scope 预留** —— 同一
+    // 幂等键先前派发的未决效应已把 scope 持有为保护（J-FIX-12 裁决 3 的保留法则
+    // + 新的指纹感知 claim 法则：同指纹恢复重问 reclaim）。恢复重问在此直接继承
+    // 保护状态：未闭合 → 保持 held（竞争键封死）；闭合 → 释放（见 finally）。
+    // 先前派发的判据 = durable 证据史（跨进程 —— 重启不减保护）。
+    const priorDispatchedForThisKey = durableState.evidence
+      .records()
+      .some(
+        (record) =>
+          record.kind === "leg-submitted" && record.idempotencyKey === submission.idempotencyKey,
+      );
+    const refundScopeRecovery = refundScopeKey !== null && priorDispatchedForThisKey;
+    if (refundScopeKey !== null && !refundScopeRecovery) {
       const scopeClaim = durableState.reservations.claim({
         idempotencyKey: refundScopeKey,
         fingerprint: presentedFingerprint,
@@ -524,10 +536,11 @@ export function createPayswapProviderWriteFace(deps: {
         );
       }
     }
-    // J-FIX-12（#192 裁决 3）：scope 预留只在「未派发」或「结局已闭合」时释放；
-    // 派发后结局未决（pending/unknown/halted-有-unknown）保持 held —— 同键恢复重问
-    //（claim 同指纹 reclaim + 重读）是唯一清偿路径，竞争键在此期间一律
-    // transaction_refund_in_flight（未知结局绝不授权不安全竞争退款）。
+    // J-FIX-12（#192 裁决 3）+ J-FIX-14：scope 预留的释放法则 ——
+    // - 本次恢复重问（继承保护）：闭合 → 释放；未闭合 → 保持 held。
+    // - 首次尝试：闭合 → 释放；未派发（零网络）→ 释放；派发后未决 → 保持 held。
+    // 释放判据从 durable 证据史 + 本轮权威结局派生，**绝不用调用局部的 dispatch
+    // 旗释放先前派发的未决效应**（handoff §7 的缺陷裁定）。
     let dispatchAttempted = false;
     let outcomeClosed = false;
     try {
@@ -691,11 +704,19 @@ export function createPayswapProviderWriteFace(deps: {
       return { kind: "executed", legs, finalStatus };
     } finally {
       durableState.reservations.release(submission.idempotencyKey);
-      // J-FIX-7 + J-FIX-12：charge 级预留的释放法则 —— 未派发或结局已闭合才释放；
-      // 派发后未决保持 held（竞争键 = transaction_refund_in_flight，同键恢复重问
-      // reclaim 后重读是唯一清偿路径）。
-      if (refundScopeKey !== null && (!dispatchAttempted || outcomeClosed)) {
-        durableState.reservations.release(refundScopeKey);
+      // J-FIX-7 + J-FIX-12 + J-FIX-14：charge 级预留的释放法则 ——
+      // - 恢复重问（先前派发的未决效应在保护中）：**只有本轮权威闭合才释放**；
+      //   未闭合保持 held（局部 dispatch 旗绝不释放先前效应）。
+      // - 首次尝试：闭合 → 释放；零派发（无网络触达，也无先前派发）→ 释放；
+      //   派发后未决 → 保持 held。
+      // 判据 = outcomeClosed（本轮权威结局）+ durable 史（priorDispatchedForThisKey
+      // —— 跨进程），绝不用调用局部的 dispatch 旗释放先前派发的未决效应。
+      if (refundScopeKey !== null) {
+        if (refundScopeRecovery) {
+          if (outcomeClosed) durableState.reservations.release(refundScopeKey);
+        } else if (outcomeClosed || !dispatchAttempted) {
+          durableState.reservations.release(refundScopeKey);
+        }
       }
     }
   };
