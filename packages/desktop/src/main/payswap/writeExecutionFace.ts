@@ -227,17 +227,32 @@ export function createPayswapProviderWriteFace(deps: {
       return refusal(discovery.refusal.code, discovery.refusal.message);
     }
     // 恰一决策记录：obligations 覆盖该 intent 修订 + settlementRoute 携带该腿。
-    const covering = discovery.opportunities.filter(
-      (candidate) =>
-        candidate.settlementMode === "route_legs" &&
-        candidate.settlementRoute !== null &&
-        candidate.settlementRoute.legs.some((leg) => leg.legId === request.intent.legId) &&
-        candidate.obligations.some(
-          (o) =>
-            o.intentId === request.intent.intentId &&
-            o.intentRevision === request.intent.intentRevision,
-        ),
-    );
+    const coveringFilter = (candidate: PayswapOpportunityCandidate): boolean =>
+      candidate.settlementMode === "route_legs" &&
+      candidate.settlementRoute !== null &&
+      candidate.settlementRoute.legs.some((leg) => leg.legId === request.intent.legId) &&
+      candidate.obligations.some(
+        (o) =>
+          o.intentId === request.intent.intentId &&
+          o.intentRevision === request.intent.intentRevision,
+      );
+    let covering = discovery.opportunities.filter(coveringFilter);
+    if (covering.length === 0 && discovery.opportunities.length === 0) {
+      // J-FIX-15（handoff 2026-12-15 §4 —— **A 类：直连 PSP 操作决策**）：机会发现
+      // 只覆盖 send 意图且需要 ≥2 意图 —— 普通 PSP 操作（直连收款/退款等）不参与。
+      // 空机会（诚实枚举的确定性信号 —— 不是 reader_error）→ 回退直连决策面：
+      // 编译好的 intent 在其发送方连接上直接建立**同一机会候选形状**的可信决策
+      //（同一 binding/grant/P7 权威栈；绝不第二执行系统、绝不制造第二义务）。
+      const direct = await deps.intentRuntime.directOperationDecision(
+        request.intent.intentId,
+        context.sessionId,
+        { principalId: context.principalId, workspaceKey: context.workspaceKey },
+      );
+      if (direct.kind === "refused") {
+        return refusal(direct.refusal.code, direct.refusal.message);
+      }
+      covering = direct.opportunities.filter(coveringFilter);
+    }
     if (covering.length === 0) {
       return refusal(
         "binding_decision_missing",
@@ -596,6 +611,27 @@ export function createPayswapProviderWriteFace(deps: {
             freshnessBoundMs: routeLeg.payee.freshnessBoundMs,
           });
         }
+      }
+      // J-FIX-15（§4 直连路径）：direct 决策的 self-leg（payer = payee = 同一
+      // connected-account）没有外部承诺 —— 权威证据 = **连接商户自身的已验证身份**
+      //（J-FIX-3 同源：读回 providerAccountId；declaredAt + eligibility staleness
+      // 上界 = 与资格引擎同一新鲜度法则）。无此证据 = 权威 stage 1 fail-closed。
+      if (
+        evidenceInputs.length === 0 &&
+        connectionFacts.capability !== null &&
+        route.legs.every(
+          (routeLeg) =>
+            routeLeg.payer.kind === "connected-account" &&
+            routeLeg.payee.kind === "connected-account" &&
+            routeLeg.payer.connectionId === routeLeg.payee.connectionId,
+        ) &&
+        route.legs.length > 0
+      ) {
+        evidenceInputs.push({
+          evidenceRef: `provider-read-back:${connectionFacts.capability.evidence?.providerAccountId ?? "unknown"}`,
+          verifiedAt: connectionFacts.capability.declaredAt,
+          freshnessBoundMs: 24 * 60 * 60 * 1000,
+        });
       }
       const authority = createPayswapExecutionAuthority({ ledger: deps.writeExecution.grantLedger() });
       const saga = durableState.createExecutionSaga({

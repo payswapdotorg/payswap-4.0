@@ -50,6 +50,7 @@ import { discoverPayswapRoutes } from "../route/routeDiscovery.js";
 import { evaluatePayswapRoutes } from "../route/routeEvaluation.js";
 import type { PayswapRouteFxConversionEvidence } from "../route/routeEvaluation.js";
 import { discoverPayswapOpportunities } from "../opportunity/opportunityEngine.js";
+import { buildPayswapDirectOperationCandidate } from "./directOperationDecision.js";
 import type { PayswapCapabilityRecord } from "../capability/capabilityRegistry.js";
 import {
   payswapIntentUnknown,
@@ -154,6 +155,16 @@ export interface PayswapIntentRuntime {
    * 无第二金融权威 —— 机会的结算腿由同一 eligibility/cost/ranking 法则栈裁决。
    */
   discoverOpportunities(
+    intentId: string,
+    sessionId: string,
+    resolvedScope?: PayswapIntentScopeResolution,
+  ): Promise<PayswapOpportunityDiscoveryWireData>;
+  /**
+   * J-FIX-15（handoff 2026-12-15 §4 —— **A 类：直连 PSP 操作决策**）：单腿 direct
+   * 决策 —— 编译好的 intent 在其发送方连接上直接建立可信可执行决策，不经机会
+   * 发现（B/C 类语境不同，汇聚于同一 binding/grant/P7 权威栈）。P6 锁不变。
+   */
+  directOperationDecision(
     intentId: string,
     sessionId: string,
     resolvedScope?: PayswapIntentScopeResolution,
@@ -560,5 +571,39 @@ export function createPayswapIntentRuntime(
     };
   }
 
-  return { compile, checkEligibility, discoverRoutes, discoverOpportunities };
+  async function directOperationDecision(
+    intentId: string,
+    sessionId: string,
+    resolvedScope?: PayswapIntentScopeResolution,
+  ): Promise<PayswapOpportunityDiscoveryWireData> {
+    const entry = entries.get(intentId);
+    if (entry === undefined) {
+      return payswapIntentUnknown();
+    }
+    const scope = resolvedScope ?? dependencies.resolvePrincipal(sessionId);
+    if (
+      scope === null ||
+      scope.principalId !== entry.scope.principalId ||
+      scope.workspaceKey !== entry.scope.workspaceKey
+    ) {
+      return payswapIntentUnknown();
+    }
+    const senderRecord = await dependencies.resolveSenderCapability(entry.query.connectionId);
+    if (senderRecord === null) {
+      return payswapIntentUnknown();
+    }
+    const candidate = buildPayswapDirectOperationCandidate({
+      intent: entry.intent,
+      senderRecord,
+      ...(dependencies.stalenessMs !== undefined ? { stalenessMs: dependencies.stalenessMs } : {}),
+    });
+    return {
+      kind: "opportunities",
+      primaryIntentId: intentId,
+      consideredIntentIds: [intentId],
+      opportunities: [candidate],
+    };
+  }
+
+  return { compile, checkEligibility, discoverRoutes, discoverOpportunities, directOperationDecision };
 }
