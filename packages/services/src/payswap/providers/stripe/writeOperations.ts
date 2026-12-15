@@ -75,6 +75,9 @@ export const PAYSWAP_STRIPE_WRITE_REFUSAL_CODES = [
   "beneficiary_destination_missing",
   "object_reference_missing",
   "provider_reference_kind_mismatch",
+  // J-FIX-13（§8 机制选择）：automatic 捕获的客户托管页路径需要 host 决策的
+  // 支付成功落地面 —— 缺席即 typed 拒绝（绝不发明 URL）。
+  "customer_checkout_landing_unprovisioned",
 ] as const;
 export type PayswapStripeWriteRefusalCode = (typeof PAYSWAP_STRIPE_WRITE_REFUSAL_CODES)[number];
 
@@ -101,6 +104,13 @@ export interface PayswapStripeWriteDependencies {
    * Stripe 必须知道 `Stripe-Account` 才能查对账户。缺省 = 不知道 = 读回 `unknown`。
    */
   readonly resolveAccount?: (idempotencyKey: string) => PayswapStripeCredentialSlot | null;
+  /**
+   * J-FIX-13（§8 机制选择）：`collections.create`（automatic 捕获）把客户路由到
+   * Stripe Checkout 托管页 —— 支付完成后客户浏览器落地的 `success_url` 是 **host
+   * 决策**（应用侧回跳面）。缺席 = 该路径 typed 拒绝（`customer_checkout_landing_
+   * unprovisioned`，零网络）—— 绝不发明 URL。manual 捕获路径不受影响。
+   */
+  readonly collectionSuccessUrl?: string;
 }
 
 interface StripeHttpRequest {
@@ -189,8 +199,16 @@ function requireObject(
   return { ok: true, id: command.object.providerObjectId };
 }
 
-/** 契约操作 → 一次 Stripe POST（纯函数；网络前完成全部拒绝判定）。 */
-function buildRequest(command: PayswapProviderSubmission): BuildResult {
+/** 契约操作 → 一次 Stripe POST（纯函数；网络前完成全部拒绝判定）。
+ *  J-FIX-13（§8 机制选择）：`collections.create` + automatic 捕获走 **Checkout
+ *  Session** 托管页（§2 客户交互面 —— PaymentIntent 无支付完成不是结算；§8 一机制
+ *  原则）。`success_url` = 客户支付后浏览器落地面 —— **host 决策**，经 adapter 依赖
+ *  注入；缺席 = typed 拒绝（绝不发明 URL）。manual 捕获照旧走 PaymentIntent 路径
+ * （既有 confirm/capture 操作面不变）。*/
+function buildRequest(
+  command: PayswapProviderSubmission,
+  collectionSuccessUrl: string | undefined,
+): BuildResult {
   if (!(PAYSWAP_STRIPE_WRITE_OPERATIONS as readonly string[]).includes(command.operation)) {
     return { ok: false, code: "adapter_operation_not_supported", detail: command.operation };
   }
@@ -211,6 +229,37 @@ function buildRequest(command: PayswapProviderSubmission): BuildResult {
       }
       const minor = minorUnitsFor(command.amount);
       if (!minor.ok) return { ok: false, code: minor.code, detail: command.amount.value };
+      if (command.captureMethod === "automatic") {
+        if (collectionSuccessUrl === undefined || collectionSuccessUrl.trim().length === 0) {
+          return {
+            ok: false,
+            code: "customer_checkout_landing_unprovisioned",
+            detail:
+              "collections.create (automatic capture) routes the customer to a Stripe Checkout hosted page; the host has not provisioned the payment-success landing URL — the conversational collection cannot be provisioned without it",
+          };
+        }
+        return {
+          ok: true,
+          request: {
+            method: "POST",
+            path: "/v1/checkout/sessions",
+            body: formBody({
+              mode: "payment",
+              "line_items[0][quantity]": "1",
+              "line_items[0][price_data][currency]": command.amount.currency.toLowerCase(),
+              "line_items[0][price_data][unit_amount]": String(minor.value),
+              "line_items[0][price_data][product_data][name]": "PaySwap payment request",
+              success_url: collectionSuccessUrl,
+              "metadata[operation_id]": command.operationId,
+              "metadata[leg_id]": command.legId,
+              "metadata[idempotency_key]": command.idempotencyKey,
+              "metadata[authorization_id]": command.authorizationId,
+              "expand[0]": "payment_intent",
+            }),
+            onConnectedAccount,
+          },
+        };
+      }
       return {
         ok: true,
         request: {
@@ -464,7 +513,7 @@ export function createStripeWriteAdapter(
     supportedOperations: Object.freeze([...PAYSWAP_STRIPE_WRITE_OPERATIONS]),
 
     async submit(command: PayswapProviderSubmission): Promise<PayswapProviderSubmitOutcome> {
-      const built = buildRequest(command);
+      const built = buildRequest(command, dependencies.collectionSuccessUrl);
       if (!built.ok) {
         return refusal(built.code, built.detail);
       }
@@ -510,11 +559,31 @@ export function createStripeWriteAdapter(
           };
         }
         const kind = command.operation as (typeof PAYSWAP_STRIPE_WRITE_OPERATIONS)[number];
+        // J-FIX-13：Checkout Session 应答的结算对象是**展开的 payment_intent** ——
+        // providerRef 指向 PI（既有读回 /v1/payment_intents/{id} 面不变）；PI 缺席
+        //（未展开/未创建）= 无读回引用 → unknown（诚实，绝不拿 session id 冒充）。
+        // 判据 = 请求路径（checkout 会话），manual 捕获的 PI 路径不受影响。
+        const isCheckoutSession = built.request.path === "/v1/checkout/sessions";
+        const sessionIntentId = isCheckoutSession
+          ? readString(
+              typeof (body as { payment_intent?: unknown })?.payment_intent === "object" &&
+                (body as { payment_intent?: unknown }).payment_intent !== null
+                ? ((body as { payment_intent: Record<string, unknown> }).payment_intent as Record<string, unknown>)
+                : {},
+              "id",
+            )
+          : null;
+        if (isCheckoutSession && sessionIntentId === null) {
+          return {
+            kind: "unknown",
+            note: "stripe answered the checkout session without an expanded payment_intent; no settlement reference to read back",
+          };
+        }
         return {
           kind: "submitted",
           providerRef: {
             canonicalKind: CANONICAL_KIND_BY_OPERATION[kind],
-            providerObjectId: objectId,
+            providerObjectId: sessionIntentId ?? objectId,
           },
           providerStatus: readString(body, "status") ?? "created",
           acknowledgedAt: new Date().toISOString(),
@@ -749,4 +818,47 @@ function readBoolean(body: unknown, key: string): boolean | null {
   if (typeof body !== "object" || body === null) return null;
   const value = (body as Record<string, unknown>)[key];
   return typeof value === "boolean" ? value : null;
+}
+
+/**
+ * J-FIX-13（§8 机制选择 —— **adapter 提取半**）：从**已认证的 Checkout Session
+ * 应答**提取客户 checkout 动作的三面（session id / 托管页 URL / 结算 PI id）。
+ * 纯函数；永不执行 URL 校验之外的语义 —— record 构造与 `actionId` 铸造、durable
+ * 持久化、broker 传播是 **host 半**（shared durable schema + 传播 = TL 架构边界，
+ * 见 customer-next-action.ts 头注的四半分工）。
+ *
+ * 拒绝面（typed，fail-closed）：非对象体 / 缺 id / 缺 url / 非字符串 url ——
+ * 客户动作绝不部分提取。URL 的 https/允许表/绑定校验由
+ * `validatePayswapCustomerNextAction` 在 host 侧执行（本函数不重复 —— 单一校验点）。
+ */
+export type StripeCheckoutActionFaces =
+  | {
+      readonly ok: true;
+      readonly sessionId: string;
+      readonly url: string;
+      readonly paymentIntentId: string | null;
+    }
+  | { readonly ok: false; readonly code: "not_a_checkout_session" | "missing_checkout_url" };
+
+export function extractStripeCheckoutActionFaces(
+  responseBody: unknown,
+): StripeCheckoutActionFaces {
+  if (typeof responseBody !== "object" || responseBody === null) {
+    return { ok: false, code: "not_a_checkout_session" };
+  }
+  const body = responseBody as Record<string, unknown>;
+  const sessionId = readString(body, "id");
+  if (sessionId === null) {
+    return { ok: false, code: "not_a_checkout_session" };
+  }
+  const url = readString(body, "url");
+  if (url === null) {
+    return { ok: false, code: "missing_checkout_url" };
+  }
+  const intentObject =
+    typeof body.payment_intent === "object" && body.payment_intent !== null
+      ? (body.payment_intent as Record<string, unknown>)
+      : null;
+  const paymentIntentId = intentObject === null ? null : readString(intentObject, "id");
+  return { ok: true, sessionId, url, paymentIntentId };
 }

@@ -63,14 +63,35 @@ function submission(overrides: Partial<PayswapProviderSubmission> = {}): Payswap
     it("pins the write journey rows against the real Stripe test-mode API", { timeout: 120_000 }, async () => {
       const adapter = createStripeWriteAdapter({
         resolveCredential: (s: PayswapStripeCredentialSlot) => (s.environment === "sandbox" ? LIVE_SECRET : null),
+        // J-FIX-13：automatic 捕获的客户托管页路径的落地面 —— 测试值（生产由 host
+        // 决策注入）。
+        collectionSuccessUrl: "https://return.example.test/complete",
         // 读回定位（§2A）：host 装配把账户解析接到 durable 规划存储 —— 本旅程的
         // 等价物是直接给槽位（fail-closed 缺席 = unknown，绝不猜）。
         resolveAccount: (idempotencyKey: string) =>
           idempotencyKey.startsWith("p8live_") ? slot() : null,
       });
 
-      // ---- 1) collections.create（真实 PaymentIntent）----
-      const created = await adapter.submit(submission());
+      // ---- 0) J-FIX-13：automatic 捕获 = Checkout Session 机制（客户托管页）----
+      // 会话创建 → 展开的 payment_intent 成为本操作的结算对象（pi_ 引用）；
+      // providerStatus = 会话状态（"open" —— 区别于 PI 路径的 requires_payment_method）。
+      const checkout = await adapter.submit(submission());
+      expect(checkout.kind === "submitted" || checkout.kind === "unknown").toBe(true);
+      if (checkout.kind !== "submitted") {
+        // 实况旅记（无凭据材料）：typed 拒绝码 / provider 消息并入断言文本。
+        const detail = `${"code" in checkout ? checkout.code : ""} ${
+          "message" in checkout && checkout.message ? checkout.message : ""
+        }`;
+        throw new Error(`checkout session create did not submit: ${detail}`);
+      }
+      expect(checkout.providerRef.canonicalKind).toBe("collection");
+      const intentId = checkout.providerRef.providerObjectId;
+      expect(intentId.startsWith("pi_")).toBe(true);
+      expect(checkout.providerStatus).toBe("open");
+
+      // ---- 1) collections.create（manual 捕获 = PaymentIntent 路径；J-FIX-13 后
+      //         automatic 走 checkout 会话 —— 本行钉住 manual 面的既有旅程）----
+      const created = await adapter.submit(submission({ captureMethod: "manual", idempotencyKey: `${KEY}_m`, operationId: "stripe:collections.create:leg_live_m" }));
       // 拒绝码 + provider 消息并入断言文本（无凭据材料 —— 只读结局形状）。
       const createdDetail =
         created.kind === "submitted"
@@ -81,11 +102,11 @@ function submission(overrides: Partial<PayswapProviderSubmission> = {}): Payswap
       expect(`${created.kind} ${createdDetail}`.trim()).toBe("submitted");
       if (created.kind !== "submitted") throw new Error("create did not submit");
       expect(created.providerRef.canonicalKind).toBe("collection");
-      const intentId = created.providerRef.providerObjectId;
-      expect(intentId.startsWith("pi_")).toBe(true);
+      const manualIntentId = created.providerRef.providerObjectId;
+      expect(manualIntentId.startsWith("pi_")).toBe(true);
 
       // ---- 5) 幂等重放：同键重复 create → 同一对象（provider 去重）----
-      const replayed = await adapter.submit(submission());
+      const replayed = await adapter.submit(submission()); // checkout 会话重放（同键 → 同会话 → 同 PI）
       expect(replayed.kind).toBe("submitted");
       if (replayed.kind !== "submitted") throw new Error("replay did not submit");
       expect(replayed.providerRef.providerObjectId).toBe(intentId);
@@ -94,7 +115,7 @@ function submission(overrides: Partial<PayswapProviderSubmission> = {}): Payswap
       //         adapter 不携带支付方式字段，契约正确；测试经 API 把 test 卡挂到
       //         PI 上，等价于收款面完成的那一步）----
       const attachResponse = await fetch(
-        `https://api.stripe.com/v1/payment_intents/${encodeURIComponent(intentId)}`,
+        `https://api.stripe.com/v1/payment_intents/${encodeURIComponent(manualIntentId)}`,
         {
           method: "POST",
           headers: {
@@ -115,7 +136,7 @@ function submission(overrides: Partial<PayswapProviderSubmission> = {}): Payswap
           idempotencyKey: `${KEY}_c`,
           amount: null,
           captureMethod: null,
-          object: { canonicalKind: "collection", providerObjectId: intentId },
+          object: { canonicalKind: "collection", providerObjectId: manualIntentId },
         }),
       );
       // confirm 的资金面：succeeded 或已进入结算路径；其他状态如实呈现。
@@ -128,14 +149,14 @@ function submission(overrides: Partial<PayswapProviderSubmission> = {}): Payswap
       // ---- 3) 读回：PaymentIntent 权威状态（金额对账锚）----
       let intentReadBack = await adapter.readBack({
         idempotencyKey: `${KEY}_c`,
-        providerRef: { canonicalKind: "collection", providerObjectId: intentId },
+        providerRef: { canonicalKind: "collection", providerObjectId: manualIntentId },
       });
       // 自动捕获确认可能瞬时 processing —— 轮询至终态（测试内小循环，非生产重试）。
       for (let i = 0; i < 10 && intentReadBack.kind === "pending"; i++) {
         await new Promise((resolve) => setTimeout(resolve, 2_000));
         intentReadBack = await adapter.readBack({
           idempotencyKey: `${KEY}_c`,
-          providerRef: { canonicalKind: "collection", providerObjectId: intentId },
+          providerRef: { canonicalKind: "collection", providerObjectId: manualIntentId },
         });
       }
       expect(intentReadBack.kind).toBe("settled");
@@ -150,7 +171,7 @@ function submission(overrides: Partial<PayswapProviderSubmission> = {}): Payswap
           idempotencyKey: `${KEY}_r`,
           amount: null,
           captureMethod: null,
-          object: { canonicalKind: "collection", providerObjectId: intentId },
+          object: { canonicalKind: "collection", providerObjectId: manualIntentId },
         }),
       );
       expect(refund.kind).toBe("submitted");

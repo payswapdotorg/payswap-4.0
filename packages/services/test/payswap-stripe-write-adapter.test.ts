@@ -7,6 +7,7 @@ import type {
 import {
   PAYSWAP_STRIPE_WRITE_OPERATIONS,
   createStripeWriteAdapter,
+  extractStripeCheckoutActionFaces,
 } from "../src/payswap/providers/stripe/writeOperations.js";
 
 const KEY = "idem_0123456789abcdef0123456789abcdef";
@@ -85,12 +86,14 @@ function submission(overrides: Partial<PayswapProviderSubmission> = {}): Payswap
 function adapterWith(
   responses: readonly { status: number; body: unknown }[],
   secret: string | null = TEST_KEY,
+  collectionSuccessUrl?: string,
 ) {
   const transport = fakeTransport(responses);
   const adapter = createStripeWriteAdapter({
     apiClient: transport.client as never,
     resolveCredential: async () => secret,
     timeoutMs: 1000,
+    ...(collectionSuccessUrl === undefined ? {} : { collectionSuccessUrl }),
   });
   return { adapter, captured: transport.captured };
 }
@@ -138,6 +141,112 @@ describe("Stripe write adapter — request mapping", () => {
     // 真实 API 事实（2026-12-08）：缺省 allow_redirects=always 会让 confirm 要求
     // return_url —— 服务端发起的收款声明 never（否则 confirm 一律 400）。
     expect(body.get("automatic_payment_methods[allow_redirects]")).toBe("never");
+  });
+
+  it("J-FIX-13 (automatic capture): routes the customer to a Stripe Checkout hosted page — the request is a checkout session bound to the operation", async () => {
+    const { adapter, captured } = adapterWith(
+      [
+        {
+          status: 200,
+          body: {
+            id: "cs_1",
+            object: "checkout.session",
+            status: "open",
+            url: "https://checkout.stripe.com/c/pay/cs_1",
+            payment_intent: { id: "pi_1", object: "payment_intent", status: "requires_payment_method" },
+          },
+        },
+      ],
+      TEST_KEY,
+      "https://return.example.test/complete",
+    );
+    const outcome = await adapter.submit(
+      submission({
+        operation: "collections.create",
+        operationId: "stripe:collections.create:leg_1",
+        captureMethod: "automatic",
+      }),
+    );
+    expect(outcome).toMatchObject({
+      kind: "submitted",
+      // 结算对象 = 展开的 payment_intent（既有读回面不变）—— session id 不冒充。
+      providerRef: { canonicalKind: "collection", providerObjectId: "pi_1" },
+      providerStatus: "open",
+    });
+    expect(captured).toHaveLength(1);
+    expect(captured[0]).toMatchObject({
+      url: "https://api.stripe.com/v1/checkout/sessions",
+      method: "POST",
+    });
+    const body = bodyOf(captured[0]!);
+    expect(body.get("mode")).toBe("payment");
+    expect(body.get("line_items[0][quantity]")).toBe("1");
+    expect(body.get("line_items[0][price_data][currency]")).toBe("usd");
+    expect(body.get("line_items[0][price_data][unit_amount]")).toBe("5000");
+    expect(body.get("line_items[0][price_data][product_data][name]")).toBe("PaySwap payment request");
+    // success_url = host 注入的落地面（本臂的测试值 —— 生产由 host 决策）。
+    expect(body.get("success_url")).toBe("https://return.example.test/complete");
+    expect(body.get("expand[0]")).toBe("payment_intent");
+    expect(body.get("metadata[operation_id]")).toBe("stripe:collections.create:leg_1");
+    expect(body.get("metadata[leg_id]")).toBe("leg_1");
+    expect(body.get("metadata[idempotency_key]")).toBe(KEY);
+  });
+
+  it("J-FIX-13 (automatic capture): an unprovisioned payment-success landing URL refuses typed before any network touch — the host decides the landing surface, the adapter never invents one", async () => {
+    const { adapter, captured } = adapterWith([], TEST_KEY); // no collectionSuccessUrl
+    const outcome = await adapter.submit(
+      submission({
+        operation: "collections.create",
+        operationId: "stripe:collections.create:leg_1",
+        captureMethod: "automatic",
+      }),
+    );
+    expect(outcome).toMatchObject({
+      kind: "failed",
+      code: "customer_checkout_landing_unprovisioned",
+    });
+    expect(captured).toHaveLength(0);
+  });
+
+  it("J-FIX-13: a checkout session answered without an expanded payment_intent answers unknown — no settlement reference to read back", async () => {
+    const { adapter, captured } = adapterWith(
+      [{ status: 200, body: { id: "cs_1", object: "checkout.session", status: "open", url: "https://checkout.stripe.com/c/pay/cs_1" } }],
+      TEST_KEY,
+      "https://return.example.test/complete",
+    );
+    const outcome = await adapter.submit(
+      submission({
+        operation: "collections.create",
+        operationId: "stripe:collections.create:leg_1",
+        captureMethod: "automatic",
+      }),
+    );
+    expect(outcome).toMatchObject({ kind: "unknown" });
+    if (outcome.kind !== "unknown") return;
+    expect(outcome.note).toContain("no settlement reference");
+    expect(captured).toHaveLength(1);
+  });
+
+  it("J-FIX-13: the checkout-action extraction half reads the three faces from an authenticated session response — and refuses partial shapes", () => {
+    expect(
+      extractStripeCheckoutActionFaces({
+        id: "cs_1",
+        status: "open",
+        url: "https://checkout.stripe.com/c/pay/cs_1",
+        payment_intent: { id: "pi_1" },
+      }),
+    ).toEqual({ ok: true, sessionId: "cs_1", url: "https://checkout.stripe.com/c/pay/cs_1", paymentIntentId: "pi_1" });
+    // 无 payment_intent（合法性：展开缺席）→ PI 面诚实 null。
+    expect(
+      extractStripeCheckoutActionFaces({ id: "cs_2", status: "open", url: "https://checkout.stripe.com/c/pay/cs_2" }),
+    ).toEqual({ ok: true, sessionId: "cs_2", url: "https://checkout.stripe.com/c/pay/cs_2", paymentIntentId: null });
+    // 部分形状绝不通过：缺 id / 缺 url / 非对象。
+    expect(extractStripeCheckoutActionFaces({ url: "https://checkout.stripe.com/c/pay/x" })).toEqual({
+      ok: false,
+      code: "not_a_checkout_session",
+    });
+    expect(extractStripeCheckoutActionFaces({ id: "cs_3" })).toEqual({ ok: false, code: "missing_checkout_url" });
+    expect(extractStripeCheckoutActionFaces("not-an-object")).toEqual({ ok: false, code: "not_a_checkout_session" });
   });
 
   it("does not send Stripe-Account for a platform transfer, and sends the destination", async () => {
