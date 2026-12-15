@@ -34,7 +34,10 @@ const intentCompiledSummaryValueSchema = z
     amount: z.object({ value: z.string().min(1), currency: z.string().min(3).max(3) }).strict(),
     purpose: z.string().min(1),
     operation: z.string().min(1),
-    recipientId: z.string().min(1),
+    // J-FIX-15（§4 seam 电池暴露）：无对手方的 collect（J-FIX-3 同源，contract
+    // 5.2.0）的摘要投影携带 null（operations.ts 的 TS 法则原样 —— 传输校验层曾
+    // 漏同步，自收款编译在桥上被误杀为 reader_error）。
+    recipientId: z.string().min(1).nullable(),
     sender: z.object({ providerId: z.string().min(1), connectionId: z.string().min(1) }).strict(),
     rail: z.string().min(1).optional(),
     deadline: z.string().min(1).optional(),

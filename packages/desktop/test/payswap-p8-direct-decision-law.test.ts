@@ -15,6 +15,11 @@
  * 7. 普通直连操作**不需要对立 intent**（discoverOpportunities 恒空 —— honest
  *    enumeration —— 而直连面给出恰一决策）。
  * 8. 既有组合路由/多意图机会行为**逐字保留**（send 意图编译的既有法则原样）。
+ * 9. **生产装配 seam**：接线（accountRuntimeWiring）+ 桥（submit_provider_write）
+ *    上直连 fallback 照常 —— 真实提示词经桥编译（摘要投影携带 null recipientId ——
+ *    传输校验层与 operations.ts 的 TS 法则同步）、发现诚实空、写面在**生产装配的
+ *    intent runtime** 上回退：无 grant = approval_required（绝不 reader_error /
+ *    binding_decision_missing）；有 grant = P7 授权消耗 → 派发 → settled。
  */
 
 import { mkdtempSync } from "node:fs";
@@ -26,11 +31,13 @@ import {
   createPayswapApprovalFlow,
   createPayswapCardInstanceChallengeStore,
   createPayswapGrantLedger,
+  createPayswapReaderBridgeClient,
   payswapLegIdempotencyKey,
   payswapTupleDigest,
   type PayswapIntentScopeResolution,
   type PayswapAuthorizationTuple,
   type PayswapGrantRecord,
+  type PayswapProviderSubmission,
 } from "@zcode/shared/payswap";
 import {
   buildPayswapDirectOperationCandidate,
@@ -38,10 +45,12 @@ import {
   createPayswapIntentRuntime,
   createPayswapDurableStateProduction,
   payswapFinancialIntentSchema,
+  setDataBaseDir,
 } from "@zcode/services/node";
 import type { PayswapIntentRuntime, PayswapIntentRuntimeDependencies } from "@zcode/services/node";
 import { createPayswapProviderWriteFace } from "../src/main/payswap/writeExecutionFace.js";
 import type { PayswapDesktopWriteExecutionDependencies } from "../src/main/payswap/writeExecutionFace.js";
+import { createPayswapDesktopAccountRuntime } from "../src/main/payswap/accountRuntimeWiring.js";
 
 const NOW = "2026-12-15T12:00:00.000Z";
 const NOW_MS = Date.parse(NOW);
@@ -211,6 +220,83 @@ function assembleDirectLawFixture(): DirectLawFixture {
   return { runtime, submitted, durableState, ledger: ledgerHandle.ledger, minted };
 }
 
+/** 生产装配 seam 臂的进程内桥端口对（write-pipe 电池同款 helper）。 */
+function pairedPorts() {
+  const listeners: [Set<(m: unknown) => void>, Set<(m: unknown) => void>] = [new Set(), new Set()];
+  function makeSide(self: 0 | 1) {
+    return {
+      post(message: unknown) {
+        const payload = structuredClone(message);
+        queueMicrotask(() => {
+          for (const listener of listeners[self === 0 ? 1 : 0]) listener(payload);
+        });
+      },
+      subscribe(listener: (m: unknown) => void) {
+        listeners[self].add(listener);
+        return () => listeners[self].delete(listener);
+      },
+    };
+  }
+  return [makeSide(0), makeSide(1)] as const;
+}
+
+/** seam 臂：在**给定** ledger 实例上经真实批准流铸 grant（flow 的 tuple 占位 ——
+ *  调用方随即将 factsDigest 重写为决策记录的 digest；binding 按 digest 匹配）。 */
+function mintedGrantThroughFlow(
+  handle: ReturnType<typeof createPayswapGrantLedger>,
+): PayswapGrantRecord {
+  const flow = createPayswapApprovalFlow({
+    now: () => NOW_MS,
+    challengePort: createPayswapCardInstanceChallengeStore({ now: () => NOW_MS }),
+    financialMode: () => ({ active: true }),
+    ledger: handle.ledger,
+    minter: handle.minter,
+    trustedAppOrigins: ["http://localhost:5173"],
+  });
+  const tuple: PayswapAuthorizationTuple = {
+    principal: PAYSWAP_LOCAL_DESKTOP_PRINCIPAL_ID,
+    source: { connectionId: CONNECTION_ID, accountId: ACCOUNT_ID },
+    recipient: { recipientId: PAYSWAP_LOCAL_DESKTOP_PRINCIPAL_ID, evidenceRef: "provider-read-back" },
+    amount: { value: "25.00", currency: "USD" },
+    purpose: "business_payment",
+    route: {
+      legs: [
+        {
+          legId: `leg-direct:${INTENT_ID}`,
+          provider: "stripe",
+          recipientId: PAYSWAP_LOCAL_DESKTOP_PRINCIPAL_ID,
+          amount: "25.00",
+          currency: "USD",
+          idempotencyKey: payswapLegIdempotencyKey(
+            { intentId: INTENT_ID, intentRevision: 1 },
+            `leg-direct:${INTENT_ID}`,
+          ),
+        },
+      ],
+    },
+    fees: { maxTotalFees: "0.00" },
+    intent: { intentId: INTENT_ID, intentRevision: 1, factsDigest: `digest-${INTENT_ID}` },
+    expiresAt: NOW_MS + 3_600_000,
+  };
+  const issued = flow.issueProposal({
+    tuple,
+    workspaceId: SCOPE.workspaceKey,
+    target: { kind: "card_instance", webContentsId: 1, principal: PAYSWAP_LOCAL_DESKTOP_PRINCIPAL_ID },
+  });
+  if (issued.status !== "issued") throw new Error("expected issued proposal");
+  const resolution = flow.resolveApproval({
+    event: {
+      proposalId: issued.proposal.proposalId,
+      challengeId: issued.cardPayload.challenge.challengeId,
+      challengeSecret: issued.cardPayload.challenge.secret,
+      decision: "approve",
+    },
+    sender: { kind: "desktop_frame", webContentsId: 1, isMainFrame: true, frameUrl: "http://localhost:5173/index.html" },
+  });
+  if (resolution.status !== "approved") throw new Error("expected approved");
+  return resolution.grant;
+}
+
 describe("direct PSP operation decision path (J-FIX-15) — the §4 mandatory acceptance", () => {
   it("acceptance 1+2+3: the real prompt's collection intent establishes a trusted executable decision via the production runtime — no artificial recipient, the connected merchant identity is authoritative", async () => {
     const fixture = assembleDirectLawFixture();
@@ -303,7 +389,7 @@ describe("direct PSP operation decision path (J-FIX-15) — the §4 mandatory ac
       environment: "sandbox",
       principal: { principalId: PAYSWAP_LOCAL_DESKTOP_PRINCIPAL_ID, workspaceId: SCOPE.workspaceKey },
       account: { connectionId: CONNECTION_ID, providerAccountId: ACCOUNT_ID, capabilityRevision: 2 },
-      subject: { kind: "existing_object", money: { value: "25.00", currency: "USD" } },
+      subject: { kind: "new_collection", money: { value: "25.00", currency: "USD" }, captureMethod: "automatic" },
       fees: { basis: "none", amount: { value: "0.00", currency: "USD" }, disclosedAt: NOW },
       intent: { intentId: INTENT_ID, intentRevision: 1, routeId: route.routeId, legId: leg.legId, factsDigest: candidate.obligations[0]?.factsDigest },
       authorization: { authorizationId: "auth-absent", grantId: "auth-absent", grantSequence: 1 },
@@ -434,7 +520,7 @@ describe("direct PSP operation decision path (J-FIX-15) — the §4 mandatory ac
       environment: "sandbox",
       principal: { principalId: PAYSWAP_LOCAL_DESKTOP_PRINCIPAL_ID, workspaceId: SCOPE.workspaceKey },
       account: { connectionId: CONNECTION_ID, providerAccountId: ACCOUNT_ID, capabilityRevision: 2 },
-      subject: { kind: "existing_object", money: { value: "25.00", currency: "USD" } },
+      subject: { kind: "new_collection", money: { value: "25.00", currency: "USD" }, captureMethod: "automatic" },
       fees: { basis: "none", amount: { value: "0.00", currency: "USD" }, disclosedAt: NOW },
       intent: { intentId: INTENT_ID, intentRevision: 1, routeId: route.routeId, legId: leg.legId, factsDigest: candidate.obligations[0]?.factsDigest },
       authorization: {
@@ -498,5 +584,228 @@ describe("direct PSP operation decision path (J-FIX-15) — the §4 mandatory ac
     expect(sendCompiled.kind).toBe("refused");
     if (sendCompiled.kind !== "refused") return;
     expect(sendCompiled.refusal.code).toBe("intent_recipient_unverified");
+  });
+
+  it("acceptance 9 (production seam): the wired assembly + bridge serves the direct path — compile → honest empty discovery → the write face's fallback runs on the PRODUCTION-assembled intent runtime (no grant = approval_required, never a reader_error or binding_decision_missing; grant = dispatch + settled)", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "payswap-p8-direct-seam-"));
+    CREATED_DIRS.push(dir);
+    setDataBaseDir(dir);
+    const ledgerHandle = createPayswapGrantLedger({ now: () => NOW_MS });
+    const senderRecord = {
+      providerId: "stripe",
+      connectionId: CONNECTION_ID,
+      schemaVersion: 1,
+      revision: 2,
+      declaredAt: NOW,
+      evidence: { kind: "read-back", outcomeKind: "verified", providerAccountId: ACCOUNT_ID, hasCapabilityEvidence: true },
+      operations: [
+        {
+          operation: "collections.create",
+          status: "enabled",
+          restrictions: [
+            { kind: "currency", allow: ["USD"] },
+            { kind: "purpose", allow: ["business_payment"] },
+          ],
+        },
+      ],
+    } as never;
+    const submitted: Array<Record<string, unknown>> = [];
+    // 宿主 proposal 面随批准备间增长（生产形态）—— 同一 runtime/同一 client 上翻转。
+    const mutableProposals: { list: unknown[] } = { list: [] };
+    const runtime = createPayswapDesktopAccountRuntime({
+      keyStore: { ensureUnwrappedKey: async () => "k" },
+      runtimeDependencies: {
+        resolveStorePath: () => join(dir, "payswap-connections.json"),
+        apiClient: {
+          async request() {
+            throw new Error("unexpected provider transport call: the direct decision path is pure");
+          },
+        },
+        mintConnectionId: () => "77777777-7777-4777-8777-777777777777",
+      },
+      intentRuntimeOptions: { now: () => NOW, idMinter: () => INTENT_ID },
+      intentResolvers: {
+        resolvePrincipal: (sessionId: string) => (sessionId === "sess-direct-law" ? SCOPE : null),
+        resolveSenderCapability: (senderConnectionId: string) =>
+          senderConnectionId === CONNECTION_ID ? senderRecord : null,
+        resolveRecipientEvidence: () => null,
+      },
+      writeExecution: {
+        now: () => NOW,
+        grantLedger: () => ledgerHandle.ledger,
+        approvalProposals: () => mutableProposals.list as never,
+        resolveAdapterRegistry: () => {
+          const registry = {
+            resolve: (provider: string) =>
+              provider === "stripe"
+                ? {
+                    provider: "stripe",
+                    async submit(command: PayswapProviderSubmission) {
+                      submitted.push(command as unknown as Record<string, unknown>);
+                      return {
+                        kind: "submitted" as const,
+                        providerRef: { canonicalKind: "collection" as const, providerObjectId: "pi_direct" },
+                        providerStatus: "requires_payment_method" as const,
+                        acknowledgedAt: NOW,
+                      };
+                    },
+                    async readBack() {
+                      return {
+                        kind: "settled" as const,
+                        providerRef: { canonicalKind: "collection" as const, providerObjectId: "pi_direct" },
+                        providerStatus: "succeeded" as const,
+                        settledAt: NOW,
+                        settledAmount: { value: "25.00", currency: "USD" },
+                      };
+                    },
+                  }
+                : null,
+            supports: (provider: string, operation: string) =>
+              provider === "stripe" && operation === "collections.create",
+          } as never;
+          return registry;
+        },
+        resolveConnectionFacts: (connectionId: string) =>
+          connectionId === CONNECTION_ID
+            ? {
+                mode: "test" as const,
+                providerId: "stripe",
+                status: "connected" as const,
+                capability: senderRecord,
+              }
+            : null,
+        resolveBeneficiary: async () => null,
+      },
+    });
+    const [serverPort, clientPort] = pairedPorts();
+    const server = runtime.serve(serverPort);
+    const client = createPayswapReaderBridgeClient({ port: clientPort, timeoutMs: 5_000 });
+    try {
+      // 真实提示词经桥编译（生产装配的 intentCompiler face）。
+      const compiled = await client.compileIntent(
+        {
+          description: "Create a $25 payment request using my Stripe account.",
+          kind: "collect",
+          amount: "25.00",
+          currency: "USD",
+          senderConnectionId: CONNECTION_ID,
+          purpose: { code: "business_payment" },
+          operation: "collections.create",
+        },
+        "sess-direct-law",
+        SCOPE,
+      );
+      expect(compiled.kind, JSON.stringify(compiled)).toBe("compiled");
+      if (compiled.kind !== "compiled") return;
+      // 桥的发现面诚实空（honest enumeration —— B/C 类发现不覆盖 collect）。
+      const discovery = await client.discoverOpportunities(compiled.intentId, "sess-direct-law", SCOPE);
+      expect(discovery.kind).toBe("opportunities");
+      if (discovery.kind !== "opportunities") return;
+      expect(discovery.opportunities).toHaveLength(0);
+
+      // 请求事实 = 生产 builder 纯重算（单一派生 —— 与运行时同一函数、同一输入）；
+      // 测试只取其 legId/routeId/factsDigest 构造合法请求，绝不绕过被测路径
+      //（被测决策记录由写面 fallback 经生产装配的 intentRuntime 自行取得）。
+      const oracle = buildPayswapDirectOperationCandidate({
+        intent: compileRealPromptIntent() as never,
+        senderRecord,
+      });
+      const oracleRoute = oracle.settlementRoute;
+      if (oracleRoute === null) throw new Error("oracle carries no route");
+      const oracleLegId = oracleRoute.legs[0]?.legId ?? "";
+      const idempotencyKey = payswapLegIdempotencyKey(
+        { intentId: INTENT_ID, intentRevision: 1 },
+        oracleLegId,
+      );
+      const baseRequest = {
+        contractVersion: "5.2.0",
+        operation: "collections.create",
+        provider: "stripe",
+        environment: "sandbox",
+        principal: { principalId: PAYSWAP_LOCAL_DESKTOP_PRINCIPAL_ID, workspaceId: SCOPE.workspaceKey },
+        account: { connectionId: CONNECTION_ID, providerAccountId: ACCOUNT_ID, capabilityRevision: 2 },
+        subject: { kind: "new_collection", money: { value: "25.00", currency: "USD" }, captureMethod: "automatic" },
+        fees: { basis: "none", amount: { value: "0.00", currency: "USD" }, disclosedAt: NOW },
+        intent: {
+          intentId: compiled.intentId,
+          intentRevision: 1,
+          routeId: oracleRoute.routeId,
+          legId: oracleLegId,
+          factsDigest: oracle.obligations[0]?.factsDigest,
+        },
+        authorization: { authorizationId: "auth-absent", grantId: "auth-absent", grantSequence: 1 },
+        approval: { approvalId: "apv-direct", cardDigest: "0".repeat(64) },
+        idempotency: { key: idempotencyKey, derivationVersion: 1 },
+        requestedAt: NOW,
+      } as never;
+
+      // 无 grant：桥的写面 → 直连 fallback（生产装配的 intentRuntime）→ binding 在
+      // 权威记录上逐项通过、只差授权事实 → approval_required。接线断裂（face 拿不到
+      // intentRuntime）= binding_decision_missing —— 本臂正是捕获那类回归。
+      const bare = await client.submitProviderWrite(baseRequest, "sess-direct-law", SCOPE);
+      expect(bare.kind, JSON.stringify(bare)).toBe("approval_required");
+      expect(submitted).toHaveLength(0);
+
+      // 有 grant：同一批准流铸造（tuple factsDigest 重写为决策记录 digest —— 与验收
+      // 臂同法），proposal 同 tuple 派生 digest；写面 → P7 授权消耗 → 派发 → settled。
+      const grant = mintedGrantThroughFlow(ledgerHandle);
+      (grant as { tuple: { intent: { factsDigest: string } } }).tuple.intent.factsDigest =
+        oracle.obligations[0]?.factsDigest ?? "";
+      const tuple: PayswapAuthorizationTuple = {
+        principal: PAYSWAP_LOCAL_DESKTOP_PRINCIPAL_ID,
+        source: { connectionId: CONNECTION_ID, accountId: ACCOUNT_ID },
+        recipient: { recipientId: PAYSWAP_LOCAL_DESKTOP_PRINCIPAL_ID, evidenceRef: "provider-read-back" },
+        amount: { value: "25.00", currency: "USD" },
+        purpose: "business_payment",
+        route: {
+          legs: [
+            {
+              legId: oracleLegId,
+              provider: "stripe",
+              recipientId: PAYSWAP_LOCAL_DESKTOP_PRINCIPAL_ID,
+              amount: "25.00",
+              currency: "USD",
+              idempotencyKey,
+            },
+          ],
+        },
+        fees: { maxTotalFees: "0.00" },
+        intent: { intentId: INTENT_ID, intentRevision: 1, factsDigest: oracle.obligations[0]?.factsDigest ?? "" },
+        expiresAt: NOW_MS + 3_600_000,
+      };
+      const proposal = {
+        proposalId: "apv-direct",
+        tuple,
+        tupleDigest: payswapTupleDigest(tuple),
+        workspaceId: SCOPE.workspaceKey,
+        issuingPrincipal: PAYSWAP_LOCAL_DESKTOP_PRINCIPAL_ID,
+        issuedAt: NOW_MS,
+        expiresAt: NOW_MS + 3_600_000,
+        status: "approved",
+        challengeId: "challenge-direct",
+        targetKind: "card_instance",
+      } as never;
+      // 授权事实补充：同一批准流铸造的真实 grant（tuple factsDigest 已重写为决策
+      // 记录 digest）+ 同 tuple 派生 digest 的已批准 proposal —— 宿主 proposal 面
+      // 翻转后重问：同一 runtime（intent 注册表在册）、同一 client、同一 durable 根。
+      const grantedRequest = {
+        ...baseRequest,
+        authorization: {
+          authorizationId: grant.authorizationId,
+          grantId: grant.authorizationId,
+          grantSequence: grant.sequence,
+        },
+        approval: { approvalId: "apv-direct", cardDigest: payswapTupleDigest(grant.tuple) },
+      } as never;
+      mutableProposals.list = [proposal];
+      const outcome = await client.submitProviderWrite(grantedRequest, "sess-direct-law", SCOPE);
+      expect(outcome.kind === "reconciled" || outcome.kind === "executed", JSON.stringify(outcome)).toBe(true);
+      expect(submitted.length).toBeGreaterThanOrEqual(1);
+      expect((submitted[0] as { amount?: { value: string } }).amount?.value).toBe("25.00");
+    } finally {
+      client.dispose();
+      server.stop();
+      runtime.dispose();
+    }
   });
 });
