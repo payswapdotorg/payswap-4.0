@@ -242,6 +242,7 @@
   "packages/services/test/payswap-p8-refund-target-resolution-live.test.ts",
   "packages/services/test/payswap-p8-transaction-evidence-strict.test.ts",
   "packages/services/test/payswap-paypal-capability-evidence.test.ts",
+  "packages/services/test/payswap-paypal-capability-live-conformance.test.ts",
   "packages/services/test/payswap-p8a-workspace-overview.test.ts",
   "packages/services/test/payswap-p8e-durable-admission.test.ts",
   "packages/services/test/payswap-p8f-durable-intent-journey.test.ts",
