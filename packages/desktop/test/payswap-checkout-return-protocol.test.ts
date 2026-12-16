@@ -6,8 +6,9 @@
  * 1. **单一事实源**：success_url = `payswap-checkout://return?session={CHECKOUT_SESSION_ID}`
  *    （shared builder —— adapter 的 collectionSuccessUrl、协议 handler、本电池共用）。
  * 2. **严格解析**：scheme/host/session 三重裁决 —— 不匹配 = 404（不发明内容）。
- * 3. **静态、无脚本、零凭据**：200 = 纯 HTML（"Payment complete" + session id 只读
- *    回显），CSP `default-src 'none'`（无脚本/无外联）；session id HTML 转义。
+ * 3. **静态、无脚本、零凭据**：200 = 纯 HTML（J-FIX-17 中性验证态 —— 重定向不证明
+ *    结算，页面零结算断言（结算只来自权威读回）+ session id 只读回显），CSP
+ *    `default-src 'none'`（无脚本/无外联）；session id HTML 转义。
  * 4. **幂等安装**：重复安装不重复注册（WeakSet 同款）。
  */
 
@@ -37,7 +38,10 @@ describe("payswap checkout return protocol (J-FIX-16) — the host landing surfa
     expect(response.status).toBe(200);
     expect(response.headers.get("content-type")).toContain("text/html");
     const html = await response.text();
-    expect(html).toContain("Payment complete");
+    // J-FIX-17 中性验证态：重定向不证明结算 —— 页面零结算断言（结算只来自权威读回）。
+    expect(html).toContain("verifying your payment");
+    expect(html).toContain("does not decide whether the payment completed");
+    expect(html).not.toContain("Payment complete");
     expect(html).toContain("cs_test_abc123");
     // 零脚本纪律：CSP default-src 'none' —— 页面自身零行为。
     expect(response.headers.get("content-security-policy")).toContain("default-src 'none'");

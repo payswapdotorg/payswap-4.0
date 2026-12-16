@@ -2205,6 +2205,13 @@ app.whenReady().then(async () => {
   installBrowserRestoreBootstrapProtocol(
     session.fromPartition(EMBEDDED_BROWSER_PARTITION).protocol,
   );
+  // J-FIX-17（handoff §2）：Electron 的 protocol handler 按 session 作用域 —— 支付
+  // 落地面（payswap-checkout://return）必须同时装在**嵌入浏览器的分区 session**上
+  //（ payer 常在本 app 的集成浏览器里打开 Stripe 托管页；default session 只覆盖
+  // 主窗口上下文）。
+  installPayswapCheckoutReturnProtocol(
+    session.fromPartition(EMBEDDED_BROWSER_PARTITION).protocol,
+  );
   // PaySwap 桌面批准通道（ADR-12 D12.7）：真实 ipcMain 注册 + 主窗口 URL 现读的受信
   // origin + T3 financialMode live 读 + 卡面推送。通道无条件注册是安全的（无 pending
   // proposal 的事件 typed proposal_unknown，fail-closed）；受信 origin 每次解析事件前

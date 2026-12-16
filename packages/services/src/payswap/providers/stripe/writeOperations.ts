@@ -33,7 +33,15 @@
  * 绝不把「已划入连接账户余额」呈现成「已到银行卡」。
  */
 
-import { READ_BACK_PATHS, classifyReadBack, readString } from "./stripeReadBackFaces.js";
+import {
+  READ_BACK_PATHS,
+  checkoutSessionPaymentIntentId,
+  classifyCheckoutSessionReadBack,
+  classifyReadBack,
+  emitCheckoutCustomerAction,
+  readString,
+} from "./stripeReadBackFaces.js";
+import type { PayswapCustomerNextAction } from "@zcode/shared/payswap";
 import type { ApiClient, ApiRequestInit } from "@zcode/shared";
 import {
   PAYSWAP_STRIPE_AUTH_SPEC,
@@ -111,6 +119,14 @@ export interface PayswapStripeWriteDependencies {
    * unprovisioned`，零网络）—— 绝不发明 URL。manual 捕获路径不受影响。
    */
   readonly collectionSuccessUrl?: string;
+  /**
+   * J-FIX-17（handoff §2 —— **客户动作 host 持久化半的注入面**）：checkout 会话
+   * 应答/读回携带的托管页 URL，经提取半 + `validatePayswapCustomerNextAction`
+   * 校验后交给本 sink（desktop host 的 durable 持久化 —— 按 idempotencyKey 锚定，
+   * 重启可恢复）。缺席 = 动作不持久化（提交照常；session 读回可再提取 —— 恢复路
+   * 径原样）。校验拒绝的动作**绝不**入 sink（fail-closed —— 绝不呈现未校验动作）。
+   */
+  readonly customerActionSink?: (action: PayswapCustomerNextAction) => void | Promise<void>;
 }
 
 interface StripeHttpRequest {
@@ -198,6 +214,7 @@ function requireObject(
   }
   return { ok: true, id: command.object.providerObjectId };
 }
+
 
 /** 契约操作 → 一次 Stripe POST（纯函数；网络前完成全部拒绝判定）。
  *  J-FIX-13（§8 机制选择）：`collections.create` + automatic 捕获走 **Checkout
@@ -559,31 +576,22 @@ export function createStripeWriteAdapter(
           };
         }
         const kind = command.operation as (typeof PAYSWAP_STRIPE_WRITE_OPERATIONS)[number];
-        // J-FIX-13：Checkout Session 应答的结算对象是**展开的 payment_intent** ——
-        // providerRef 指向 PI（既有读回 /v1/payment_intents/{id} 面不变）；PI 缺席
-        //（未展开/未创建）= 无读回引用 → unknown（诚实，绝不拿 session id 冒充）。
-        // 判据 = 请求路径（checkout 会话），manual 捕获的 PI 路径不受影响。
+        // J-FIX-17（handoff 2026-12-16 §2 —— 延迟 PI 法则修正）：Stripe Checkout 的
+        // create 合法应答就是 open Session（url + payment_intent 可为 null —— deferred
+        // PaymentIntent 是官方默认）。**session 是持久权威对象**（独立 retrieve 面
+        // 读回；重定向永不关闭支付）—— providerRef 锚定 session id；缺 PI 绝不当
+        // unknown。客户 checkout 动作（url 三面）经注入 sink 交给 host 持久化半
+        //（origin=provider_response；validate 半单一校验点；sink 缺席 = 动作不持久化，
+        // session 读回可恢复提取）。
         const isCheckoutSession = built.request.path === "/v1/checkout/sessions";
-        const sessionIntentId = isCheckoutSession
-          ? readString(
-              typeof (body as { payment_intent?: unknown })?.payment_intent === "object" &&
-                (body as { payment_intent?: unknown }).payment_intent !== null
-                ? ((body as { payment_intent: Record<string, unknown> }).payment_intent as Record<string, unknown>)
-                : {},
-              "id",
-            )
-          : null;
-        if (isCheckoutSession && sessionIntentId === null) {
-          return {
-            kind: "unknown",
-            note: "stripe answered the checkout session without an expanded payment_intent; no settlement reference to read back",
-          };
+        if (isCheckoutSession && dependencies.customerActionSink !== undefined) {
+          await emitCheckoutCustomerAction(body, command, dependencies.customerActionSink);
         }
         return {
           kind: "submitted",
           providerRef: {
             canonicalKind: CANONICAL_KIND_BY_OPERATION[kind],
-            providerObjectId: sessionIntentId ?? objectId,
+            providerObjectId: objectId,
           },
           providerStatus: readString(body, "status") ?? "created",
           acknowledgedAt: new Date().toISOString(),
@@ -648,7 +656,15 @@ export function createStripeWriteAdapter(
             "reconcile from the connected account's activity before any resubmission.",
         };
       }
-      const path = READ_BACK_PATHS[ref.providerRef.canonicalKind];
+      // J-FIX-17：checkout 会话引用（cs_ 前缀 —— create 应答锚定的持久权威对象）
+      // 走 **Session retrieve 面**（独立于重定向的权威读回），并按需展开
+      // payment_intent（三态引用的关联面）。其余 canonicalKind 照旧。
+      const isCheckoutRef =
+        ref.providerRef.providerObjectId.startsWith("cs_") &&
+        ref.providerRef.canonicalKind === "collection";
+      const path = isCheckoutRef
+        ? "/v1/checkout/sessions/{id}"
+        : READ_BACK_PATHS[ref.providerRef.canonicalKind];
       if (path === undefined) {
         return { kind: "unknown", note: `no Stripe read path for '${ref.providerRef.canonicalKind}'` };
       }
@@ -670,8 +686,9 @@ export function createStripeWriteAdapter(
 
       let response: Response;
       try {
+        const suffix = isCheckoutRef ? "?expand[0]=payment_intent" : "";
         response = await apiClient.request(
-          `${apiBase}${path.replace("{id}", encodeURIComponent(ref.providerRef.providerObjectId))}`,
+          `${apiBase}${path.replace("{id}", encodeURIComponent(ref.providerRef.providerObjectId))}${suffix}`,
           {
             method: "GET",
             headers: { Authorization: `Bearer ${credential.secret}` },
@@ -698,40 +715,15 @@ export function createStripeWriteAdapter(
       } catch {
         return { kind: "unknown", note: "stripe read-back answered with a non-JSON payload" };
       }
+      if (isCheckoutRef) {
+        // J-FIX-17：session 读回 = 权威分类面（重定向永不关闭支付 —— 结算/在途/
+        // 过期只由本读回答）。动作的持久化单一来源 = create 应答（携带完整操作
+        // 绑定 —— 读回 ref 无 operationId，绝不编造）。
+        return classifyCheckoutSessionReadBack(body, ref.providerRef, slot.environment === "live");
+      }
       return classifyReadBack(ref.providerRef.canonicalKind, body, ref.providerRef);
     },
   };
 }
 
-
-export type StripeCheckoutActionFaces =
-  | {
-      readonly ok: true;
-      readonly sessionId: string;
-      readonly url: string;
-      readonly paymentIntentId: string | null;
-    }
-  | { readonly ok: false; readonly code: "not_a_checkout_session" | "missing_checkout_url" };
-
-export function extractStripeCheckoutActionFaces(
-  responseBody: unknown,
-): StripeCheckoutActionFaces {
-  if (typeof responseBody !== "object" || responseBody === null) {
-    return { ok: false, code: "not_a_checkout_session" };
-  }
-  const body = responseBody as Record<string, unknown>;
-  const sessionId = readString(body, "id");
-  if (sessionId === null) {
-    return { ok: false, code: "not_a_checkout_session" };
-  }
-  const url = readString(body, "url");
-  if (url === null) {
-    return { ok: false, code: "missing_checkout_url" };
-  }
-  const intentObject =
-    typeof body.payment_intent === "object" && body.payment_intent !== null
-      ? (body.payment_intent as Record<string, unknown>)
-      : null;
-  const paymentIntentId = intentObject === null ? null : readString(intentObject, "id");
-  return { ok: true, sessionId, url, paymentIntentId };
-}
+

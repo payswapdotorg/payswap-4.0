@@ -56,7 +56,8 @@ export function parsePayswapCheckoutReturnUrl(url: string): PayswapCheckoutRetur
   return { ok: true, sessionId: sessionId.trim() };
 }
 
-/** 落地面 HTML（纯静态、无脚本；session id 只读回显）。 */
+/** 落地面 HTML（纯静态、无脚本；**中性验证态** —— 重定向本身不证明支付完成，
+ *  结算只来自权威读回；session id 只读回显）。 */
 export function renderPayswapCheckoutReturnPage(sessionId: string): string {
   const safeSessionId = sessionId.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
   return [
@@ -65,11 +66,11 @@ export function renderPayswapCheckoutReturnPage(sessionId: string): string {
     "<head>",
     '<meta charset="utf-8">',
     '<meta name="viewport" content="width=device-width, initial-scale=1">',
-    "<title>Payment complete — PaySwap</title>",
+    "<title>Checking your payment — PaySwap</title>",
     "</head>",
     "<body>",
-    "<h1>Payment complete</h1>",
-    "<p>Your payment was submitted to the payment provider. You can close this page and return to PaySwap.</p>",
+    "<h1>Thanks — PaySwap is verifying your payment</h1>",
+    "<p>You can close this page and return to PaySwap. The app confirms the payment by reading the checkout session directly; this page does not decide whether the payment completed.</p>",
     `<p><small>checkout session: <code>${safeSessionId}</code></small></p>`,
     "</body>",
     "</html>",
