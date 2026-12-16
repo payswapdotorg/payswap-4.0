@@ -2282,6 +2282,10 @@ app.whenReady().then(async () => {
     // 接 durable 规划存储 —— adapter 依赖文档的 host 侧接线）。destination 解析
     //（providerDestinationId 的权威源）尚无生产源 —— fail-closed null（outbound 写
     // 在规划门诚实拒绝；collection 类操作不受影响）。
+    // J-FIX-19（handoff §1）：request_authorization 的**发卡半** —— 既有 approval
+    // host 的 issueProposal（D12.6 生产发卡路径）；绑定派生住装配（intentRuntime 同
+    // 源 —— host 在呈卡前派生全部事实，调用方永不自供）。
+    requestAuthorizationIssuer: payswapApprovalRegistration.host,
     writeExecution: {
       grantLedger: () => payswapApprovalRegistration.host.grantLedger(),
       approvalProposals: () => payswapApprovalRegistration.host.proposals(),

@@ -71,6 +71,7 @@ import {
 import type {
   PayswapControlSurfaceAssembleResultWire,
   PayswapProtocolTrustContext,
+  PayswapResolvedIntentScope,
   PayswapVerifiedRecipientEvidence,
 } from "@zcode/shared/payswap";
 import type {
@@ -100,6 +101,10 @@ import {
   createPayswapProviderWriteFace,
   type PayswapDesktopWriteExecutionDependencies,
 } from "./writeExecutionFace.js";
+// J-FIX-19（handoff §1）：request_authorization 的 host face —— host 在呈卡前派生
+// 全部绑定事实（direct 决策/route/leg/账户/material terms/digest/稳定操作键）。
+import { createPayswapRequestAuthorizationFace } from "./authorizationRequestFace.js";
+import type { PayswapDesktopApprovalHost } from "@zcode/shared/payswap";
 
 /** host 从已解析会话解析出的意图作用域（D4 —— 永不来自模型输入）。 */
 export interface PayswapDesktopIntentScopeResolution {
@@ -215,6 +220,14 @@ export interface PayswapDesktopAccountRuntimeOptions {
    * 缺席 → 写面不接线（桥的诚实 reader_error —— 配置事实，桥法则 4）。
    */
   writeExecution?: PayswapDesktopWriteExecutionDependencies;
+  /**
+   * J-FIX-19（handoff 2026-12-16 §1）：request_authorization 的**发卡半** —— 既有
+   * approval host 的 issueProposal（D12.6 生产发卡路径：proposal 铸造 + 卡推送住
+   * host）。face 的其余派生（direct 决策/route/leg/账户/material terms/digest/操作键）
+   * 住本装配（intentRuntime 同源）；连接事实读取半复用 writeExecution 的权威 resolver。
+   * 缺席 = 桥的 `requestAuthorization` face 不接线（诚实 reader_error —— 配置事实）。
+   */
+  requestAuthorizationIssuer?: Pick<PayswapDesktopApprovalHost, "issueProposal">;
 }
 
 export interface PayswapDesktopAccountRuntime {
@@ -480,7 +493,76 @@ export function createPayswapDesktopAccountRuntime(
                   principalId: context.resolvedScope.principalId,
                   workspaceKey: context.resolvedScope.workspaceKey,
                 }),
+              // J-FIX-19（handoff 2026-12-16 §1）：request_authorization face —— host
+              // 派生 direct 决策并经既有 approval host 发卡（D12.6 生产发卡路径）；face
+              // 内属主门先于一切（与写 face 同门）。缺席 = 诚实 reader_error（配置事实）。
+              ...(options.requestAuthorizationIssuer === undefined
+                ? {}
+                : {
+                    requestAuthorization: (
+                      intentId: string,
+                      context: { sessionId: string; resolvedScope: PayswapResolvedIntentScope },
+                    ) =>
+                      createPayswapRequestAuthorizationFace({
+                        intentRuntime: intentRuntime!,
+                        issueProposal: options.requestAuthorizationIssuer!.issueProposal,
+                        resolveConnectionFacts:
+                          options.writeExecution?.resolveConnectionFacts ?? null,
+                      })(intentId, {
+                        sessionId: context.sessionId,
+                        principalId: context.resolvedScope.principalId,
+                        workspaceKey: context.resolvedScope.workspaceKey,
+                      }),
+                  }),
             }),
+        // J-FIX-19：get_execution_status face —— durable 证据史/规划表的执行状态投影
+        //（read-only 恰一：零写入、零 provider 触达、零授权副作用）；属主门原样。
+        executionStatusReader: async (
+          params: { executionId?: string; intentId?: string },
+          context: { sessionId: string; resolvedScope: PayswapResolvedIntentScope },
+        ) => {
+          if (context.resolvedScope.principalId !== PAYSWAP_LOCAL_DESKTOP_PRINCIPAL_ID) {
+            throw new Error(
+              "payswap execution status: the resolved principal does not own the desktop connection store",
+            );
+          }
+          const durable = getDurableState();
+          const submitted = durable
+            .evidence.records()
+            .filter(
+              (record): record is Extract<typeof record, { kind: "leg-submitted" }> =>
+                record.kind === "leg-submitted",
+            );
+          const items: Array<{
+            idempotencyKey: string;
+            operationId: string;
+            legId: string;
+            status: string;
+          }> = [];
+          for (const record of submitted) {
+            if (items.length >= 64) break;
+            const plan = durable.plannedOperations.lookup(record.idempotencyKey);
+            const planIntentId = plan?.route?.intentId ?? null;
+            if (params.intentId !== undefined && planIntentId !== params.intentId) continue;
+            if (params.executionId !== undefined && record.operationId !== params.executionId) {
+              continue;
+            }
+            const readBacks = durable
+              .evidence.records()
+              .filter(
+                (row): row is Extract<typeof row, { kind: "read-back" }> =>
+                  row.kind === "read-back" && row.idempotencyKey === record.idempotencyKey,
+              );
+            const latest = readBacks.at(-1);
+            items.push({
+              idempotencyKey: record.idempotencyKey,
+              operationId: record.operationId,
+              legId: record.legId,
+              status: latest === undefined ? "submitted" : latest.outcome,
+            });
+          }
+          return { kind: "execution_status" as const, items };
+        },
         ...(intentRuntime === null
           ? {}
           : {

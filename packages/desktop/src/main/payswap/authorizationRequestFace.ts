@@ -1,0 +1,228 @@
+/**
+ * PaySwap P8 wave J **J-FIX-19**（handoff 2026-12-16 §1 —— `request_authorization`
+ * 的 **desktop host face**）：模型经插件工具请求授权 → broker（三码门 + seam）→
+ * 桥 → 本 face —— host 在**呈现卡片之前**派生全部绑定事实：
+ *
+ * 法则（normative；违反即实现缺陷）：
+ * 1. **属主门先于一切**（accountRuntimeWiring 法则 8 同款）：resolvedScope 的
+ *    principalId ≠ 本机 principal = 抛出 → 桥 reader_error。
+ * 2. **host 派生，绝不调用方自供**：direct 决策（intentRuntime.directOperationDecision
+ *    —— scope 隔离原样）→ 恰一 direct 候选 → route/leg/账户/material terms/digest/
+ *    稳定操作键全部由 host 从权威记录派生（J-FIX-15 同源）。调用方只给 intentId。
+ * 3. **既有 approval host 发卡**（D12.6）：`issueProposal`（P2+ request_authorization
+ *    接线的既定生产路径）—— proposal 铸造 + 卡推送都住 host；本 face 不新增第二个
+ *    发卡面。拒绝（tuple_expired / bearer_unavailable / financial_mode_inactive）=
+ *    typed 透传。
+ * 4. **零凭据 wire**：proposal_issued 面 = 操作身份（intentId/operationKey/digest）
+ *    + material terms（金额/币种/用途/provider/环境）；无 URL、无凭据、无 raw provider
+ *    面（customer-next-action 同款纪律）。
+ * 5. **unknown ≠ failed**：intent_unknown（记录缺席/跨 scope）= typed 拒绝透传
+ *    （absence is not disclosure）。
+ */
+
+import {
+  PAYSWAP_LOCAL_DESKTOP_PRINCIPAL_ID,
+  payswapLegIdempotencyKey,
+} from "@zcode/shared/payswap";
+import type {
+  PayswapAuthorizationTuple,
+  PayswapDesktopCardInstanceTarget,
+  PayswapDesktopProposalIssueVerdict,
+} from "@zcode/shared/payswap";
+import type { PayswapIntentRuntime } from "@zcode/services/node";
+
+export interface PayswapRequestAuthorizationContext {
+  readonly sessionId: string;
+  readonly principalId: string;
+  readonly workspaceKey: string;
+}
+
+export interface PayswapRequestAuthorizationFaceDependencies {
+  /** direct 决策面（scope 隔离原样 —— J-FIX-15）。 */
+  readonly intentRuntime: PayswapIntentRuntime;
+  /** 既有 approval host 的发卡半（D12.6 —— 卡推送住 host）。 */
+  readonly issueProposal: (input: {
+    tuple: PayswapAuthorizationTuple;
+    workspaceId: string;
+    target: PayswapDesktopCardInstanceTarget;
+  }) => PayswapDesktopProposalIssueVerdict;
+  /**
+   * 连接事实读取半（账户 providerAccountId 的权威来源 —— source.accountId；
+   * J-FIX-3 同源读回身份）。连接缺席/未连接/读取半缺席 = typed 拒绝（intent_unknown
+   * 族 —— absence is not disclosure）。
+   */
+  readonly resolveConnectionFacts:
+    | ((connectionId: string) =>
+        | Promise<
+            | {
+                readonly mode: "test" | "live";
+                readonly providerId: string;
+                readonly capability: {
+                  readonly evidence?: { readonly providerAccountId?: string | null };
+                } | null;
+              }
+            | null
+          >
+        | {
+            readonly mode: "test" | "live";
+            readonly providerId: string;
+            readonly capability: {
+              readonly evidence?: { readonly providerAccountId?: string | null };
+            } | null;
+          }
+        | null)
+    | null;
+  /** tuple 过期上界（缺省 1h —— 与批准流proposal 语义一致）。 */
+  readonly tupleTtlMs?: number;
+}
+
+/** 发卡结果的 wire 三臂（per-op 值法则的宿主形状 —— shared schema 单一事实源校验在桥）。 */
+export type PayswapRequestAuthorizationWire =
+  | {
+      readonly kind: "proposal_issued";
+      readonly proposalId: string;
+      readonly intentId: string;
+      readonly operationKey: string;
+      readonly digest: string;
+      readonly amount: { readonly value: string; readonly currency: string };
+      readonly purpose: string;
+      readonly provider: string;
+      readonly environment: string;
+    }
+  | {
+      readonly kind: "refused";
+      readonly refusal: { readonly code: string; readonly message: string };
+    };
+
+export function createPayswapRequestAuthorizationFace(
+  deps: PayswapRequestAuthorizationFaceDependencies,
+): (intentId: string, context: PayswapRequestAuthorizationContext) => Promise<PayswapRequestAuthorizationWire> {
+  return async function requestAuthorization(
+    intentId,
+    context,
+  ): Promise<PayswapRequestAuthorizationWire> {
+    // ---- 属主门（法则 8 同款；先于一切 store/host 触达）----
+    if (context.principalId !== PAYSWAP_LOCAL_DESKTOP_PRINCIPAL_ID) {
+      throw new Error(
+        "payswap request authorization: the resolved principal does not own the desktop workspace",
+      );
+    }
+    // ---- host 派生 direct 决策（J-FIX-15 同源；scope 隔离原样）----
+    const decision = await deps.intentRuntime.directOperationDecision(intentId, context.sessionId, {
+      principalId: context.principalId,
+      workspaceKey: context.workspaceKey,
+    });
+    if (decision.kind === "refused") {
+      return { kind: "refused", refusal: decision.refusal };
+    }
+    if (decision.opportunities.length !== 1) {
+      return {
+        kind: "refused",
+        refusal: {
+          code: "decision_ambiguous",
+          message: "the direct decision face derived an unexpected candidate count",
+        },
+      };
+    }
+    const candidate = decision.opportunities[0]!;
+    const route = candidate.settlementRoute;
+    if (route === null || route.legs.length !== 1) {
+      return {
+        kind: "refused",
+        refusal: {
+          code: "decision_route_missing",
+          message: "the direct decision carries no single-leg settlement route",
+        },
+      };
+    }
+    const leg = route.legs[0]!;
+    const obligation = candidate.obligations[0];
+    if (obligation === undefined) {
+      return {
+        kind: "refused",
+        refusal: { code: "decision_route_missing", message: "the direct decision carries no obligation" },
+      };
+    }
+    // ---- 账户身份（J-FIX-3 同源读回 providerAccountId）----
+    if (leg.payer.kind !== "connected-account") {
+      return {
+        kind: "refused",
+        refusal: {
+          code: "decision_route_missing",
+          message: "the direct decision leg payer is not a connected account",
+        },
+      };
+    }
+    const facts =
+      deps.resolveConnectionFacts === null
+        ? null
+        : await deps.resolveConnectionFacts(leg.payer.connectionId);
+    const providerAccountId = facts?.capability?.evidence?.providerAccountId ?? null;
+    if (facts === null || providerAccountId === null) {
+      return {
+        kind: "refused",
+        refusal: {
+          code: "intent_unknown",
+          message: "the sender connection is not connected; no authorized account identity",
+        },
+      };
+    }
+    // ---- 授权 tuple（host 派生 —— 调用方永不自供绑定字段）----
+    const nowMs = Date.now();
+    const operationKey = payswapLegIdempotencyKey(
+      { intentId: obligation.intentId, intentRevision: obligation.intentRevision },
+      leg.legId,
+    );
+    const tuple: PayswapAuthorizationTuple = {
+      principal: context.principalId,
+      source: { connectionId: leg.payer.connectionId, accountId: providerAccountId },
+      // 直连收款类（J-FIX-3 权威主体）：接收方 = 本机 principal（商户自收款无对手方）。
+      recipient: { recipientId: context.principalId, evidenceRef: "provider-read-back" },
+      amount: leg.amount,
+      purpose: leg.eligibilityQuery.constraints.purpose ?? "business_payment",
+      route: {
+        legs: [
+          {
+            legId: leg.legId,
+            provider: facts.providerId,
+            recipientId: context.principalId,
+            amount: leg.amount.value,
+            currency: leg.amount.currency,
+            idempotencyKey: operationKey,
+          },
+        ],
+      },
+      fees: { maxTotalFees: "0.00" },
+      intent: {
+        intentId: obligation.intentId,
+        intentRevision: obligation.intentRevision,
+        factsDigest: obligation.factsDigest,
+      },
+      expiresAt: nowMs + (deps.tupleTtlMs ?? 3_600_000),
+    };
+    // ---- 既有 approval host 发卡（D12.6 —— 卡推送住 host）----
+    const issued = deps.issueProposal({
+      tuple,
+      workspaceId: context.workspaceKey,
+      target: { kind: "card_instance", webContentsId: 1, principal: context.principalId },
+    });
+    if (issued.status === "issue_refused") {
+      return {
+        kind: "refused",
+        refusal: { code: `proposal_${issued.reason}`, message: "the approval host refused to issue the proposal" },
+      };
+    }
+    // ---- 零凭据 wire（操作身份 + material terms）----
+    return {
+      kind: "proposal_issued",
+      proposalId: issued.proposalId,
+      intentId: obligation.intentId,
+      operationKey,
+      digest: obligation.factsDigest,
+      amount: leg.amount,
+      purpose: tuple.purpose,
+      provider: facts.providerId,
+      environment: facts.mode,
+    };
+  };
+}
