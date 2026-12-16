@@ -665,7 +665,7 @@ describe("refund leg full execution through the write host chain (J-FIX-2)", () 
 
     // 写请求：reversal 主体 = existing_object 绑定被退支付（J-FIX-2 事务绑定的输入）。
     const request: PayswapOperationRequest = {
-      contractVersion: "5.1.0",
+      contractVersion: "5.2.0", // STEP C 后的操作契约版本（schema 深校验 —— 旧字面量在桥上被静默忽略）
       operation: "refunds.create",
       provider: "stripe",
       environment: "sandbox",
