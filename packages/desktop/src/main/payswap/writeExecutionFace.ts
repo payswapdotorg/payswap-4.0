@@ -520,6 +520,23 @@ export function createPayswapProviderWriteFace(deps: {
         mode: connectionFacts.mode,
         resolveTransaction: deps.writeExecution.resolveTransaction,
       });
+      // J-FIX-18（handoff §3）：**canonical charge 一致性** —— 锁定的 scope 键锚定
+      // 第一次读的 charge；预留获取后的新读若解析到**另一** canonical charge（竞争
+      // 关联/漂移），本操作的释放权不属于这个 scope —— 双租约全释放 + typed 拒绝
+      //（只有 owning operation 能释放自己的 charge 预留 —— 漂移即绝不代他释放）。
+      if (
+        refundScopeKey !== null &&
+        transaction !== null &&
+        freshTransaction !== null &&
+        freshTransaction.providerObjectId !== transaction.providerObjectId
+      ) {
+        durableState.reservations.release(submission.idempotencyKey);
+        durableState.reservations.release(refundScopeKey);
+        return refusal(
+          "transaction_binding_invalid",
+          "the refreshed canonical charge drifted from the locked charge inside the reservation; nothing was dispatched, this operation's own claim was released, and no other charge's reservation was touched",
+        );
+      }
       const reversalGate = evaluatePayswapOperationCapability({
         environment,
         operation: request.operation,
@@ -551,12 +568,15 @@ export function createPayswapProviderWriteFace(deps: {
         );
       }
     }
-    // J-FIX-12（#192 裁决 3）+ J-FIX-14：scope 预留的释放法则 ——
+    // J-FIX-12（#192 裁决 3）+ J-FIX-14 + J-FIX-18（handoff 2026-12-16 §3）：scope
+    // 预留的释放法则 ——
     // - 本次恢复重问（继承保护）：闭合 → 释放；未闭合 → 保持 held。
-    // - 首次尝试：闭合 → 释放；未派发（零网络）→ 释放；派发后未决 → 保持 held。
-    // 释放判据从 durable 证据史 + 本轮权威结局派生，**绝不用调用局部的 dispatch
-    // 旗释放先前派发的未决效应**（handoff §7 的缺陷裁定）。
-    let dispatchAttempted = false;
+    // - 首次尝试：闭合 → 释放；**未派发（durable 证据史无本键的 leg-submitted ——
+    //   规划入册旗在 saga 之前置位，决非派发证明；引擎的 pre-dispatch typed 拒绝
+    //   = 可证明零 provider 触达 → 必须释放自身预留，绝不滞留保护）** → 释放；
+    //   派发后未决 → 保持 held。
+    // 释放判据在 finally **现派** durable 证据史（派发与否由证据回答，绝不留给
+    // 调用局部的旗）+ 本轮权威结局（outcomeClosed）。
     let outcomeClosed = false;
     try {
       if (recovery.action === "read_back_before_submit") {
@@ -593,7 +613,6 @@ export function createPayswapProviderWriteFace(deps: {
 
       // ---- (g) 规划入册（durable —— 同键异指纹 = plan_replayed typed 拒绝）----
       durableState.plannedOperations.put(submission);
-      dispatchAttempted = true;
 
       // ---- (h)+(i) saga（P7 协调执行引擎 —— 唯一执行路径）----
       const adapter = deps.writeExecution.resolveAdapterRegistry().resolve(request.provider);
@@ -750,8 +769,19 @@ export function createPayswapProviderWriteFace(deps: {
       if (refundScopeKey !== null) {
         if (refundScopeRecovery) {
           if (outcomeClosed) durableState.reservations.release(refundScopeKey);
-        } else if (outcomeClosed || !dispatchAttempted) {
-          durableState.reservations.release(refundScopeKey);
+        } else {
+          // J-FIX-18：派发判据 = durable 证据史**现派**（本键的 leg-submitted 在场 =
+          // provider 触达已发生；缺席 = pre-dispatch typed 拒绝/零触达 —— 释放自身
+          // 预留，保护不泄漏、也不滞留）。本轮未闭合且已派发 = 保持 held。
+          const dispatchedForThisKey = durableState.evidence
+            .records()
+            .some(
+              (record) =>
+                record.kind === "leg-submitted" && record.idempotencyKey === submission.idempotencyKey,
+            );
+          if (outcomeClosed || !dispatchedForThisKey) {
+            durableState.reservations.release(refundScopeKey);
+          }
         }
       }
     }
