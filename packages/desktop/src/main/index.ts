@@ -305,15 +305,24 @@ import { provisionDesktopCustodianBridge } from "./payswap/custodianClient.js";
 // 写宿主链的 host 装配输入（adapter 依赖接线见 installDesktopPayswapConnections 的
 // writeExecution 注释）。
 import {
+  buildPayswapCheckoutReturnSuccessUrl,
   createPayswapProviderAdapterRegistry,
   payswapPspSecretCredentialKey,
 } from "@zcode/shared/payswap";
 import { createStripeWriteAdapter } from "@zcode/services/node";
 import { buildPayswapReaderBridgeSpawnOptions } from "./payswap/readerBridgeSpawnOptions.js";
+// J-FIX-16（§4 首收款 host 落地面）：Checkout 托管页支付完成后的 app 落点 ——
+// scheme privileged 注册并入下方同一次调用；ready 后安装 handler；
+// adapter 的 collectionSuccessUrl 由 shared 单一事实源构造。
+import {
+  installPayswapCheckoutReturnProtocol,
+  PAYSWAP_CHECKOUT_RETURN_PRIVILEGED_SCHEME,
+} from "./payswap/checkoutReturnProtocol.js";
 
 registerLocalMediaPreviewScheme(protocol, [
   PLUGIN_SANDBOX_PRIVILEGED_SCHEME,
   BROWSER_LOCAL_PREVIEW_PRIVILEGES,
+  PAYSWAP_CHECKOUT_RETURN_PRIVILEGED_SCHEME,
 ]);
 const localMediaPreviewPathRegistry = createLocalMediaPreviewPathRegistry();
 
@@ -2172,6 +2181,9 @@ app.whenReady().then(async () => {
   installLocalMediaPreviewProtocol(session.defaultSession.protocol, {
     isPathAuthorized: localMediaPreviewPathRegistry.isAuthorized,
   });
+  // J-FIX-16：Checkout 支付完成落地面（payswap-checkout://return?session=…）——
+  // scheme 的 privileged 注册已在 ready 前并入 zcode-media 同一次调用。
+  installPayswapCheckoutReturnProtocol(session.defaultSession.protocol);
   // 插件 UI 沙箱：注册表 + renderer 可调 IPC；scheme 的 privileged 注册已随 zcode-media 在 ready 前完成。
   installPluginSandboxHost({
     preloadPath: join(import.meta.dirname, "../preload/pluginSandbox.cjs"),
@@ -2270,6 +2282,11 @@ app.whenReady().then(async () => {
         const registry = createPayswapProviderAdapterRegistry();
         registry.register(
           createStripeWriteAdapter({
+            // J-FIX-16：Checkout 托管页支付完成后的 app 落点（payswap-checkout://
+            // return?session={CHECKOUT_SESSION_ID} —— shared 单一事实源构造；协议
+            // handler 已在 defaultSession 安装）。缺席 = typed
+            // customer_checkout_landing_unprovisioned（法则保留）。
+            collectionSuccessUrl: buildPayswapCheckoutReturnSuccessUrl(),
             resolveCredential: (slot) =>
               createCredentialService().load(
                 payswapPspSecretCredentialKey("stripe", slot.connectedAccountId, "api-key"),

@@ -4,6 +4,7 @@ import type {
   PayswapProviderSubmission,
   PayswapProviderSubmitOutcome,
 } from "@zcode/shared/payswap";
+import { buildPayswapCheckoutReturnSuccessUrl } from "@zcode/shared/payswap";
 import {
   PAYSWAP_STRIPE_WRITE_OPERATIONS,
   createStripeWriteAdapter,
@@ -206,6 +207,37 @@ describe("Stripe write adapter — request mapping", () => {
       code: "customer_checkout_landing_unprovisioned",
     });
     expect(captured).toHaveLength(0);
+  });
+
+  it("J-FIX-16 (production seam): the host's app landing URL (payswap-checkout://return?session={CHECKOUT_SESSION_ID} — shared single-source builder) rides the checkout request verbatim with the Stripe template intact", async () => {
+    const { adapter, captured } = adapterWith(
+      [
+        {
+          status: 200,
+          body: {
+            id: "cs_1",
+            status: "open",
+            url: "https://checkout.stripe.com/c/pay/cs_1",
+            payment_intent: { id: "pi_1", object: "payment_intent", status: "requires_payment_method" },
+          },
+        },
+      ],
+      TEST_KEY,
+      buildPayswapCheckoutReturnSuccessUrl(),
+    );
+    const outcome = await adapter.submit(
+      submission({
+        operation: "collections.create",
+        operationId: "stripe:collections.create:leg_1",
+        captureMethod: "automatic",
+      }),
+    );
+    expect(outcome).toMatchObject({ kind: "submitted" });
+    expect(captured).toHaveLength(1);
+    const body = bodyOf(captured[0]!);
+    // app 自有 scheme + Stripe 模板占位符逐字（form 编码不转义花括号 —— 与 Stripe
+    // 的 {CHECKOUT_SESSION_ID} 模板替换原样兼容）。
+    expect(body.get("success_url")).toBe("payswap-checkout://return?session={CHECKOUT_SESSION_ID}");
   });
 
   it("J-FIX-13: a checkout session answered without an expanded payment_intent answers unknown — no settlement reference to read back", async () => {
