@@ -23,6 +23,7 @@ import {
 import {
   createPayswapDurablePlannedOperationStoreAdapter,
 } from "./durableStatePlannedOperations.js";
+import type { PayswapDurableCustomerActionFaces } from "./durableStateCustomerActions.js";
 import type { PayswapPlannedOperationStore } from "./execution/p8ProviderLegPort.js";
 import {
   createPayswapDurableStateStore,
@@ -73,6 +74,15 @@ export interface PayswapDurableStateProduction {
   }) => Promise<PayswapReconciliationOutcome>;
   /** 读面验链（typed 结果；篡改不抛）。 */
   readonly readEvidence: () => PayswapDurableEvidenceRecordsResult;
+  /**
+   * J-FIX-19/§2 —— customer 动作的 durable 持久化半（0007 迁移）：按幂等键锚定的
+   * put/list/lookup（INSERT-only；wire 只携带 host 铸造的 actionId）。
+   */
+  readonly customerActions: {
+    readonly put: PayswapDurableCustomerActionFaces["putCustomerAction"];
+    readonly list: PayswapDurableCustomerActionFaces["listCustomerActions"];
+    readonly lookup: PayswapDurableCustomerActionFaces["lookupCustomerAction"];
+  };
   readonly close: () => void;
 }
 
@@ -104,6 +114,11 @@ export function createPayswapDurableStateProduction(options: {
     store,
     evidence,
     plannedOperations,
+    customerActions: {
+      put: store.putCustomerAction,
+      list: store.listCustomerActions,
+      lookup: store.lookupCustomerAction,
+    },
     reservations: {
       claim: store.claimOperationReservation,
       release: store.releaseOperationReservation,

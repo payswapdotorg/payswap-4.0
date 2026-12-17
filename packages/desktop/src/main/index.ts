@@ -2321,6 +2321,16 @@ app.whenReady().then(async () => {
                     environment: plan.environment,
                   };
             },
+            // J-FIX-19/§2：customer 动作的 durable 持久化半（0007 迁移）—— provider
+            // 产生的 checkout 动作（validate 过的 closed record）按幂等键锚定入表；
+            // 控制面/wire 只携带 actionId（契约法则原样）。持久化故障绝不放大提交
+            //（adapter 的 sink 法则：抛错 = 动作未持久化，提交照常）。
+            customerActionSink: (action) => {
+              payswapConnectionsInstallation.runtime.durableState.customerActions.put({
+                action,
+                createdAt: new Date().toISOString(),
+              });
+            },
           }),
         );
         return registry;
