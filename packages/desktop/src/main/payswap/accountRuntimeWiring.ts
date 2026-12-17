@@ -210,7 +210,7 @@ export interface PayswapDesktopAccountRuntimeOptions {
   /**
    * P6 wave V2 —— 协议宿主信任上下文（操作员显式 provision：x402 网络 allowlist /
    * AP2 签发者锚 / MPP 通道锚）。缺省 = 不传 → 生产缺省 fail-closed 空集（全部
- *    验证答 unable-to-verify 直到显式 provision）。
+   * 验证答 unable-to-verify 直到显式 provision）。
    */
   protocolTrustContext?: PayswapProtocolTrustContext;
   /**

@@ -72,7 +72,7 @@ export interface PayswapRequestAuthorizationFaceDependencies {
           }
         | null)
     | null;
-  /** tuple 过期上界（缺省 1h —— 与批准流 proposal 语义一致）。 */
+  /** tuple 过期上界（缺省 1h —— 与批准流proposal 语义一致）。 */
   readonly tupleTtlMs?: number;
   /**
    * J-FIX-20（handoff 2026-12-17 §2）：受信卡目标解析 —— 发卡半的 webContentsId 由
