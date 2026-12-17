@@ -833,6 +833,11 @@ describe("direct PSP operation decision path (J-FIX-15) — the §4 mandatory ac
       ],
     } as never;
     const submitted: Array<Record<string, unknown>> = [];
+    // 发卡半的观察面：卡 payload 持有一次性 challenge（批准臂经卡流解析用）。
+    const issuedPayloads: Array<{
+      proposalId: string;
+      cardPayload: { challenge: { challengeId: string; secret: string } };
+    }> = [];
     // 既有 approval host（D12.6 —— 发卡 + 卡推送住 host；电池用无 Electron 底座，
     // issueProposal/handleApprovalResolution/grantLedger/proposals 全真实）。
     const approvalHost = createPayswapDesktopApprovalHost({
@@ -858,7 +863,13 @@ describe("direct PSP operation decision path (J-FIX-15) — the §4 mandatory ac
           senderConnectionId === CONNECTION_ID ? senderRecord : null,
         resolveRecipientEvidence: () => null,
       },
-      requestAuthorizationIssuer: approvalHost,
+      requestAuthorizationIssuer: {
+        issueProposal: (input) => {
+          const verdict = approvalHost.issueProposal(input);
+          if (verdict.status === "issued") issuedPayloads.push(verdict);
+          return verdict;
+        },
+      },
       writeExecution: {
         now: () => NOW,
         grantLedger: () => approvalHost.grantLedger(),
@@ -985,6 +996,62 @@ describe("direct PSP operation decision path (J-FIX-15) — the §4 mandatory ac
       expect(approvalHost.grants()).toHaveLength(0);
       void legId;
       void routeId;
+
+      // ---- approve 精确请求：卡流真 grant → 恰一次授权提交 ----
+      const issued2 = await client.requestAuthorization(INTENT_ID, "sess-direct-law", SCOPE);
+      expect((issued2 as { kind?: string }).kind).toBe("proposal_issued");
+      const wire2 = issued2 as { kind: "proposal_issued"; proposalId: string; operationKey: string; digest: string };
+      // 卡流真批准：主框架判定 = senderFrame === sender.mainFrame（引用相等法则原样）。
+      const frame = { url: "http://localhost:5173/index.html" };
+      const cardPayload = issuedPayloads.at(-1)!.cardPayload;
+      const approved = approvalHost.handleApprovalResolution({
+        ipcEvent: { sender: { id: 1, mainFrame: frame }, senderFrame: frame },
+        payload: {
+          proposalId: wire2.proposalId,
+          challengeId: cardPayload.challenge.challengeId,
+          challengeSecret: cardPayload.challenge.secret,
+          decision: "approve",
+        },
+      });
+      expect(approved.status, JSON.stringify(approved)).toBe("approved");
+      // 恰一 grant（单一铸造路径 —— 真批准才铸）。
+      expect(approvalHost.grants()).toHaveLength(1);
+      const approvedWrite = await client.submitProviderWrite(
+        {
+          contractVersion: "5.2.0",
+          operation: "collections.create",
+          provider: "stripe",
+          environment: "sandbox",
+          principal: { principalId: PAYSWAP_LOCAL_DESKTOP_PRINCIPAL_ID, workspaceId: SCOPE.workspaceKey },
+          account: { connectionId: CONNECTION_ID, providerAccountId: ACCOUNT_ID, capabilityRevision: 2 },
+          subject: { kind: "new_collection", money: { value: "25.00", currency: "USD" }, captureMethod: "automatic" },
+          fees: { basis: "none", amount: { value: "0.00", currency: "USD" }, disclosedAt: NOW },
+          intent: {
+            intentId: INTENT_ID,
+            intentRevision: 1,
+            routeId: `direct:${INTENT_ID}`,
+            legId: `leg-direct:${INTENT_ID}`,
+            factsDigest: wire2.digest,
+          },
+          authorization: {
+            authorizationId: approvalHost.grants()[0]!.authorizationId,
+            grantId: approvalHost.grants()[0]!.authorizationId,
+            grantSequence: approvalHost.grants()[0]!.sequence,
+          },
+          approval: { approvalId: "apv-direct", cardDigest: payswapTupleDigest(approvalHost.grants()[0]!.tuple) },
+          idempotency: { key: wire2.operationKey, derivationVersion: 1 },
+          requestedAt: NOW,
+        },
+        "sess-direct-law",
+        SCOPE,
+      );
+      expect(
+        approvedWrite.kind === "reconciled" || approvedWrite.kind === "executed",
+        JSON.stringify(approvedWrite),
+      ).toBe(true);
+      // 恰一次授权提交（\$25.00 —— 与批准卡逐字同请求）。
+      expect(submitted).toHaveLength(1);
+      expect((submitted[0] as { amount?: { value: string } }).amount?.value).toBe("25.00");
     } finally {
       client.dispose();
       server.stop();
