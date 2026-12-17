@@ -263,6 +263,9 @@ export function installDesktopPayswapConnections(
       : {}),
     // P8 §6：写宿主链注入面同名转发（缺席 = 写面不接线，桥的诚实 reader_error）。
     ...(options.writeExecution !== undefined ? { writeExecution: options.writeExecution } : {}),
+    ...(options.requestAuthorizationIssuer !== undefined
+      ? { requestAuthorizationIssuer: options.requestAuthorizationIssuer }
+      : {}),
   });
   const registration = installPayswapDesktopConnectionIpc({
     ipcMain: options.ipcMain ?? ipcMain,

@@ -613,3 +613,23 @@ describe.skipIf(process.platform !== "linux")("P2.2 slice 5 — the account read
     20000,
   );
 });
+
+it("forwards the desktop authorization and status callbacks when the official plugin boots", async () => {
+  const requestAuthorizationExecutor = async () => ({});
+  const executionStatusReader = async () => ({});
+  let observed: unknown;
+  const coordinator = createPayswapBrokerCoordinator({
+    liveStateReader: liveStateOptedIn,
+    requestAuthorizationExecutor,
+    executionStatusReader,
+    boot: async (options) => {
+      observed = options;
+      throw new Error("end of boot probe");
+    },
+    onWiringError: () => {},
+  });
+  activeCoordinators.push(coordinator);
+  const { configuredServers, pluginServers } = makeSurfaces();
+  await coordinator.injectBrokerCredentials(configuredServers, pluginServers, { workspaceKey: "ws-test" });
+  expect(observed).toMatchObject({ requestAuthorizationExecutor, executionStatusReader });
+});

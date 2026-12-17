@@ -57,6 +57,8 @@ import type {
   PayswapLiveStateReader,
   PayswapOpportunityDiscovery,
   PayswapProviderWriteExecutor,
+  PayswapRequestAuthorizationExecutor,
+  PayswapExecutionStatusReader,
   PayswapRouteDiscovery,
   PayswapWorkspaceOverviewReader,
   PayswapControlSurfaceReader,
@@ -135,6 +137,8 @@ export interface PayswapBrokerCoordinatorOptions {
    * 诚实 fail-closed）。生产绑定经 reader 桥客户端到 desktop main 的写宿主链。
    */
   providerWriteExecutor?: PayswapProviderWriteExecutor;
+  requestAuthorizationExecutor?: PayswapRequestAuthorizationExecutor;
+  executionStatusReader?: PayswapExecutionStatusReader;
   /**
    * intent-compiler seam（P5 wave A）：compile_intent 的宿主数据面，经 boot/server 同名缝
    * 转发到 dispatch 数据路径（仍在三码门之内）。缺省 → compile 无数据路径（三码拒答，
@@ -290,6 +294,8 @@ export function createPayswapBrokerCoordinator(
         ...(options.providerWriteExecutor !== undefined
           ? { providerWriteExecutor: options.providerWriteExecutor }
           : {}),
+        requestAuthorizationExecutor: options.requestAuthorizationExecutor,
+        executionStatusReader: options.executionStatusReader,
         sessionScopeResolver: sessionScopeFacade,
         ...(options.entityWorkspaceResolver !== undefined
           ? { entityWorkspaceResolver: options.entityWorkspaceResolver }
