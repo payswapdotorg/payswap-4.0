@@ -37,6 +37,7 @@ import {
   payswapTupleDigest,
   type PayswapIntentScopeResolution,
   type PayswapAuthorizationTuple,
+  type PayswapCardInstanceChallengeStore,
   type PayswapGrantRecord,
   type PayswapProviderSubmission,
 } from "@zcode/shared/payswap";
@@ -50,7 +51,6 @@ import {
 } from "@zcode/services/node";
 import type { PayswapIntentRuntime, PayswapIntentRuntimeDependencies } from "@zcode/services/node";
 import { createPayswapProviderWriteFace } from "../src/main/payswap/writeExecutionFace.js";
-import type { PayswapDesktopWriteExecutionDependencies } from "../src/main/payswap/writeExecutionFace.js";
 import { createPayswapDesktopAccountRuntime } from "../src/main/payswap/accountRuntimeWiring.js";
 
 const NOW = "2026-12-15T12:00:00.000Z";
@@ -859,6 +859,8 @@ describe("direct PSP operation decision path (J-FIX-15) — the §4 mandatory ac
         resolveRecipientEvidence: () => null,
       },
       requestAuthorizationIssuer: approvalHost,
+      // J-FIX-20（§2）：受信卡目标解析（测试单窗口面 —— 卡绑定到解析出的 webContentsId）。
+      resolveCardTarget: () => 1,
       writeExecution: {
         now: () => NOW,
         grantLedger: () => approvalHost.grantLedger(),
@@ -950,7 +952,7 @@ describe("direct PSP operation decision path (J-FIX-15) — the §4 mandatory ac
         payload: {
           proposalId: wire.proposalId,
           challengeId: proposalsBefore[0]?.challengeId,
-          challengeSecret: "wrong-secret",
+          challengeSecret: "not-the-issued-challenge",
           decision: "approve",
         },
       });
@@ -985,6 +987,337 @@ describe("direct PSP operation decision path (J-FIX-15) — the §4 mandatory ac
       expect(approvalHost.grants()).toHaveLength(0);
       void legId;
       void routeId;
+    } finally {
+      client.dispose();
+      server.stop();
+      runtime.dispose();
+    }
+  });
+
+  // ---------------------------------------------------------------------------
+  // J-FIX-20（handoff 2026-12-17 §1）—— 渲染卡面的**真实** deny / approve 两臂。
+  // acceptance 10 的 invalid-challenge 负臂原样保留（fail-closed 解析面）；本节补上
+  // 携带**真实挑战**的卡面解析：deny → proposal=denied、零 grant、写面 approval_denied、
+  // 零写入；approve → 真实 grant 铸造 → 同一批准流生成的授权事实直接驱动写面 →
+  // P7 授权消耗 → 派发 → 读回 → reconciled $25.00，且执行状态投影恰一。
+  // challenge 取自卡实例存储的签发面（= 受信 renderer 卡面持有的同一对
+  // {challengeId, secret} —— 测试扮演卡实例；生产代码零改动、零测试专用旁路）。
+  // ---------------------------------------------------------------------------
+
+  /** 卡实例 challenge 的受信 renderer 侧登记面（§1.6.2 item 1 —— challenge 骑卡）：
+   *  原样转发到真实卡实例存储，并留存签发结果供卡面解析臂使用。 */
+  function challengeCapturingStore(): {
+    store: PayswapCardInstanceChallengeStore;
+    issued: Array<{ proposalId: string; challengeId: string; secret: string }>;
+  } {
+    const inner = createPayswapCardInstanceChallengeStore({ now: () => NOW_MS });
+    const issued: Array<{ proposalId: string; challengeId: string; secret: string }> = [];
+    const store: PayswapCardInstanceChallengeStore = {
+      issue(input) {
+        const challenge = inner.issue(input);
+        if (challenge !== null) {
+          issued.push({ proposalId: input.proposalId, challengeId: challenge.challengeId, secret: challenge.secret });
+        }
+        return challenge;
+      },
+      resolve(input) {
+        return inner.resolve(input);
+      },
+      invalidateProposal(proposalId: string) {
+        inner.invalidateProposal(proposalId);
+      },
+      pendingCount() {
+        return inner.pendingCount();
+      },
+    };
+    return { store, issued };
+  }
+
+  /** 真实卡面解析的 IPC 事件形状（senderFrame 与 sender.mainFrame 引用同一对象 ——
+   *  Electron 语义的主框架判定；acceptance 10 的 invalid 事件缺此主框架同一性）。 */
+  function trustedCardFrameEvent() {
+    const mainFrame = { url: "http://localhost:5173/index.html" };
+    return { sender: { id: 1, mainFrame }, senderFrame: mainFrame };
+  }
+
+  /** acceptance 11/12 的共享装配：真实批准 host（challenge 捕获）+ 受监督运行时 + 桥
+   *  （与 acceptance 10 同形；唯一差异 = host 注入 challenge 捕获存储）。 */
+  function assembleCardJourney() {
+    const dir = mkdtempSync(join(tmpdir(), "payswap-p8-card-journey-"));
+    CREATED_DIRS.push(dir);
+    setDataBaseDir(dir);
+    const senderRecord = {
+      providerId: "stripe",
+      connectionId: CONNECTION_ID,
+      schemaVersion: 1,
+      revision: 2,
+      declaredAt: NOW,
+      evidence: { kind: "read-back", outcomeKind: "verified", providerAccountId: ACCOUNT_ID, hasCapabilityEvidence: true },
+      operations: [
+        {
+          operation: "collections.create",
+          status: "enabled",
+          restrictions: [
+            { kind: "currency", allow: ["USD"] },
+            { kind: "purpose", allow: ["business_payment"] },
+          ],
+        },
+      ],
+    } as never;
+    const submitted: Array<Record<string, unknown>> = [];
+    const { store: challengeStore, issued: issuedChallenges } = challengeCapturingStore();
+    const approvalHost = createPayswapDesktopApprovalHost({
+      getMainWindowFrameUrl: () => "http://localhost:5173/index.html",
+      financialMode: () => ({ active: true }),
+      now: () => NOW_MS,
+      challengeStore,
+    });
+    const runtime = createPayswapDesktopAccountRuntime({
+      keyStore: { ensureUnwrappedKey: async () => "k" },
+      runtimeDependencies: {
+        resolveStorePath: () => join(dir, "payswap-connections.json"),
+        apiClient: {
+          async request() {
+            throw new Error("unexpected provider transport call");
+          },
+        },
+        mintConnectionId: () => "77777777-7777-4777-8777-777777777777",
+      },
+      intentRuntimeOptions: { now: () => NOW, idMinter: () => INTENT_ID },
+      intentResolvers: {
+        resolvePrincipal: (sessionId: string) => (sessionId === "sess-direct-law" ? SCOPE : null),
+        resolveSenderCapability: (senderConnectionId: string) =>
+          senderConnectionId === CONNECTION_ID ? senderRecord : null,
+        resolveRecipientEvidence: () => null,
+      },
+      requestAuthorizationIssuer: approvalHost,
+      // J-FIX-20（§2）：受信卡目标解析（测试单窗口面 —— 卡绑定到解析出的 webContentsId）。
+      resolveCardTarget: () => 1,
+      writeExecution: {
+        now: () => NOW,
+        grantLedger: () => approvalHost.grantLedger(),
+        approvalProposals: () => approvalHost.proposals(),
+        resolveAdapterRegistry: () => {
+          const registry = {
+            resolve: (provider: string) =>
+              provider === "stripe"
+                ? {
+                    provider: "stripe",
+                    async submit(command: PayswapProviderSubmission) {
+                      submitted.push(command as unknown as Record<string, unknown>);
+                      return {
+                        kind: "submitted" as const,
+                        providerRef: { canonicalKind: "collection" as const, providerObjectId: "pi_card" },
+                        providerStatus: "requires_payment_method" as const,
+                        acknowledgedAt: NOW,
+                      };
+                    },
+                    async readBack() {
+                      return {
+                        kind: "settled" as const,
+                        providerRef: { canonicalKind: "collection" as const, providerObjectId: "pi_card" },
+                        providerStatus: "succeeded" as const,
+                        settledAt: NOW,
+                        settledAmount: { value: "25.00", currency: "USD" },
+                      };
+                    },
+                  }
+                : null,
+            supports: (provider: string, operation: string) =>
+              provider === "stripe" && operation === "collections.create",
+          } as never;
+          return registry;
+        },
+        resolveConnectionFacts: (connectionId: string) =>
+          connectionId === CONNECTION_ID
+            ? {
+                mode: "test" as const,
+                providerId: "stripe",
+                status: "connected" as const,
+                capability: senderRecord,
+              }
+            : null,
+        resolveBeneficiary: async () => null,
+      },
+    });
+    const [serverPort, clientPort] = pairedPorts();
+    const server = runtime.serve(serverPort);
+    const client = createPayswapReaderBridgeClient({ port: clientPort, timeoutMs: 5_000 });
+    return { submitted, approvalHost, issuedChallenges, runtime, server, client };
+  }
+
+  it("acceptance 11 (J-FIX-20 §1): a real denial through the rendered card — correct challenge + decision deny → proposal denied, zero grants, zero writes, the write face answers approval_denied", async () => {
+    const { submitted, approvalHost, issuedChallenges, runtime, server, client } = assembleCardJourney();
+    try {
+      const compiled = await client.compileIntent(
+        {
+          description: "Create a $25 payment request using my Stripe account.",
+          kind: "collect",
+          amount: "25.00",
+          currency: "USD",
+          senderConnectionId: CONNECTION_ID,
+          purpose: { code: "business_payment" },
+          operation: "collections.create",
+        },
+        "sess-direct-law",
+        SCOPE,
+      );
+      expect(compiled.kind, JSON.stringify(compiled)).toBe("compiled");
+      if (compiled.kind !== "compiled") return;
+      const issued = await client.requestAuthorization(compiled.intentId, "sess-direct-law", SCOPE);
+      expect((issued as { kind?: string }).kind, JSON.stringify(issued)).toBe("proposal_issued");
+      const wire = issued as { kind: "proposal_issued"; proposalId: string; operationKey: string; digest: string };
+      expect(approvalHost.proposals()).toHaveLength(1);
+      // 真实卡面挑战恰一（challenge 骑卡 —— 与 renderer 卡面持有的 {challengeId, secret} 同一对）。
+      expect(issuedChallenges).toHaveLength(1);
+      const challenge = issuedChallenges[0]!;
+      expect(challenge.proposalId).toBe(wire.proposalId);
+      expect(approvalHost.proposals()[0]?.challengeId).toBe(challenge.challengeId);
+
+      // ---- 真实拒绝（渲染卡面的 deny 按钮：正确 challenge + decision deny）----
+      const verdict = approvalHost.handleApprovalResolution({
+        ipcEvent: trustedCardFrameEvent(),
+        payload: {
+          proposalId: wire.proposalId,
+          challengeId: challenge.challengeId,
+          challengeSecret: challenge.secret,
+          decision: "deny",
+        },
+      });
+      expect(verdict.status, JSON.stringify(verdict)).toBe("denied");
+      expect(approvalHost.proposals()[0]?.status).toBe("denied");
+      expect(approvalHost.grants()).toHaveLength(0);
+
+      // 拒绝后的写面重问：引用全部合法（wire 派生），但授权事实永不成立 → approval_denied。
+      const writeAfterDenial = await client.submitProviderWrite(
+        {
+          contractVersion: "5.2.0",
+          operation: "collections.create",
+          provider: "stripe",
+          environment: "sandbox",
+          principal: { principalId: PAYSWAP_LOCAL_DESKTOP_PRINCIPAL_ID, workspaceId: SCOPE.workspaceKey },
+          account: { connectionId: CONNECTION_ID, providerAccountId: ACCOUNT_ID, capabilityRevision: 2 },
+          subject: { kind: "new_collection", money: { value: "25.00", currency: "USD" }, captureMethod: "automatic" },
+          fees: { basis: "none", amount: { value: "0.00", currency: "USD" }, disclosedAt: NOW },
+          intent: {
+            intentId: compiled.intentId,
+            intentRevision: 1,
+            routeId: `direct:${compiled.intentId}`,
+            legId: `leg-direct:${compiled.intentId}`,
+            factsDigest: wire.digest,
+          },
+          authorization: { authorizationId: "auth-absent", grantId: "auth-absent", grantSequence: 1 },
+          approval: { approvalId: wire.proposalId, cardDigest: wire.digest },
+          idempotency: { key: wire.operationKey, derivationVersion: 1 },
+          requestedAt: NOW,
+        } as never,
+        "sess-direct-law",
+        SCOPE,
+      );
+      expect(writeAfterDenial.kind, JSON.stringify(writeAfterDenial)).toBe("refused");
+      if (writeAfterDenial.kind === "refused") {
+        expect(writeAfterDenial.refusal.code).toBe("approval_denied");
+      }
+      expect(submitted).toHaveLength(0);
+      expect(approvalHost.grants()).toHaveLength(0);
+    } finally {
+      client.dispose();
+      server.stop();
+      runtime.dispose();
+    }
+  });
+
+  it("acceptance 12 (J-FIX-20 §1): a successful approval through the rendered card — correct challenge + decision approve → real grant minted → the same flow's authorization facts drive the write face → dispatched → reconciled $25.00, and get_execution_status shows exactly one projection", async () => {
+    const { submitted, approvalHost, issuedChallenges, runtime, server, client } = assembleCardJourney();
+    try {
+      const compiled = await client.compileIntent(
+        {
+          description: "Create a $25 payment request using my Stripe account.",
+          kind: "collect",
+          amount: "25.00",
+          currency: "USD",
+          senderConnectionId: CONNECTION_ID,
+          purpose: { code: "business_payment" },
+          operation: "collections.create",
+        },
+        "sess-direct-law",
+        SCOPE,
+      );
+      expect(compiled.kind, JSON.stringify(compiled)).toBe("compiled");
+      if (compiled.kind !== "compiled") return;
+      const issued = await client.requestAuthorization(compiled.intentId, "sess-direct-law", SCOPE);
+      expect((issued as { kind?: string }).kind, JSON.stringify(issued)).toBe("proposal_issued");
+      const wire = issued as { kind: "proposal_issued"; proposalId: string; operationKey: string; digest: string };
+      expect(approvalHost.proposals()).toHaveLength(1);
+      expect(issuedChallenges).toHaveLength(1);
+      const challenge = issuedChallenges[0]!;
+      expect(challenge.proposalId).toBe(wire.proposalId);
+
+      // ---- 真实批准（渲染卡面的 approve 按钮：正确 challenge + decision approve）----
+      const verdict = approvalHost.handleApprovalResolution({
+        ipcEvent: trustedCardFrameEvent(),
+        payload: {
+          proposalId: wire.proposalId,
+          challengeId: challenge.challengeId,
+          challengeSecret: challenge.secret,
+          decision: "approve",
+        },
+      });
+      expect(verdict.status, JSON.stringify(verdict)).toBe("approved");
+      expect(approvalHost.proposals()[0]?.status).toBe("approved");
+      const grants = approvalHost.grants();
+      expect(grants).toHaveLength(1);
+      const grant = grants[0]!;
+
+      // 同一批准流铸造的授权事实驱动的写请求 —— 无任何改写/占位。
+      const grantedRequest = {
+        contractVersion: "5.2.0",
+        operation: "collections.create",
+        provider: "stripe",
+        environment: "sandbox",
+        principal: { principalId: PAYSWAP_LOCAL_DESKTOP_PRINCIPAL_ID, workspaceId: SCOPE.workspaceKey },
+        account: { connectionId: CONNECTION_ID, providerAccountId: ACCOUNT_ID, capabilityRevision: 2 },
+        subject: { kind: "new_collection", money: { value: "25.00", currency: "USD" }, captureMethod: "automatic" },
+        fees: { basis: "none", amount: { value: "0.00", currency: "USD" }, disclosedAt: NOW },
+        intent: {
+          intentId: compiled.intentId,
+          intentRevision: 1,
+          routeId: `direct:${compiled.intentId}`,
+          legId: `leg-direct:${compiled.intentId}`,
+          factsDigest: wire.digest,
+        },
+        authorization: {
+          authorizationId: grant.authorizationId,
+          grantId: grant.authorizationId,
+          grantSequence: grant.sequence,
+        },
+        approval: { approvalId: wire.proposalId, cardDigest: payswapTupleDigest(grant.tuple) },
+        idempotency: { key: wire.operationKey, derivationVersion: 1 },
+        requestedAt: NOW,
+      } as never;
+      const outcome = await client.submitProviderWrite(grantedRequest, "sess-direct-law", SCOPE);
+      expect(outcome.kind === "reconciled" || outcome.kind === "executed", JSON.stringify(outcome)).toBe(true);
+      expect(submitted).toHaveLength(1);
+      expect((submitted[0] as { amount?: { value: string } }).amount?.value).toBe("25.00");
+
+      // 执行状态投影：同一 runtime 的 get_execution_status face 恰一（leg-submitted →
+      // read-back 已对账）；read-only 重问不改变证据、不产生第二次派发。
+      const status = (await client.getExecutionStatus(
+        { intentId: compiled.intentId },
+        "sess-direct-law",
+        SCOPE,
+      )) as { kind?: string; items?: Array<{ idempotencyKey?: string; operationId?: string; legId?: string; status?: string }> };
+      expect(status.kind, JSON.stringify(status)).toBe("execution_status");
+      expect(status.items).toHaveLength(1);
+      expect(status.items?.[0]?.idempotencyKey).toBe(wire.operationKey);
+      expect(status.items?.[0]?.legId).toBe(`leg-direct:${compiled.intentId}`);
+      const statusAgain = await client.getExecutionStatus(
+        { intentId: compiled.intentId },
+        "sess-direct-law",
+        SCOPE,
+      );
+      expect(statusAgain).toEqual(status);
+      expect(submitted).toHaveLength(1);
     } finally {
       client.dispose();
       server.stop();
