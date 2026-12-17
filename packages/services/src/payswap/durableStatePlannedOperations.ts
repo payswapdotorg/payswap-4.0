@@ -115,6 +115,9 @@ function validateSubmission(value: unknown): PayswapProviderSubmission | null {
     "connectedAccountId",
     "providerAccountId",
     "principalId",
+    // J-FIX-20（handoff 2026-12-17 §2）：durable 属主证据必填 —— 缺 workspaceId 的规划
+    // 自本修复起不再落库（执行状态投影据此圈定属主；缺席 = 不可见）。
+    "workspaceId",
     "legId",
     "operationId",
     "authorizationId",

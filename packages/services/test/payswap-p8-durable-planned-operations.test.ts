@@ -39,6 +39,7 @@ function plan(overrides: Partial<PayswapProviderSubmission> = {}): PayswapProvid
     connectedAccountId: "conn_stripe_1",
     providerAccountId: "acct_1Sandbox",
     principalId: "prn_alpha",
+    workspaceId: "ws_alpha",
     legId: "leg_1",
     operationId: "stripe:transfers.create:leg_1",
     authorizationId: "auth_1",
