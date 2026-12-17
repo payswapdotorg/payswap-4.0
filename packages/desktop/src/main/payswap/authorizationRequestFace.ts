@@ -72,8 +72,19 @@ export interface PayswapRequestAuthorizationFaceDependencies {
           }
         | null)
     | null;
-  /** tuple 过期上界（缺省 1h —— 与批准流proposal 语义一致）。 */
+  /** tuple 过期上界（缺省 1h —— 与批准流 proposal 语义一致）。 */
   readonly tupleTtlMs?: number;
+  /**
+   * J-FIX-20（handoff 2026-12-17 §2）：受信卡目标解析 —— 发卡半的 webContentsId 由
+   * 宿主按 workspace/session 解析（桌面启动供给的受信窗口面；两窗口/重开窗口后由
+   * 同一解析面供给新 id）。null/缺席/非法值 = 不可解析 → **不发卡**（typed 拒绝
+   * card_target_unresolved —— 固定窗口 id 永不回到本面；卡永不落到未受信窗口）。
+   */
+  readonly resolveCardTarget?:
+    | ((
+        input: { readonly sessionId: string; readonly workspaceKey: string },
+      ) => number | null | Promise<number | null>)
+    | null;
 }
 
 /** 发卡结果的 wire 三臂（per-op 值法则的宿主形状 —— shared schema 单一事实源校验在桥）。 */
@@ -200,11 +211,38 @@ export function createPayswapRequestAuthorizationFace(
       },
       expiresAt: nowMs + (deps.tupleTtlMs ?? 3_600_000),
     };
+    // ---- 受信卡目标（J-FIX-20 §2：webContentsId 由宿主解析 —— 固定 id 永不回到本面）----
+    const cardTargetWebContentsId =
+      deps.resolveCardTarget === undefined || deps.resolveCardTarget === null
+        ? null
+        : await deps.resolveCardTarget({
+            sessionId: context.sessionId,
+            workspaceKey: context.workspaceKey,
+          });
+    if (
+      typeof cardTargetWebContentsId !== "number" ||
+      !Number.isInteger(cardTargetWebContentsId) ||
+      cardTargetWebContentsId < 1
+    ) {
+      // 属主窗口不可解析 → 不发卡（无 proposal、无 challenge、无卡面 —— 不落到猜测的窗口）。
+      return {
+        kind: "refused",
+        refusal: {
+          code: "card_target_unresolved",
+          message:
+            "the trusted card window for the originating workspace/session could not be resolved; no card was issued",
+        },
+      };
+    }
     // ---- 既有 approval host 发卡（D12.6 —— 卡推送住 host）----
     const issued = deps.issueProposal({
       tuple,
       workspaceId: context.workspaceKey,
-      target: { kind: "card_instance", webContentsId: 1, principal: context.principalId },
+      target: {
+        kind: "card_instance",
+        webContentsId: cardTargetWebContentsId,
+        principal: context.principalId,
+      },
     });
     if (issued.status === "issue_refused") {
       return {

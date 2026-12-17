@@ -210,7 +210,7 @@ export interface PayswapDesktopAccountRuntimeOptions {
   /**
    * P6 wave V2 —— 协议宿主信任上下文（操作员显式 provision：x402 网络 allowlist /
    * AP2 签发者锚 / MPP 通道锚）。缺省 = 不传 → 生产缺省 fail-closed 空集（全部
-   * 验证答 unable-to-verify 直到显式 provision）。
+ *    验证答 unable-to-verify 直到显式 provision）。
    */
   protocolTrustContext?: PayswapProtocolTrustContext;
   /**
@@ -228,6 +228,15 @@ export interface PayswapDesktopAccountRuntimeOptions {
    * 缺席 = 桥的 `requestAuthorization` face 不接线（诚实 reader_error —— 配置事实）。
    */
   requestAuthorizationIssuer?: Pick<PayswapDesktopApprovalHost, "issueProposal">;
+  /**
+   * J-FIX-20（handoff 2026-12-17 §2）：受信卡目标解析 —— request_authorization 发卡半
+   * 的 webContentsId 权威源（桌面启动按 workspace/session 解析受信窗口）。缺席或
+   * null = 不可解析 → 不发卡（typed card_target_unresolved —— 固定窗口 id 永不回到
+   * 发卡半）。
+   */
+  resolveCardTarget?: (
+    input: { sessionId: string; workspaceKey: string },
+  ) => number | null | Promise<number | null>;
 }
 
 export interface PayswapDesktopAccountRuntime {
@@ -508,6 +517,7 @@ export function createPayswapDesktopAccountRuntime(
                         issueProposal: options.requestAuthorizationIssuer!.issueProposal,
                         resolveConnectionFacts:
                           options.writeExecution?.resolveConnectionFacts ?? null,
+                        resolveCardTarget: options.resolveCardTarget ?? null,
                       })(intentId, {
                         sessionId: context.sessionId,
                         principalId: context.resolvedScope.principalId,
@@ -515,8 +525,13 @@ export function createPayswapDesktopAccountRuntime(
                       }),
                   }),
             }),
-        // J-FIX-19：get_execution_status face —— durable 证据史/规划表的执行状态投影
+        // J-FIX-20：get_execution_status face —— durable 证据史/规划表的执行状态投影
         //（read-only 恰一：零写入、零 provider 触达、零授权副作用）；属主门原样。
+        // J-FIX-20（handoff 2026-12-17 §2）：**属主圈定先于过滤与限量** —— 每条候选
+        // 记录先在 durable 规划表证明属主（规划提交的 workspaceId = 批准 grant 的
+        // 工作区，请求无权选择），再进 intentId/executionId 过滤与 64 行限量。属主
+        // 证据缺席（外来源/旧规划）或工作区不符 = 不可见（诚实 fail-closed —— 不泄露
+        // 存在性；两工作区互不可见；重启后属主证据仍在 —— durable 半）。
         executionStatusReader: async (
           params: { executionId?: string; intentId?: string },
           context: { sessionId: string; resolvedScope: PayswapResolvedIntentScope },
@@ -533,13 +548,21 @@ export function createPayswapDesktopAccountRuntime(
               (record): record is Extract<typeof record, { kind: "leg-submitted" }> =>
                 record.kind === "leg-submitted",
             );
+          const owned: typeof submitted = [];
+          for (const record of submitted) {
+            const plan = durable.plannedOperations.lookup(record.idempotencyKey);
+            if (plan === null || plan.workspaceId !== context.resolvedScope.workspaceKey) {
+              continue;
+            }
+            owned.push(record);
+          }
           const items: Array<{
             idempotencyKey: string;
             operationId: string;
             legId: string;
             status: string;
           }> = [];
-          for (const record of submitted) {
+          for (const record of owned) {
             if (items.length >= 64) break;
             const plan = durable.plannedOperations.lookup(record.idempotencyKey);
             const planIntentId = plan?.route?.intentId ?? null;
