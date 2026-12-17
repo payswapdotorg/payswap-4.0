@@ -120,6 +120,7 @@
   "packages/desktop/test/payswap-p8a2-production-journey.test.ts",
   "packages/desktop/test/payswap-p8-newtask-write-pipe.test.ts",
   "packages/desktop/test/payswap-p8-refund-reservation-law.test.ts",
+  "packages/desktop/test/payswap-p8-authorization-wiring.test.ts",
   "packages/desktop/test/payswap-p8-direct-decision-law.test.ts",
   "packages/desktop/test/payswap-checkout-return-protocol.test.ts",
   "packages/desktop/test/payswap-p8-write-capability-live.test.ts",
