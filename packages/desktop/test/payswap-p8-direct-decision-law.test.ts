@@ -845,6 +845,7 @@ describe("direct PSP operation decision path (J-FIX-15) — the §4 mandatory ac
       financialMode: () => ({ active: true }),
       now: () => NOW_MS,
     });
+    let approvalWindow: number | null = null;
     const runtime = createPayswapDesktopAccountRuntime({
       keyStore: { ensureUnwrappedKey: async () => "k" },
       runtimeDependencies: {
@@ -864,6 +865,7 @@ describe("direct PSP operation decision path (J-FIX-15) — the §4 mandatory ac
         resolveRecipientEvidence: () => null,
       },
       requestAuthorizationIssuer: {
+        resolveApprovalWindow: () => approvalWindow,
         issueProposal: (input) => {
           const verdict = approvalHost.issueProposal(input);
           if (verdict.status === "issued") issuedPayloads.push(verdict);
@@ -938,6 +940,11 @@ describe("direct PSP operation decision path (J-FIX-15) — the §4 mandatory ac
       expect(compiled.kind, JSON.stringify(compiled)).toBe("compiled");
       if (compiled.kind !== "compiled") return;
       // registered tool：request_authorization —— host 派生全部绑定事实并发卡。
+      expect(await client.requestAuthorization(INTENT_ID, "sess-direct-law", SCOPE)).toMatchObject({
+        kind: "refused",
+        refusal: { code: "approval_window_unavailable" },
+      });
+      approvalWindow = 1;
       const issued = await client.requestAuthorization(INTENT_ID, "sess-direct-law", SCOPE);
       expect((issued as { kind?: string }).kind, JSON.stringify(issued)).toBe("proposal_issued");
       const wire = issued as {
@@ -998,6 +1005,7 @@ describe("direct PSP operation decision path (J-FIX-15) — the §4 mandatory ac
       void routeId;
 
       // ---- approve 精确请求：卡流真 grant → 恰一次授权提交 ----
+      approvalWindow = 27;
       const issued2 = await client.requestAuthorization(INTENT_ID, "sess-direct-law", SCOPE);
       expect((issued2 as { kind?: string }).kind).toBe("proposal_issued");
       const wire2 = issued2 as { kind: "proposal_issued"; proposalId: string; operationKey: string; digest: string };
@@ -1005,7 +1013,7 @@ describe("direct PSP operation decision path (J-FIX-15) — the §4 mandatory ac
       const frame = { url: "http://localhost:5173/index.html" };
       const cardPayload = issuedPayloads.at(-1)!.cardPayload;
       const approved = approvalHost.handleApprovalResolution({
-        ipcEvent: { sender: { id: 1, mainFrame: frame }, senderFrame: frame },
+        ipcEvent: { sender: { id: 27, mainFrame: frame }, senderFrame: frame },
         payload: {
           proposalId: wire2.proposalId,
           challengeId: cardPayload.challenge.challengeId,

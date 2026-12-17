@@ -227,7 +227,7 @@ export interface PayswapDesktopAccountRuntimeOptions {
    * 住本装配（intentRuntime 同源）；连接事实读取半复用 writeExecution 的权威 resolver。
    * 缺席 = 桥的 `requestAuthorization` face 不接线（诚实 reader_error —— 配置事实）。
    */
-  requestAuthorizationIssuer?: Pick<PayswapDesktopApprovalHost, "issueProposal">;
+  requestAuthorizationIssuer?: Pick<PayswapDesktopApprovalHost, "issueProposal"> & Pick<Parameters<typeof createPayswapRequestAuthorizationFace>[0], "resolveApprovalWindow">;
 }
 
 export interface PayswapDesktopAccountRuntime {
@@ -506,6 +506,7 @@ export function createPayswapDesktopAccountRuntime(
                       createPayswapRequestAuthorizationFace({
                         intentRuntime: intentRuntime!,
                         issueProposal: options.requestAuthorizationIssuer!.issueProposal,
+                        resolveApprovalWindow: options.requestAuthorizationIssuer!.resolveApprovalWindow,
                         resolveConnectionFacts:
                           options.writeExecution?.resolveConnectionFacts ?? null,
                       })(intentId, {

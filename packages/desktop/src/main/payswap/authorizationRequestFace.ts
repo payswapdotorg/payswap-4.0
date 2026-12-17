@@ -40,6 +40,7 @@ export interface PayswapRequestAuthorizationContext {
 export interface PayswapRequestAuthorizationFaceDependencies {
   /** direct 决策面（scope 隔离原样 —— J-FIX-15）。 */
   readonly intentRuntime: PayswapIntentRuntime;
+  readonly resolveApprovalWindow?: (context: PayswapRequestAuthorizationContext) => number | null;
   /** 既有 approval host 的发卡半（D12.6 —— 卡推送住 host）。 */
   readonly issueProposal: (input: {
     tuple: PayswapAuthorizationTuple;
@@ -201,10 +202,20 @@ export function createPayswapRequestAuthorizationFace(
       expiresAt: nowMs + (deps.tupleTtlMs ?? 3_600_000),
     };
     // ---- 既有 approval host 发卡（D12.6 —— 卡推送住 host）----
+    const webContentsId = deps.resolveApprovalWindow?.(context);
+    if (webContentsId == null || !Number.isSafeInteger(webContentsId) || webContentsId <= 0) {
+      return {
+        kind: "refused",
+        refusal: {
+          code: "approval_window_unavailable",
+          message: "no trusted window owns this approval request",
+        },
+      };
+    }
     const issued = deps.issueProposal({
       tuple,
       workspaceId: context.workspaceKey,
-      target: { kind: "card_instance", webContentsId: 1, principal: context.principalId },
+      target: { kind: "card_instance", webContentsId, principal: context.principalId },
     });
     if (issued.status === "issue_refused") {
       return {
