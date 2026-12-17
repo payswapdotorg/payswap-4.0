@@ -2286,6 +2286,15 @@ app.whenReady().then(async () => {
     // host 的 issueProposal（D12.6 生产发卡路径）；绑定派生住装配（intentRuntime 同
     // 源 —— host 在呈卡前派生全部事实，调用方永不自供）。
     requestAuthorizationIssuer: payswapApprovalRegistration.host,
+    // J-FIX-20（handoff 2026-12-17 §2）：受信卡目标解析 —— 发卡半的 webContentsId 由
+    // 主窗口面权威供给（固定 id 永不回到发卡半）；主窗口不可得/已销毁 = 不发卡
+    //（fail-closed —— 卡永不落到猜测的窗口）。
+    resolveCardTarget: () => {
+      const trusted = getApplicationWindowsExcludingCuaIndicator()[0];
+      return trusted !== undefined && !trusted.webContents.isDestroyed()
+        ? trusted.webContents.id
+        : null;
+    },
     writeExecution: {
       grantLedger: () => payswapApprovalRegistration.host.grantLedger(),
       approvalProposals: () => payswapApprovalRegistration.host.proposals(),
