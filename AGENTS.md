@@ -86,6 +86,8 @@ App 业务单测已退役，不新增或恢复 App 业务单测 test/spec 或 `c
 
 ## PaySwap 4.0 — mandatory product roadmap governance
 
+**Start every Windows TL session from the [first working release decision](docs/payswap/p0/10-roadmap.md#first-windows-mvp) and the canonical register.** While the first build is outstanding, ship the shortest safe end-to-end path on one eligible provider or test rail. Resume the last verified action in the installed app. Apply the [blocker procedure](docs/payswap/p8/00-takeover.md#when-progress-stops) after two attempts without new evidence or immediately on unavailable access. A shared fault requires a shared fix. An unresolved submission requires recovery. Do not wait for the rest of P8, P9, refunds or another provider before delivering this build. This never permits fake completion or live money.
+
 PaySwap product work is governed by the repository artifacts below; read them before planning or changing PaySwap behavior:
 
 1. `docs/payswap/README.md` — authority and document navigation.
@@ -95,9 +97,11 @@ PaySwap product work is governed by the repository artifacts below; read them be
 
 Do not create a duplicate roadmap, milestone status table, competing acceptance matrix or parallel phase tracker. Issues, PRs, task boards and agent notes are task-level aids only and must link to the canonical roadmap.
 
+For PaySwap work, fetch the latest canonical register on `origin/main` before following a dated branch handoff. After the four documents above, use [the Windows takeover](docs/payswap/p8/00-takeover.md), [customer examples](docs/payswap/customer-journeys.md) and the implementation references linked by the active milestone. Preserve newer implementation work on open PRs. A scenario label or historical PR note grants no authority. Use only explicitly provisioned sandbox/test accounts for the required no-real-money conformance and Windows journeys. Production calls that move money remain prohibited.
+
 The TL has delegated authority to execute and advance through the approved P1–P9 roadmap without asking the product owner to approve each next phase. When a milestone's full acceptance evidence is green and its change is merged to `main` under normal branch protection, the TL must update the canonical status register and start the next milestone automatically. No user confirmation is required for ordinary in-scope implementation choices or phase transitions. Contract/ADR review and phase-gate acceptance are internal TL responsibilities; the TL may use worker peer review but must not wait for product-owner or ChatGPT sign-off for an in-scope contract or next phase.
 
-This delegation never authorizes live-money activation, real provider writes, use of production credentials, weakening of security invariants, changes that conflict with the P0 addendum, irreversible production data changes, or unapproved paid/external obligations. Apply the stop-and-escalate rules in the implementation playbook only to those reserved decisions. Never bypass branch protections or claim skipped tests as passed.
+This delegation never authorizes live-money activation, production provider writes, use of production credentials, weakening of security invariants, changes that conflict with the P0 addendum, irreversible production data changes, or unapproved paid/external obligations. Apply the stop-and-escalate rules in the implementation playbook only to those reserved decisions. Never bypass branch protections or claim skipped tests as passed.
 
 All PaySwap behavior changes follow the repository's existing spec-first and TDD rules. Respect `docs/testing/unit-test-quality.md`: App business unit tests and module `contract.test.ts` files are retired; use the supported engineering, CLI, integration and browser/E2E harnesses. A scaffold is not a completed milestone.
 

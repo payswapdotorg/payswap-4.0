@@ -1,7 +1,6 @@
 # P8 — closed provider-operation contract v2 (specification)
 
-**Status:** specification, TL-owned. **No implementation is merged.** This document is written
-before code, per the implementation playbook §4.1, and the code wave must land against it.
+**Version guide · 18 December 2026.** This file preserves the original v2 design and its amendments. Resolve the effective version and wire shapes on the selected head from `packages/shared/src/payswap/operation-ids.ts`, `operation-contract.ts` and the registered tool schemas. Product baseline #188 declares 5.1.0 and reviewed #198 declares 5.2.0. Do not downgrade or hand-construct v2 requests. Use the [Windows procedure](windows-payment-journeys.md) for host continuation, typed Checkout references, explicit partial amounts and durable adjudication. See the [canonical roadmap](../p0/10-roadmap.md) for acceptance.
 
 **Implementation target:** `packages/shared/src/payswap/operation-ids.ts`, `operation-contract.ts`,
 `operation-capability.ts`, `operation-outcome.ts`, `operation-adapter.ts`, `operation-plan.ts`,

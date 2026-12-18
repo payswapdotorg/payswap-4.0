@@ -2,6 +2,8 @@
 
 This directory is the repository's PaySwap product documentation. Read the documents below in order.
 
+**First delivery** — follow the [first Windows MVP decision](p0/10-roadmap.md#first-windows-mvp) and [Windows TL procedure](p8/00-takeover.md). For a local next-step recommendation, run `node scripts/payswap/mvp-next.mjs --help`. The command cannot mark work done. Release evidence and milestone state belong in the canonical register.
+
 ## Authority and navigation
 
 1. **[Canonical roadmap and live status](p0/10-roadmap.md)** — the sole source of truth for milestone order, scope, acceptance criteria and status. All progress updates must be made there.
@@ -11,6 +13,18 @@ This directory is the repository's PaySwap product documentation. Read the docum
 5. **[Provider plugin contract](p0/05-provider-plugin-contract.md)** — provider adapter and integration contract.
 6. **[Unified PSP Interface and Money-Movement Discovery architecture](p0/12-agent-payment-harness-architecture.md)** — the payment-only product boundary, connected-PSP operations interface, payment-capability graph, route/opportunity discovery and per-party authorization model for P3–P9.
 7. **[New Task interaction design](p0/07-newtask-interaction-design.md)** — approved financial interaction model.
+
+## Implementation references
+
+Start with the [authoritative register](p0/10-roadmap.md#live-delivery-status--single-authoritative-register) even when the active feature branch has older documentation. These references explain how to implement the selected work. None tracks progress.
+
+- [Windows takeover](p8/00-takeover.md) covers a new computer, branch selection, build commands, test inputs and checkpoint evidence.
+- [Payment journeys](p8/windows-payment-journeys.md) maps prompts, production owners, approval, credential custody, checkout, recovery and refunds to tests. Read the [provider matrix](p8/provider-matrix.md) and [provider facts](provider-facts/README.md) alongside it.
+- [Customer journeys](customer-journeys.md) supplies 105 stable examples for product specs, tests and user acceptance.
+- [Provider admission](p9/provider-admission.md) describes safe user imports, publisher verification, signed releases, isolated access, permission changes and incident response.
+- [Payment routes](p9/payment-routes.md) covers partner selection, Ghana and regional corridors, participant offers, external wallets and rollout measurements.
+
+Run `node --test scripts/payswap/validate-roadmap.test.mjs` and `node scripts/payswap/validate-roadmap.mjs` from the repository root after changes.
 
 ## Single-source-of-truth rule
 
