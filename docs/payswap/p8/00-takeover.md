@@ -1,130 +1,90 @@
-# P8 take-over note
+# Windows TL takeover
 
-Written 2026-12-08 by the P8 TL. Read this before touching anything: it states what is
-proven, what is only written down, and what is still a decision for the owner. If a claim
-here is not backed by a commit or a command you can re-run, treat it as unproven.
+Use this page from a clean machine. The [canonical register](../p0/10-roadmap.md#live-delivery-status--single-authoritative-register) is the only status owner. Follow its current row over any dated example. Read [architecture and security](../p0/11-architecture-addendum.md), the [implementation playbook](../IMPLEMENTATION-PLAYBOOK.md), [root instructions](../../../AGENTS.md), [operation matrix](provider-matrix.md) and [Windows procedure](windows-payment-journeys.md). Use GitHub evidence and the checked-out code. No previous conversation is needed.
 
-## Where the work lives
+## Recover the correct working tree
 
-| Thing | Where |
-| --- | --- |
-| Contract + capability gate + plan/recovery + outcome | `packages/shared/src/payswap/` |
-| P7 leg-port bridge (the single execution path) | `packages/services/src/payswap/execution/p8ProviderLegPort.ts` |
-| Stripe write adapter | `packages/services/src/payswap/providers/stripe/writeOperations.ts` |
-| ISO 4217 minor-unit conversion (single implementation) | `packages/shared/src/payswap/money-units.ts` |
-| Contract + provider matrix (docs, PR #171) | `docs/payswap/p8/`, `docs/payswap/provider-facts/*-write.md` |
-| Canonical status register | `docs/payswap/p0/10-roadmap.md` — **P8 is still `in_progress` and its row must not be edited by anyone but the TL in the change that proves the work** |
+The old 8 December takeover described #171 and #172 before merge. Do not restart those tasks. The 18 December investigation compared the product at `63565280` on main (operation contract 5.1.0) with [PR #198](https://github.com/payswapdotorg/payswap-4.0/pull/198) at `00749d3269c739ee33780755e354446afd64fddf` (5.2.0). Those are research pins, never reset targets. Older code branches can still contain the obsolete handoff. Read the latest main copy of these documents before changing a stacked branch.
 
-Branch `feat/p8-operation-contract` carries the code; branch `docs/p8-provider-write-matrix`
-carries the docs. Both are open PRs (#172, #171). Neither is merged.
+Run from a fresh clone or an existing checkout with the correct remote. Keep unrelated local changes in place.
 
-**On `main` today, none of this exists.** A fresh clone has no P8 contract, no adapter, no
-`docs/payswap/p8/` beyond the two matrix files in #171. If you are taking over and `main` looks
-empty of P8 work, that is why — do not start over, review and land the two PRs.
-
-Both branches are green on `gates`, `gates-windows`, `desktop-e2e` and `roadmap-integrity` at
-the heads named above. `gates-macos` is cancelled without a runner, so the `ci` workflow still
-reports `failure`; that is the only red check and it is not a code failure.
-
-## What is proven, and how
-
-Proven means: a test asserts it, and the test runs in CI's engineering project.
-
-- **Contract v2.0.0** — request schema, six closed write operations, refusal codes, capability
-  gate, outcome/status derivation, plan and recovery decisions. 98 tests across the shared
-  modules.
-- **One execution path** — `payswap-execution-saga` remains the only executor. The shared
-  package exports a plan function, never a dispatcher (regression test asserts this).
-- **Leg-port bridge** — 13 tests. Every mismatch (leg, operation, authorization, amount,
-  currency) refuses with zero provider calls.
-- **Stripe request mapping and outcome mapping** — 36 tests against a fake transport: minor-unit conversion, the
-  `Idempotency-Key` header, `Stripe-Account` placement, confirm/capture/refund/payout/
-  transfer bodies, and every refusal that must happen before the network.
-- **Outcome mapping** (inside those 36) — decline, `400/401/403/404` → failed, and `409/429/5xx`/transport
-  failure → `unknown`. The `unknown` cases are the ones that matter: reporting `failed` there
-  would invite a second money movement.
-- **Money conversion** — 11 tests, including `JPY` (exponent 0) and `KWD` (3), trailing-zero
-  handling, and refusal of sub-unit precision rather than silent rounding.
-
-Commands (the repo has no `node_modules` installed on this machine; these are the ones that
-worked):
-
-```
-pnpm typecheck && pnpm lint          # what CI runs; needs an install
-node scripts/architecture/architecture-check.mjs check
-pnpm test:engineering                # the engineering project, includes the files below
+```powershell
+git remote get-url origin
+git status --short --branch
+git fetch origin --prune
+git log -1 --oneline origin/main
+git show origin/main:docs/payswap/p8/00-takeover.md
+gh pr view 198 --json state,headRefName,headRefOid,baseRefName,mergedAt,url
 ```
 
-New test files, all registered in `scripts/engineering-test-files.json`:
+If the GitHub CLI is absent use the PR link. Check for successor PRs. If merged, branch from current main and check for subsequent fixes even after a squash. If replaced, follow the verified successor. If open at this lineage, inspect the latest head before making a new worktree. Resolve differences in the scope of the task before integrating. A local branch name or pre-existing worktree may already exist.
 
-- `packages/services/test/payswap-p8-provider-leg-port.test.ts`
-- `packages/services/test/payswap-stripe-write-adapter.test.ts`
-- `apps/zcode-cli/packages/bootstrap/tests/payswap-money-units.test.ts`
+```powershell
+git fetch origin refs/pull/198/head
+git log -1 --oneline FETCH_HEAD
+git log --oneline origin/main..FETCH_HEAD
+git diff --stat origin/main...FETCH_HEAD
+git worktree add -b fix/p8-windows-verdict ../payswap-p8-windows FETCH_HEAD
+Set-Location ../payswap-p8-windows
+node scripts/check-workspace-freshness.mjs
+```
 
-## What is NOT proven
+Verify the fetched SHA matches GitHub. Use the worktree only for a still-open #198. Integrate the latest roadmap from main through a normal merge if missing. Check the diffs of #189–198 against the integrated head and main. Review or land the fix into the active lineage. Preserve uncovered changes and reconcile superseded PRs only after verifying what actually merged. Never merge a stack just to obtain its docs. Do not rewrite the TL’s existing branch.
 
-Say this out loud in any status report; it is the honest part of the handover.
+## First working session
 
-1. **No sandbox call has ever been made.** There are no Stripe/PayPal/Paystack sandbox
-   credentials in this environment. Every provider interaction above was tested against a
-   fake transport. No §6 proof row can close, and P8 cannot reach `gate_passed`.
-2. **macOS coverage is unproven.** The `gates-macos` job receives no runner (job starts, zero
-   steps, cancelled), so the `ci` workflow reports `failure` even when `gates`,
-   `gates-windows`, `desktop-e2e` and `roadmap-integrity` pass. That is an infrastructure
-   question, not a code question — confirm before assuming a red check means broken code.
-3. **No New Task tool surface.** The ZCode New Task integration does not exist yet.
-4. **PayPal and Paystack write adapters do not exist.** Only Stripe has one.
+1. Reuse the existing broker, connection/owner filtering, direct decision, approval and refund reservation work. Recheck fixed cases before touching them. Preserve the regression with 70 foreign records before an owned record and no record visible without ownership.
+2. Run [the contradiction case](windows-payment-journeys.md#one-durable-verdict) first. Write a failing regression in the registered engineering harness before fixing production behaviour. Show the failure across status, same-key replay, recovery and full process restart. The same evidence must yield the same answer.
+3. Trace the incoming request through the real registered tools and rendered card. Capture the first failed boundary. Work through the same booking until the original request can be paid, verified and partially refunded. Use the [catalogue](../customer-journeys.md) for role-specific variants.
+4. Freeze contracts, version changes and owners in the relevant spec before coding. The runtime worker owns instance, identity, origin and custody. The financial worker owns decision, grant, saga, read-back and durable reconciliation. The product worker owns provider mappings, trusted actions and New Task acceptance. Integrate behind the same contracts. One TL can do these in sequence.
 
-## The one design fact that will bite you
+## Repeatable checks
 
-`PayswapExecutionLegSubmission` (P7) and `PayswapProviderSubmission` (P8) are **not** the
-same shape. The leg carries eight fields; the approved command also carries the beneficiary
-destination, the canonical object reference and `captureMethod`. The bridge therefore
-registers the approved command under its idempotency key and **verifies** it against the leg
-before dispatch. Do not "simplify" this into a field-by-field translation: reconstructing
-those three fields from the leg means guessing, and guessing is how a route leg spends money
-under a different approval.
+Use native Windows, tool versions in [mise.toml](../../../mise.toml), the pinned pnpm, trusted dependencies and the matching Windows custodian. Inspect [CI](../../../.github/workflows/ci.yml) on the selected head. These are starting commands for that lineage. Resolve the prerequisites and current file names on your checkout.
 
-The reservations/plans store is in-process. Crash recovery needs it on a durable ledger
-keyed by idempotency key, or a restart will (correctly) refuse with
-`p8_bridge:plan_missing_for_leg`.
+```powershell
+node --version
+pnpm --version
+pnpm install --frozen-lockfile
+pnpm -r --workspace-concurrency=2 --filter '!@zcode/desktop' run build
+pnpm architecture:check --changed
+node --test scripts/payswap/validate-roadmap.test.mjs
+node scripts/payswap/validate-roadmap.mjs
+pnpm exec vitest run --project engineering packages/desktop/test/payswap-p8-direct-decision-law.test.ts packages/desktop/test/payswap-p8-authorization-wiring.test.ts packages/desktop/test/payswap-p8-newtask-write-pipe.test.ts
+pnpm exec vitest run --project engineering packages/services/test/payswap-p8-durable-planned-operations.test.ts packages/services/test/payswap-p8-read-back-port.test.ts packages/services/test/payswap-p8-refund-target-resolution.test.ts packages/desktop/test/payswap-p8-refund-reservation-law.test.ts
+pnpm typecheck
+pnpm lint
+pnpm verify:pre-push
+pnpm bundle:desktop -- --os win --arch x64
+```
 
-## Open decisions — owner, not implementer
+Choose the target machine’s actual architecture. Confirm the built installer contains the intended CLI, service and plugin. Install and launch the built artifact on an isolated fresh profile. Record version, SHA and installer hash. Verify the installed service identity. Enable Settings → Plugins → PaySwap → Financial workspace. Test with HOME absent as well as the configured profile. Development Electron, a renderer replay, a directly invoked adapter and a simulated transport each cover a smaller boundary.
 
-1. **Decision-record resolution.** `executeRoute` wants
-   `PayswapExecutionAttemptInput` with `attemptedIntent` and
-   `decisionRecord.settlementRoute`; a P8 request carries only
-   `{intentId, intentRevision, routeId, legId, factsDigest}`. Either the host that owns the
-   decision store resolves one from the other, or the request surface grows. Do not let a
-   worker improvise this.
-2. **Amount-less legs.** `collections.confirm` and a full `refunds.create` have no amount of
-   their own. The bridge does not compare an amount for those and no `0` enters the evidence
-   chain — the route's expectation is checked at read-back. If P7's port later makes
-   `amount` optional, that is a P7 change with its own review.
-3. **Broker operation extension (D11).** Still needs agreement before any read/write op is
-   added to the closed broker set.
+## Test access and proof
 
-## Next steps in order
+Use authorised test accounts only. Obtain credentials through the operator’s secure provisioning path. Replace any previously exposed key. Do not copy credentials from chats, repository content, logs or another machine. Configure the installed app through Settings. The following existing conformance suites are separate from desktop acceptance and can issue test writes. Inspect their guards and the test objects first. Never run them against production. Do not supply test credentials to untrusted changes or public CI.
 
-1. Merge docs (#171) and code (#172) — no register row change in either.
-2. Worker 1: Stripe, alone, against the landed contract, against a **fake** transport first.
-   Freeze any correction Stripe forces into the contract before Workers 2/3 start.
-3. The moment sandbox credentials exist: one genuine Stripe sandbox write, read-back,
-   evidence, and only then the register row moves.
-4. PayPal and Paystack adapters, then the New Task tool, then P8-I-b reconciliation, then
-   native Windows acceptance.
+| Suite under `packages/services/test/` | Dedicated sandbox inputs, names only |
+|---|---|
+| `payswap-stripe-write-live-conformance.test.ts` | `ZCODE_PAYSWAP_STRIPE_TEST_SECRET_KEY` |
+| `payswap-paypal-write-live-conformance.test.ts` | `ZCODE_PAYSWAP_PAYPAL_SANDBOX_CLIENT_ID`, `ZCODE_PAYSWAP_PAYPAL_SANDBOX_SECRET`, optional approved order and amount for the second phase |
+| `payswap-paystack-write-live-conformance.test.ts` | `ZCODE_PAYSWAP_PAYSTACK_TEST_SECRET_KEY`, optional paid reference, amount, payer email and transfer recipient per test |
 
-## Rules that are not negotiable
+Run an individually reviewed suite with `pnpm exec vitest run --project engineering <path>`. Match amounts to its inputs. Missing credentials or skipped phases are blocked or untested. Do not rely on persistent environment variables for desktop custody.
 
-- No live-money activation. The operator gate is closed.
-- No model-supplied credentials, principals, grants or beneficiary verification.
-- One concern per PR. RED → GREEN → PROVE; no milestone closure on mocks or green unit tests.
-- `unknown` is never `failed`. `409/429/5xx`/timeouts all mean "read back first".
-- Never commit, log or echo a secret. Credentials stay in the host store.
+## Leave a checkpoint another machine can use
 
-## Handover hygiene
+Push the tested work branch and open a focused PR against the intended parent. Record these fields with the PR or a redacted evidence artifact. Link the canonical row at milestone adjudication. Do not create a parallel milestone tracker.
 
-A previous turn received a pasted credential dump in this workspace. It must be treated as
-compromised: the GitHub PAT used for pushing should be rotated to a fine-grained token scoped
-to this repository only (Contents + Pull requests write), and the attachment deleted. Do not
-reuse any key from it.
+```text
+Case ID / prompt / expected invariant
+Commit SHA / base / PR / build and installer digest / plugin and service version
+OS / test mode / masked principal, workspace and account / prerequisite result
+RED command and observed failure / GREEN command and result / skipped checks
+UI step / approved facts / grant decision / attempted and accepted writes per operation
+Masked provider links between objects / read-back fields / ledger sequence and verdict
+Reopen, duplicate and restart result / redacted screenshots / CI URLs
+Passed, failed, blocked or untested / last verified customer action / exact next step
+```
+
+Record masked object references only. Exclude secrets, financial URLs, unredacted customer details, OTPs and bearer material. If a provider blocks access, record the precise refusal, continue independent work and keep the outstanding gate visible. After the accepted merge follow the [canonical advancement rule](../p0/10-roadmap.md#execution-authority-and-autonomous-phase-advancement).

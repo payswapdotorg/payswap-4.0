@@ -12,6 +12,18 @@ This directory is the repository's PaySwap product documentation. Read the docum
 6. **[Unified PSP Interface and Money-Movement Discovery architecture](p0/12-agent-payment-harness-architecture.md)** — the payment-only product boundary, connected-PSP operations interface, payment-capability graph, route/opportunity discovery and per-party authorization model for P3–P9.
 7. **[New Task interaction design](p0/07-newtask-interaction-design.md)** — approved financial interaction model.
 
+## Implementation references
+
+Start with the [authoritative register](p0/10-roadmap.md#live-delivery-status--single-authoritative-register) even when the active feature branch has older documentation. These references explain how to implement the selected work. None tracks progress.
+
+- [Windows takeover](p8/00-takeover.md) covers a new computer, branch selection, build commands, test inputs and checkpoint evidence.
+- [Payment journeys](p8/windows-payment-journeys.md) maps prompts, production owners, approval, credential custody, checkout, recovery and refunds to tests. Read the [provider matrix](p8/provider-matrix.md) and [provider facts](provider-facts/README.md) alongside it.
+- [Customer journeys](customer-journeys.md) supplies 105 stable examples for product specs, tests and user acceptance.
+- [Provider admission](p9/provider-admission.md) describes safe user imports, publisher verification, signed releases, isolated access, permission changes and incident response.
+- [Payment routes](p9/payment-routes.md) covers partner selection, Ghana and regional corridors, participant offers, external wallets and rollout measurements.
+
+Run `node --test scripts/payswap/validate-roadmap.test.mjs` and `node scripts/payswap/validate-roadmap.mjs` from the repository root after changes.
+
 ## Single-source-of-truth rule
 
 The only authoritative roadmap and status register is `docs/payswap/p0/10-roadmap.md` (linked above as `p0/10-roadmap.md`). Do not maintain duplicate roadmaps in issues, PR descriptions, planning documents, agent memory, project boards or chat. Those systems may contain task-level execution details, but must link back to the canonical milestone and may not alter its scope, order or acceptance criteria.

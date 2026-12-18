@@ -3,11 +3,7 @@
 **Base revision:** `5a67add6314b3f8375e46d01620ea7dbfc3bec95` (PR #170 merge) · **Facts retrieved:**
 2026-12-08 · **Owner:** TL
 
-> **Status: P8 is `in_progress`.** No sandbox call has been made against any provider: there are
-> no credentials in the build environment, so every provider response in the code path so far
-> came from a fake transport. The matrix below is a support/constraint record, not a proof of
-> working writes. Take-over state — what is proven, what is not, and the open owner decisions —
-> is in `docs/payswap/p8/00-takeover.md` on branch `feat/p8-operation-contract` (PR #172).
+> **Interpretation · 18 December 2026.** The [canonical register](../p0/10-roadmap.md#live-delivery-status--single-authoritative-register) owns status. Start with the [takeover](00-takeover.md) and [packaged Windows journeys](windows-payment-journeys.md). The table describes API candidates and conditions. No row authorises a connection or asserts that its Windows journey passed.
 
 This file is the P8 provider matrix the roadmap's P8 section requires before implementation can be
 declared complete. It records, per provider and per write operation: the exact operation ID,
@@ -16,10 +12,7 @@ availability, idempotency and retry behaviour, and the authoritative read-back e
 status of `supported`, `conditional` (with the exact condition) or `unavailable` (with a typed
 reason).
 
-**This document records no acceptance and grants no progress credit.** P8 remains `in_progress`;
-`execution_not_provisioned` remains the honest answer until the write path lands and is proven.
-Every classification here is documentation-derived — **no provider sandbox call has been made**.
-The sandbox is the acceptance truth; where observation contradicts this table, the table is wrong.
+**Evidence rule.** Separate documentation, isolated tests, provider test calls and installed New Task evidence. For each enabled action record provider API version, account class, country, test mode, scope and capability revision, test ID, exact SHA and masked result. Unsupported or unverified actions must return a typed reason. Adapter calls and previous Paystack test observations are useful inputs. Only the complete journey satisfies the roadmap.
 
 Per-fact evidence with quoted sentences and URLs: [`docs/payswap/provider-facts/`](../provider-facts/)
 (`stripe-write.md`, `paypal-write.md`, `paystack-write.md`).
@@ -41,10 +34,7 @@ keep their existing spelling verbatim; writes are new members of the same `<reso
 | `payouts.create` | outbound | `outbound` + beneficiary | yes |
 | `collections.read`, `payment_objects.read`, `transfers.read`, `payouts.read`, `balances.read`, `customers.read`, `disputes.read` | read | `read_scope` | no |
 
-The closed contract, its typed outcomes and its fail-closed pipeline are specified in
-[`operation-contract-v2.md`](operation-contract-v2.md). `collections.confirm` and
-`collections.capture` are kept distinct because only Stripe separates authorization from capture;
-where a provider has no such split the operation is `unavailable`, not silently merged.
+Resolve the effective contract from the checked-out shared schemas. [The original contract](operation-contract-v2.md) records design history. Keep confirmation and capture distinct. PayPal's CAPTURE-intent order completes through `collections.confirm`. Its AUTHORIZE flow needs separate support. Paystack completes at hosted checkout and has no server-side confirm in this contract.
 
 `collections.create` alone never satisfies the provider write floor: it moves no funds.
 
@@ -54,9 +44,9 @@ Identical for the cohort; recorded once and referenced per provider.
 
 | Aspect | Rule |
 |---|---|
-| Store | The existing PSP credential store, key `payswap:psp:<providerId>:<connectionId>:<secretKind>` |
-| Custody | Windows DPAPI-backed secure storage; the secret is decrypted in the host process only |
-| Who may read | The provider adapter, immediately before the HTTP call. Never the agent, the model, the plugin, the renderer, the evidence ledger or a log |
+| Store | Windows custodian, pinned to the selected connection, account, credential revision, principal and mode |
+| Custody | Submit typed requests through the Windows broker. No legacy secret-store fallback or generic authenticated HTTP. |
+| Who may read | The custodian alone handles secret material on Windows. Adapter, plugin, renderer, model and ledger receive no raw secrets. |
 | Exposure | No secret in tool results, evidence payloads, error messages, screenshots or CI output |
 | Rotation | Connection revoke deletes the secret first-class; a revoked connection can never produce a write |
 
@@ -69,7 +59,8 @@ unused for creating transfers/payouts for over 180 days can be limited.
 
 | Operation | Status | Endpoint | Permission | Sandbox |
 |---|---|---|---|---|
-| `collections.create` | supported | `POST /v1/payment_intents` | PaymentIntents: Write | test mode (`sk_test_…`) |
+| `collections.create` | automatic hosted collection | `POST /v1/checkout/sessions` | Verify Checkout creation and read-back, PaymentIntent and charge lookup | single test merchant, automatic card capture |
+| `collections.create` | separate manual path | `POST /v1/payment_intents` | PaymentIntents write access | test mode |
 | `collections.confirm` | supported | `POST /v1/payment_intents/{id}/confirm` | PaymentIntents: Write | test mode |
 | `collections.capture` | conditional — intent must be `capture_method=manual` / status `requires_capture` | `POST /v1/payment_intents/{id}/capture` | PaymentIntents: Write | test mode |
 | `refunds.create` | supported | `POST /v1/refunds` | Refunds: Write | test mode |
@@ -78,10 +69,11 @@ unused for creating transfers/payouts for over 180 days can be limited.
 
 | Operation | Eligibility, amount, currency, beneficiary, fee constraints | Idempotency & retry | Read-back evidence |
 |---|---|---|---|
-| `collections.create` | amount in minor units; currency supported by the connected account; `capture_method` decides whether confirmation will settle; no beneficiary; fee is provider pricing on the account, not disclosed per-intent at create | `Idempotency-Key` header; retained **at least 24 h**, then prunable and a reuse **executes a new request**; `409` while in flight; same key + different params errors | `GET /v1/payment_intents/{id}` → `status`, `amount_received` |
+| `collections.create` automatic | Card payment, one line and quantity, approved amount and currency, no guessed recipient | Stable operation and Stripe idempotency key. Persist Session before delivering any URL. | `GET /v1/checkout/sessions/{id}`, linked PaymentIntent and charge. Check exact account, test flag, object, metadata and paid amount. |
+| `collections.create` manual | Separate authorisation and capture where eligible | Same key discipline within the documented retention window | `GET /v1/payment_intents/{id}` and verified charge. An authorisation alone is unpaid. |
 | `collections.confirm` | `automatic` → `succeeded` (settles); `manual` → `requires_capture` (**authorization only, not settlement**); uncaptured intents expire (7 days by default) | as above | `GET /v1/payment_intents/{id}`; charge `captured` / `amount_captured` |
 | `collections.capture` | amount may be less than authorized (partial capture); `amount_received` is the settled figure | as above | `GET /v1/payment_intents/{id}` → `status=succeeded`, `amount_received` |
-| `refunds.create` | partial refunds allowed; refund can sit `pending` when the platform's available balance cannot cover it — card refunds wait for balance, other methods fail | as above | `GET /v1/refunds/{id}` → `status`, `failure_reason` |
+| `refunds.create` | Resolve Session → PaymentIntent → captured charge. Bind explicit partial amount and recheck capacity across all refund pages. | Separate approval and stable key under charge reservation | `GET /v1/refunds/{id}`, amount, currency, charge and state. Hold pending outcomes. |
 | `transfers.create` | `destination` = connected account; amount in minor units; currency must match the connected account's settlement currency; **the create response has no status field** | as above | `GET /v1/transfers/{id}` → `balance_transaction`, `reversed`, `amount_reversed`, `destination_payment` |
 | `payouts.create` | amount ≤ available balance (else `Insufficient Funds`); minimum payout typically one base unit; created `pending` by design | as above | `GET /v1/payouts/{id}` → `status` (`pending`/`in_transit`/`paid`/`failed`/`canceled`), `arrival_date`, `failure_code` |
 
@@ -95,14 +87,14 @@ states no condition, so both are recorded as listed.
 |---|---|---|---|---|
 | `collections.create` | supported | `POST /v2/checkout/orders` | `https://uri.paypal.com/services/payments/payment` + `…/orders/deprecating-jssdk-migration-for-limited-merchants` | `api-m.sandbox.paypal.com`, sandbox business + personal accounts |
 | `collections.confirm` | supported | `POST /v2/checkout/orders/{id}/capture` | same two scopes | sandbox |
-| `collections.capture` | conditional — only for orders created with `intent=AUTHORIZE` | `POST /v2/payments/authorizations/{id}/capture` | `…/payments/payment` (authorization family) | sandbox |
+| `collections.capture` | unavailable on the reviewed CAPTURE adapter, conditional on separate AUTHORIZE support | `POST /v2/payments/authorizations/{id}/capture` | `…/payments/payment` (authorization family) | sandbox |
 | `refunds.create` | supported | `POST /v2/payments/captures/{capture_id}/refund` | `https://uri.paypal.com/services/payments/refund` | sandbox |
 | `transfers.create` | **unavailable** — PayPal has no connected-account transfer concept; outbound money is Payouts. Typed reason: `operation_not_supported_by_provider` | — | — | — |
 | `payouts.create` | conditional — verified business account with Payouts **activated**, supported country, sufficient/auto-funded balance | `POST /v1/payments/payouts` | `https://uri.paypal.com/payments/payouts` | sandbox; **`recipient_type=PHONE` is unsupported in sandbox** |
 
 | Operation | Eligibility, amount, currency, beneficiary, fee constraints | Idempotency & retry | Read-back evidence |
 |---|---|---|---|
-| `collections.create` | `intent=CAPTURE` or `AUTHORIZE`; amount/currency per order schema; no funds move; beneficiary not used | `PayPal-Request-Id` on **every** POST — omitting it makes PayPal **duplicate the request**; retention **NOT STATED** for Orders v2 | `GET /v2/checkout/orders/{id}` → order `status` **and** `purchase_units[].payments.captures[].status` (an order `COMPLETED` can mean authorized, captured or declined) |
+| `collections.create` | `intent=CAPTURE` for this journey; amount/currency per order schema; no funds move; beneficiary not used | `PayPal-Request-Id` on **every** POST — omitting it risks duplicate submission; retention **NOT STATED** for Orders v2 | `GET /v2/checkout/orders/{id}` → order `status` **and** `purchase_units[].payments.captures[].status` (an order `COMPLETED` can mean authorized, captured or declined) |
 | `collections.confirm` | capture may return `201` with details, `200` on replay, or `202` asynchronous; capture `PENDING` is first-class with `status_details.reason` (`ECHECK`, `PENDING_REVIEW`, …) | as above; a replay returns the **current** status, not the original | `GET /v2/payments/captures/{id}` → `status`, `status_details.reason` |
 | `collections.capture` | only after an `AUTHORIZE`-intent order and its authorization; partial capture supported per authorization | as above | `GET /v2/payments/captures/{id}` |
 | `refunds.create` | partial refunds supported; refund may move to `PENDING` or `FAILED` after creation | `PayPal-Request-Id`; retention **NOT STATED** | `GET /v2/payments/refunds/{id}` → `status` |
@@ -120,7 +112,7 @@ account-wide, and therefore as the highest-blast-radius credential in the cohort
 | `collections.confirm` | **unavailable** — no server-side confirmation; completion happens in the customer's checkout and only `verify` speaks authoritatively. Typed reason: `operation_not_supported_by_provider` | — | — | — |
 | `collections.capture` | **unavailable** — no authorization/capture split. Typed reason: `operation_not_supported_by_provider` | — | — | — |
 | `refunds.create` | supported | `POST /refund` | account-wide secret key | test mode |
-| `transfers.create` | supported | `POST /transfer` (`source: balance`) | account-wide secret key | test mode; requires a funded test balance and an existing recipient. **Test transfers always return `success`** — the sandbox proves the call shape, never processing, failure or reversal. A **starter business** is refused at the account level (HTTP 400, live 2026-12-12), so on one the sandbox proves the call shape and the typed refusal, never a settlement |
+| `transfers.create` | conditional on eligible business | `POST /transfer` (`source: balance`) | account-wide secret key | test mode; requires a funded test balance and an existing recipient. **Test transfers always return `success`** — the sandbox proves the call shape, never processing, failure or reversal. A **starter business** is refused at the account level (HTTP 400, live 2026-12-12), so on one the sandbox proves the call shape and the typed refusal, never a settlement |
 | `payouts.create` | **unavailable** — no payout object distinct from a transfer to your own recipient. Typed reason: `operation_not_supported_by_provider` | — | — | — |
 
 | Operation | Eligibility, amount, currency, beneficiary, fee constraints | Idempotency & retry | Read-back evidence |
@@ -149,22 +141,21 @@ and a worker may not introduce a new code.
 
 ## 7. Idempotency and retry windows
 
-| Provider | Carrier | Documented retention | Maximum safe retry |
-|---|---|---|---|
-| Stripe | `Idempotency-Key` header | at least 24 h | 24 h |
-| PayPal payouts | `PayPal-Request-Id` + `sender_batch_id` | 30 days | 30 days |
-| PayPal orders / refunds | `PayPal-Request-Id` | **NOT STATED** | 24 h (conservative cap) |
-| Paystack | none — unique `reference` | no stated expiry | 24 h (conservative cap) |
+| Provider | Carrier | Recovery rule |
+|---|---|---|
+| Stripe | `Idempotency-Key` | Keys can be pruned after 24 hours. Read back first. Never rely on a key indefinitely. |
+| PayPal payouts | Supported request key and `sender_batch_id` | Read the original batch and each item. Verify retention against the exact endpoint. |
+| PayPal orders and refunds | `PayPal-Request-Id` | Verify the endpoint-specific guarantee. No assumed retry window. |
+| Paystack transactions and transfers | Stable provider `reference` | Query the original reference. A duplicate reference is not proof of failure. |
+| Paystack refunds | No documented client deduplication key | Never automatically resubmit an ambiguous refund. Resolve the original transaction and refund evidence or escalate. |
 
-A retry past the retention window is not a retry: it is a **second financial effect**. The host
-owns the attempt counter (P7's saga and grant tuple) and must refuse past the window rather than
-resubmit.
+P7 owns attempt identity, reservations and recovery. Unknown outcomes block a second dispatch. A provider retention claim alone cannot authorise retries.
 
 ## 8. What this document does not claim
 
 | Not claimed | Why |
 |---|---|
-| Any sandbox observation | No call has been made from this environment; credentials are not available to the TL |
+| That a sandbox response proves the installed product | Link each test-mode observation to the exact operation and keep the Windows proof separate. |
 | That every conditional row is reachable in your sandbox | Stripe Connect, PayPal Payouts activation and Paystack balance seeding all depend on account state |
 | Provider webhook handling | Read-back is specified as the authoritative path; webhooks are recorded as an alternative where documented, and duplicate-webhook handling remains unproven |
 | Live-money behaviour | The operator live gate is closed and remains closed |

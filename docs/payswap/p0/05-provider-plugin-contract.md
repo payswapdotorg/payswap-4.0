@@ -33,12 +33,12 @@ I verified the following surfaces in this worktree at `a9fe401`. Another P0 work
 
 ## 2. Two adapter topologies, one contract
 
-The contract is transport-agnostic; two conforming topologies:
+Two distribution paths share one host-controlled execution contract under the [canonical roadmap](10-roadmap.md) and [provider admission specification](../p9/provider-admission.md).
 
-1. **First-party in-process adapter (P0, money-critical):** TypeScript modules in `packages/services/src/payswap/providers/<providerId>/`, running inside the desktop/web **host process** (where `packages/services` services already run). The execution authority calls them directly. No IPC hop on the money path; full static typing; contract enforced by shared zod schemas.
-2. **Third-party plugin-shipped adapter (P1, reach):** a plugin whose `plugin.json` declares `mcpServers` exposing the same JSON tool contract (`payswap_*` tool names, §10) over stdio/http. Subject to the existing workspace trust review (declaration digest), plus PaySwap capability-schema version checks. **Money movement through third-party adapters is out of P0 scope** until the acceptance suite (§12) can prove the boundary remotely.
+1. **First-party adapters** live in `packages/services/src/payswap/providers/<providerId>/`. The trusted host selects them, uses closed shared schemas and invokes the existing P7 authority. On Windows the custodian owns secrets and authenticated egress.
+2. **User-added providers** begin as data-only requests for reviewed operation profiles. Local import permits offline inspection and synthetic data. Publisher provenance, independent PSP verification, a signed host policy, account consent and operation-specific conformance are separate checks. No third-party plugin gains a direct financial MCP tool, credential, generic network access, spending authority or settlement control. Plugin installation and hook admission do not grant financial permissions.
 
-Rationale: ZCode's model-provider stack keeps first-party providers in trusted packages (`packages/provider`, `packages/provider-node`, `packages/services/src/model-provider/`) while plugins extend via MCP; PaySwap mirrors that split — trusted first-party adapters for money movement, plugin surface for distribution/extension later.
+The examples below describe logical interfaces. For community packages the trusted host implements the interfaces. A definition requests named capabilities only. Any executable extension requires a separate reviewed isolation design. Never load untrusted provider code in the host process.
 
 ---
 
@@ -321,13 +321,9 @@ All eight green for a provider ⇒ that provider's adapter may request live-mode
 
 ---
 
-## 13. Open questions for the TL (contract level)
+### 12.1 Provider integration decisions
 
-1. **Third-party adapter timeline** — is P1 MCP-topology adapter distribution in scope for the mission, or do we declare first-party-only for the foreseeable horizon?
-2. **Credential-entry-in-conversation UX** — when an operator says "connect my Stripe" in the New Task flow, do we open the settings surface (safe, existing patterns) or design an in-conversation credential attachment flow (new interaction contract)? P0 recommendation: settings surface + deep-link from conversation.
-3. **PayPal payouts-permission probing** — probing capabilities on a sandbox vs live app may differ; do we accept "live evidence collected at live-mode-gate time" as the first live capability record?
-4. **Webhook ingress topology** — desktop P0 runs poll-based reconciliation (doc 06 §2.10); confirm no desktop-local webhook listener is wanted for P0.
-
+Use [the Windows procedure](../p8/windows-payment-journeys.md) and [admission rules](../p9/provider-admission.md). Settings owns credential entry. Conversation may open Settings. A sandbox capability cannot prove a live one. Verify PayPal Payouts separately. Desktop recovery uses authenticated refresh on startup or explicit user action. Unattended processing requires independently reviewed ingress and authenticated evidence. Third-party distribution follows the payment-only catalogue design above.
 
 ---
 
