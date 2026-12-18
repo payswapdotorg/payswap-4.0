@@ -28,8 +28,14 @@
  * 5.0.0（J-FIX-2）：reversal 类（refunds.create）新增事务级权威 —— 三个新拒绝码
  * （transaction_binding_missing / transaction_binding_invalid /
  * refund_exceeds_remaining）+ 门的事务绑定裁决段。新拒绝码 = major。
+ * 5.2.0（journey 2026-12-14，STEP C）：意图编译器按 kind 分域对手方要求 ——
+ * collect（自收款）无对手方：recipientId 非物质字段、编译产物可无 recipient 块、
+ * eligibilityQuery 可无 recipientKind 约束、compiled summary 的 recipientId 投影
+ * 可为 null（自收款的对手方 = 发送方记录自身 —— J-FIX-3 操作类权威同一法律）。
+ * 显式提名对手方仍必须 verified 证据（逐字不变）。仅新增语义（旧可编译 intent
+ * 形状不变）= minor。
  */
-export const PAYSWAP_OPERATION_CONTRACT_VERSION = "5.1.0" as const;
+export const PAYSWAP_OPERATION_CONTRACT_VERSION = "5.2.0" as const;
 export type PayswapOperationContractVersion = typeof PAYSWAP_OPERATION_CONTRACT_VERSION;
 
 export const PAYSWAP_PSP_PROVIDERS = ["stripe", "paypal", "paystack"] as const;
