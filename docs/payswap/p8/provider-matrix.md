@@ -1,4 +1,6 @@
-# P8 — provider operation matrix (read/write MVP)
+# P8 — provider operation matrix for the full cohort
+
+For the [first Windows MVP](../p0/10-roadmap.md#first-windows-mvp) prove the operations on one chosen path. Use this matrix for capability decisions. Missing access to another provider cannot block that build. The full cohort applies to [P8 closure](../p0/10-roadmap.md#full-p8).
 
 **Base revision:** `5a67add6314b3f8375e46d01620ea7dbfc3bec95` (PR #170 merge) · **Facts retrieved:**
 2026-12-08 · **Owner:** TL

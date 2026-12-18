@@ -1,5 +1,7 @@
 # New Task payment journeys on Windows
 
+> **First build.** Use the [first Windows MVP decision](../p0/10-roadmap.md#first-windows-mvp) and the [blocker procedure](00-takeover.md#when-progress-stops). Choose one eligible path. Prove the shared safeguards and that path through payment, reconciliation and restart. Refunds, payouts, additional providers and combined scenarios below guide full P8 work after delivery.
+
 Procedures for [the P8 decision](../p0/10-roadmap.md#p8--unified-psp-operations-workspace-and-money-movement-control-surface). See [takeover](00-takeover.md) for setup and evidence, [provider matrix](provider-matrix.md) for endpoint constraints and [examples](../customer-journeys.md) for customer roles. This file translates the 18 December 2026 Stripe investigation and provider research into reproducible engineering tasks.
 
 ## One durable verdict
@@ -77,6 +79,8 @@ sequenceDiagram
 - Close the merchant desktop. Pay this exact Session using Stripe test data on a second device with no PaySwap client. Verify a neutral return page works even if the buyer never returns. On startup and explicit refresh retrieve the Session, check exact type, ID, test flag, account, operation metadata, paid status, amount and currency. Expand or fetch the linked `pi_` at `GET /v1/payment_intents/{id}`, then its `latest_charge` at `GET /v1/charges/{id}`. Verify the reverse link, successful capture, amount and merchant. Persist the typed relationship. Show one paid receipt after restart.
 - Fix `payswap-stripe-write-live-conformance.test.ts` where the automatic flow expects a `pi_` and moves on to a different manual payment. Keep manual coverage distinct. The direct-decision harness also bypassed the actual button and read grants by hand. Neither approach proves this journey.
 
+**Full P8 follow-up after the first build**
+
 > Refund $5 of the $25 Stripe payment I just received.
 
 Resolve an owned paid receipt. If ambiguous, show masked candidates and ask which one. The reversal returns through the original payment method. Never ask for an unrelated recipient or serialize a Session as a PaymentIntent. Read the verified charge and **every page** of `GET /v1/refunds?charge={id}`. Correlate pending reservations to avoid counting one twice. Display the original charge, explicit partial amount 500 minor units and capacity. Refuse a missing amount, changed target or concurrent over-refund.
@@ -93,6 +97,8 @@ Use separate sandbox buyer and seller identities. Verify seller ID, scopes, repo
 
 Retrieve `GET /v2/checkout/orders/{id}`. Verify order, payee, currency, approved amount and state. Require exact seller approval. In this adapter `collections.confirm` maps to `POST /v2/checkout/orders/{id}/capture`. Never use the deferred AUTHORIZE flow for this case. Retrieve the actual capture at `GET /v2/payments/captures/{id}`, verify its order relationship and completed amount. If pending or timed out, query both objects and retain the hold.
 
+**Full P8 follow-up after the first build**
+
 > Refund USD 8 of shipping from that capture.
 
 Approve separately, check remaining capacity and call `POST /v2/payments/captures/{capture_id}/refund`. Verify the original capture and `GET /v2/payments/refunds/{id}` before showing **USD 32 refundable**. Test mismatched order or payer, stale links, lost capture reply, duplicate refund and late reporting. Each distinct POST gets its own stable supported key.
@@ -104,6 +110,8 @@ Approve separately, check remaining capacity and call `POST /v2/payments/capture
 Verify the business, allowed currency, balance, activity, channel and operation entitlement. Require trusted payer email and a unique stable transaction reference. The reviewed runtime returned no Paystack write capability evidence. Define a reviewed operation-specific evidence source and expiry, with refusal on unknowns. Never infer access from possession of a secret. The earlier starter business refused transfers. Use an eligible test business for the positive case.
 
 Map `collections.create` to `POST /transaction/initialize` with 50000 minor units. Open the protected `authorization_url` and let the payer complete a supported test method. The payer authenticates privately. No server-side confirm operation. Retrieve `GET /transaction/verify/{reference}`. Match verified business context, test environment, reference, transaction ID, currency, amount and successful payment state. Treat unpaid or abandoned checkout as unresolved until verified. A screenshot, redirect or duplicate reference cannot establish payment.
+
+**Full P8 follow-up after the first build**
 
 > Return GHS 100 against that booking.
 

@@ -1,6 +1,6 @@
 # ZCode
 
-> PaySwap 4.0 开发入口 · [唯一正式路线图](docs/payswap/p0/10-roadmap.md) · [Windows 技术负责人交接](docs/payswap/p8/00-takeover.md) · [用户场景](docs/payswap/customer-journeys.md)
+> PaySwap 4.0 开发入口 · [先交付一条可用的 Windows 支付路径](docs/payswap/p0/10-roadmap.md#first-windows-mvp) · [唯一正式路线图](docs/payswap/p0/10-roadmap.md) · [Windows 技术负责人交接](docs/payswap/p8/00-takeover.md) · [用户场景](docs/payswap/customer-journeys.md)
 
 <div align="center">
   <img src="public/logo/icons/1024x1024.png" alt="ZCode" width="128" height="128" />

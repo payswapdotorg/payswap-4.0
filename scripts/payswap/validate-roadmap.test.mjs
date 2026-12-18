@@ -3,6 +3,7 @@ import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { nextAction } from "./mvp-next.mjs";
 import { validateRoadmap } from "./validate-roadmap.mjs";
 
 const milestones = ["P1", "P2-Linux", "P2-Windows", "P3", "P4", "P5", "P6", "P7", "P8", "P9"];
@@ -30,7 +31,8 @@ function fixture() {
   };
   const headings = milestones.map((id) => {
     const refs = (links[id] ?? []).map((path) => `[test](../${path})`).join(" ");
-    return `### ${id} — Example milestone\n${refs}`;
+    const scope = id === "P8" ? "#### First Windows MVP\nTest journey.\n#### Full P8\nCohort.\n" : "";
+    return `### ${id} — Example milestone\n${scope}${refs}`;
   }).join("\n");
   const rows = milestones.map((id) => `| ${id} — Example milestone | not_started | fixture |`).join("\n");
   writeFileSync(
@@ -125,4 +127,44 @@ test("keeps the takeover and implementation links attached to their own mileston
   writeFileSync(path, original);
   rmSync(join(docs, "p8", "windows-payment-journeys.md"));
   assert.ok(validateRoadmap(root).some((issue) => issue.includes("windows-payment-journeys.md")));
+});
+
+test("keeps a distinct MVP release inside P8 before full cohort acceptance", (t) => {
+  const { root, docs } = productFixture(t);
+  const path = join(docs, "p0", "10-roadmap.md");
+  const original = readFileSync(path, "utf8");
+  for (const changed of [
+    original.replace("#### First Windows MVP", "#### Other work"),
+    original.replace("#### Full P8", "#### Other work"),
+    original.replace("#### First Windows MVP", "#### Full P8\n#### First Windows MVP"),
+  ]) {
+    assert.notEqual(changed, original);
+    writeFileSync(path, changed);
+    assert.ok(validateRoadmap(root).some((issue) => issue.includes("First Windows MVP")));
+  }
+});
+
+test("prefer a demonstrably shorter path and skip provider-only blockers", () => {
+  assert.equal(nextAction([]).provider, "stripe");
+  assert.equal(nextAction(["stripe=blocked", "paystack=read"]).provider, "paystack");
+  assert.equal(nextAction(["stripe=stalled", "paypal=card"]).provider, "paypal");
+  assert.equal(nextAction(["stripe=read", "chain=card"]).provider, "chain");
+  assert.equal(nextAction(["paypal=read", "stripe=read"]).provider, "stripe");
+  assert.equal(nextAction(["stripe=blocked", "paypal=blocked", "paystack=blocked"]).action, "unblock");
+});
+
+test("an unresolved write or shared failure takes precedence over new attempts", () => {
+  assert.equal(nextAction(["--shared", "stripe=card"]).action, "shared");
+  assert.equal(nextAction(["paystack=pending", "paypal=card", "--shared"]).action, "recover");
+  assert.equal(nextAction(["--uncertain", "stripe=blocked"]).action, "recover");
+  assert.equal(nextAction(["chain=pending", "paypal=restarted"]).action, "recover");
+  assert.equal(nextAction(["stripe=paid", "paypal=card"]).action, "restart");
+  assert.equal(nextAction(["paystack=restarted"]).action, "review");
+});
+
+test("no arbitrary arguments, duplicate providers or self-certified releases", () => {
+  for (const args of [["stripe=live"], ["other=paid"], ["stripe=read", "stripe=blocked"],
+    ["chain=untried"], ["--force"], ["stripe=complete"], ["stripe=paid=other"]]) {
+    assert.throws(() => nextAction(args), /Invalid input/);
+  }
 });

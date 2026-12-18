@@ -86,6 +86,8 @@ App 业务单测已退役，不新增或恢复 App 业务单测 test/spec 或 `c
 
 ## PaySwap 4.0 — mandatory product roadmap governance
 
+**Start every Windows TL session from the [first working release decision](docs/payswap/p0/10-roadmap.md#first-windows-mvp) and the canonical register.** While the first build is outstanding, ship the shortest safe end-to-end path on one eligible provider or test rail. Resume the last verified action in the installed app. Apply the [blocker procedure](docs/payswap/p8/00-takeover.md#when-progress-stops) after two attempts without new evidence or immediately on unavailable access. A shared fault requires a shared fix. An unresolved submission requires recovery. Do not wait for the rest of P8, P9, refunds or another provider before delivering this build. This never permits fake completion or live money.
+
 PaySwap product work is governed by the repository artifacts below; read them before planning or changing PaySwap behavior:
 
 1. `docs/payswap/README.md` — authority and document navigation.

@@ -34,6 +34,8 @@ Do not create another P1–P9 roadmap, status dashboard or shadow acceptance mat
 
 ## 3. Team operating model
 
+**During the [first Windows MVP](p0/10-roadmap.md#first-windows-mvp), keep one customer payment in focus.** Start from the [Windows takeover](p8/00-takeover.md) and last verified action. Each change must unblock the chosen path, prove its safety or deliver the build. Stop repeating failures under the [blocker procedure](p8/00-takeover.md#when-progress-stops). Preserve successful evidence. Delegate only genuinely independent work on this path. One TL can own the entire loop. Do not wait to form a team, commission another general review, work through the whole catalogue or build unused infrastructure.
+
 The TL is accountable for integration, interfaces, dependency ordering, acceptance evidence, status updates and automatic advancement. Use three concurrent workers where parallel work is real:
 
 - **Worker A — Trust/runtime/participant authority:** broker, process identity, peer verification, sessions, server principals, payment-participant identity/consent, per-principal authorization and delegation boundaries.
@@ -138,7 +140,7 @@ Do not implement a shortcut broker that accepts token-only trust for money. Do n
 
 The following is an execution checklist, not a second definition of milestone scope. Use the corresponding acceptance section in the canonical roadmap as the release gate.
 
-- **P2-Windows — Stripe read-only vertical (Windows MVP closure):** P2-Windows is complete on the merged native-Windows evidence recorded in the canonical roadmap. Preserve its no-write tool surface, DPAPI secure-storage and five-stage/13-step acceptance evidence. Do not reopen it for optional hardening during P1–P9; address only an immediate issue that makes the enabled Windows path unsafe.
+- **P2-Windows — Stripe read-only vertical (P2 closure):** P2-Windows is complete on the merged native-Windows evidence recorded in the canonical roadmap. Preserve its no-write tool surface, DPAPI secure-storage and five-stage/13-step acceptance evidence. Do not reopen it for optional hardening during P1–P9; address only an immediate issue that makes the enabled Windows path unsafe.
 - **P2-Linux — post-P9 follow-on:** TL2's Linux implementation and native five-stage acceptance are paused until after P9. Preserve the current branch, partial results and historical Linux evidence. Linux CI regression jobs may continue, but they do not authorize more Linux implementation or make P2-Linux a gate for P3–P9. Resume the remaining native Linux acceptance after the Windows MVP completes P9.
 - **P3 — Paystack/PayPal plus protocol contracts:** run the P2 provider contract separately for each provider; test actual authentication, onboarding, beneficiary and read-back models. Freeze the distinct PaymentProtocolAdapter contract and dated AP2/x402/MPP facts; record Visa/Mastercard initiatives as partner-dependent until source/spec/access exists. No provider writes, credentials in agents, or live transfers.
 - **P4 — Payment-party capability graph, PSP operations and money-movement intent:** test evidence-backed sender/recipient/participant rails, connected-account capabilities, provider-supported payment operation schemas, intent compilation, eligibility, unknown/stale evidence, and route constraints. Keep PSP, participant and protocol evidence distinct; no general agent/service catalog.
@@ -149,6 +151,8 @@ The following is an execution checklist, not a second definition of milestone sc
 - **P9 — Wider payment network and launch readiness:** expand PSPs, rails and corridors only after capability, authorization, failure, participant-consent and reconciliation conformance. Verify Ghana and each corridor's legal perimeter, PSP capabilities, cash/offline rail boundaries and licensed-partner obligations. Verify monitoring, incident response, audit export, revocation and rollback; no unsupported network or production certification claims.
 
 ## 9. Phase exit, evidence and automatic advancement
+
+The first installable MVP is an interim release inside P8. Record its artifact and evidence in the canonical P8 row. The entire milestone exit below applies to advancing to P9. Never mark P8 complete on one provider or withhold the first verified release pending full P8.
 
 For each milestone, the TL prepares an evidence record in the PR description (not a duplicate roadmap). It must include:
 - Canonical milestone ID and the exact acceptance criteria being closed.
@@ -183,6 +187,6 @@ The TL then starts the next milestone automatically. Do not wait for a user resp
 - A successful typecheck, lint, unit/engineering test or mock integration cannot substitute for browser, provider, security, cross-platform or settlement acceptance that the roadmap explicitly requires.
 - Report precisely what is implemented, what has passed, what has been skipped and what remains. Do not call a scaffold a milestone.
 
-## 11. Definition of final product
+## 11. First delivery and full product
 
-The first shipped product is the **native Windows MVP**: one payment-centric multi-agent ZCode harness backed by the single non-custodial PaySwap financial core, with P1–P9 completed against the Windows product and its native release gates. P2-Linux, Darwin packaging and the explicitly deferred non-blocking hardening backlog follow after P9; they do not gate the Windows MVP. This sequencing does not silently enable live money: activation remains a separately operator-controlled action after the complete provider, beneficiary, delegated-mandate, authorization, execution, ledger, recovery and reconciliation acceptance suite passes.
+Ship the first tested Windows installer as soon as [the first Windows MVP](p0/10-roadmap.md#first-windows-mvp) passes. Keep working automatically on further providers, refunds and the remaining [full P8 criteria](p0/10-roadmap.md#full-p8), then P9. P2-Linux, Darwin packaging and deferred hardening remain after P9. The existing non-custodial architecture, controlled approvals and production activation restrictions apply at every release.
