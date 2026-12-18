@@ -311,6 +311,17 @@ import {
 } from "@zcode/shared/payswap";
 import { createStripeWriteAdapter, CUSTODIAN_SECRET_MARKER } from "@zcode/services/node";
 import { createStripeWriteCustodianApiClient } from "./payswap/stripeWriteCustodianTransport.js";
+import {
+  buildPayswapCustomerActionCardPayload,
+  PAYSWAP_DESKTOP_CUSTOMER_ACTION_CHANNEL,
+  type PayswapCustomerActionDesktopEvent,
+} from "@zcode/shared/payswap";
+import { createPayswapProviderReadBackPort } from "@zcode/services/node";
+import {
+  installPayswapCustomerActionIpc,
+  payswapCustomerActionSystemPort,
+} from "./payswap/customerActionIpc.js";
+import { projectPayswapCustomerActionStartupBanners } from "./payswap/customerActionPush.js";
 import { buildPayswapReaderBridgeSpawnOptions } from "./payswap/readerBridgeSpawnOptions.js";
 // J-FIX-16（§4 首收款 host 落地面）：Checkout 托管页支付完成后的 app 落点 ——
 // scheme privileged 注册并入下方同一次调用；ready 后安装 handler；
@@ -2260,6 +2271,122 @@ app.whenReady().then(async () => {
     now: () => new Date().toISOString(),
     recipientRegistry: payswapRecipientRegistry,
   });
+  // J-MVP-3（Fix D）：customer 动作的受信投影推送端口（cardPush 同模式 —— main
+  // 是投影的单一来源；renderer 只渲染推送，状态权威在 durable 表 + 对账裁决）。
+  const payswapCustomerActionPushPort = {
+    sendTo(webContentsId: number, event: PayswapCustomerActionDesktopEvent): void {
+      const target = webContents.fromId(webContentsId);
+      if (target && !target.isDestroyed()) {
+        target.send(PAYSWAP_DESKTOP_CUSTOMER_ACTION_CHANNEL, event);
+      }
+    },
+  };
+  // J-MVP-3：open/copy 通道（renderer 请求系统浏览器打开/复制链接 —— main 每次现走
+  // 允许表裁决；renderer 输入永不信任）。
+  installPayswapCustomerActionIpc({
+    ipcMain,
+    openExternal: payswapCustomerActionSystemPort.openExternal,
+    writeClipboard: payswapCustomerActionSystemPort.writeClipboard,
+  });
+
+  // J-MVP-2（Fix B）+ J-MVP-3（Fix D）：Stripe 写适配层的生产注册表（写宿主链与
+  // 启动对账共用同一构造 —— 恰一注册面）。
+  const buildPayswapWriteAdapterRegistry = () => {
+    const registry = createPayswapProviderAdapterRegistry();
+    // Windows 托管模式 = Stripe 写腿经 SYSTEM custodian 代理（标记路由 transport +
+    // 槽元数据环境判定 —— 凭据永不物化进 main；缺陷根因 = 旧 resolveCredential 走
+    // legacy 凭据读，托管模式下该文件从未持有密钥，真实写腿在派发瞬间 fail-closed
+    // 抛错）。legacy 平台 = 既有凭据服务读。
+    const stripeWriteCustodianActive = custodianProvisioning.state === "active";
+    const stripeWriteCustodianBridge =
+      custodianProvisioning.state === "active" ? custodianProvisioning.bridge : null;
+    registry.register(
+      createStripeWriteAdapter({
+        // J-FIX-16：Checkout 托管页支付完成后的 app 落点（payswap-checkout://
+        // return?session={CHECKOUT_SESSION_ID} —— shared 单一事实源构造；协议
+        // handler 已在 defaultSession 安装）。缺席 = typed
+        // customer_checkout_landing_unprovisioned（法则保留）。
+        collectionSuccessUrl: buildPayswapCheckoutReturnSuccessUrl(),
+        // 托管模式 = 标记占位符（真实 Bearer 在 SYSTEM 服务内按槽补）；环境判定来自
+        // 托管自有凭据权威元数据（describe —— push 时服务按收下的明文分类；
+        // unknown/缺席 = 凭据诚实缺席，绝不推断）。legacy 平台 = 既有凭据服务
+        // fail-closed 读（行为逐字不变）。
+        resolveCredential: async (slot) => {
+          const storageKey = payswapPspSecretCredentialKey(
+            "stripe",
+            slot.connectedAccountId,
+            "api-key",
+          );
+          if (stripeWriteCustodianBridge !== null) {
+            const described = await stripeWriteCustodianBridge.describe(storageKey);
+            if (
+              described.kind !== "described" ||
+              described.metadata.credentialClass === "unknown" ||
+              described.metadata.mode === null
+            ) {
+              return null;
+            }
+            return `${described.metadata.mode === "live" ? "sk_live" : "sk_test"}_${CUSTODIAN_SECRET_MARKER}:${storageKey}`;
+          }
+          return createCredentialService().load(storageKey);
+        },
+        ...(stripeWriteCustodianActive
+          ? {
+              apiClient: createStripeWriteCustodianApiClient({
+                bridge: custodianProvisioning.bridge,
+              }),
+            }
+          : {}),
+        resolveAccount: (idempotencyKey) => {
+          const plan = payswapConnectionsInstallation.runtime.durableState.plannedOperations.lookup(idempotencyKey);
+          return plan === null
+            ? null
+            : {
+                connectedAccountId: plan.connectedAccountId,
+                providerAccountId: plan.providerAccountId,
+                environment: plan.environment,
+              };
+        },
+        // J-FIX-19/§2 + J-MVP-3（Fix D）：customer 动作的 durable 持久化半（0007
+        // 迁移）+ 受信投影推送 —— provider 产生的 checkout 动作（validate 过的
+        // closed record）按幂等键锚定入表，并立即呈现在受信主窗口（「等待支付」
+        // 卡，Open checkout / Copy payment link）。URL 永不进 agent 面（wire 只带
+        // actionId）。持久化故障绝不放大提交（adapter 的 sink 法则：抛错 = 动作未
+        // 持久化，提交照常）；推送失败静默（重启投影可重建）。
+        customerActionSink: (action) => {
+          const put = payswapConnectionsInstallation.runtime.durableState.customerActions.put({
+            action,
+            createdAt: new Date().toISOString(),
+          });
+          if (put.status !== "recorded") return;
+          // 卡面金额 = durable 规划表的提交金额（规划入册先于 saga 派发 —— sink
+          // 运行时该行已在册；与启动投影同一事实源）。
+          const plan = payswapConnectionsInstallation.runtime.durableState.plannedOperations.lookup(
+            action.operationRef.idempotencyKey,
+          );
+          if (plan === null || plan.amount === null) return;
+          const built = buildPayswapCustomerActionCardPayload({
+            action,
+            status: "awaiting_payment",
+            amount: plan.amount,
+          });
+          if (!built.ok) return; // fail-closed：校验拒绝的 URL 绝不呈现。
+          const trusted = getApplicationWindowsExcludingCuaIndicator()[0];
+          const trustedWebContentsId =
+            trusted !== undefined && !trusted.webContents.isDestroyed()
+              ? trusted.webContents.id
+              : null;
+          if (trustedWebContentsId !== null) {
+            payswapCustomerActionPushPort.sendTo(trustedWebContentsId, {
+              kind: "payswap-customer-action-issued",
+              payload: built.payload,
+            });
+          }
+        },
+      }),
+    );
+    return registry;
+  };
   let payswapConnectionsInstallation: PayswapDesktopConnectionsInstallation;
   payswapConnectionsInstallation = installDesktopPayswapConnections({
     getMainWindowFrameUrl: () =>
@@ -2299,76 +2426,7 @@ app.whenReady().then(async () => {
     writeExecution: {
       grantLedger: () => payswapApprovalRegistration.host.grantLedger(),
       approvalProposals: () => payswapApprovalRegistration.host.proposals(),
-      resolveAdapterRegistry: () => {
-        const registry = createPayswapProviderAdapterRegistry();
-        // J-MVP-2（Fix B）：Windows 托管模式 = Stripe 写腿经 SYSTEM custodian 代理
-        //（标记路由 transport + 槽元数据环境判定 —— 凭据永不物化进 main；缺陷根因
-        // = 旧 resolveCredential 走 legacy 凭据读，托管模式下该文件从未持有密钥，
-        // 真实写腿在派发瞬间 fail-closed 抛错）。legacy 平台 = 既有凭据服务读。
-        const stripeWriteCustodianActive = custodianProvisioning.state === "active";
-        const stripeWriteCustodianBridge =
-          custodianProvisioning.state === "active" ? custodianProvisioning.bridge : null;
-        registry.register(
-          createStripeWriteAdapter({
-            // J-FIX-16：Checkout 托管页支付完成后的 app 落点（payswap-checkout://
-            // return?session={CHECKOUT_SESSION_ID} —— shared 单一事实源构造；协议
-            // handler 已在 defaultSession 安装）。缺席 = typed
-            // customer_checkout_landing_unprovisioned（法则保留）。
-            collectionSuccessUrl: buildPayswapCheckoutReturnSuccessUrl(),
-            // J-MVP-2（Fix B）：托管模式 = 标记占位符（真实 Bearer 在 SYSTEM 服务
-            // 内按槽补）；环境判定来自托管自有凭据权威元数据（describe —— push 时
-            // 服务按收下的明文分类；unknown/缺席 = 凭据诚实缺席，绝不推断）。
-            // legacy 平台 = 既有凭据服务 fail-closed 读（行为逐字不变）。
-            resolveCredential: async (slot) => {
-              const storageKey = payswapPspSecretCredentialKey(
-                "stripe",
-                slot.connectedAccountId,
-                "api-key",
-              );
-              if (stripeWriteCustodianBridge !== null) {
-                const described = await stripeWriteCustodianBridge.describe(storageKey);
-                if (
-                  described.kind !== "described" ||
-                  described.metadata.credentialClass === "unknown" ||
-                  described.metadata.mode === null
-                ) {
-                  return null;
-                }
-                return `${described.metadata.mode === "live" ? "sk_live" : "sk_test"}_${CUSTODIAN_SECRET_MARKER}:${storageKey}`;
-              }
-              return createCredentialService().load(storageKey);
-            },
-            ...(stripeWriteCustodianActive
-              ? {
-                  apiClient: createStripeWriteCustodianApiClient({
-                    bridge: custodianProvisioning.bridge,
-                  }),
-                }
-              : {}),
-            resolveAccount: (idempotencyKey) => {
-              const plan = payswapConnectionsInstallation.runtime.durableState.plannedOperations.lookup(idempotencyKey);
-              return plan === null
-                ? null
-                : {
-                    connectedAccountId: plan.connectedAccountId,
-                    providerAccountId: plan.providerAccountId,
-                    environment: plan.environment,
-                  };
-            },
-            // J-FIX-19/§2：customer 动作的 durable 持久化半（0007 迁移）—— provider
-            // 产生的 checkout 动作（validate 过的 closed record）按幂等键锚定入表；
-            // 控制面/wire 只携带 actionId（契约法则原样）。持久化故障绝不放大提交
-            //（adapter 的 sink 法则：抛错 = 动作未持久化，提交照常）。
-            customerActionSink: (action) => {
-              payswapConnectionsInstallation.runtime.durableState.customerActions.put({
-                action,
-                createdAt: new Date().toISOString(),
-              });
-            },
-          }),
-        );
-        return registry;
-      },
+      resolveAdapterRegistry: buildPayswapWriteAdapterRegistry,
       resolveConnectionFacts: async (connectionId) => {
         const service = (await payswapConnectionsInstallation.runtime.getRuntime()).accountService;
         const projections = await service.listConnections();
@@ -2455,7 +2513,46 @@ app.whenReady().then(async () => {
   // fail-safe：safeStorage 不可用/解包失败 → 空集 env + 上报，永不阻断启动；
   // 服务面对 payswap:psp:* 键 typed 拒绝（Gate E2 —— 连接 UI 按 code 呈现）。
   // 必须在 setDataBaseDir 之后（键文件路径的解析基准 —— 上方设置引导块）。
-  void payswapConnectionsInstallation.runtime.warmup();
+  // J-MVP-4（Fix E）：预热后跑一次**权威读回对账**（只读侧 + 追加 —— 零提交、
+  // 零重复派发）：重启后开放腿（已提交、无终局裁决）按同一身份向 provider 读回
+  //（Session → PaymentIntent → latest_charge —— J-FIX-9/17 的权威读回面），裁决
+  // 追加进 durable 账本。失败/不可用 = typed unknown（诚实保持开放，绝不伪终局）。
+  // customer 动作投影（J-MVP-3 Fix D/E）随后按对账后的状态呈现 —— 重启后客户在
+  // 受信 UI 重新看到「等待支付」或已确认收据（journey step 7/9）。
+  void payswapConnectionsInstallation.runtime.warmup().then(async () => {
+    try {
+      const durableState = payswapConnectionsInstallation.runtime.durableState;
+      await durableState.reconcileExecution({
+        readBack: createPayswapProviderReadBackPort({
+          adapters: buildPayswapWriteAdapterRegistry(),
+          plans: durableState.plannedOperations,
+          evidence: durableState.evidence,
+        }),
+        now: new Date().toISOString(),
+      });
+      const trustedWindow = getApplicationWindowsExcludingCuaIndicator()[0];
+      const trustedWebContentsId =
+        trustedWindow !== undefined && !trustedWindow.webContents.isDestroyed()
+          ? trustedWindow.webContents.id
+          : null;
+      if (trustedWebContentsId !== null) {
+        for (const payload of projectPayswapCustomerActionStartupBanners({
+          evidenceRecords: durableState.evidence.records(),
+          lookupPlan: (key) => durableState.plannedOperations.lookup(key),
+          listActions: (key) => durableState.customerActions.list(key),
+          buildPayload: buildPayswapCustomerActionCardPayload,
+        })) {
+          payswapCustomerActionPushPort.sendTo(trustedWebContentsId, {
+            kind: "payswap-customer-action-issued",
+            payload,
+          });
+        }
+      }
+    } catch (error) {
+      // 对账/投影失败 = 诚实保持开放（fail-safe —— 永不阻断启动，也绝不伪终局）。
+      logger.warn("[payswap] startup reconciliation or customer-action projection failed:", error);
+    }
+  });
 
   // scheduler 也会打开 tasks-index；等 Host 完成统一准备，避免在启动页出现前抢先迁移。
   configureDatabaseStartupQuit(() => {

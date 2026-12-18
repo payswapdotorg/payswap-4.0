@@ -76,6 +76,7 @@ export * from "./protocols/x402-message-face.js";
 export * from "./protocols/protocol-faces.js";
 export * from "./surface-revocation.js";
 export * from "./approval-desktop.js";
+export * from "./customer-action-desktop.js";
 export * from "./parties.js";
 export * from "./route.js";
 export * from "./opportunity.js";

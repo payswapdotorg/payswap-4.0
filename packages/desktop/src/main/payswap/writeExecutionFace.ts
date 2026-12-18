@@ -51,6 +51,8 @@ import type {
 import {
   PAYSWAP_LOCAL_DESKTOP_PRINCIPAL_ID,
   PAYSWAP_OPERATION_CONTRACT_VERSION,
+  PAYSWAP_PSP_PROVIDERS,
+  PAYSWAP_WRITE_OPERATIONS,
 
   decidePayswapRecovery,
 
@@ -61,6 +63,7 @@ import {
   payswapTupleDigest,
   planPayswapWrite,
 } from "@zcode/shared/payswap";
+import type { PayswapOperationId, PayswapPspProvider } from "@zcode/shared/payswap";
 import { resolveTransactionForReversal } from "./transactionBinding.js";
 import {
   approvalVerdictFromProposals,
@@ -309,10 +312,20 @@ function buildContinuationRequest(input: {
       message: "the referenced proposal's authorization tuple carries no intent binding",
     };
   }
+  const provider = (PAYSWAP_PSP_PROVIDERS as readonly string[]).includes(tupleLeg.provider)
+    ? (tupleLeg.provider as PayswapPspProvider)
+    : null;
+  if (provider === null) {
+    return {
+      kind: "refused",
+      code: "continuation_provider_unknown",
+      message: "the referenced proposal's provider is not a registered PSP",
+    };
+  }
   const request: PayswapOperationRequest = {
     contractVersion: PAYSWAP_OPERATION_CONTRACT_VERSION,
     operation: "collections.create",
-    provider: tupleLeg.provider,
+    provider,
     environment: input.environment,
     principal: {
       principalId: continuation.grant.principal,
@@ -534,6 +547,31 @@ export function createPayswapProviderWriteFace(deps: {
       : incoming;
     const decisionLeg =
       route.legs.find((candidate) => candidate.legId === intentBinding.legId) ?? null;
+    // J-MVP-1：续接路径的 provider 必须在 PSP 闭集内（tuple 的 wire provider 是宽
+    // 字符串 —— 授权面只对已注册 PSP 发卡；闭集外 = typed 拒绝，绝不流入绑定面）。
+    const continuationTupleLeg = continuationResolved?.tuple.route.legs[0] ?? null;
+    const continuationProvider =
+      continuationTupleLeg !== null &&
+      (PAYSWAP_PSP_PROVIDERS as readonly string[]).includes(continuationTupleLeg.provider)
+        ? (continuationTupleLeg.provider as PayswapPspProvider)
+        : null;
+    if (continuationResolved !== null && continuationProvider === null) {
+      return refusal(
+        "continuation_provider_unknown",
+        "the referenced proposal's provider is not a registered PSP",
+      );
+    }
+    const continuationOperation =
+      decisionLeg !== null &&
+      (PAYSWAP_WRITE_OPERATIONS as readonly string[]).includes(decisionLeg.providerOperation)
+        ? (decisionLeg.providerOperation as PayswapOperationId)
+        : null;
+    if (continuationResolved !== null && continuationOperation === null) {
+      return refusal(
+        "continuation_operation_unsupported",
+        "the authoritative decision leg's operation is not an executable write operation",
+      );
+    }
     const refs: PayswapExecutionBindingRefs = continuationResolved !== null
       ? {
           intentId: intentBinding.intentId,
@@ -541,13 +579,16 @@ export function createPayswapProviderWriteFace(deps: {
           routeId: route.routeId,
           legId: intentBinding.legId,
           factsDigest: continuationResolved.tuple.intent?.factsDigest ?? "",
-          provider: continuationResolved.tuple.route.legs[0]?.provider ?? "",
-          operation: decisionLeg?.providerOperation ?? "",
+          provider: continuationProvider!,
+          operation: continuationOperation!,
           principalId: continuationResolved.grant.principal,
           subjectMoney: continuationResolved.tuple.amount,
           beneficiaryId: null,
           authorizationId: continuationResolved.grant.authorizationId,
-          capabilityRevision: decisionLeg?.payer.capabilityRevision ?? 0,
+          capabilityRevision:
+            decisionLeg !== null && decisionLeg.payer.kind === "connected-account"
+              ? decisionLeg.payer.capabilityRevision
+              : 0,
           idempotencyKey: continuationResolved.tuple.route.legs[0]?.idempotencyKey ?? "",
         }
       : {

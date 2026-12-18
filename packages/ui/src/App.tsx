@@ -39,6 +39,7 @@ import { createQuickPickCommands } from "@/quickpick/quickPickCommands.js";
 import { CommandCenterDialog } from "@/command-center/CommandCenterDialog.js";
 import { FeedbackHost } from "@/feedback/FeedbackHost.js";
 import { PayswapAuthorizationCardHost } from "@/payswap/PayswapAuthorizationCardHost.js";
+import { PayswapCustomerActionHost } from "@/payswap/PayswapCustomerActionHost.js";
 import { useFeedbackStore } from "@/feedback/feedbackStore.js";
 import {
   resolveQuickPickConversationNavigation,
@@ -1178,6 +1179,9 @@ export function App({
       {/* PaySwap Class-B 授权卡（ADR-12 D12.7）：应用级宿主 —— 卡面来自 main 的推送，
           无 pending 时不渲染任何东西（零布局影响）。 */}
       <PayswapAuthorizationCardHost />
+      {/* J-MVP-3（Fix D/E）：customer 动作投影 —— checkout 链接/等待支付/收据；
+          内容 origin = main（durable 动作 + 对账裁决），URL 永不进 agent 面。 */}
+      <PayswapCustomerActionHost />
       <PluginUiWorkspaceProvider onOpenSidePane={handleOpenPluginUi}>
         <WorkspaceShellLayout
           services={services}

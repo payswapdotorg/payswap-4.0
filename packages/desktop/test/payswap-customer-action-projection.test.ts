@@ -1,0 +1,151 @@
+import { describe, expect, it } from "vitest";
+import {
+  buildPayswapCustomerActionCardPayload,
+  payswapCustomerActionLinkAllowed,
+} from "@zcode/shared/payswap";
+import { projectPayswapCustomerActionStartupBanners } from "../src/main/payswap/customerActionPush.js";
+
+/**
+ * J-MVP-3（Fix D/E）—— customer 动作受信投影的法则电池：
+ * 构造半（shared 单一校验点）+ 启动投影（durable → 两态卡）。
+ */
+
+const VALID_ACTION = {
+  kind: "provider_checkout",
+  provider: "stripe",
+  environment: "sandbox",
+  url: "https://checkout.stripe.com/c/pay/cs_test_123",
+  destination: { scheme: "https", host: "checkout.stripe.com" },
+  operationRef: { idempotencyKey: "idem_test_key_0000000000000001" },
+  actionId: "123e4567-e89b-42d3-a456-426614174000",
+  createdAt: "2026-12-18T00:00:00.000Z",
+} as const;
+
+const AMOUNT = { value: "25.00", currency: "USD" };
+
+describe("customer action card payload (shared build half)", () => {
+  it("law 1: a validated stripe checkout action builds an awaiting_payment card", () => {
+    const built = buildPayswapCustomerActionCardPayload({
+      action: VALID_ACTION,
+      status: "awaiting_payment",
+      amount: AMOUNT,
+    });
+    expect(built.ok).toBe(true);
+    if (!built.ok) return;
+    expect(built.payload.status).toBe("awaiting_payment");
+    expect(built.payload.openUrl).toBe(VALID_ACTION.url);
+    expect(built.payload.destination).toEqual({ scheme: "https", host: "checkout.stripe.com" });
+    expect(built.payload.settledAt).toBeUndefined();
+  });
+
+  it("law 2: a settled projection carries settledAt; a non-https or off-allow-list URL is refused (fail-closed, never rendered)", () => {
+    const paid = buildPayswapCustomerActionCardPayload({
+      action: VALID_ACTION,
+      status: "paid",
+      amount: AMOUNT,
+      settledAt: "2026-12-18T01:00:00.000Z",
+    });
+    expect(paid.ok).toBe(true);
+    if (paid.ok) expect(paid.payload.settledAt).toBe("2026-12-18T01:00:00.000Z");
+
+    const http = buildPayswapCustomerActionCardPayload({
+      action: { ...VALID_ACTION, url: "http://checkout.stripe.com/c/pay/cs_test_123" },
+      status: "awaiting_payment",
+      amount: AMOUNT,
+    });
+    expect(http).toEqual({ ok: false, code: "customer_action_url_not_allowed" });
+
+    const offHost = buildPayswapCustomerActionCardPayload({
+      action: { ...VALID_ACTION, url: "https://evil.example.com/c/pay/cs_test_123" },
+      status: "awaiting_payment",
+      amount: AMOUNT,
+    });
+    expect(offHost).toEqual({ ok: false, code: "customer_action_url_not_allowed" });
+
+    const unknownKind = buildPayswapCustomerActionCardPayload({
+      action: { ...VALID_ACTION, kind: "something_else" },
+      status: "awaiting_payment",
+      amount: AMOUNT,
+    });
+    expect(unknownKind).toEqual({ ok: false, code: "customer_action_input_invalid" });
+  });
+
+  it("law 3: the open/copy arbitration accepts exactly the allow-listed https hosts", () => {
+    expect(payswapCustomerActionLinkAllowed("https://checkout.stripe.com/c/pay/cs_test_123")).toBe(true);
+    expect(payswapCustomerActionLinkAllowed("https://checkout.stripe.com.evil.example.com/c/pay")).toBe(false);
+    expect(payswapCustomerActionLinkAllowed("http://checkout.stripe.com/c/pay/cs_test_123")).toBe(false);
+    expect(payswapCustomerActionLinkAllowed("https://api.stripe.com/v1/checkout/sessions")).toBe(false);
+    expect(payswapCustomerActionLinkAllowed("not a url")).toBe(false);
+  });
+});
+
+describe("startup customer-action projection (Fix E UI half)", () => {
+  function projection(records: Array<Record<string, unknown>>, actions: Array<Record<string, unknown>>) {
+    return projectPayswapCustomerActionStartupBanners({
+      evidenceRecords: records as never,
+      lookupPlan: (key) =>
+        key === "idem_test_key_0000000000000001"
+          ? { amount: AMOUNT, route: { intentId: "intent-1" } }
+          : null,
+      listActions: () =>
+        actions.map((action) => ({
+          actionId: (action as { actionId: string }).actionId,
+          createdAt: (action as { createdAt: string }).createdAt,
+          action,
+        })) as never,
+      buildPayload: buildPayswapCustomerActionCardPayload,
+    });
+  }
+
+  it("law 4: an open submitted leg with an action projects exactly one awaiting_payment banner", () => {
+    const banners = projection(
+      [{ kind: "leg-submitted", idempotencyKey: "idem_test_key_0000000000000001" }],
+      [VALID_ACTION],
+    );
+    expect(banners).toHaveLength(1);
+    expect(banners[0]!.status).toBe("awaiting_payment");
+    expect(banners[0]!.amount).toEqual(AMOUNT);
+  });
+
+  it("law 5: a settled leg projects a paid banner with the latest read-back settledAt; failed/no-record legs and action-less legs project nothing", () => {
+    const paid = projection(
+      [
+        { kind: "leg-submitted", idempotencyKey: "idem_test_key_0000000000000001" },
+        { kind: "read-back", idempotencyKey: "idem_test_key_0000000000000001", outcome: "settled", settledAt: "2026-12-18T02:00:00.000Z" },
+        { kind: "reconciliation-verdict", idempotencyKey: "idem_test_key_0000000000000001", verdict: "settled" },
+      ],
+      [VALID_ACTION],
+    );
+    expect(paid).toHaveLength(1);
+    expect(paid[0]!.status).toBe("paid");
+    expect(paid[0]!.settledAt).toBe("2026-12-18T02:00:00.000Z");
+
+    expect(
+      projection(
+        [
+          { kind: "leg-submitted", idempotencyKey: "idem_test_key_0000000000000001" },
+          { kind: "reconciliation-verdict", idempotencyKey: "idem_test_key_0000000000000001", verdict: "failed" },
+        ],
+        [VALID_ACTION],
+      ),
+    ).toHaveLength(0);
+    expect(projection([{ kind: "leg-submitted", idempotencyKey: "idem_test_key_0000000000000001" }], [])).toHaveLength(0);
+  });
+
+  it("law 6: repeated leg-submitted rows for the same key project one banner; a not-allowed URL projects nothing (fail-closed)", () => {
+    const repeated = projection(
+      [
+        { kind: "leg-submitted", idempotencyKey: "idem_test_key_0000000000000001" },
+        { kind: "leg-submitted", idempotencyKey: "idem_test_key_0000000000000001" },
+      ],
+      [VALID_ACTION],
+    );
+    expect(repeated).toHaveLength(1);
+
+    const hostile = projection(
+      [{ kind: "leg-submitted", idempotencyKey: "idem_test_key_0000000000000001" }],
+      [{ ...VALID_ACTION, url: "https://evil.example.com/pay" }],
+    );
+    expect(hostile).toHaveLength(0);
+  });
+});

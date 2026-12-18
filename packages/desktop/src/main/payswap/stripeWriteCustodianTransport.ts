@@ -105,7 +105,7 @@ export function createStripeWriteCustodianApiClient(
         parsed.pathname + parsed.search,
         slot,
         parsed.host,
-        account,
+        account ?? undefined,
       );
       return new Response(reply.body, {
         status: reply.status === 0 ? 502 : reply.status,

@@ -1551,6 +1551,13 @@ const enUS: Record<string, string> = {
   "payswap.card.recipient": "Recipient",
   "payswap.card.purpose": "Purpose",
   "payswap.card.fees": "Max fees",
+  "payswap.customerAction.awaitingTitle": "Payment request created",
+  "payswap.customerAction.awaitingBody": "Awaiting payment — the customer can pay now via the hosted checkout. PaySwap confirms the payment by reading the provider directly; this banner updates only after verified settlement.",
+  "payswap.customerAction.paidTitle": "Payment received",
+  "payswap.customerAction.paidBody": "Verified against the provider after settlement. The receipt is stored with the payment evidence.",
+  "payswap.customerAction.copyLink": "Copy payment link",
+  "payswap.customerAction.openCheckout": "Open checkout",
+  "payswap.customerAction.dismiss": "Dismiss",
   "settings.payswap.title": "Payment connections",
   "payswap.connections.description":
     "Connect payment provider accounts for financial workspaces. Secrets are wrapped by the OS keychain and never leave this device's main process.",
