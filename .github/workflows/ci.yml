@@ -206,6 +206,7 @@ jobs:
           pnpm exec vitest run --project engineering
           packages/services/test/payswap-p8-gate-eligibility-agreement.test.ts
           packages/services/test/payswap-p8-operation-class-authority.test.ts
+          packages/services/test/payswap-p8-transaction-evidence-strict.test.ts
           packages/services/test/payswap-paypal-capability-evidence.test.ts
           packages/desktop/test/payswap-p8-refund-evidence.test.ts
           packages/services/test/payswap-p8-write-capability-authority.test.ts
