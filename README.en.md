@@ -1,6 +1,6 @@
 # ZCode
 
-> PaySwap 4.0 contributors · [Canonical roadmap](docs/payswap/p0/10-roadmap.md) · [Windows TL takeover](docs/payswap/p8/00-takeover.md) · [Customer journeys](docs/payswap/customer-journeys.md)
+> PaySwap 4.0 contributors · [Ship one working Windows payment first](docs/payswap/p0/10-roadmap.md#first-windows-mvp) · [Canonical roadmap](docs/payswap/p0/10-roadmap.md) · [Windows TL takeover](docs/payswap/p8/00-takeover.md) · [Customer journeys](docs/payswap/customer-journeys.md)
 
 <div align="center">
   <img src="public/logo/icons/1024x1024.png" alt="ZCode" width="128" height="128" />

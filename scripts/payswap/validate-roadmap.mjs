@@ -39,6 +39,12 @@ function validateProviderDocs(docsRoot, roadmap, errors) {
   };
   for (const [milestone, paths] of Object.entries(references)) {
     const section = sections.find((part) => part.startsWith(`### ${milestone} —`)) ?? "";
+    if (milestone === "P8") {
+      const gates = section.match(/^#### (?:First Windows MVP|Full P8)\s*$/gm) ?? [];
+      if (gates.length !== 2 || gates[0].trim() !== "#### First Windows MVP") {
+        errors.push("P8 must define First Windows MVP once before the distinct Full P8 gate.");
+      }
+    }
     for (const path of paths) {
       if (!section.includes(`](../${path})`)) errors.push(`${milestone} must link to ${path}.`);
       const file = join(docsRoot, path);

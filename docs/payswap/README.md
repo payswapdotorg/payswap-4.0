@@ -2,6 +2,8 @@
 
 This directory is the repository's PaySwap product documentation. Read the documents below in order.
 
+**First delivery** — follow the [first Windows MVP decision](p0/10-roadmap.md#first-windows-mvp) and [Windows TL procedure](p8/00-takeover.md). For a local next-step recommendation, run `node scripts/payswap/mvp-next.mjs --help`. The command cannot mark work done. Release evidence and milestone state belong in the canonical register.
+
 ## Authority and navigation
 
 1. **[Canonical roadmap and live status](p0/10-roadmap.md)** — the sole source of truth for milestone order, scope, acceptance criteria and status. All progress updates must be made there.

@@ -1,5 +1,7 @@
 # Windows TL takeover
 
+**First task** — deliver the [first Windows MVP](../p0/10-roadmap.md#first-windows-mvp). Use one request, one eligible provider or test rail and the real installed app. Return to the last customer-visible step after every fix. If a first build already exists, replay it and address the next shortest supported journey. Never start a new payment to recover a lost reply.
+
 Use this page from a clean machine. The [canonical register](../p0/10-roadmap.md#live-delivery-status--single-authoritative-register) is the only status owner. Follow its current row over any dated example. Read [architecture and security](../p0/11-architecture-addendum.md), the [implementation playbook](../IMPLEMENTATION-PLAYBOOK.md), [root instructions](../../../AGENTS.md), [operation matrix](provider-matrix.md) and [Windows procedure](windows-payment-journeys.md). Use GitHub evidence and the checked-out code. No previous conversation is needed.
 
 ## Recover the correct working tree
@@ -9,11 +11,12 @@ The old 8 December takeover described #171 and #172 before merge. Do not restart
 Run from a fresh clone or an existing checkout with the correct remote. Keep unrelated local changes in place.
 
 ```powershell
-git remote get-url origin
+git remote get-url origin  # inspect locally only, redact any embedded credentials
 git status --short --branch
 git fetch origin --prune
 git log -1 --oneline origin/main
 git show origin/main:docs/payswap/p8/00-takeover.md
+git diff --stat HEAD origin/main -- AGENTS.md docs/payswap scripts/payswap
 gh pr view 198 --json state,headRefName,headRefOid,baseRefName,mergedAt,url
 ```
 
@@ -24,7 +27,7 @@ git fetch origin refs/pull/198/head
 git log -1 --oneline FETCH_HEAD
 git log --oneline origin/main..FETCH_HEAD
 git diff --stat origin/main...FETCH_HEAD
-git worktree add -b fix/p8-windows-verdict ../payswap-p8-windows FETCH_HEAD
+git worktree add -b fix/p8-first-payment ../payswap-p8-windows FETCH_HEAD
 Set-Location ../payswap-p8-windows
 node scripts/check-workspace-freshness.mjs
 ```
@@ -33,10 +36,47 @@ Verify the fetched SHA matches GitHub. Use the worktree only for a still-open #1
 
 ## First working session
 
-1. Reuse the existing broker, connection/owner filtering, direct decision, approval and refund reservation work. Recheck fixed cases before touching them. Preserve the regression with 70 foreign records before an owned record and no record visible without ownership.
-2. Run [the contradiction case](windows-payment-journeys.md#one-durable-verdict) first. Write a failing regression in the registered engineering harness before fixing production behaviour. Show the failure across status, same-key replay, recovery and full process restart. The same evidence must yield the same answer.
-3. Trace the incoming request through the real registered tools and rendered card. Capture the first failed boundary. Work through the same booking until the original request can be paid, verified and partially refunded. Use the [catalogue](../customer-journeys.md) for role-specific variants.
-4. Freeze contracts, version changes and owners in the relevant spec before coding. The runtime worker owns instance, identity, origin and custody. The financial worker owns decision, grant, saga, read-back and durable reconciliation. The product worker owns provider mappings, trusted actions and New Task acceptance. Integrate behind the same contracts. One TL can do these in sequence.
+1. Run the existing build immediately if available. Identify its exact source and plugin. Otherwise build the integrated head using the commands below. Check access to one authorised test account, Windows custody and a second payer device. Missing credentials are an access blocker. No production workaround. Run `node scripts/payswap/mvp-next.mjs` for the initial recommendation. It needs only Node. It does not access accounts or remember state.
+2. From New Task, verify the masked connection, environment, balance and recent payments. Start with **Create a $25 payment request using my Stripe account.** Record the first failing UI step and the exact refusal, then trace that boundary only. Use a PayPal or Paystack prompt below if it has a shorter testable route. Never spend a session rebuilding completed P1–P7 functionality.
+3. Before enabling submission, run [the contradiction regression](windows-payment-journeys.md#one-durable-verdict) and the two-window refusal using the production resolver. Reuse existing passing fixes. Work outward from the first broken boundary. For a repeated tool or approval fault, capture a redacted trace from registered tool to broker, host, grant, P7 and evidence. Isolate the earliest missing handoff. Fix and run the customer action again. A synthetic test can identify the fault but cannot close the payment.
+4. Follow the chosen [Windows journey](windows-payment-journeys.md) up to a paid, verified, restart-safe receipt. For the first build stop before the partial-refund section. For an eligible testnet transfer with no hosted checkout use the same host checks and the [external-wallet procedure](../p9/payment-routes.md#external-wallet-experiments). PayPal requires its buyer approval and seller capture. Prove the negative and recovery cases for the enabled path. Disable incomplete neighbouring writes in both the UI and host. Deliver the build before expanding scope.
+5. Preserve the proof against owner leakage after 70 foreign records. Reuse the official tools, direct decision, durable ledger and Windows broker. Freeze the affected spec and regression first. Share only one integration head for this payment. Keep fixes small. Any independent worker must remove a demonstrated blocker or verify the same path.
+
+## How to choose a provider
+
+These are findings from [the integrated source at 00749d32](https://github.com/payswapdotorg/payswap-4.0/tree/00749d3269c739ee33780755e354446afd64fddf), not results of a Windows run. Check current code before implementing. Prioritise available test access and the furthest verified step. If candidates are equally advanced, choose the one with fewer remaining dependencies.
+
+| Candidate and prompt | What is reusable | Shortest missing work to check |
+|---|---|---|
+| Stripe · Create a USD 25 payment request | Only registered desktop write adapter at the reviewed head. Hosted Session creation and a read-back path exist. | Check exact approval, typed custodian create/retrieve, protected action sink, authenticated Session → payment → charge and durable verdict. Exclude refund operations from the first proof. |
+| PayPal · Request USD 40 for order 317 | Order, capture and capability evidence code exists. | Verify two sandbox identities. Bind the desktop adapter, typed credentials, trusted payer approval action, merchant capture approval and capture lookup. Buyer approval alone leaves work to do. |
+| Paystack · Collect GHS 500 for booking AC-42 | Reference-based initialise and verify adapter. Hosted completion needs no separate merchant capture call. | Prove operation-specific capability, merchant GHS access, trusted payer email, desktop registration, custodian, hosted action and verification. No transfer-enabled account is needed for collection. |
+| External wallet · Send a small test transfer to my verified test recipient | Address-control and network evidence types exist. See [rail procedure](../p9/payment-routes.md#external-wallet-experiments). | Only select an already viable testnet path. Require independent wallet control, external signing, amount and target checks, fee cap, simulation, broadcast ownership, RPC verification, finality and restart. If a new signer, bridge, issuer or RPC project would be needed, leave that work for P9. |
+
+For the next production change inspect `packages/desktop/src/main/index.ts` for the first-window fallback, Stripe-only registration and legacy credential read. Inspect `packages/services/src/payswap/runtime.ts` for the Paystack capability gap. The Windows service in `apps/zcode-cli/native/payswap-broker-peer-windows/Program.cs` restricts provider paths. Extend typed operations for the chosen route only. Never expose a generic network or key primitive. See the [code map](windows-payment-journeys.md#code-map).
+
+## When progress stops
+
+Use the existing PR checkpoint, not a new tracking system. Report the last **observed** step, next failing boundary, whether dispatch might have occurred, and the next test. Never paste secrets, identifiers or links into the helper. Its output is advice only. It cannot authorise an operation or decide a release.
+
+| Condition | Action this session |
+|---|---|
+| Missing test account, disabled product, captive approval or provider outage | Record the specific prerequisite and owner. Mark only that candidate blocked immediately. Preflight the next viable path with a separate request. |
+| Two attempts at the same issue without new evidence | Stop repeating that fix. Capture one minimal failing test, isolate the boundary and change the approach. For a provider-only issue with no unresolved submission use `stalled` and try another ready provider. |
+| Shared host, custody, window ownership, grant, ledger or build failure | Use `--shared`. Fix once in its existing owner. Switching brands cannot repair it. Do not start new provider integrations to avoid it. |
+| Timeout, possible debit, stale link still payable or uncertain status | Use `--uncertain` or `pending`. Lock the original request. Read back by the same identity and reconcile or escalate. Never repeat the write, generate a replacement key or switch providers for this request. |
+| No eligible route or no Windows device | Record the smallest missing access or device requirement and continue independent tests or packaging work. Do not call a mock, a CI run or a read-only view an MVP. |
+| Receipt proved | Reopen, check duplicates and assemble the deliverable. Deliver the build before starting additional features. |
+
+Use only observations on the selected build. `ready` means the test prerequisites are available. `read` means the account or wallet reads succeeded. `card` means the trusted preview and refusal checks passed **before** dispatch. `pending` covers any possible submission. `paid` requires independent reconciliation. `restarted` means the same receipt survived restart. Omitted PSPs are untried. The helper skips blockchain unless explicitly supplied as an existing candidate. Describe every pending attempt before any other input. Check the original durable state even when starting a fresh shell.
+
+```powershell
+node scripts/payswap/mvp-next.mjs --help
+node scripts/payswap/mvp-next.mjs stripe=blocked paystack=read paypal=ready
+node scripts/payswap/mvp-next.mjs stripe=read --shared
+node scripts/payswap/mvp-next.mjs stripe=pending
+node scripts/payswap/mvp-next.mjs stripe=paid
+```
 
 ## Repeatable checks
 
@@ -71,6 +111,10 @@ Use authorised test accounts only. Obtain credentials through the operator’s s
 | `payswap-paystack-write-live-conformance.test.ts` | `ZCODE_PAYSWAP_PAYSTACK_TEST_SECRET_KEY`, optional paid reference, amount, payer email and transfer recipient per test |
 
 Run an individually reviewed suite with `pnpm exec vitest run --project engineering <path>`. Match amounts to its inputs. Missing credentials or skipped phases are blocked or untested. Do not rely on persistent environment variables for desktop custody.
+
+## Deliver the build
+
+Use the installed artifact you tested. Keep it in approved access-controlled artifact storage with no credentials, local profiles or customer data. Verify the downloaded file with `Get-FileHash -Algorithm SHA256 -LiteralPath <installer-path>` and record the digest, download location and expiry. Supply short install, opt-in, test account connection, payment, reopen and uninstall instructions. Repeat the scenario from a clean profile. State the exact supported action and disabled features. No production activation or new paid hosting. Give the user the working build and record evidence in the P8 register. Continue the remaining full-P8 operations in the order that removes the most immediate blocker.
 
 ## Leave a checkpoint another machine can use
 
