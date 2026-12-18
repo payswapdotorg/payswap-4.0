@@ -29,6 +29,51 @@ function readRequired(path, label, errors) {
   }
 }
 
+// Guard the route from each milestone to its implementation material.
+// A link in historical notes or in a different milestone cannot satisfy this.
+function validateProviderDocs(docsRoot, roadmap, errors) {
+  const sections = roadmap.split(/^(?=#{2,3} )/m);
+  const references = {
+    P8: ["p8/00-takeover.md", "p8/windows-payment-journeys.md", "p8/provider-matrix.md", "customer-journeys.md"],
+    P9: ["p9/provider-admission.md", "p9/payment-routes.md", "customer-journeys.md"],
+  };
+  for (const [milestone, paths] of Object.entries(references)) {
+    const section = sections.find((part) => part.startsWith(`### ${milestone} —`)) ?? "";
+    for (const path of paths) {
+      if (!section.includes(`](../${path})`)) errors.push(`${milestone} must link to ${path}.`);
+      const file = join(docsRoot, path);
+      if (!existsSync(file) || !statSync(file).isFile() || statSync(file).size === 0) {
+        errors.push(`Missing or empty provider document: ${path}`);
+      }
+    }
+  }
+
+  const catalogue = readRequired(join(docsRoot, "customer-journeys.md"), "customer journeys", errors);
+  const expected = new Map();
+  for (const [prefix, provider, count] of [
+    ["ST", "Stripe", 30],
+    ["PP", "PayPal", 30],
+    ["PS", "Paystack", 30],
+    ["MX", "Cross-provider", 15],
+  ]) {
+    for (let i = 1; i <= count; i++) expected.set(prefix + String(i).padStart(2, "0"), provider);
+  }
+
+  for (const row of catalogue.split(/\r?\n/)) {
+    if (!/^\|\s*[A-Z]+\d/.test(row)) continue;
+    const cells = row.split("|").slice(1, -1).map((cell) => cell.trim());
+    const [id, provider, priority] = cells;
+    if (!expected.has(id) || expected.get(id) !== provider) {
+      errors.push(`Customer journey ${id} has an unknown ID, duplicate or wrong provider.`);
+    }
+    if (cells.length !== 7 || cells.some((value) => !value) || !["Start", "Next", "Partner"].includes(priority)) {
+      errors.push(`Customer journey ${id} needs seven fields and a valid priority.`);
+    }
+    expected.delete(id);
+  }
+  if (expected.size > 0) errors.push(`Customer journey IDs missing: ${[...expected.keys()].join(", ")}`);
+}
+
 export function validateRoadmap(repositoryRoot = DEFAULT_ROOT) {
   const root = resolve(repositoryRoot);
   const docsRoot = join(root, "docs", "payswap");
@@ -67,6 +112,8 @@ export function validateRoadmap(repositoryRoot = DEFAULT_ROOT) {
       errors.push(`Canonical status register is missing a valid status row for ${milestone}.`);
     }
   }
+
+  validateProviderDocs(docsRoot, roadmap, errors);
 
   for (const path of markdownFiles(docsRoot)) {
     if (path === canonicalPath) continue;

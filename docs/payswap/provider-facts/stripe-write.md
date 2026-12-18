@@ -2,6 +2,8 @@
 
 # Stripe payment-write API: documented facts
 
+> **18 December 2026 supplement.** The first Windows automatic collection uses a dedicated [Checkout Session](https://docs.stripe.com/api/checkout/sessions), with [fulfilment](https://docs.stripe.com/checkout/fulfillment), [webhooks](https://docs.stripe.com/webhooks) and [refunds](https://docs.stripe.com/refunds) handled as described in the [Windows procedure](../p8/windows-payment-journeys.md). The original PaymentIntent research below remains useful for linked payments and the distinct manual route. A Session ID is never a refund target.
+
 Scope: the nine payment-write areas requested (PaymentIntents, idempotency, refunds, Connect transfers, payouts, sandbox, auth/permissions, country restrictions, read-back).
 Method: read-only review of Stripe's official API reference and guides. Every row cites the page it came from; all sources accessed **2026-12-08**.
 Rule applied: if the page did not state it, the entry says **NOT STATED**. Inference is labelled as such and kept out of the fact tables.

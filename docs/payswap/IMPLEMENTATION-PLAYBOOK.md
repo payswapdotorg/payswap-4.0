@@ -10,8 +10,8 @@ The product owner has delegated execution of the approved P1–P9 roadmap to the
 This authority includes ordinary engineering decisions inside the approved scope: task decomposition, worker assignment, implementation details, test selection, refactoring, sequencing of independent tasks, and reversible design choices that respect the existing contracts. Record material decisions in a short ADR in the relevant module/spec; do not ask for approval merely because a new wave is beginning. **Contract/ADR review and phase-gate acceptance are internal TL responsibilities.** The TL may request a worker's independent review, but must not wait for product-owner or ChatGPT sign-off for an in-scope contract, sub-wave, or next milestone. A PR statement such as “implementation is gated on contract approval” means the TL records a checklist-based acceptance against the P0 addendum and passing tests; it is not a new external approval gate.
 
 The delegation does **not** permit:
-- Enabling live money movement or submitting real provider write operations.
-- Using real customer/provider credentials, moving real funds, or changing a sandbox integration to live mode.
+- Enabling live money movement or submitting production provider writes. The canonical Windows journeys require genuine sandbox or test-mode API calls using authorised test credentials only. Verify the account, mode, endpoint, scope and human approval before dispatch. A live-only API is unavailable for this exercise. Never treat a simulated transport as provider proof.
+- Using real customer or production provider credentials, moving real funds, or changing a sandbox integration to live mode.
 - Weakening authentication, authorization, peer verification, replay protection, ledger integrity, auditability or a fail-closed rule.
 - Changing the P0 normative architecture or expanding the product scope in a way that conflicts with the approved roadmap.
 - Irreversible production data migrations/deletion, or accepting a destructive compatibility break.
