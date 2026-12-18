@@ -270,9 +270,11 @@ describe("transaction evidence port — read-only wire laws (J-FIX-2)", () => {
     providerObjectId: CHARGE_ID,
   };
 
-  it("binds a settled captured charge and computes remaining = captured − refunded − pending", async () => {
+  it("binds a settled captured charge with a pending refund — remaining = captured − refunded (pending already counted in the charge face, J-FIX-6 LIVE anchor)", async () => {
+    // LIVE 形状（2026-12-14 实证）：pending 退款创建即计入 charge 面的
+    // amount_refunded —— fixture 用 amount_refunded=2000 与 pending 行 2000 一致。
     const { apiClient } = chargeTransport({
-      charge: chargeFace(),
+      charge: { ...chargeFace(), amount_refunded: 2000 },
       refunds: { data: [{ id: "re_p1", status: "pending", amount: 2000, currency: "usd" }] },
     });
     const port = createStripeTransactionEvidencePort({ apiClient });
@@ -286,7 +288,7 @@ describe("transaction evidence port — read-only wire laws (J-FIX-2)", () => {
         lifecyclePermitsRefund: true,
         currency: "USD",
         settledAmount: "100.00",
-        refundedAmount: "0.00",
+        refundedAmount: "20.00",
         pendingRefundAmount: "20.00",
         remainingRefundable: "80.00",
       },
@@ -366,8 +368,10 @@ describe("refund journey on the production assembly — the gate owns transactio
   }
 
   it("the runtime evidence face resolves a settled captured charge into the bound transaction projection", async () => {
+    // J-FIX-6 LIVE 一致形状：pending 退款在场的 charge 面 amount_refunded 已含
+    // pending（2026-12-14 实证）—— remaining = captured − refunded（不减 pending）。
     const { fixture, local } = await assembleRefundWorld({
-      charge: chargeFace(),
+      charge: chargeFace({ amount_refunded: 2000 }),
       refunds: { data: [{ id: "re_p1", status: "pending", amount: 2000, currency: "usd" }] },
     });
     const transaction = await (await fixture.runtime.getRuntime()).transactionEvidence({
@@ -384,7 +388,7 @@ describe("refund journey on the production assembly — the gate owns transactio
       lifecyclePermitsRefund: true,
       currency: "USD",
       settledAmount: "100.00",
-      refundedAmount: "0.00",
+      refundedAmount: "20.00",
       pendingRefundAmount: "20.00",
       remainingRefundable: "80.00",
     });
