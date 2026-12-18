@@ -11,7 +11,7 @@ import { PAYSWAP_READER_BRIDGE_RESPONSE_KIND } from "./account-reader-bridge.js"
 import { payswapReaderBridgeRequestSchema, payswapReaderBridgeValueSchemaFor, type PayswapReaderBridgePort,
   type PayswapReaderBridgeResponse } from "./account-reader-bridge.js";
 import { payswapControlSurfaceAssembleResultSchema, payswapControlSurfaceParamsSchema, type PayswapControlSurfaceAssembleResultWire } from "./control-surface.js";
-import { payswapOperationRequestSchema, type PayswapOperationRequest } from "./operation-contract.js";
+import { type PayswapSubmitProviderWriteParams } from "./operation-contract.js";
 import { payswapWriteOutcomeValueSchema, type PayswapWriteOutcomeWire } from "./write-outcome.js";
 import { payswapWorkspaceOverviewSchema, type PayswapWorkspaceOverviewWire } from "./workspace-overview.js";
 import { type PayswapAccountOverviewDetail } from "./account-data.js";
@@ -78,7 +78,7 @@ export interface PayswapReaderBridgeServerOptions {
    * host 解析 scope（desktop host 链的 principal/workspace 来源 —— 解析-not-声明）。
    */
   submitProviderWrite?(
-    request: PayswapOperationRequest,
+    request: PayswapSubmitProviderWriteParams,
     context: { sessionId: string; resolvedScope: PayswapResolvedIntentScope },
   ): Promise<PayswapWriteOutcomeWire>;
   /**

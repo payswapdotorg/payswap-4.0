@@ -95,7 +95,10 @@ import {
   payswapControlSurfaceParamsSchema,
   type PayswapControlSurfaceAssembleResultWire,
 } from "./control-surface.js";
-import { payswapOperationRequestSchema, type PayswapOperationRequest } from "./operation-contract.js";
+import {
+  payswapSubmitProviderWriteParamsSchema,
+  type PayswapSubmitProviderWriteParams,
+} from "./operation-contract.js";
 import { payswapWriteOutcomeValueSchema, type PayswapWriteOutcomeWire } from "./write-outcome.js";
 import {
   payswapReaderBridgeExecutionStatusValueSchema,
@@ -234,7 +237,7 @@ export type PayswapReaderBridgeRequest =
       readonly op: "submit_provider_write";
       readonly sessionId: string;
       readonly resolvedScope: PayswapResolvedIntentScope;
-      readonly request: PayswapOperationRequest;
+      readonly request: PayswapSubmitProviderWriteParams;
     }
   /**
    * J-FIX-19（handoff §1）：request_authorization —— host 派生 direct 决策并发卡；
@@ -414,7 +417,7 @@ export const payswapReaderBridgeRequestSchema = z.discriminatedUnion("op", [
       op: z.literal("submit_provider_write"),
       sessionId: sessionIdSchema,
       resolvedScope: payswapResolvedIntentScopeSchema,
-      request: payswapOperationRequestSchema,
+      request: payswapSubmitProviderWriteParamsSchema,
     })
     .strict(),
   // J-FIX-19（handoff 2026-12-16 §1 —— **request_authorization 接线**）：编译好的

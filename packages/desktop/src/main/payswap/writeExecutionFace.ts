@@ -33,23 +33,29 @@
  */
 
 import type {
+  PayswapAuthorizationTuple,
   PayswapFinalStatus,
   PayswapGrantLedger,
+  PayswapGrantRecord,
   PayswapOperationRequest,
   PayswapOpportunityCandidate,
   PayswapProviderAdapterRegistry,
+  PayswapProposalContinuationRequest,
   PayswapProposalRecord,
   PayswapResolvedBeneficiary,
   PayswapResolvedTransaction,
+  PayswapSubmitProviderWriteParams,
   PayswapWriteLegProjection,
   PayswapWriteOutcomeWire,
 } from "@zcode/shared/payswap";
 import {
   PAYSWAP_LOCAL_DESKTOP_PRINCIPAL_ID,
+  PAYSWAP_OPERATION_CONTRACT_VERSION,
 
   decidePayswapRecovery,
 
   evaluatePayswapOperationCapability,
+  isPayswapProposalContinuationRequest,
   payswapFinalStatusViewOf,
   payswapLegIdempotencyKey,
   payswapTupleDigest,
@@ -135,7 +141,7 @@ export interface PayswapWriteFaceContext {
 }
 
 export type PayswapProviderWriteFace = (
-  request: PayswapOperationRequest,
+  request: PayswapSubmitProviderWriteParams,
   context: PayswapWriteFaceContext,
 ) => Promise<PayswapWriteOutcomeWire>;
 
@@ -155,6 +161,233 @@ function projectLeg(leg: PayswapExecutedLegRecord): PayswapWriteLegProjection {
 
 function refusal(code: string, message: string, stage?: string): PayswapWriteOutcomeWire {
   return { kind: "refused", refusal: { code, ...(stage !== undefined ? { stage } : {}), message } };
+}
+
+// ---------------------------------------------------------------------------
+// J-MVP-1（First Windows MVP · 提案引用续接）—— New Task 的 agent 在人批准卡片后
+// 只拿得到 proposalId；grant/authorizationId/tuple digest 属于 host 内存事实，任何
+// 工具应答都不携带。续接 = agent 只交 proposalId，host 自己把已批准 proposal 展开
+// 成全量请求 —— 展开后走同一条绑定/规划/恢复/saga 链，每一步对权威复核。聊天侧
+// 没有任何权威输入；猜测的 proposalId 在第一步就 typed 拒绝（unknown 不泄露存在性
+// 以外的任何信息）。法则依据 = Windows 支付旅程 §3「受信 host 续接已批准提案」。
+// ---------------------------------------------------------------------------
+
+/** 续接解析的阶段一产物（发现/绑定/规划所需全部权威事实 —— 无请求可自供字段）。 */
+interface PayswapResolvedProposalContinuation {
+  readonly tuple: PayswapAuthorizationTuple;
+  readonly grant: PayswapGrantRecord;
+  readonly proposal: PayswapProposalRecord;
+}
+
+type PayswapProposalContinuationResolution =
+  | { readonly kind: "resolved"; readonly continuation: PayswapResolvedProposalContinuation }
+  | { readonly kind: "refused"; readonly code: string; readonly message: string }
+  | { readonly kind: "approval_required"; readonly message: string };
+
+/**
+ * 阶段一（发现之前）：proposalId → 在册 proposal → 其铸造的 grant → 权威 tuple。
+ * - 未知 proposalId = typed `continuation_proposal_unknown`（永不猜测、永不部分展开）。
+ * - pending = `approval_required` 结局（人的决定还没发生 —— 永不执行）；
+ *   denied / invalidated = typed `approval_denied`；已过期 = `approval_expired`。
+ * - approved 必须能在账本找到同一 tupleDigest + 同一 principal 的 grant（单一铸造
+ *   路径的产物）—— 找不到 = `continuation_grant_missing`（诚实拒绝，绝不借用他人
+ *   授权）。grant 过期同样答 `approval_expired`。
+ * - 本 MVP 的续接只受理 direct 决策路径（授权面只对 direct 路径发卡），tuple 必带
+ *   intent 绑定；缺席 = `continuation_intent_missing`。
+ */
+function resolveProposalContinuation(input: {
+  readonly request: PayswapProposalContinuationRequest;
+  readonly proposals: readonly PayswapProposalRecord[];
+  readonly grantLedger: PayswapGrantLedger;
+  readonly nowMs: number;
+}): PayswapProposalContinuationResolution {
+  const proposal = input.proposals.find((row) => row.proposalId === input.request.proposalId);
+  if (proposal === undefined) {
+    return {
+      kind: "refused",
+      code: "continuation_proposal_unknown",
+      message:
+        "no proposal with the referenced identifier exists in this host session; " +
+        "request authorization again and submit only the proposal it returns",
+    };
+  }
+  if (proposal.status === "pending") {
+    if (proposal.expiresAt <= input.nowMs) {
+      return {
+        kind: "refused",
+        code: "approval_expired",
+        message: "the referenced proposal has expired without a decision; request authorization again",
+      };
+    }
+    return {
+      kind: "approval_required",
+      message:
+        "the referenced proposal is still awaiting the customer's decision on the authorization card; " +
+        "submit again only after it has been approved",
+    };
+  }
+  if (proposal.status === "denied" || proposal.status === "invalidated") {
+    return {
+      kind: "refused",
+      code: "approval_denied",
+      message: "the referenced proposal was denied or invalidated; request authorization again",
+    };
+  }
+  const grant = input.grantLedger
+    .records()
+    .filter(
+      (row) =>
+        row.tupleDigest === proposal.tupleDigest && row.principal === proposal.issuingPrincipal,
+    )
+    .at(-1);
+  if (grant === undefined) {
+    return {
+      kind: "refused",
+      code: "continuation_grant_missing",
+      message:
+        "the referenced proposal was approved but no grant was minted for it in this host session; " +
+        "request authorization again",
+    };
+  }
+  if (input.nowMs >= grant.expiresAt) {
+    return {
+      kind: "refused",
+      code: "approval_expired",
+      message: "the grant behind the referenced proposal has expired; request authorization again",
+    };
+  }
+  if (proposal.tuple.intent === undefined) {
+    return {
+      kind: "refused",
+      code: "continuation_intent_missing",
+      message: "the referenced proposal carries no intent binding and cannot be continued",
+    };
+  }
+  return { kind: "resolved", continuation: { tuple: proposal.tuple, grant, proposal } };
+}
+
+/**
+ * 阶段二（绑定/连接事实之后）：把续接的权威事实物化为全量请求 —— 与绑定裁决、
+ * 规划门、saga 消费的形状逐字段同源（tuple/decision leg/grant），无一字段来自聊天侧。
+ * 本 MVP 受理 `collections.create`（automatic 捕获 —— 托管 checkout 路径，J-FIX-13/16/17
+ * 的唯一 New Task 收款面）；其余操作 = typed `continuation_operation_unsupported`
+ * （诚实拒绝，绝不从 tuple 反推它没携带的事实，如退款目标对象）。
+ */
+function buildContinuationRequest(input: {
+  readonly continuation: PayswapResolvedProposalContinuation;
+  readonly routeId: string;
+  readonly legProviderOperation: string;
+  readonly legCapabilityRevision: number;
+  readonly legProviderId: string;
+  readonly environment: "sandbox" | "live";
+  readonly requestedAt: string;
+}): { readonly kind: "ok"; readonly request: PayswapOperationRequest } | {
+  readonly kind: "refused";
+  readonly code: string;
+  readonly message: string;
+} {
+  const { continuation } = input;
+  if (input.legProviderOperation !== "collections.create") {
+    return {
+      kind: "refused",
+      code: "continuation_operation_unsupported",
+      message: `proposal continuation is provisioned for collections.create only (got '${input.legProviderOperation}')`,
+    };
+  }
+  const tupleLeg = continuation.tuple.route.legs[0];
+  if (tupleLeg === undefined) {
+    return {
+      kind: "refused",
+      code: "continuation_intent_missing",
+      message: "the referenced proposal's authorization tuple carries no route leg",
+    };
+  }
+  if (continuation.tuple.intent === undefined) {
+    return {
+      kind: "refused",
+      code: "continuation_intent_missing",
+      message: "the referenced proposal's authorization tuple carries no intent binding",
+    };
+  }
+  const request: PayswapOperationRequest = {
+    contractVersion: PAYSWAP_OPERATION_CONTRACT_VERSION,
+    operation: "collections.create",
+    provider: tupleLeg.provider,
+    environment: input.environment,
+    principal: {
+      principalId: continuation.grant.principal,
+      workspaceId: continuation.grant.workspaceId,
+    },
+    account: {
+      connectionId: continuation.tuple.source.connectionId,
+      providerAccountId: continuation.tuple.source.accountId,
+      capabilityRevision: input.legCapabilityRevision,
+    },
+    subject: {
+      kind: "new_collection",
+      money: continuation.tuple.amount,
+      captureMethod: "automatic",
+    },
+    fees: {
+      basis: "none",
+      amount: { value: "0.00", currency: continuation.tuple.amount.currency },
+      disclosedAt: input.requestedAt,
+    },
+    intent: {
+      intentId: continuation.tuple.intent.intentId,
+      intentRevision: continuation.tuple.intent.intentRevision,
+      routeId: input.routeId,
+      legId: tupleLeg.legId,
+      factsDigest: continuation.tuple.intent.factsDigest,
+    },
+    authorization: {
+      authorizationId: continuation.grant.authorizationId,
+      grantId: continuation.grant.authorizationId,
+      grantSequence: continuation.grant.sequence,
+    },
+    approval: {
+      approvalId: continuation.proposal.proposalId,
+      cardDigest: payswapTupleDigest(continuation.grant.tuple),
+    },
+    idempotency: { key: tupleLeg.idempotencyKey, derivationVersion: 1 },
+    requestedAt: input.requestedAt,
+  };
+  // 防御性同一性检查（构造面自检 —— 绑定/规划门仍会逐项复核）：
+  // tuple 腿的 provider 必须与决策腿一致（授权面同源装配）。
+  if (request.provider !== input.legProviderId) {
+    return {
+      kind: "refused",
+      code: "continuation_intent_missing",
+      message: "the referenced proposal's provider does not match the authoritative decision leg",
+    };
+  }
+  return { kind: "ok", request };
+}
+
+/** 续接（或全量）请求的 intent 绑定投影 —— 发现/覆盖过滤的统一输入。 */
+function intentBindingOf(
+  request: PayswapSubmitProviderWriteParams,
+  continuation: PayswapResolvedProposalContinuation | null,
+): { intentId: string; intentRevision: number; legId: string } {
+  if (continuation !== null) {
+    const intent = continuation.tuple.intent;
+    if (intent === undefined) {
+      throw new Error("payswap provider write: continuation without an intent binding");
+    }
+    const leg = continuation.tuple.route.legs[0];
+    if (leg === undefined) {
+      throw new Error("payswap provider write: continuation without a route leg");
+    }
+    return { intentId: intent.intentId, intentRevision: intent.intentRevision, legId: leg.legId };
+  }
+  if (isPayswapProposalContinuationRequest(request)) {
+    throw new Error("payswap provider write: continuation resolution missing");
+  }
+  return {
+    intentId: request.intent.intentId,
+    intentRevision: request.intent.intentRevision,
+    legId: request.intent.legId,
+  };
 }
 
 /** 重放/恢复臂的诚实结局：已入册终局 + 在册历史腿投影（永不触 provider）。 */
@@ -201,7 +434,7 @@ export function createPayswapProviderWriteFace(deps: {
 }): PayswapProviderWriteFace {
   const now = deps.writeExecution.now ?? (() => new Date().toISOString());
 
-  return async function submitProviderWrite(request, context): Promise<PayswapWriteOutcomeWire> {
+  return async function submitProviderWrite(incoming, context): Promise<PayswapWriteOutcomeWire> {
     // ---- scope 属主门（accountRuntimeWiring 法则 8 同款）：非属主在任何 store 触达之前抛出 ----
     if (context.principalId !== PAYSWAP_LOCAL_DESKTOP_PRINCIPAL_ID) {
       throw new Error(
@@ -212,6 +445,26 @@ export function createPayswapProviderWriteFace(deps: {
     const nowIso = now();
     const nowMs = Date.parse(nowIso);
 
+    // ---- (a0) J-MVP-1 续接解析（阶段一 —— 发现之前；只认 host 在册事实）----
+    const continuation = isPayswapProposalContinuationRequest(incoming)
+      ? resolveProposalContinuation({
+          request: incoming,
+          proposals: deps.writeExecution.approvalProposals(),
+          grantLedger: deps.writeExecution.grantLedger(),
+          nowMs,
+        })
+      : null;
+    if (continuation !== null && continuation.kind === "refused") {
+      return refusal(continuation.code, continuation.message);
+    }
+    if (continuation !== null && continuation.kind === "approval_required") {
+      return { kind: "approval_required", message: continuation.message };
+    }
+    const continuationResolved = continuation !== null && continuation.kind === "resolved"
+      ? continuation.continuation
+      : null;
+    const intentBinding = intentBindingOf(incoming, continuationResolved);
+
     // ---- (a) 权威决策记录：既有机会/发现管线（reader 同一条）----
     if (deps.intentRuntime === null) {
       throw new Error(
@@ -219,7 +472,7 @@ export function createPayswapProviderWriteFace(deps: {
       );
     }
     const discovery = await deps.intentRuntime.discoverOpportunities(
-      request.intent.intentId,
+      intentBinding.intentId,
       context.sessionId,
       { principalId: context.principalId, workspaceKey: context.workspaceKey },
     );
@@ -230,11 +483,11 @@ export function createPayswapProviderWriteFace(deps: {
     const coveringFilter = (candidate: PayswapOpportunityCandidate): boolean =>
       candidate.settlementMode === "route_legs" &&
       candidate.settlementRoute !== null &&
-      candidate.settlementRoute.legs.some((leg) => leg.legId === request.intent.legId) &&
+      candidate.settlementRoute.legs.some((leg) => leg.legId === intentBinding.legId) &&
       candidate.obligations.some(
         (o) =>
-          o.intentId === request.intent.intentId &&
-          o.intentRevision === request.intent.intentRevision,
+          o.intentId === intentBinding.intentId &&
+          o.intentRevision === intentBinding.intentRevision,
       );
     let covering = discovery.opportunities.filter(coveringFilter);
     if (covering.length === 0 && discovery.opportunities.length === 0) {
@@ -244,7 +497,7 @@ export function createPayswapProviderWriteFace(deps: {
       // 编译好的 intent 在其发送方连接上直接建立**同一机会候选形状**的可信决策
       //（同一 binding/grant/P7 权威栈；绝不第二执行系统、绝不制造第二义务）。
       const direct = await deps.intentRuntime.directOperationDecision(
-        request.intent.intentId,
+        intentBinding.intentId,
         context.sessionId,
         { principalId: context.principalId, workspaceKey: context.workspaceKey },
       );
@@ -272,25 +525,52 @@ export function createPayswapProviderWriteFace(deps: {
     }
 
     // ---- (b) 绑定验证（§2D —— 引用对权威逐项复核）----
-    const refs: PayswapExecutionBindingRefs = {
-      intentId: request.intent.intentId,
-      intentRevision: request.intent.intentRevision,
-      routeId: request.intent.routeId,
-      legId: request.intent.legId,
-      factsDigest: request.intent.factsDigest,
-      provider: request.provider,
-      operation: request.operation,
-      principalId: request.principal.principalId,
-      subjectMoney: request.subject.money ?? null,
-      beneficiaryId:
-        request.subject.kind === "outbound" ? request.subject.beneficiary.beneficiaryId : null,
-      authorizationId: request.authorization.authorizationId,
-      capabilityRevision: request.account.capabilityRevision,
-      idempotencyKey: request.idempotency.key,
-    };
+    // J-MVP-1：续接路径的引用全部来自 host 在册事实（proposal tuple / 决策腿 /
+    // grant）—— 绑定仍逐项复核（引用 ≠ 权威；不一致 = typed 绑定拒绝），但引用的
+    // **来源**从请求字段换成权威 tuple。全量请求路径原样（引用来自请求 —— 复核
+    // 面即权威裁决面）。
+    const fullRequest: PayswapOperationRequest | null = isPayswapProposalContinuationRequest(incoming)
+      ? null
+      : incoming;
+    const decisionLeg =
+      route.legs.find((candidate) => candidate.legId === intentBinding.legId) ?? null;
+    const refs: PayswapExecutionBindingRefs = continuationResolved !== null
+      ? {
+          intentId: intentBinding.intentId,
+          intentRevision: continuationResolved.tuple.intent?.intentRevision ?? 0,
+          routeId: route.routeId,
+          legId: intentBinding.legId,
+          factsDigest: continuationResolved.tuple.intent?.factsDigest ?? "",
+          provider: continuationResolved.tuple.route.legs[0]?.provider ?? "",
+          operation: decisionLeg?.providerOperation ?? "",
+          principalId: continuationResolved.grant.principal,
+          subjectMoney: continuationResolved.tuple.amount,
+          beneficiaryId: null,
+          authorizationId: continuationResolved.grant.authorizationId,
+          capabilityRevision: decisionLeg?.payer.capabilityRevision ?? 0,
+          idempotencyKey: continuationResolved.tuple.route.legs[0]?.idempotencyKey ?? "",
+        }
+      : {
+          intentId: fullRequest!.intent.intentId,
+          intentRevision: fullRequest!.intent.intentRevision,
+          routeId: fullRequest!.intent.routeId,
+          legId: fullRequest!.intent.legId,
+          factsDigest: fullRequest!.intent.factsDigest,
+          provider: fullRequest!.provider,
+          operation: fullRequest!.operation,
+          principalId: fullRequest!.principal.principalId,
+          subjectMoney: fullRequest!.subject.money ?? null,
+          beneficiaryId:
+            fullRequest!.subject.kind === "outbound"
+              ? fullRequest!.subject.beneficiary.beneficiaryId
+              : null,
+          authorizationId: fullRequest!.authorization.authorizationId,
+          capabilityRevision: fullRequest!.account.capabilityRevision,
+          idempotencyKey: fullRequest!.idempotency.key,
+        };
     // 重问（§6 恰一次）：该幂等键已在 durable 规划表登记 —— 绑定不要求 green grant
     //（首次执行已原子消费）；绑定的用途 = 为恢复决策复算同一指纹。
-    const storedPlan = durableState.plannedOperations.lookup(request.idempotency.key);
+    const storedPlan = durableState.plannedOperations.lookup(refs.idempotencyKey);
     const binding = verifyPayswapDecisionBinding({
       decisionRecord,
       refs,
@@ -305,11 +585,15 @@ export function createPayswapProviderWriteFace(deps: {
       //（结局不是错误；永不执行；零 durable 触达）。其余绑定拒绝 = 引用本身不权威，
       // typed 拒绝优先 —— 陈旧引用不得被改述成「等待批准」。
       if (binding.code === "binding_grant_missing") {
-        const approval = approvalVerdictFromProposals({
-          proposals: deps.writeExecution.approvalProposals(),
-          request,
-          nowMs,
-        });
+        // J-MVP-1：续接路径的 grant 在阶段一已证明在册 —— 该臂构造上不可达；
+        // fail-closed 走「missing」= approval_required（诚实：不执行）。
+        const approval = fullRequest === null
+          ? ({ kind: "missing" } as const)
+          : approvalVerdictFromProposals({
+              proposals: deps.writeExecution.approvalProposals(),
+              request: fullRequest,
+              nowMs,
+            });
         if (approval.kind === "missing") {
           return {
             kind: "approval_required",
@@ -348,6 +632,28 @@ export function createPayswapProviderWriteFace(deps: {
       return refusal("account_mismatch", "the payer connection record is absent from the host store");
     }
     const environment = connectionFacts.mode === "test" ? ("sandbox" as const) : ("live" as const);
+    // ---- (c0) J-MVP-1 续接展开（阶段二）：权威事实物化为全量请求 ----
+    // 连接环境（host 派生）就位后，把续接的 proposal tuple + 决策腿 + grant 物化成
+    // 与全量请求同形的操作请求 —— 其后全部下游（受益方/事务/批准裁决/规划/租约/
+    // saga/对账）消费同一形状，绑定/规划门仍逐项复核。非续接路径原样透传。
+    let request: PayswapOperationRequest;
+    if (continuationResolved !== null) {
+      const expanded = buildContinuationRequest({
+        continuation: continuationResolved,
+        routeId: route.routeId,
+        legProviderOperation: leg.providerOperation,
+        legCapabilityRevision: leg.payer.capabilityRevision,
+        legProviderId: leg.payer.providerId,
+        environment,
+        requestedAt: nowIso,
+      });
+      if (expanded.kind === "refused") {
+        return refusal(expanded.code, expanded.message);
+      }
+      request = expanded.request;
+    } else {
+      request = fullRequest!;
+    }
     const beneficiary =
       request.subject.kind === "outbound"
         ? await deps.writeExecution.resolveBeneficiary({

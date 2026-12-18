@@ -1324,4 +1324,125 @@ describe("direct PSP operation decision path (J-FIX-15) — the §4 mandatory ac
       runtime.dispose();
     }
   });
+
+  it("acceptance 13 (J-MVP-1 proposal continuation): the agent carries only the approved proposalId — unknown/pending/denied continuations never touch the provider; after a real approval the host derives every binding fact and dispatches exactly once ($25.00); a repeated continuation replays the stored outcome without a second submission", async () => {
+    const { submitted, approvalHost, issuedChallenges, runtime, server, client } =
+      assembleCardJourney();
+    try {
+      const compiled = await client.compileIntent(
+        {
+          description: "Create a $25 payment request using my Stripe account.",
+          kind: "collect",
+          amount: "25.00",
+          currency: "USD",
+          senderConnectionId: CONNECTION_ID,
+          purpose: { code: "business_payment" },
+          operation: "collections.create",
+        },
+        "sess-direct-law",
+        SCOPE,
+      );
+      expect(compiled.kind, JSON.stringify(compiled)).toBe("compiled");
+      if (compiled.kind !== "compiled") return;
+      const issued = await client.requestAuthorization(compiled.intentId, "sess-direct-law", SCOPE);
+      expect((issued as { kind?: string }).kind, JSON.stringify(issued)).toBe("proposal_issued");
+      const wire = issued as { kind: "proposal_issued"; proposalId: string };
+      expect(issuedChallenges).toHaveLength(1);
+
+      // ---- 否定臂 1：猜测的 proposalId = typed 拒绝，零 provider 触达 ----
+      const unknownContinuation = await client.submitProviderWrite(
+        { contractVersion: "5.2.0", proposalId: "psp_does-not-exist" } as never,
+        "sess-direct-law",
+        SCOPE,
+      );
+      expect(unknownContinuation.kind, JSON.stringify(unknownContinuation)).toBe("refused");
+      if (unknownContinuation.kind === "refused") {
+        expect(unknownContinuation.refusal.code).toBe("continuation_proposal_unknown");
+      }
+      expect(submitted).toHaveLength(0);
+
+      // ---- 否定臂 2：pending proposal（人还没批）= approval_required 结局，零执行 ----
+      const pendingContinuation = await client.submitProviderWrite(
+        { contractVersion: "5.2.0", proposalId: wire.proposalId } as never,
+        "sess-direct-law",
+        SCOPE,
+      );
+      expect(pendingContinuation.kind, JSON.stringify(pendingContinuation)).toBe(
+        "approval_required",
+      );
+      expect(submitted).toHaveLength(0);
+      expect(approvalHost.grants()).toHaveLength(0);
+
+      // ---- 否定臂 3：deny 之后续接同一 proposal = typed approval_denied ----
+      const challenge = issuedChallenges[0]!;
+      const denyVerdict = approvalHost.handleApprovalResolution({
+        ipcEvent: trustedCardFrameEvent(),
+        payload: {
+          proposalId: wire.proposalId,
+          challengeId: challenge.challengeId,
+          challengeSecret: challenge.secret,
+          decision: "deny",
+        },
+      });
+      expect(denyVerdict.status, JSON.stringify(denyVerdict)).toBe("denied");
+      const deniedContinuation = await client.submitProviderWrite(
+        { contractVersion: "5.2.0", proposalId: wire.proposalId } as never,
+        "sess-direct-law",
+        SCOPE,
+      );
+      expect(deniedContinuation.kind, JSON.stringify(deniedContinuation)).toBe("refused");
+      if (deniedContinuation.kind === "refused") {
+        expect(deniedContinuation.refusal.code).toBe("approval_denied");
+      }
+      expect(submitted).toHaveLength(0);
+
+      // ---- 批准（新 proposal —— deny 已消耗该卡的 challenge）----
+      const issued2 = await client.requestAuthorization(compiled.intentId, "sess-direct-law", SCOPE);
+      expect((issued2 as { kind?: string }).kind, JSON.stringify(issued2)).toBe("proposal_issued");
+      const wire2 = issued2 as { kind: "proposal_issued"; proposalId: string };
+      const challenge2 = issuedChallenges.at(-1)!;
+      expect(challenge2.proposalId).toBe(wire2.proposalId);
+      const approveVerdict = approvalHost.handleApprovalResolution({
+        ipcEvent: trustedCardFrameEvent(),
+        payload: {
+          proposalId: wire2.proposalId,
+          challengeId: challenge2.challengeId,
+          challengeSecret: challenge2.secret,
+          decision: "approve",
+        },
+      });
+      expect(approveVerdict.status, JSON.stringify(approveVerdict)).toBe("approved");
+      expect(approvalHost.grants()).toHaveLength(1);
+
+      // ---- 正臂：只带 proposalId 的续接 —— host 派生全部绑定事实并恰好派发一次 ----
+      const outcome = await client.submitProviderWrite(
+        { contractVersion: "5.2.0", proposalId: wire2.proposalId } as never,
+        "sess-direct-law",
+        SCOPE,
+      );
+      expect(
+        outcome.kind === "reconciled" || outcome.kind === "executed",
+        JSON.stringify(outcome),
+      ).toBe(true);
+      expect(submitted).toHaveLength(1);
+      expect((submitted[0] as { amount?: { value: string } }).amount?.value).toBe("25.00");
+      expect((submitted[0] as { idempotencyKey?: string }).idempotencyKey).toBe(wire2.operationKey);
+
+      // ---- 恰一次：同一续接重问 = 在册结局重放（零新派发）----
+      const repeatOutcome = await client.submitProviderWrite(
+        { contractVersion: "5.2.0", proposalId: wire2.proposalId } as never,
+        "sess-direct-law",
+        SCOPE,
+      );
+      expect(
+        repeatOutcome.kind === "executed" || repeatOutcome.kind === "reconciled",
+        JSON.stringify(repeatOutcome),
+      ).toBe(true);
+      expect(submitted).toHaveLength(1);
+    } finally {
+      client.dispose();
+      server.stop();
+      runtime.dispose();
+    }
+  });
 });

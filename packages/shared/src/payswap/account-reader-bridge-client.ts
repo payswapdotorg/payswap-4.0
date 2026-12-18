@@ -10,7 +10,7 @@ import type { PayswapAccountOverviewDetail } from "./account-data.js";
 import type { PayswapOpportunityDiscoveryWireData } from "./opportunity.js";
 import type { PayswapWorkspaceOverviewWire } from "./workspace-overview.js";
 import type { PayswapControlSurfaceAssembleResultWire } from "./control-surface.js";
-import type { PayswapOperationRequest } from "./operation-contract.js";
+import type { PayswapSubmitProviderWriteParams } from "./operation-contract.js";
 import type { PayswapWriteOutcomeWire } from "./write-outcome.js";
 import type {
   PayswapIntentCheckData,
@@ -101,7 +101,7 @@ export interface PayswapReaderBridgeClient {
    * 五臂 schema（再校一次）。
    */
   submitProviderWrite(
-    request: PayswapOperationRequest,
+    request: PayswapSubmitProviderWriteParams,
     sessionId: string,
     resolvedScope: PayswapResolvedIntentScope,
   ): Promise<PayswapWriteOutcomeWire>;
