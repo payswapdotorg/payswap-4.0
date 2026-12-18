@@ -1181,12 +1181,82 @@ namespace PayswapBrokerPeerHelper
         // v1.2 多主机出站闭集：host → 允许路径（GET）。旧版单主机行为 = 缺省
         // host（api.stripe.com —— 旧 wire 无 host 字段时逐字不变）。闭集在服务端
         // 强制：不在集内的 host/路径一律 egress-forbidden（network-free 拒绝）。
+        // J-MVP-2（Fix B）：stripe 精确集补 /v1/refunds（退款列表分页读 —— 查询串
+        // 允许）；对象读（session/pi/charge 的 {id} 路径）走 StripeObjectPathPrefixes。
         private static readonly Dictionary<string, string> CustodianEgressHostPaths =
             new Dictionary<string, string>(StringComparer.Ordinal)
         {
-            { "api.stripe.com", "/v1/balance|/v1/charges|/v1/customers|/v1/disputes|/v1/account" },
+            { "api.stripe.com", "/v1/balance|/v1/charges|/v1/customers|/v1/disputes|/v1/account|/v1/refunds" },
             { "api.paystack.co", "/balance|/transaction|/customer|/dispute" },
         };
+
+        // J-MVP-2（Fix B）：Stripe 对象读前缀闭集（GET path = 前缀 + 安全 id 段）。
+        // session 读回（cs_…?expand=payment_intent）、PI 现读（退款目标解析）、
+        // charge 现读（退款会计）—— 三族都在 windows-payment-journeys 的权威读回
+        // 清单上。前缀之外（含列举根 /v1/checkout/sessions 无 id）一律拒绝。
+        private static readonly string[] StripeObjectPathPrefixes =
+        {
+            "/v1/checkout/sessions/",
+            "/v1/payment_intents/",
+            "/v1/charges/",
+        };
+
+        /** J-MVP-2（Fix B）：对象读路径的 id 段形状（前缀之后）：恰 [A-Za-z0-9_-]
+         *  且 1..64 字符 —— 拒绝路径遍历/查询注入/通配列举（fail-closed）。 */
+        private static bool IsSafeObjectIdSegment(string segment)
+        {
+            if (string.IsNullOrEmpty(segment) || segment.Length > 64) return false;
+            foreach (char c in segment)
+            {
+                bool ok = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
+                    || c == '_' || c == '-';
+                if (!ok) return false;
+            }
+            return true;
+        }
+
+        /** J-MVP-2（Fix B）：stripe GET 路径门 —— 精确集优先（旧 wire 逐字不变），
+         *  然后对象读前缀闭集（前缀 + 恰一安全 id 段；查询串剥离后匹配）。 */
+        private static bool StripeGetPathAllowed(string path)
+        {
+            string exact;
+            if (CustodianEgressHostPaths.TryGetValue("api.stripe.com", out exact) &&
+                exact.Split('|').Contains(path))
+            {
+                return true;
+            }
+            foreach (string prefix in StripeObjectPathPrefixes)
+            {
+                if (path.StartsWith(prefix, StringComparison.Ordinal))
+                {
+                    return IsSafeObjectIdSegment(path.Substring(prefix.Length));
+                }
+            }
+            return false;
+        }
+
+        /** J-MVP-2（Fix B）：Stripe-Account 头值形状（`acct_` + 8..64 安全字符）
+         *  —— 非法形状一律丢弃（宁可缺头被 provider 拒，绝不透传注入面）。 */
+        private static bool IsSafeStripeAccountHeader(string value)
+        {
+            if (value == null || value.Length < 13 || value.Length > 69) return false;
+            if (!value.StartsWith("acct_", StringComparison.Ordinal)) return false;
+            return IsSafeObjectIdSegment(value.Substring(5));
+        }
+
+        /** J-MVP-2（Fix B）：Idempotency-Key 头形状（16..128，恰 [A-Za-z0-9._:-]）
+         *  —— 派生键是 sha256 hex（64）或带前缀的稳定键；任何越界形状 = 拒绝。 */
+        private static bool IsSafeIdempotencyKeyHeader(string value)
+        {
+            if (string.IsNullOrEmpty(value) || value.Length < 16 || value.Length > 128) return false;
+            foreach (char c in value)
+            {
+                bool ok = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
+                    || c == '.' || c == '_' || c == ':' || c == '-';
+                if (!ok) return false;
+            }
+            return true;
+        }
 
         // v1.2 POST 出站闭集（PayPal token 交换）：恰两枚官方 token URL（精确匹配）。
         private static readonly HashSet<string> CustodianPostUrlAllowList = new HashSet<string>(StringComparer.Ordinal)
@@ -1832,6 +1902,7 @@ namespace PayswapBrokerPeerHelper
             if (op == "get") { ServeCustodianGet(pipe, opLine); return; }
             if (op == "post") { ServeCustodianPost(pipe, opLine); return; }
             if (op == "token-get") { ServeCustodianTokenGet(pipe, opLine); return; }
+            if (op == "stripe-post") { ServeCustodianStripePost(pipe, opLine); return; }
             if (op == "describe") { ServeCustodianDescribe(pipe, opLine); return; }
             Diag("custodian:op-unknown");
         }
@@ -2254,10 +2325,22 @@ namespace PayswapBrokerPeerHelper
             }
                         // v1.2：op 行可选 host —— 缺省 api.stripe.com（旧 wire 逐字不变）；
             // host 与 path 都在 per-host 闭集内才放行（network-free 拒绝）。
+            // J-MVP-2（Fix B）：stripe 路径门 = 精确集 ∪ 对象读前缀闭集（前缀 +
+            // 恰一安全 id 段）；可选 account（acct_ 形状校验 → 只进 Stripe-Account 头）。
             string host = ExtractJsonString(opLine, "\"host\":\"") ?? "api.stripe.com";
-            string allowedPaths;
-            if (!CustodianEgressHostPaths.TryGetValue(host, out allowedPaths) ||
-                !allowedPaths.Split('|').Contains(path.Split('?')[0]))
+            string account = ExtractJsonString(opLine, "\"account\":\"");
+            bool pathAllowed;
+            if (host == "api.stripe.com")
+            {
+                pathAllowed = StripeGetPathAllowed(path.Split('?')[0]);
+            }
+            else
+            {
+                string allowedPaths;
+                pathAllowed = CustodianEgressHostPaths.TryGetValue(host, out allowedPaths) &&
+                    allowedPaths.Split('|').Contains(path.Split('?')[0]);
+            }
+            if (!pathAllowed)
             {
                 Diag("custodian:get-egress-forbidden host=" + host + " path=" + path.Split('?')[0]);
                 WritePipeLine(pipe, "{\"v\":1,\"status\":0,\"body\":\"egress-forbidden\"}");
@@ -2298,6 +2381,12 @@ namespace PayswapBrokerPeerHelper
                         var request = (System.Net.HttpWebRequest)System.Net.WebRequest.Create("https://" + host + path);
                         request.Method = "GET";
                         request.Headers.Add("Authorization", "Bearer " + key);
+                        // J-MVP-2（Fix B）：可选 Stripe-Account（形状校验过的 acct_ 值
+                        // —— 非法形状在门上已丢弃）。
+                        if (account != null && IsSafeStripeAccountHeader(account))
+                        {
+                            request.Headers.Add("Stripe-Account", account);
+                        }
                         request.Timeout = 30000;
                         request.ReadWriteTimeout = 30000;
                         request.Proxy = null;
@@ -2330,6 +2419,102 @@ namespace PayswapBrokerPeerHelper
                         return;
                     }
                 }
+            }
+            catch
+            {
+                WritePipeLine(pipe, "{\"v\":1,\"status\":0,\"body\":\"network-error\"}");
+            }
+        }
+
+        /** J-MVP-2（Fix B）—— Stripe 写面托管 POST：恰一枚 URL（服务端闭集：
+            https://api.stripe.com/v1/checkout/sessions —— Checkout Session create，
+            automatic 收款的主机托管页路径）；Bearer 从命名槽现读（明文绝不经桌面、
+            绝不出现在日志）；Idempotency-Key / Stripe-Account 形状校验后只进对应头；
+            form body 有界透传（≤ 8KB，非秘密材料：金额/币种/落地面/操作元数据）。
+            应答 {v:1,status,body}（body 转义）—— 4xx/5xx 以 status 透传（unknown ≠
+            failed 的映射在适配层）。任何越界 = network-free egress-forbidden。 */
+        private static void ServeCustodianStripePost(NamedPipeServerStream pipe, string opLine)
+        {
+            string path = ExtractJsonString(opLine, "\"path\":\"");
+            if (path == null || path != "/v1/checkout/sessions")
+            {
+                Diag("custodian:stripe-post-egress-forbidden path=" + (path == null ? "null" : path));
+                WritePipeLine(pipe, "{\"v\":1,\"status\":0,\"body\":\"egress-forbidden\"}");
+                return;
+            }
+            string idem = ExtractJsonString(opLine, "\"idempotencyKey\":\"");
+            if (idem == null || !IsSafeIdempotencyKeyHeader(idem))
+            {
+                Diag("custodian:stripe-post-idempotency-invalid len=" + (idem == null ? -1 : idem.Length));
+                WritePipeLine(pipe, "{\"v\":1,\"status\":0,\"body\":\"egress-forbidden\"}");
+                return;
+            }
+            string account = ExtractJsonString(opLine, "\"account\":\"");
+            string body = ExtractJsonString(opLine, "\"body\":\"");
+            if (body == null || body.Length == 0 || body.Length > 8192)
+            {
+                Diag("custodian:stripe-post-body-invalid len=" + (body == null ? -1 : body.Length));
+                WritePipeLine(pipe, "{\"v\":1,\"status\":0,\"body\":\"egress-forbidden\"}");
+                return;
+            }
+            string key;
+            lock (CustodianStateLock)
+            {
+                string slot = RequestedSlot(opLine);
+                if (slot.Length == 0 || !IsValidCustodianSlot(slot))
+                {
+                    Diag("custodian:stripe-post-slot-invalid");
+                    WritePipeLine(pipe, "{\"v\":1,\"status\":0,\"body\":\"no-key\"}");
+                    return;
+                }
+                CustodianKeySlots.TryGetValue(slot, out key);
+            }
+            if (key == null)
+            {
+                Diag("custodian:stripe-post-no-key");
+                WritePipeLine(pipe, "{\"v\":1,\"status\":0,\"body\":\"no-key\"}");
+                return;
+            }
+            try
+            {
+                System.Net.ServicePointManager.SecurityProtocol |= System.Net.SecurityProtocolType.Tls12;
+                var request = (System.Net.HttpWebRequest)System.Net.WebRequest.Create("https://api.stripe.com" + path);
+                request.Method = "POST";
+                request.Headers.Add("Authorization", "Bearer " + key);
+                request.Headers.Add("Idempotency-Key", idem);
+                if (account != null && IsSafeStripeAccountHeader(account))
+                {
+                    request.Headers.Add("Stripe-Account", account);
+                }
+                request.ContentType = "application/x-www-form-urlencoded";
+                request.Timeout = 30000;
+                request.ReadWriteTimeout = 30000;
+                request.Proxy = null;
+                request.KeepAlive = false;
+                request.UserAgent = "payswap-custodian";
+                byte[] bodyBytes = System.Text.Encoding.UTF8.GetBytes(body);
+                request.ContentLength = bodyBytes.Length;
+                using (var stream = request.GetRequestStream())
+                {
+                    stream.Write(bodyBytes, 0, bodyBytes.Length);
+                }
+                var response = (System.Net.HttpWebResponse)request.GetResponse();
+                string responseBody = new StreamReader(response.GetResponseStream(), System.Text.Encoding.UTF8).ReadToEnd();
+                Diag("custodian:stripe-post-status=" + (int)response.StatusCode + " bodyLen=" + responseBody.Length);
+                WritePipeLine(pipe, "{\"v\":1,\"status\":" + (int)response.StatusCode + ",\"body\":\"" + EscapeJson(responseBody) + "\"}");
+            }
+            catch (System.Net.WebException e)
+            {
+                var response = e.Response as System.Net.HttpWebResponse;
+                if (response != null)
+                {
+                    string responseBody = new StreamReader(response.GetResponseStream(), System.Text.Encoding.UTF8).ReadToEnd();
+                    Diag("custodian:stripe-post-status=" + (int)response.StatusCode);
+                    WritePipeLine(pipe, "{\"v\":1,\"status\":" + (int)response.StatusCode + ",\"body\":\"" + EscapeJson(responseBody) + "\"}");
+                    return;
+                }
+                Diag("custodian:stripe-post-network-error status=" + e.Status);
+                WritePipeLine(pipe, "{\"v\":1,\"status\":0,\"body\":\"network-error\"}");
             }
             catch
             {
@@ -2700,6 +2885,23 @@ namespace PayswapBrokerPeerHelper
                     Func<string, string> esc = (v) => v.Replace("\\", "\\\\").Replace("\"", "\\\"");
                     opLine = "{\"op\":\"post\",\"url\":\"" + esc(url) + "\",\"userSlot\":\"" + esc(userSlot) + "\",\"passSlot\":\"" + esc(passSlot) + "\",\"body\":\"" + esc(body) + "\"}";
                 }
+                else if (op == "stripe-post")
+                {
+                    // J-MVP-2（Fix B）：Stripe 写面托管 POST（服务端 URL 闭集恰一枚
+                    // /v1/checkout/sessions）。Idempotency-Key / Stripe-Account 形状
+                    // 校验在服务端强制 —— argv 只携带非秘密材料。
+                    string path = RequireArgument(parsed, "--path");
+                    string slot = RequireArgument(parsed, "--slot");
+                    string idem = RequireArgument(parsed, "--idempotency-key");
+                    string body = RequireArgument(parsed, "--body");
+                    string account = parsed.ContainsKey("--account") && !string.IsNullOrWhiteSpace(parsed["--account"])
+                        ? parsed["--account"]
+                        : null;
+                    Func<string, string> esc5 = (v) => v.Replace("\\", "\\\\").Replace("\"", "\\\"");
+                    opLine = "{\"op\":\"stripe-post\",\"path\":\"" + esc5(path) + "\",\"slot\":\"" + esc5(slot) + "\",\"account\":" +
+                        (account == null ? "null" : "\"" + esc5(account) + "\"") +
+                        ",\"idempotencyKey\":\"" + esc5(idem) + "\",\"body\":\"" + esc5(body) + "\"}";
+                }
                 else
                 {
                     string path = RequireArgument(parsed, "--path");
@@ -2709,10 +2911,13 @@ namespace PayswapBrokerPeerHelper
                     string host = parsed.ContainsKey("--host") && !string.IsNullOrWhiteSpace(parsed["--host"])
                         ? parsed["--host"]
                         : null;
+                    string account = parsed.ContainsKey("--account") && !string.IsNullOrWhiteSpace(parsed["--account"])
+                        ? parsed["--account"]
+                        : null;
                     Func<string, string> esc = (v) => v.Replace("\\", "\\\\").Replace("\"", "\\\"");
-                    opLine = (slot == null && host == null)
-                        ? "{\"op\":\"get\",\"path\":\"" + esc(path) + "\"}"
-                        : "{\"op\":\"get\",\"host\":\"" + esc(host ?? "api.stripe.com") + "\",\"slot\":\"" + esc(slot ?? "") + "\",\"path\":\"" + esc(path) + "\"}";
+                    opLine = "{\"op\":\"get\",\"host\":\"" + esc(host ?? "api.stripe.com") + "\",\"slot\":\"" + esc(slot ?? "") + "\",\"account\":" +
+                        (account == null ? "null" : "\"" + esc(account) + "\"") +
+                        ",\"path\":\"" + esc(path) + "\"}";
                 }
                 byte[] opBytes = System.Text.Encoding.UTF8.GetBytes(opLine + "\n");
                 pipe.Write(opBytes, 0, opBytes.Length);
@@ -2731,10 +2936,10 @@ namespace PayswapBrokerPeerHelper
                     Console.Error.WriteLine("custodian_client:protocol-failed");
                     return 72;
                 }
-                if (op == "get" || op == "post" || op == "token-get" || op == "describe")
+                if (op == "get" || op == "post" || op == "token-get" || op == "describe" || op == "stripe-post")
                 {
-                    // get/post/token-get/describe 应答 = 结局形状（非 ok:true 单语义
-                    // —— describe 的 found:false 是诚实缺席）—— 原样交桌面。
+                    // get/post/token-get/describe/stripe-post 应答 = 结局形状（非 ok:true
+                    // 单语义 —— describe 的 found:false 是诚实缺席）—— 原样交桌面。
                     Console.Out.WriteLine(reply.Trim());
                     return 0;
                 }

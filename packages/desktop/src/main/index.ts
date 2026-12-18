@@ -309,7 +309,8 @@ import {
   createPayswapProviderAdapterRegistry,
   payswapPspSecretCredentialKey,
 } from "@zcode/shared/payswap";
-import { createStripeWriteAdapter } from "@zcode/services/node";
+import { createStripeWriteAdapter, CUSTODIAN_SECRET_MARKER } from "@zcode/services/node";
+import { createStripeWriteCustodianApiClient } from "./payswap/stripeWriteCustodianTransport.js";
 import { buildPayswapReaderBridgeSpawnOptions } from "./payswap/readerBridgeSpawnOptions.js";
 // J-FIX-16（§4 首收款 host 落地面）：Checkout 托管页支付完成后的 app 落点 ——
 // scheme privileged 注册并入下方同一次调用；ready 后安装 handler；
@@ -2300,6 +2301,13 @@ app.whenReady().then(async () => {
       approvalProposals: () => payswapApprovalRegistration.host.proposals(),
       resolveAdapterRegistry: () => {
         const registry = createPayswapProviderAdapterRegistry();
+        // J-MVP-2（Fix B）：Windows 托管模式 = Stripe 写腿经 SYSTEM custodian 代理
+        //（标记路由 transport + 槽元数据环境判定 —— 凭据永不物化进 main；缺陷根因
+        // = 旧 resolveCredential 走 legacy 凭据读，托管模式下该文件从未持有密钥，
+        // 真实写腿在派发瞬间 fail-closed 抛错）。legacy 平台 = 既有凭据服务读。
+        const stripeWriteCustodianActive = custodianProvisioning.state === "active";
+        const stripeWriteCustodianBridge =
+          custodianProvisioning.state === "active" ? custodianProvisioning.bridge : null;
         registry.register(
           createStripeWriteAdapter({
             // J-FIX-16：Checkout 托管页支付完成后的 app 落点（payswap-checkout://
@@ -2307,10 +2315,36 @@ app.whenReady().then(async () => {
             // handler 已在 defaultSession 安装）。缺席 = typed
             // customer_checkout_landing_unprovisioned（法则保留）。
             collectionSuccessUrl: buildPayswapCheckoutReturnSuccessUrl(),
-            resolveCredential: (slot) =>
-              createCredentialService().load(
-                payswapPspSecretCredentialKey("stripe", slot.connectedAccountId, "api-key"),
-              ),
+            // J-MVP-2（Fix B）：托管模式 = 标记占位符（真实 Bearer 在 SYSTEM 服务
+            // 内按槽补）；环境判定来自托管自有凭据权威元数据（describe —— push 时
+            // 服务按收下的明文分类；unknown/缺席 = 凭据诚实缺席，绝不推断）。
+            // legacy 平台 = 既有凭据服务 fail-closed 读（行为逐字不变）。
+            resolveCredential: async (slot) => {
+              const storageKey = payswapPspSecretCredentialKey(
+                "stripe",
+                slot.connectedAccountId,
+                "api-key",
+              );
+              if (stripeWriteCustodianBridge !== null) {
+                const described = await stripeWriteCustodianBridge.describe(storageKey);
+                if (
+                  described.kind !== "described" ||
+                  described.metadata.credentialClass === "unknown" ||
+                  described.metadata.mode === null
+                ) {
+                  return null;
+                }
+                return `${described.metadata.mode === "live" ? "sk_live" : "sk_test"}_${CUSTODIAN_SECRET_MARKER}:${storageKey}`;
+              }
+              return createCredentialService().load(storageKey);
+            },
+            ...(stripeWriteCustodianActive
+              ? {
+                  apiClient: createStripeWriteCustodianApiClient({
+                    bridge: custodianProvisioning.bridge,
+                  }),
+                }
+              : {}),
             resolveAccount: (idempotencyKey) => {
               const plan = payswapConnectionsInstallation.runtime.durableState.plannedOperations.lookup(idempotencyKey);
               return plan === null
