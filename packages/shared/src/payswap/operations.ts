@@ -327,7 +327,9 @@ export interface PayswapIntentCompiledSummary {
   readonly amount: { readonly value: string; readonly currency: string };
   readonly purpose: string;
   readonly operation: string;
-  readonly recipientId: string;
+  /** 无对手方的 collect（J-FIX-3 同源，contract 5.2.0）：自收款的对手方 = 发送方
+   *  记录自身 —— 摘要投影携带 null 而非编造 id。 */
+  readonly recipientId: string | null;
   readonly sender: { readonly providerId: string; readonly connectionId: string };
   readonly rail?: string;
   readonly deadline?: string;

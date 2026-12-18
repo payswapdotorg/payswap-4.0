@@ -167,7 +167,7 @@ function projectIntentSummary(intent: PayswapFinancialIntent): PayswapIntentComp
     amount: { value: intent.amount.value, currency: intent.amount.currency },
     purpose: intent.purpose.code,
     operation: intent.operation,
-    recipientId: intent.recipient.recipientId,
+    recipientId: intent.recipient?.recipientId ?? null,
     sender: { providerId: intent.sender.providerId, connectionId: intent.sender.connectionId },
     ...(intent.rail !== undefined
       ? {
@@ -330,7 +330,10 @@ export function createPayswapIntentRuntime(
       return record;
     };
     const senderRecord = await recordFor(entry.query.connectionId);
-    const recipientEvidence = dependencies.resolveRecipientEvidence(entry.intent.recipient.recipientId);
+    // 无对手方的 collect（J-FIX-3 同源）：无 recipient 可解析 —— 诚实 null。
+    const recipientEvidence = entry.intent.recipient
+      ? dependencies.resolveRecipientEvidence(entry.intent.recipient.recipientId)
+      : null;
     const participants = dependencies.resolveParticipants?.() ?? [];
     const discovery = discoverPayswapRoutes({
       intent: entry.intent,
@@ -462,9 +465,10 @@ export function createPayswapIntentRuntime(
     const allOffers = [];
     for (const candidate of discoveryEntries) {
       const senderRecord = await recordFor(candidate.query.connectionId);
-      const recipientEvidence = dependencies.resolveRecipientEvidence(
-        candidate.intent.recipient.recipientId,
-      );
+      // send 意图恒有对手方（编译器法则）；防御臂：无 recipient 时诚实 null。
+      const recipientEvidence = candidate.intent.recipient
+        ? dependencies.resolveRecipientEvidence(candidate.intent.recipient.recipientId)
+        : null;
       const discovery = discoverPayswapRoutes({
         intent: candidate.intent,
         senderRecord,

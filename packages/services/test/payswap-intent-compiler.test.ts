@@ -248,6 +248,42 @@ describe("payswap intent compiler (P4 wave 4) — the draft-vs-evidence law", ()
     expect(payswapVerifiedRecipientEvidenceSchema.safeParse(recipientEvidence()).success).toBe(true);
   });
 
+  it("JOURNEY 2026-12-14: a collect without recipientId compiles — a self-collection has no counterparty (J-FIX-3 operation-class law: the receiving merchant account itself is the authority subject, evidenced by the record's own verified identity)", () => {
+    // 生产旅程（New Task「Create a $25 payment request using my Stripe account」）
+    // 的实际失败边界：编译器曾对一切 kind 无条件要求 recipientId + verified-
+    // recipient 证据（intent_recipient_unverified），而自收款（收进本连接账户）
+    // 不存在对手方 —— 连接 id / 客户 id 都（正确地）不是 verified-recipient 证据，
+    // 生产路径在编译层死锁。法则修正：collect 的对手方缺省 = 发送方记录自身
+    // （无主体即无 recipient 维度 —— 与门侧 J-FIX-3 同一法律）。
+    const outcome = compile({
+      draft: { ...fullDraft(), kind: "collect", recipientId: undefined },
+      recipientEvidence: null,
+    });
+    expect(outcome.kind, "a self-collect must compile — recipientId is not a material field for the collect class").toBe("intent");
+    if (outcome.kind !== "intent") return;
+    expect(outcome.intent.recipient).toBeUndefined();
+    expect(outcome.intent.operation).toBe("collections.read");
+    expect(outcome.eligibilityQuery.constraints.recipientKind).toBeUndefined();
+  });
+
+  it("JOURNEY 2026-12-14: a collect with an explicit recipientId still demands verified evidence — claims alone never become a counterparty, and honored evidence rides through", () => {
+    const claimsAlone = compile({
+      draft: { ...fullDraft(), kind: "collect" },
+      recipientEvidence: null,
+    });
+    expect(claimsAlone.kind).toBe("refused");
+    if (claimsAlone.kind === "refused") expect(claimsAlone.refused.code).toBe("intent_recipient_unverified");
+    const honored = compile({
+      draft: { ...fullDraft(), kind: "collect", recipientId: "rcpt-1" },
+      recipientEvidence: recipientEvidence({ recipientId: "rcpt-1" }),
+    });
+    expect(honored.kind).toBe("intent");
+    if (honored.kind === "intent") {
+      expect(honored.intent.recipient?.recipientId).toBe("rcpt-1");
+      expect(honored.eligibilityQuery.constraints.recipientKind).toBe("verified-recipient");
+    }
+  });
+
   it("W5: sender connection without a capability record (or a record for another connection) → intent_sender_evidence_unavailable", () => {
     const noRecord = compile({ senderCapabilityRecord: null });
     expect(noRecord.kind).toBe("refused");
