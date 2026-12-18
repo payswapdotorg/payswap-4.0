@@ -105,6 +105,21 @@ export interface PayswapReaderBridgeClient {
     sessionId: string,
     resolvedScope: PayswapResolvedIntentScope,
   ): Promise<PayswapWriteOutcomeWire>;
+  /**
+   * J-FIX-19（handoff §1）：request_authorization 的桥形态 —— host 派生 direct 决策
+   * 并发卡（D12.6 生产发卡路径）；wire 零凭据（proposal_issued 三面 / typed refused）。
+   */
+  requestAuthorization(
+    intentId: string,
+    sessionId: string,
+    resolvedScope: PayswapResolvedIntentScope,
+  ): Promise<unknown>;
+  /** J-FIX-19：get_execution_status 的桥形态 —— durable 证据投影（read-only 恰一）。 */
+  getExecutionStatus(
+    params: { executionId?: string; intentId?: string },
+    sessionId: string,
+    resolvedScope: PayswapResolvedIntentScope,
+  ): Promise<unknown>;
   /** 端口终结：全部挂起 port_closed、退订、后续呼叫立即拒绝。 */
   dispose(): void;
 }
@@ -290,6 +305,27 @@ export function createPayswapReaderBridgeClient(
         sessionId,
         resolvedScope,
         request,
+      }),
+    // J-FIX-19（handoff §1）：授权请求桥形态 —— host 派生 + 发卡；wire 零凭据。
+    requestAuthorization: (intentId, sessionId, resolvedScope) =>
+      call<unknown>({
+        kind: PAYSWAP_READER_BRIDGE_REQUEST_KIND,
+        callId: mintCallId(),
+        op: "request_authorization",
+        sessionId,
+        resolvedScope,
+        intentId,
+      }),
+    // J-FIX-19：执行状态读桥形态 —— durable 证据投影（read-only 恰一）。
+    getExecutionStatus: (params, sessionId, resolvedScope) =>
+      call<unknown>({
+        kind: PAYSWAP_READER_BRIDGE_REQUEST_KIND,
+        callId: mintCallId(),
+        op: "get_execution_status",
+        sessionId,
+        resolvedScope,
+        ...(params.executionId === undefined ? {} : { executionId: params.executionId }),
+        ...(params.intentId === undefined ? {} : { intentId: params.intentId }),
       }),
     dispose() {
       disposed = true;

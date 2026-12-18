@@ -305,15 +305,24 @@ import { provisionDesktopCustodianBridge } from "./payswap/custodianClient.js";
 // 写宿主链的 host 装配输入（adapter 依赖接线见 installDesktopPayswapConnections 的
 // writeExecution 注释）。
 import {
+  buildPayswapCheckoutReturnSuccessUrl,
   createPayswapProviderAdapterRegistry,
   payswapPspSecretCredentialKey,
 } from "@zcode/shared/payswap";
 import { createStripeWriteAdapter } from "@zcode/services/node";
 import { buildPayswapReaderBridgeSpawnOptions } from "./payswap/readerBridgeSpawnOptions.js";
+// J-FIX-16（§4 首收款 host 落地面）：Checkout 托管页支付完成后的 app 落点 ——
+// scheme privileged 注册并入下方同一次调用；ready 后安装 handler；
+// adapter 的 collectionSuccessUrl 由 shared 单一事实源构造。
+import {
+  installPayswapCheckoutReturnProtocol,
+  PAYSWAP_CHECKOUT_RETURN_PRIVILEGED_SCHEME,
+} from "./payswap/checkoutReturnProtocol.js";
 
 registerLocalMediaPreviewScheme(protocol, [
   PLUGIN_SANDBOX_PRIVILEGED_SCHEME,
   BROWSER_LOCAL_PREVIEW_PRIVILEGES,
+  PAYSWAP_CHECKOUT_RETURN_PRIVILEGED_SCHEME,
 ]);
 const localMediaPreviewPathRegistry = createLocalMediaPreviewPathRegistry();
 
@@ -2172,6 +2181,9 @@ app.whenReady().then(async () => {
   installLocalMediaPreviewProtocol(session.defaultSession.protocol, {
     isPathAuthorized: localMediaPreviewPathRegistry.isAuthorized,
   });
+  // J-FIX-16：Checkout 支付完成落地面（payswap-checkout://return?session=…）——
+  // scheme 的 privileged 注册已在 ready 前并入 zcode-media 同一次调用。
+  installPayswapCheckoutReturnProtocol(session.defaultSession.protocol);
   // 插件 UI 沙箱：注册表 + renderer 可调 IPC；scheme 的 privileged 注册已随 zcode-media 在 ready 前完成。
   installPluginSandboxHost({
     preloadPath: join(import.meta.dirname, "../preload/pluginSandbox.cjs"),
@@ -2191,6 +2203,13 @@ app.whenReady().then(async () => {
   });
   installBrowserLocalPreview(session.fromPartition(EMBEDDED_BROWSER_PARTITION));
   installBrowserRestoreBootstrapProtocol(
+    session.fromPartition(EMBEDDED_BROWSER_PARTITION).protocol,
+  );
+  // J-FIX-17（handoff §2）：Electron 的 protocol handler 按 session 作用域 —— 支付
+  // 落地面（payswap-checkout://return）必须同时装在**嵌入浏览器的分区 session**上
+  //（ payer 常在本 app 的集成浏览器里打开 Stripe 托管页；default session 只覆盖
+  // 主窗口上下文）。
+  installPayswapCheckoutReturnProtocol(
     session.fromPartition(EMBEDDED_BROWSER_PARTITION).protocol,
   );
   // PaySwap 桌面批准通道（ADR-12 D12.7）：真实 ipcMain 注册 + 主窗口 URL 现读的受信
@@ -2263,6 +2282,19 @@ app.whenReady().then(async () => {
     // 接 durable 规划存储 —— adapter 依赖文档的 host 侧接线）。destination 解析
     //（providerDestinationId 的权威源）尚无生产源 —— fail-closed null（outbound 写
     // 在规划门诚实拒绝；collection 类操作不受影响）。
+    // J-FIX-19（handoff §1）：request_authorization 的**发卡半** —— 既有 approval
+    // host 的 issueProposal（D12.6 生产发卡路径）；绑定派生住装配（intentRuntime 同
+    // 源 —— host 在呈卡前派生全部事实，调用方永不自供）。
+    requestAuthorizationIssuer: payswapApprovalRegistration.host,
+    // J-FIX-20（handoff 2026-12-17 §2）：受信卡目标解析 —— 发卡半的 webContentsId 由
+    // 主窗口面权威供给（固定 id 永不回到发卡半）；主窗口不可得/已销毁 = 不发卡
+    //（fail-closed —— 卡永不落到猜测的窗口）。
+    resolveCardTarget: () => {
+      const trusted = getApplicationWindowsExcludingCuaIndicator()[0];
+      return trusted !== undefined && !trusted.webContents.isDestroyed()
+        ? trusted.webContents.id
+        : null;
+    },
     writeExecution: {
       grantLedger: () => payswapApprovalRegistration.host.grantLedger(),
       approvalProposals: () => payswapApprovalRegistration.host.proposals(),
@@ -2270,6 +2302,11 @@ app.whenReady().then(async () => {
         const registry = createPayswapProviderAdapterRegistry();
         registry.register(
           createStripeWriteAdapter({
+            // J-FIX-16：Checkout 托管页支付完成后的 app 落点（payswap-checkout://
+            // return?session={CHECKOUT_SESSION_ID} —— shared 单一事实源构造；协议
+            // handler 已在 defaultSession 安装）。缺席 = typed
+            // customer_checkout_landing_unprovisioned（法则保留）。
+            collectionSuccessUrl: buildPayswapCheckoutReturnSuccessUrl(),
             resolveCredential: (slot) =>
               createCredentialService().load(
                 payswapPspSecretCredentialKey("stripe", slot.connectedAccountId, "api-key"),

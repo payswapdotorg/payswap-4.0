@@ -28,6 +28,7 @@ import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
   createPayswapDesktopApprovalHost,
+  type PayswapDesktopApprovalHost,
   PAYSWAP_DESKTOP_CARD_CHANNEL,
 } from "@zcode/shared/payswap";
 import { getAppConfigDir } from "@zcode/services/node";
@@ -177,6 +178,19 @@ export interface InstallDesktopPayswapConnectionsOptions {
    * 同一实例（单一账本）。
    */
   writeExecution?: PayswapDesktopWriteExecutionDependencies;
+  /**
+   * J-FIX-19（handoff 2026-12-16 §1）—— request_authorization 的**发卡半**（既有
+   * approval host 的 issueProposal —— D12.6 生产发卡路径；同名转发进受监督运行时；
+   * 缺席 = 桥的 `requestAuthorization` face 不接线 —— 诚实 reader_error）。
+   */
+  requestAuthorizationIssuer?: Pick<PayswapDesktopApprovalHost, "issueProposal">;
+  /**
+   * J-FIX-20（handoff 2026-12-17 §2）：受信卡目标解析 —— 发卡半的 webContentsId 权威
+   * 源（桌面启动按 workspace/session 解析受信窗口；null = 不可解析 → 不发卡）。
+   */
+  resolveCardTarget?: (
+    input: { sessionId: string; workspaceKey: string },
+  ) => number | null | Promise<number | null>;
   /** ipcMain（缺省 = Electron ipcMain；测试注入面）。 */
   ipcMain?: Pick<IpcMain, "handle" | "removeHandler">;
   /** 预热/internal 故障观察面（fail-safe 降级不抛出；此处可见）。 */
@@ -256,6 +270,17 @@ export function installDesktopPayswapConnections(
       : {}),
     // P8 §6：写宿主链注入面同名转发（缺席 = 写面不接线，桥的诚实 reader_error）。
     ...(options.writeExecution !== undefined ? { writeExecution: options.writeExecution } : {}),
+    // J-FIX-20（handoff 2026-12-17 §1）：requestAuthorizationIssuer 同名转发（桌面启动
+    // 已供既有 approval host 的发卡半；缺席 = 桥的 requestAuthorization face 不接线 ——
+    // 授权 handler 永不装配，诚实 reader_error）。
+    ...(options.requestAuthorizationIssuer !== undefined
+      ? { requestAuthorizationIssuer: options.requestAuthorizationIssuer }
+      : {}),
+    // J-FIX-20（handoff 2026-12-17 §2）：受信卡目标解析同名转发（缺席 = 发卡半
+    // fail-closed —— typed card_target_unresolved，不发卡）。
+    ...(options.resolveCardTarget !== undefined
+      ? { resolveCardTarget: options.resolveCardTarget }
+      : {}),
   });
   const registration = installPayswapDesktopConnectionIpc({
     ipcMain: options.ipcMain ?? ipcMain,

@@ -30,7 +30,7 @@ const NOW = "2026-12-08T12:00:00.000Z";
 
 function plan(overrides: Partial<PayswapProviderSubmission> = {}): PayswapProviderSubmission {
   return {
-    contractVersion: "5.1.0",
+    contractVersion: "5.2.0",
     operation: "transfers.create",
     provider: "stripe",
     environment: "sandbox",
@@ -39,6 +39,7 @@ function plan(overrides: Partial<PayswapProviderSubmission> = {}): PayswapProvid
     connectedAccountId: "conn_stripe_1",
     providerAccountId: "acct_1Sandbox",
     principalId: "prn_alpha",
+    workspaceId: "ws_alpha",
     legId: "leg_1",
     operationId: "stripe:transfers.create:leg_1",
     authorizationId: "auth_1",

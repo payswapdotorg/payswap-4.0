@@ -130,6 +130,9 @@ export const payswapFinancialIntentSchema = z
     amount: payswapMoneyNonNegativeSchema,
     purpose: payswapPurposeCodeSchema,
     sender: payswapSenderAccountRefSchema,
+    /** J-FIX-3 同源（journey 2026-12-14）：collect（自收款）无对手方 —— recipient
+     *  缺席合法（权威主体 = 发送方记录自身的已验证商户身份）；显式提名对手方时
+     *  仍必须携带 verified 证据。 */
     recipient: z
       .object({
         kind: z.literal("verified-recipient-ref"),
@@ -137,7 +140,8 @@ export const payswapFinancialIntentSchema = z
         evidenceRef: z.string().min(1),
         verifiedAt: payswapIsoDateTimeSchema,
       })
-      .strict(),
+      .strict()
+      .optional(),
     operation: z.string().min(1),
     rail: payswapPaymentRailRefSchema.optional(),
     deadline: payswapIsoDateTimeSchema.optional(),
@@ -231,6 +235,12 @@ export function compilePayswapIntent(input: PayswapIntentCompileInput): PayswapI
     );
   }
 
+  // kind 分域的对手方要求（J-FIX-3 同源，journey 2026-12-14）：collect（自收款）
+  // 无对手方 —— recipientId 不是物质字段；kind 缺席时无从定类，按今日既有序
+  // 逐字段澄清（recipientId 计入）。kind 在上方已闭集校验（未知 → 拒绝）。
+  const draftKind = kindPresent ? kindOf(draft.kind!) : undefined;
+  const counterpartyRequired = draftKind !== "collect";
+
   // 物质字段缺口 → clarification（逐字段、固定序；deadline 畸形按可由操作者
   // 修复的材料缺口处理 —— 拒绝闭集七枚没有 deadline 位，不发明）。
   const requests: PayswapClarificationRequest[] = [];
@@ -243,7 +253,7 @@ export function compilePayswapIntent(input: PayswapIntentCompileInput): PayswapI
   if (draft.currency === undefined || draft.currency.trim().length === 0) {
     requests.push({ field: "currency", reason: "the intent currency is required (ISO-4217 uppercase three-letter code)" });
   }
-  if (draft.recipientId === undefined || draft.recipientId.trim().length === 0) {
+  if (counterpartyRequired && (draft.recipientId === undefined || draft.recipientId.trim().length === 0)) {
     requests.push({ field: "recipientId", reason: "the recipientId is required and must resolve to verified-recipient evidence" });
   }
   if (draft.senderConnectionId === undefined || draft.senderConnectionId.trim().length === 0) {
@@ -259,27 +269,54 @@ export function compilePayswapIntent(input: PayswapIntentCompileInput): PayswapI
   const kind = kindOf(draft.kind!) as PayswapIntentKind;
   const amount = draft.amount!;
   const currency = draft.currency!;
-  const recipientId = draft.recipientId!;
   const senderConnectionId = draft.senderConnectionId!;
   const purpose = draft.purpose!;
 
-  // 接收方证据：缺席 / 不再新鲜 → typed 拒绝（stale 证据在编译时刻不再是
-  // verified 证据 —— 保守序，不乐观）。
-  const evidence = input.recipientEvidence;
-  if (evidence === null || evidence.recipientId !== recipientId) {
-    return refused(
-      "intent_recipient_unverified",
-      `recipientId '${recipientId}' has no verified-recipient evidence; user or model claims alone are insufficient (doc 12 §3).`,
-    );
-  }
-  if (payswapPartyEvidenceFreshness(
-    { verifiedAt: evidence.identity.verifiedAt, freshnessBoundMs: evidence.freshnessBoundMs },
-    input.now,
-  ) === "stale") {
-    return refused(
-      "intent_recipient_unverified",
-      `The verified-recipient evidence for '${recipientId}' (verifiedAt ${evidence.identity.verifiedAt}, bound ${evidence.freshnessBoundMs} ms) is stale at ${input.now}; refresh the recipient evidence and retry.`,
-    );
+  // 接收方证据：对手方类（或 collect 显式提名对手方）必须有 verified 证据；
+  // 缺席 / 不再新鲜 → typed 拒绝（stale 证据在编译时刻不再是 verified 证据 ——
+  // 保守序，不乐观）。collect 未提名对手方 = 自收款（无主体）→ 跳过证据面，
+  // 编译产物不带 recipient（J-FIX-3 同源：无主体即无 recipient 维度）。
+  const suppliedRecipientId =
+    draft.recipientId !== undefined && draft.recipientId.trim().length > 0 ? draft.recipientId : null;
+  let recipientBlock:
+    | {
+        kind: "verified-recipient-ref";
+        recipientId: string;
+        evidenceRef: string;
+        verifiedAt: string;
+      }
+    | undefined;
+  if (counterpartyRequired || suppliedRecipientId !== null) {
+    const recipientId = suppliedRecipientId;
+    if (recipientId === null) {
+      // 对手方类的 recipientId 缺口已在上游 clarification 拦截 —— 防御性不可达臂。
+      return refused(
+        "intent_recipient_unverified",
+        "the recipientId is required for this intent kind and must resolve to verified-recipient evidence (doc 12 §3).",
+      );
+    }
+    const evidence = input.recipientEvidence;
+    if (evidence === null || evidence.recipientId !== recipientId) {
+      return refused(
+        "intent_recipient_unverified",
+        `recipientId '${recipientId}' has no verified-recipient evidence; user or model claims alone are insufficient (doc 12 §3).`,
+      );
+    }
+    if (payswapPartyEvidenceFreshness(
+      { verifiedAt: evidence.identity.verifiedAt, freshnessBoundMs: evidence.freshnessBoundMs },
+      input.now,
+    ) === "stale") {
+      return refused(
+        "intent_recipient_unverified",
+        `The verified-recipient evidence for '${recipientId}' (verifiedAt ${evidence.identity.verifiedAt}, bound ${evidence.freshnessBoundMs} ms) is stale at ${input.now}; refresh the recipient evidence and retry.`,
+      );
+    }
+    recipientBlock = {
+      kind: "verified-recipient-ref",
+      recipientId: evidence.recipientId,
+      evidenceRef: evidence.identity.evidenceRef,
+      verifiedAt: evidence.identity.verifiedAt,
+    };
   }
 
   // Money 字形（decimal string，永不 float；intent 金额非负 —— 负号语义在
@@ -365,12 +402,7 @@ export function compilePayswapIntent(input: PayswapIntentCompileInput): PayswapI
       amount: { value: amount, currency },
       purpose,
       sender,
-      recipient: {
-        kind: "verified-recipient-ref",
-        recipientId: evidence.recipientId,
-        evidenceRef: evidence.identity.evidenceRef,
-        verifiedAt: evidence.identity.verifiedAt,
-      },
+      ...(recipientBlock !== undefined ? { recipient: recipientBlock } : {}),
       operation: effectiveOperation,
       ...(rail !== undefined ? { rail } : {}),
       ...(draft.deadline !== undefined ? { deadline: draft.deadline } : {}),
@@ -384,7 +416,8 @@ export function compilePayswapIntent(input: PayswapIntentCompileInput): PayswapI
 
   // eligibilityQuery 派生（check_eligibility 的 intentId 解析目标 —— PR #98
   // 缺口闭合）。amount 不进 constraints：币种最小单位指数无确定性事实源，
-  // 换算即发明（如实记录）；purpose/recipientKind 是证据-backed 维度。
+  // 换算即发明（如实记录）；purpose/recipientKind 是证据-backed 维度 ——
+  // 无对手方的 collect 无 recipient 维度（无主体，J-FIX-3 同源）。
   const eligibilityQuery = deepFreeze(
     payswapEligibilityQuerySchema.parse({
       operation: effectiveOperation,
@@ -392,7 +425,7 @@ export function compilePayswapIntent(input: PayswapIntentCompileInput): PayswapI
       constraints: {
         currency,
         purpose: purpose.code,
-        recipientKind: "verified-recipient",
+        ...(recipientBlock !== undefined ? { recipientKind: "verified-recipient" } : {}),
       },
     }),
   );

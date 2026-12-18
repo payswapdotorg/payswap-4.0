@@ -274,6 +274,15 @@ export interface PayswapProviderSubmission {
   readonly connectedAccountId: string;
   readonly providerAccountId: string;
   readonly principalId: string;
+  /**
+   * J-FIX-20（handoff 2026-12-17 §2）：属主工作区 —— durable 属主证据。权威派生半 =
+   * buildSubmission 的 `host.principal.workspaceId`（批准 grant 的工作区 —— 请求无权
+   * 选择）；durable 规划门（validateSubmission）**要求**在场 —— 自本修复起落库的规划
+   * 必须带属主工作区（缺席 = 拒绝）。执行状态投影只对属主工作区可见（两工作区互不
+   * 可见；重启后属主证据仍在 —— durable 半）。类型可选 = 既有构造面（adapter 电池）
+   * 不破；生产唯一构造点已恒供。
+   */
+  readonly workspaceId?: string;
   readonly legId: string;
   readonly operationId: string;
   readonly authorizationId: string;

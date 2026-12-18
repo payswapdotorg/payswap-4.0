@@ -4,10 +4,12 @@ import type {
   PayswapProviderSubmission,
   PayswapProviderSubmitOutcome,
 } from "@zcode/shared/payswap";
+import { buildPayswapCheckoutReturnSuccessUrl } from "@zcode/shared/payswap";
 import {
   PAYSWAP_STRIPE_WRITE_OPERATIONS,
   createStripeWriteAdapter,
 } from "../src/payswap/providers/stripe/writeOperations.js";
+import { extractStripeCheckoutActionFaces } from "../src/payswap/providers/stripe/stripeReadBackFaces.js";
 
 const KEY = "idem_0123456789abcdef0123456789abcdef";
 /**
@@ -61,7 +63,7 @@ function fakeTransport(responses: readonly { status: number; body: unknown }[]) 
 
 function submission(overrides: Partial<PayswapProviderSubmission> = {}): PayswapProviderSubmission {
   return {
-    contractVersion: "5.1.0",
+    contractVersion: "5.2.0",
     operation: "transfers.create",
     provider: "stripe",
     environment: "sandbox",
@@ -85,12 +87,20 @@ function submission(overrides: Partial<PayswapProviderSubmission> = {}): Payswap
 function adapterWith(
   responses: readonly { status: number; body: unknown }[],
   secret: string | null = TEST_KEY,
+  collectionSuccessUrl?: string,
+  options: {
+    readonly resolveAccount?: (idempotencyKey: string) => { connectedAccountId: string; providerAccountId: string; environment: "sandbox" | "live" } | null;
+    readonly customerActionSink?: (action: { readonly actionId: string }) => void | Promise<void>;
+  } = {},
 ) {
   const transport = fakeTransport(responses);
   const adapter = createStripeWriteAdapter({
     apiClient: transport.client as never,
     resolveCredential: async () => secret,
     timeoutMs: 1000,
+    ...(collectionSuccessUrl === undefined ? {} : { collectionSuccessUrl }),
+    ...(options.resolveAccount === undefined ? {} : { resolveAccount: options.resolveAccount }),
+    ...(options.customerActionSink === undefined ? {} : { customerActionSink: options.customerActionSink as never }),
   });
   return { adapter, captured: transport.captured };
 }
@@ -138,6 +148,304 @@ describe("Stripe write adapter — request mapping", () => {
     // 真实 API 事实（2026-12-08）：缺省 allow_redirects=always 会让 confirm 要求
     // return_url —— 服务端发起的收款声明 never（否则 confirm 一律 400）。
     expect(body.get("automatic_payment_methods[allow_redirects]")).toBe("never");
+  });
+
+  it("J-FIX-13 (automatic capture): routes the customer to a Stripe Checkout hosted page — the request is a checkout session bound to the operation", async () => {
+    const { adapter, captured } = adapterWith(
+      [
+        {
+          status: 200,
+          body: {
+            id: "cs_1",
+            object: "checkout.session",
+            status: "open",
+            url: "https://checkout.stripe.com/c/pay/cs_1",
+            payment_intent: { id: "pi_1", object: "payment_intent", status: "requires_payment_method" },
+          },
+        },
+      ],
+      TEST_KEY,
+      "https://return.example.test/complete",
+    );
+    const outcome = await adapter.submit(
+      submission({
+        operation: "collections.create",
+        operationId: "stripe:collections.create:leg_1",
+        captureMethod: "automatic",
+      }),
+    );
+    expect(outcome).toMatchObject({
+      kind: "submitted",
+      // J-FIX-17：providerRef 锚定 **session**（durable 权威对象 —— 独立 retrieve
+      // 面读回；PI 是支付完成后的关联面，不冒充结算锚）。
+      providerRef: { canonicalKind: "collection", providerObjectId: "cs_1" },
+      providerStatus: "open",
+    });
+    expect(captured).toHaveLength(1);
+    expect(captured[0]).toMatchObject({
+      url: "https://api.stripe.com/v1/checkout/sessions",
+      method: "POST",
+    });
+    const body = bodyOf(captured[0]!);
+    expect(body.get("mode")).toBe("payment");
+    expect(body.get("line_items[0][quantity]")).toBe("1");
+    expect(body.get("line_items[0][price_data][currency]")).toBe("usd");
+    expect(body.get("line_items[0][price_data][unit_amount]")).toBe("5000");
+    expect(body.get("line_items[0][price_data][product_data][name]")).toBe("PaySwap payment request");
+    // success_url = host 注入的落地面（本臂的测试值 —— 生产由 host 决策）。
+    expect(body.get("success_url")).toBe("https://return.example.test/complete");
+    expect(body.get("expand[0]")).toBe("payment_intent");
+    expect(body.get("metadata[operation_id]")).toBe("stripe:collections.create:leg_1");
+    expect(body.get("metadata[leg_id]")).toBe("leg_1");
+    expect(body.get("metadata[idempotency_key]")).toBe(KEY);
+  });
+
+  it("J-FIX-13 (automatic capture): an unprovisioned payment-success landing URL refuses typed before any network touch — the host decides the landing surface, the adapter never invents one", async () => {
+    const { adapter, captured } = adapterWith([], TEST_KEY); // no collectionSuccessUrl
+    const outcome = await adapter.submit(
+      submission({
+        operation: "collections.create",
+        operationId: "stripe:collections.create:leg_1",
+        captureMethod: "automatic",
+      }),
+    );
+    expect(outcome).toMatchObject({
+      kind: "failed",
+      code: "customer_checkout_landing_unprovisioned",
+    });
+    expect(captured).toHaveLength(0);
+  });
+
+  it("J-FIX-16 (production seam): the host's app landing URL (payswap-checkout://return?session={CHECKOUT_SESSION_ID} — shared single-source builder) rides the checkout request verbatim with the Stripe template intact", async () => {
+    const { adapter, captured } = adapterWith(
+      [
+        {
+          status: 200,
+          body: {
+            id: "cs_1",
+            status: "open",
+            url: "https://checkout.stripe.com/c/pay/cs_1",
+            payment_intent: { id: "pi_1", object: "payment_intent", status: "requires_payment_method" },
+          },
+        },
+      ],
+      TEST_KEY,
+      buildPayswapCheckoutReturnSuccessUrl(),
+    );
+    const outcome = await adapter.submit(
+      submission({
+        operation: "collections.create",
+        operationId: "stripe:collections.create:leg_1",
+        captureMethod: "automatic",
+      }),
+    );
+    expect(outcome).toMatchObject({ kind: "submitted" });
+    expect(captured).toHaveLength(1);
+    const body = bodyOf(captured[0]!);
+    // app 自有 scheme + Stripe 模板占位符逐字（form 编码不转义花括号 —— 与 Stripe
+    // 的 {CHECKOUT_SESSION_ID} 模板替换原样兼容）。
+    expect(body.get("success_url")).toBe("payswap-checkout://return?session={CHECKOUT_SESSION_ID}");
+  });
+
+  it("J-FIX-17 (customer action): the create response's checkout URL reaches the host sink as a validated provider_checkout record — bound to the operation, allowlisted, session expiry carried", async () => {
+    const received: Array<Record<string, unknown>> = [];
+    const { adapter } = adapterWith(
+      [
+        {
+          status: 200,
+          body: {
+            id: "cs_1",
+            status: "open",
+            url: "https://checkout.stripe.com/c/pay/cs_1",
+            payment_intent: null,
+            expires_at: 1893456000,
+          },
+        },
+      ],
+      TEST_KEY,
+      "https://return.example.test/complete",
+      {
+        customerActionSink: async (action) => {
+          received.push(action as unknown as Record<string, unknown>);
+        },
+      },
+    );
+    const outcome = await adapter.submit(
+      submission({
+        operation: "collections.create",
+        operationId: "stripe:collections.create:leg_1",
+        captureMethod: "automatic",
+      }),
+    );
+    expect(outcome).toMatchObject({ kind: "submitted" });
+    expect(received).toHaveLength(1);
+    const action = received[0]!;
+    expect(action.kind).toBe("provider_checkout");
+    expect(action.origin).toBe("provider_response");
+    expect(action.provider).toBe("stripe");
+    expect(action.environment).toBe("sandbox");
+    expect(action.url).toBe("https://checkout.stripe.com/c/pay/cs_1");
+    expect(action.destination).toEqual({ scheme: "https", host: "checkout.stripe.com" });
+    expect((action.operationRef as Record<string, unknown>).idempotencyKey).toBe(KEY);
+    expect((action.operationRef as Record<string, unknown>).operationId).toBe("stripe:collections.create:leg_1");
+    expect(action.instruction).toBe("open_and_authorize");
+    expect(typeof action.actionId).toBe("string");
+    expect(action.expiresAt).toBe(new Date(1893456000 * 1000).toISOString());
+  });
+
+  it("J-FIX-17 (customer action fail-closed): a hostile URL (off-allowlist host) never reaches the sink — the submission stays honest, the action is simply not presented", async () => {
+    const received: Array<unknown> = [];
+    const { adapter } = adapterWith(
+      [
+        {
+          status: 200,
+          body: {
+            id: "cs_1",
+            status: "open",
+            url: "https://checkout.evil.example/c/pay/cs_1",
+            payment_intent: null,
+          },
+        },
+      ],
+      TEST_KEY,
+      "https://return.example.test/complete",
+      {
+        customerActionSink: async (action) => {
+          received.push(action);
+        },
+      },
+    );
+    const outcome = await adapter.submit(
+      submission({
+        operation: "collections.create",
+        operationId: "stripe:collections.create:leg_1",
+        captureMethod: "automatic",
+      }),
+    );
+    expect(outcome).toMatchObject({ kind: "submitted" });
+    expect(received).toHaveLength(0);
+  });
+
+  it("J-FIX-17 (session retrieve read-back): a cs_ reference reads the Session (not the PI path) with the PI expanded — open = pending, paid = settled with the amount and PI association, expired = failed", async () => {
+    const transport = fakeTransport([
+      {
+        status: 200,
+        body: {
+          id: "cs_1",
+          status: "complete",
+          payment_status: "paid",
+          currency: "usd",
+          amount_total: 2500,
+          payment_intent: { id: "pi_9", object: "payment_intent", status: "succeeded" },
+          livemode: false,
+        },
+      },
+    ]);
+    const adapter = createStripeWriteAdapter({
+      apiClient: transport.client as never,
+      resolveCredential: async () => TEST_KEY,
+      timeoutMs: 1000,
+      resolveAccount: () => ({ connectedAccountId: "conn_1", providerAccountId: "acct_1QxWiring", environment: "sandbox" }),
+    });
+    const outcome = await adapter.readBack({
+      idempotencyKey: KEY,
+      providerRef: { canonicalKind: "collection", providerObjectId: "cs_1" },
+    });
+    expect(outcome).toMatchObject({
+      kind: "settled",
+      providerRef: { canonicalKind: "collection", providerObjectId: "cs_1" },
+      providerStatus: "paid;payment_intent=pi_9",
+      settledAmount: { value: "25.00", currency: "USD" },
+    });
+    // 读回 = GET session retrieve（独立于重定向），PI 按需展开。
+    expect(transport.captured[0]).toMatchObject({
+      method: "GET",
+      url: "https://api.stripe.com/v1/checkout/sessions/cs_1?expand[0]=payment_intent",
+    });
+  });
+
+  it("J-FIX-17 (session retrieve read-back): an open session answers pending; an expired session answers failed; a livemode mismatch answers unknown", async () => {
+    const buildAdapter = (body: Record<string, unknown>) =>
+      createStripeWriteAdapter({
+        apiClient: fakeTransport([{ status: 200, body }]).client as never,
+        resolveCredential: async () => TEST_KEY,
+        timeoutMs: 1000,
+        resolveAccount: () => ({ connectedAccountId: "conn_1", providerAccountId: "acct_1QxWiring", environment: "sandbox" }),
+      });
+    const openRef = { idempotencyKey: KEY, providerRef: { canonicalKind: "collection" as const, providerObjectId: "cs_1" } };
+    const pending = await buildAdapter({
+      id: "cs_1", status: "open", payment_status: "unpaid", livemode: false,
+    }).readBack(openRef);
+    expect(pending).toMatchObject({ kind: "pending", providerStatus: "open:unpaid" });
+
+    const expired = await buildAdapter({
+      id: "cs_1", status: "expired", payment_status: "unpaid", livemode: false,
+    }).readBack(openRef);
+    expect(expired).toMatchObject({ kind: "failed", reason: "checkout_session_expired" });
+
+    const crossMode = await buildAdapter({
+      id: "cs_1", status: "complete", payment_status: "paid", currency: "usd", amount_total: 2500, livemode: true,
+    }).readBack(openRef);
+    expect(crossMode).toMatchObject({ kind: "unknown" });
+    if (crossMode.kind === "unknown") {
+      expect(crossMode.note).toContain("livemode");
+    }
+  });
+
+  it("J-FIX-17 (deferred PaymentIntent law): a valid create answer is an open Session with payment_intent null — submitted anchored to the SESSION (the durable object; a missing PI is never unknown)", async () => {
+    const { adapter, captured } = adapterWith(
+      [
+        {
+          status: 200,
+          body: {
+            id: "cs_1",
+            object: "checkout.session",
+            status: "open",
+            payment_status: "unpaid",
+            url: "https://checkout.stripe.com/c/pay/cs_1",
+            payment_intent: null,
+            livemode: false,
+          },
+        },
+      ],
+      TEST_KEY,
+      "https://return.example.test/complete",
+    );
+    const outcome = await adapter.submit(
+      submission({
+        operation: "collections.create",
+        operationId: "stripe:collections.create:leg_1",
+        captureMethod: "automatic",
+      }),
+    );
+    expect(outcome).toMatchObject({
+      kind: "submitted",
+      providerRef: { canonicalKind: "collection", providerObjectId: "cs_1" },
+      providerStatus: "open",
+    });
+    expect(captured).toHaveLength(1);
+  });
+
+  it("J-FIX-13: the checkout-action extraction half reads the three faces from an authenticated session response — and refuses partial shapes", () => {
+    expect(
+      extractStripeCheckoutActionFaces({
+        id: "cs_1",
+        status: "open",
+        url: "https://checkout.stripe.com/c/pay/cs_1",
+        payment_intent: { id: "pi_1" },
+      }),
+    ).toEqual({ ok: true, sessionId: "cs_1", url: "https://checkout.stripe.com/c/pay/cs_1", paymentIntentId: "pi_1" });
+    // 无 payment_intent（合法性：展开缺席）→ PI 面诚实 null。
+    expect(
+      extractStripeCheckoutActionFaces({ id: "cs_2", status: "open", url: "https://checkout.stripe.com/c/pay/cs_2" }),
+    ).toEqual({ ok: true, sessionId: "cs_2", url: "https://checkout.stripe.com/c/pay/cs_2", paymentIntentId: null });
+    // 部分形状绝不通过：缺 id / 缺 url / 非对象。
+    expect(extractStripeCheckoutActionFaces({ url: "https://checkout.stripe.com/c/pay/x" })).toEqual({
+      ok: false,
+      code: "not_a_checkout_session",
+    });
+    expect(extractStripeCheckoutActionFaces({ id: "cs_3" })).toEqual({ ok: false, code: "missing_checkout_url" });
+    expect(extractStripeCheckoutActionFaces("not-an-object")).toEqual({ ok: false, code: "not_a_checkout_session" });
   });
 
   it("does not send Stripe-Account for a platform transfer, and sends the destination", async () => {

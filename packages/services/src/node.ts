@@ -3538,6 +3538,7 @@ export {
 // 才有 persistence；desktop main 装配（D3），broker 进程不持有注册表状态）。
 // 经 services-payswap 模块的 publicEntrypoint 桶导出（architecture-governance）。
 export {
+  buildPayswapDirectOperationCandidate,
   createPayswapIntentRuntime,
   type PayswapIntentRuntime,
   type PayswapIntentRuntimeDependencies,
