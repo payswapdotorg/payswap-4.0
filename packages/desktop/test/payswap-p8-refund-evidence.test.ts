@@ -20,18 +20,29 @@
  * Authorization 头；401 → 运行时面 null；403 → unbound）。
  */
 
-import type { ApiClient } from "@zcode/shared";
+import type { ApiClient, PayswapProviderAdapter } from "@zcode/shared";
 import {
   comparePayswapAmount,
+  createPayswapApprovalFlow,
+  createPayswapCardInstanceChallengeStore,
+  createPayswapGrantLedger,
   evaluatePayswapOperationCapability,
+  payswapLegIdempotencyKey,
+  payswapTupleDigest,
+  type PayswapAuthorizationTuple,
   type PayswapCapabilityRecord,
+  type PayswapFinancialIntent,
+  type PayswapOperationRequest,
 } from "@zcode/shared/payswap";
 import { createStripeTransactionEvidencePort } from "@zcode/services/node";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   PIPE_NOW,
+  PIPE_NOW_MS,
   PIPE_PURPOSE,
   PIPE_RECIPIENT,
+  PIPE_SCOPE,
+  PIPE_SESSION,
   assembleWriteCapabilityPipe,
   sequentialConnectionIdMinter,
   sequentialIntentIdMinter,
@@ -447,3 +458,261 @@ describe("refund journey on the production assembly — the gate owns transactio
     expect(verdict).toMatchObject({ kind: "refused", code: "transaction_binding_missing" });
   }, 30_000);
 });
+
+// ---------------------------------------------------------------------------
+// 全执行旅程（§6 同族）：compile（提名 refunds.create）→ discover（真实净额腿）
+// → approve → submit → 门事务裁决 → 恰一次派发 → 读回对账。J-FIX-2 的门法则与
+// 运行时证据面在此穿过**整条写宿主链**。
+// ---------------------------------------------------------------------------
+
+/** 退款腿录制 adapter：记下规划派生的提交命令（含绑定对象引用）；读回按已提交
+ *  金额答退款 succeeded。永不触达 provider。 */
+function refundRecordingAdapter(submitted: Array<Record<string, unknown>>, now: string): PayswapProviderAdapter {
+  return {
+    provider: "stripe",
+    supportedOperations: ["refunds.create"],
+    async submit(command) {
+      const record = command as unknown as Record<string, unknown>;
+      submitted.push(record);
+      return {
+        kind: "submitted",
+        providerRef: { canonicalKind: "refund", providerObjectId: "re_1J2RefundJourney" },
+        providerStatus: "pending",
+        acknowledgedAt: now,
+      };
+    },
+    async readBack() {
+      const amount = (submitted.at(-1) as { amount?: { value: string; currency: string } } | undefined)?.amount;
+      if (amount === undefined) throw new Error("fake adapter: read-back before any submission");
+      return {
+        kind: "settled",
+        providerRef: { canonicalKind: "refund", providerObjectId: "re_1J2RefundJourney" },
+        providerStatus: "succeeded",
+        settledAt: now,
+        settledAmount: { value: amount.value, currency: amount.currency },
+      };
+    },
+  };
+}
+
+describe("refund leg full execution through the write host chain (J-FIX-2)", () => {
+  it("compiles a refunds.create nomination, nets a feasible leg, passes the transaction gate, and dispatches exactly once", async () => {
+    const submitted: Array<Record<string, unknown>> = [];
+    const transport = chargeTransport({
+      charge: chargeFace(),
+      refunds: { data: [] },
+    });
+    const fixture = assembleWriteCapabilityPipe({
+      now: () => PIPE_NOW,
+      idMinter: sequentialIntentIdMinter(),
+      apiClient: transport.apiClient,
+      mintConnectionId: sequentialConnectionIdMinter(),
+      withWriteCapabilityEvidence: true,
+      adapter: refundRecordingAdapter(submitted, PIPE_NOW),
+      resolveBeneficiary: (input) =>
+        input.recipientId === PIPE_RECIPIENT
+          ? {
+              beneficiaryId: PIPE_RECIPIENT,
+              revision: input.revision,
+              verified: true,
+              payoutEligible: true,
+              destinationKind: "connect_account",
+              providerDestinationId: "acct_connected_9",
+            }
+          : null,
+    });
+    fixtures.push(fixture);
+
+    // 两条真实连接（发现引擎要求两条相向 send 意图；对手方记录同样经生产工厂推导）。
+    const local = await fixture.connectAccount(SK);
+    const counterparty = await fixture.connectAccount(SK);
+    fixture.declareRecipient(PIPE_RECIPIENT);
+    fixture.declareRecipient(PIPE_SCOPE.principalId);
+    const localRecord = await fixture.productionResolvers.resolveSenderCapability(local);
+    const counterpartyRecord = await fixture.productionResolvers.resolveSenderCapability(counterparty);
+    if (localRecord === null || counterpartyRecord === null) throw new Error("sender records missing");
+    // 账户级 J-FIX-2 前提：refunds.create 条目在场且 enabled。
+    const localRefunds = localRecord.operations.find((row) => row.operation === "refunds.create");
+    if (localRefunds === undefined) throw new Error("local refunds.create entry missing");
+    expect(localRefunds.status).toBe("enabled");
+
+    // 对手方 send 意图（40 < 100：本地 survivor 净额腿 60.00；对手方提名 transfers.create）。
+    const counterpartyIntent: PayswapFinancialIntent = {
+      schemaVersion: 1,
+      revision: 1,
+      intentId: "77777774-7777-7e74-9abc-0123456789ab",
+      createdAt: PIPE_NOW,
+      principalId: PIPE_RECIPIENT,
+      kind: "send",
+      amount: { value: "40.00", currency: "USD" },
+      purpose: { code: PIPE_PURPOSE },
+      sender: {
+        kind: "connected-account",
+        principalId: PIPE_RECIPIENT,
+        connectionId: counterparty,
+        providerId: "stripe",
+        capabilityRevision: counterpartyRecord.revision,
+      },
+      recipient: {
+        kind: "verified-recipient-ref",
+        recipientId: PIPE_SCOPE.principalId,
+        evidenceRef: `ev-${PIPE_SCOPE.principalId}`,
+        verifiedAt: PIPE_NOW,
+      },
+      operation: "transfers.create",
+      rail: { class: "card" },
+      privacy: "standard",
+    };
+    fixture.setCounterpartyIntent(counterpartyIntent);
+
+    // 本地意图显式提名 refunds.create（账户级条目佐证 —— 编译面放行）。
+    const compiled = await fixture.client.compileIntent(
+      {
+        description: `send 100.00 USD to ${PIPE_RECIPIENT}`,
+        kind: "send",
+        amount: "100.00",
+        currency: "USD",
+        senderConnectionId: local,
+        recipientId: PIPE_RECIPIENT,
+        operation: "refunds.create",
+        purpose: { code: PIPE_PURPOSE },
+      },
+      PIPE_SESSION,
+      PIPE_SCOPE,
+    );
+    if (compiled.kind !== "compiled") throw new Error(`expected compiled, got ${JSON.stringify(compiled)}`);
+    const discovered = await fixture.client.discoverOpportunities(compiled.intentId, PIPE_SESSION, PIPE_SCOPE);
+    if (discovered.kind !== "opportunities") throw new Error(`expected opportunities, got ${JSON.stringify(discovered)}`);
+    const candidate = discovered.opportunities.find(
+      (row) =>
+        row.settlementMode === "route_legs" &&
+        row.settlementRoute !== null &&
+        row.settlementRoute.legs.some(
+          (leg) => leg.payer.kind === "connected-account" && leg.payer.principalId === PIPE_SCOPE.principalId,
+        ),
+    );
+    if (candidate === undefined || candidate.settlementRoute === null) {
+      throw new Error(`no route_legs candidate: ${JSON.stringify(discovered.opportunities.map((row) => ({ state: row.state })))}`);
+    }
+    expect(candidate.state).toBe("feasible");
+    const leg = candidate.settlementRoute.legs.find(
+      (row) => row.payer.kind === "connected-account" && row.payer.principalId === PIPE_SCOPE.principalId,
+    );
+    if (leg === undefined || leg.payer.kind !== "connected-account") throw new Error("no local payer leg");
+    expect(leg.providerOperation).toBe("refunds.create");
+    expect(leg.amount).toEqual({ value: "60.00", currency: "USD" });
+    const obligation = candidate.obligations.find((row) => row.intentId === compiled.intentId);
+    if (obligation === undefined) throw new Error("no obligation for the local intent");
+
+    // 授权 tuple + 真实批准流（发卡）。
+    const accountId = localRecord.evidence.providerAccountId;
+    if (accountId === null) throw new Error("the record carries no provider account id");
+    const tuple: PayswapAuthorizationTuple = {
+      principal: PIPE_SCOPE.principalId,
+      source: { connectionId: local, accountId },
+      recipient: { recipientId: PIPE_RECIPIENT, evidenceRef: `ev-${PIPE_RECIPIENT}` },
+      amount: { value: leg.amount.value, currency: leg.amount.currency },
+      purpose: PIPE_PURPOSE,
+      route: {
+        legs: [
+          {
+            legId: leg.legId,
+            provider: "stripe",
+            recipientId: PIPE_RECIPIENT,
+            amount: leg.amount.value,
+            currency: leg.amount.currency,
+            idempotencyKey: payswapLegIdempotencyKey({ intentId: compiled.intentId, intentRevision: 1 }, leg.legId),
+          },
+        ],
+      },
+      fees: { maxTotalFees: "0.00" },
+      intent: { intentId: compiled.intentId, intentRevision: 1, factsDigest: obligation.factsDigest },
+      expiresAt: PIPE_NOW_MS + 3_600_000,
+    };
+    const handle = createPayswapGrantLedger({ now: () => PIPE_NOW_MS });
+    const flow = createPayswapApprovalFlow({
+      now: () => PIPE_NOW_MS,
+      challengePort: createPayswapCardInstanceChallengeStore({ now: () => PIPE_NOW_MS }),
+      financialMode: () => ({ active: true }),
+      ledger: handle.ledger,
+      minter: handle.minter,
+      trustedAppOrigins: ["http://localhost:5173"],
+    });
+    const issued = flow.issueProposal({
+      tuple,
+      workspaceId: PIPE_SCOPE.workspaceKey,
+      target: { kind: "card_instance", webContentsId: 1, principal: PIPE_SCOPE.principalId },
+    });
+    if (issued.status !== "issued") throw new Error(`expected an issued proposal, got ${JSON.stringify(issued)}`);
+    fixture.approval.ledger = handle.ledger;
+    fixture.approval.proposals = flow.proposals();
+    const resolution = flow.resolveApproval({
+      event: {
+        proposalId: issued.proposal.proposalId,
+        challengeId: issued.cardPayload.challenge.challengeId,
+        challengeSecret: issued.cardPayload.challenge.secret,
+        decision: "approve",
+      },
+      sender: { kind: "desktop_frame", webContentsId: 1, isMainFrame: true, frameUrl: "http://localhost:5173/index.html" },
+    });
+    if (resolution.status !== "approved") throw new Error(`expected approved, got ${JSON.stringify(resolution)}`);
+    const grant = resolution.grant;
+
+    // 写请求：reversal 主体 = existing_object 绑定被退支付（J-FIX-2 事务绑定的输入）。
+    const request: PayswapOperationRequest = {
+      contractVersion: "5.1.0",
+      operation: "refunds.create",
+      provider: "stripe",
+      environment: "sandbox",
+      principal: { principalId: PIPE_SCOPE.principalId, workspaceId: PIPE_SCOPE.workspaceKey },
+      account: { connectionId: local, providerAccountId: accountId, capabilityRevision: leg.payer.capabilityRevision },
+      subject: {
+        kind: "existing_object",
+        object: { canonicalKind: "charge", providerObjectId: CHARGE_ID },
+        money: { value: leg.amount.value, currency: leg.amount.currency },
+      },
+      fees: { basis: "none", amount: { value: "0.00", currency: leg.amount.currency }, disclosedAt: PIPE_NOW },
+      intent: {
+        intentId: compiled.intentId,
+        intentRevision: 1,
+        routeId: candidate.settlementRoute.routeId,
+        legId: leg.legId,
+        factsDigest: obligation.factsDigest,
+      },
+      authorization: { authorizationId: grant.authorizationId, grantId: grant.authorizationId, grantSequence: grant.sequence },
+      approval: { approvalId: "apv-refund-journey", cardDigest: payswapTupleDigest(tuple) },
+      idempotency: { key: payswapLegIdempotencyKey({ intentId: compiled.intentId, intentRevision: 1 }, leg.legId), derivationVersion: 1 },
+      requestedAt: PIPE_NOW,
+    };
+
+    const outcome = await fixture.client.submitProviderWrite(request, PIPE_SESSION, PIPE_SCOPE);
+    expect(outcome, JSON.stringify(outcome)).toMatchObject({
+      kind: "reconciled",
+      finalStatus: { status: "settled", settled: true },
+    });
+    // 恰一次派发；命令携带绑定对象引用与规划金额；零凭据材料。
+    expect(submitted).toHaveLength(1);
+    const command = submitted[0]!;
+    expect(command.operation).toBe("refunds.create");
+    expect(command.amount).toEqual({ value: "60.00", currency: "USD" });
+    expect(command.object).toEqual({ canonicalKind: "charge", providerObjectId: CHARGE_ID });
+    for (const key of Object.keys(command)) {
+      expect(key.toLowerCase()).not.toContain("credential");
+      expect(key.toLowerCase()).not.toContain("secret");
+    }
+    // durable 事实链：授权消费 → 腿提交 → 腿结局 → 读回 → 对账。
+    const durable = fixture.runtime.durableState;
+    const evidence = durable.readEvidence();
+    if (evidence.status === "ok") {
+      expect(evidence.records.map((row) => row.kind)).toEqual([
+        "authorization-consumed",
+        "leg-submitted",
+        "leg-outcome",
+        "read-back",
+        "reconciliation-verdict",
+      ]);
+    }
+    expect(durable.reservations.holdings().size).toBe(0);
+  }, 60_000);
+});
+   

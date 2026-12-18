@@ -234,6 +234,7 @@
   "packages/services/test/payswap-p8-operation-class-authority.test.ts",
   "packages/desktop/test/payswap-p8-refund-evidence.test.ts",
   "packages/services/test/payswap-paypal-capability-evidence.test.ts",
+  "packages/services/test/payswap-paypal-capability-live-conformance.test.ts",
   "packages/services/test/payswap-p8a-workspace-overview.test.ts",
   "packages/services/test/payswap-p8e-durable-admission.test.ts",
   "packages/services/test/payswap-p8f-durable-intent-journey.test.ts",
