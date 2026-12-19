@@ -208,6 +208,18 @@ export interface PayswapDesktopAccountRuntimeOptions {
    */
   controlSurfaceOptions?: PayswapDesktopControlSurfaceOptions;
   /**
+   * J-MVP-8（Fix B —— protected-data opt-in 落账）：金融工作区 opt-in 的**live 读**
+   * （desktop financialMode reader —— S2 配置旗现读）。在位且 active 时，控制面
+   * 首次受读若 durable 门仍为 never-opted-in，则记录 "opted-in" 迁移（用户在
+   * Settings 里显式开启的旗 = protected-data opt-in 的 host 权威事实；缺席 =
+   * 不记录 —— 门保持 fail-closed）。
+   */
+  financialWorkspaceActive?: () => boolean;
+  /**
+   * J-MVP-9 诊断缝：typed 拒绝码落 main 日志（零凭据材料）。缺席 = 不记录。
+   */
+  onInternalError?: (error: unknown) => void;
+  /**
    * P6 wave V2 —— 协议宿主信任上下文（操作员显式 provision：x402 网络 allowlist /
    * AP2 签发者锚 / MPP 通道锚）。缺省 = 不传 → 生产缺省 fail-closed 空集（全部
    * 验证答 unable-to-verify 直到显式 provision）。
@@ -439,6 +451,31 @@ export function createPayswapDesktopAccountRuntime(
               "payswap control surface: the resolved principal does not own the desktop connection store",
             );
           }
+          // J-MVP-8（Fix B）：protected-data opt-in 落账 —— 用户的金融工作区旗
+          //（S2，现读 active）= protected-data opt-in 的权威事实。首次控制面受读
+          // 时若门仍 never-opted-in → 记录 "opted-in" 迁移（INSERT-only 审计链；
+          // 重复受读不重写）。旗缺席/未开启 = 不记录（门保持 fail-closed 锁定）。
+          const durable = getDurableState();
+          const gate = durable.store.resolveProtectedDataState({
+            workspaceId: context.resolvedScope.workspaceKey,
+            principalId: context.resolvedScope.principalId,
+          });
+          if (
+            gate.status === "ok" &&
+            gate.record.state === "never-opted-in" &&
+            options.financialWorkspaceActive?.() === true
+          ) {
+            const recorded = durable.store.recordProtectedDataTransition({
+              workspaceId: context.resolvedScope.workspaceKey,
+              principalId: context.resolvedScope.principalId,
+              transition: "opted-in",
+              at: intentNowSource(),
+              reason: "financial workspace opt-in (config flag live at first protected read)",
+            });
+            if (recorded.status !== "recorded") {
+              throw new Error("payswap control surface: protected-data opt-in transition was refused");
+            }
+          }
           const assembly = createPayswapControlSurfaceAssembly({
             store: getDurableState().store,
             now: intentNowSource,
@@ -592,12 +629,34 @@ export function createPayswapDesktopAccountRuntime(
               // P5 wave W：桥 face context 的 resolvedScope（agent host 侧 §8.1 解析
               // 结果跨桥 —— wave F 法则 A）直读为 intent 运行时的 principal 来源；
               // sessionId hint 仅透传（fallback 臂 —— 生产桥请求恒携 resolvedScope）。
+              // J-MVP-9 诊断：typed 拒绝码落 main 日志（零凭据材料 —— 码与 intentId
+              // 而已），否则 collapsed 工具面把死因藏进模型转述里不可诊断。
               intentCompiler: (draft, context) =>
-                intentRuntime.compile(draft, context.sessionId, context.resolvedScope),
+                intentRuntime.compile(draft, context.sessionId, context.resolvedScope).then(
+                  (result) => {
+                    if (result.kind === "refused") {
+                      options.onInternalError?.(
+                        new Error(
+                          `payswap compile_intent refused: ${result.refusal.code} (description=${String(draft.description ?? "").slice(0, 60)})`,
+                        ),
+                      );
+                    }
+                    return result;
+                  },
+                ),
               intentEligibilityReader: (intentId, context) =>
                 intentRuntime.checkEligibility(intentId, context.sessionId, context.resolvedScope),
               routeDiscovery: (intentId, context) =>
-                intentRuntime.discoverRoutes(intentId, context.sessionId, context.resolvedScope),
+                intentRuntime.discoverRoutes(intentId, context.sessionId, context.resolvedScope).then(
+                  (result) => {
+                    if (result.kind === "refused") {
+                      options.onInternalError?.(
+                        new Error(`payswap discover_routes refused: ${result.refusal.code} (intentId=${intentId})`),
+                      );
+                    }
+                    return result;
+                  },
+                ),
               // P6 wave O/O2：multi-intent 机会发现 face（同一 intent 运行时 ——
               // 单注册表；机会恒 executable:false）。
               intentOpportunityReader: (intentId, context) =>

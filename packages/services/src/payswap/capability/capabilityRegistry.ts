@@ -94,7 +94,12 @@ export type PayswapCapabilityRecord = z.infer<typeof payswapCapabilityRecordSche
 // ---------------------------------------------------------------------------
 
 export const PAYSWAP_CAPABILITY_OPERATION_VOCABULARY: Readonly<Record<string, readonly string[]>> = {
-  card_payments: ["collections.read", "payment_objects.read"],
+  // J-MVP-7（Fix A —— 写能力证据映射）：`card_payments` active 是托管收款创建的
+  // provider 侧证据 —— 它同时证明 `collections.create` 可执行（Stripe 读回的
+  // card_payments 旗即 hosted Checkout 收款的账户级能力）。缺此映射时资格/能力门
+  // 恒答 unevidenced（live 现象 = 11/13 能力 "no PaySwap operation mapping"，
+  // collections.create 永不可执行 —— 真实安装应用上的首收款阻断）。
+  card_payments: ["collections.create", "collections.read", "payment_objects.read"],
   transfers: ["transfers.read"],
   payouts: ["payouts.read"],
 };

@@ -298,6 +298,7 @@ import {
   installDesktopPayswapConnections,
   createPayswapProductionIntentResolvers,
   createPayswapRecipientEvidenceRegistry,
+  createDesktopPayswapFinancialModeReader,
   type PayswapDesktopConnectionsInstallation,
 } from "./payswap/index.js";
 import { provisionDesktopCustodianBridge } from "./payswap/custodianClient.js";
@@ -2246,9 +2247,13 @@ app.whenReady().then(async () => {
   // origin + T3 financialMode live 读 + 卡面推送。通道无条件注册是安全的（无 pending
   // proposal 的事件 typed proposal_unknown，fail-closed）；受信 origin 每次解析事件前
   // 现读主窗口 URL（无窗口/空 URL = 空集 = 全拒）。
+  // J-MVP-8（Fix B）：金融工作区 S2 旗的**单一 live 读** —— 批准发卡门与
+  // protected-data opt-in 落账共用同一 reader（同一配置文件、同一投影）。
+  const payswapFinancialMode = createDesktopPayswapFinancialModeReader();
   const payswapApprovalRegistration = installDesktopPayswapApproval({
     getMainWindowFrameUrl: () =>
       getApplicationWindowsExcludingCuaIndicator()[0]?.webContents.getURL() ?? "",
+    financialMode: payswapFinancialMode,
   });
   // PaySwap P2.2 账户连接通道（ADR-P2-2 Decision 4）：受监督账户运行时（slice 6）
   // + 连接 IPC（slice 7）的入口装配。注册无 boot 副作用（不触键 store、不装配
@@ -2432,6 +2437,10 @@ app.whenReady().then(async () => {
     // host 的 issueProposal（D12.6 生产发卡路径）；绑定派生住装配（intentRuntime 同
     // 源 —— host 在呈卡前派生全部事实，调用方永不自供）。
     requestAuthorizationIssuer: payswapApprovalRegistration.host,
+    // J-MVP-8（Fix B）：protected-data opt-in 的 live 读 —— 同一 S2 旗（用户在
+    // Settings 里显式开启金融工作区 = protected-data opt-in 的权威事实）。首次
+    // 控制面受读时落账 "opted-in"（wiring 内 fail-closed：旗缺席/未开 = 不记录）。
+    financialWorkspaceActive: () => payswapFinancialMode().active,
     // J-FIX-20（handoff 2026-12-17 §2）：受信卡目标解析 —— 发卡半的 webContentsId 由
     // 主窗口面权威供给（固定 id 永不回到发卡半）；主窗口不可得/已销毁 = 不发卡
     //（fail-closed —— 卡永不落到猜测的窗口）。

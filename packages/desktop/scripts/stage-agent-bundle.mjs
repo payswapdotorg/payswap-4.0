@@ -9,7 +9,7 @@
 // 实测陈旧 3 天，任何 agent CLI 侧改动在 dev 里静默不生效，排查时会把「改动没生效」
 // 误判成「代码没起作用」。两边共用这一份，dev 与打包不可能再各自漂移。
 import { copyFileSync, cpSync, existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { dirname, resolve } from "node:path";
 
 export const AGENT_BUNDLE_SOURCE_RELATIVE = "apps/zcode-cli/packages/cli/dist/zcode.cjs";
 
@@ -69,7 +69,11 @@ export function stageAgentBundle({ repoRoot, platformKey, log = console.log }) {
   // 永远加载失败（现象 = 设置页 "Model configuration failed to load"）。
   // 修法：与 CLI 构建产物同源暂存 provider/zcode-builtin.json（fail-closed：源缺失
   // = CLI 构建未完成，交给打包链报错，不产残缺种子）。
-  const providerConfigSource = resolve(cliBundlePath, "provider", "zcode-builtin.json");
+  const providerConfigSource = resolve(
+    dirname(cliBundlePath),
+    "provider",
+    "zcode-builtin.json",
+  );
   if (!existsSync(providerConfigSource)) {
     throw new Error(
       `[stage:agent-bundle] CLI 构建产物缺少 provider/zcode-builtin.json：${providerConfigSource}`,

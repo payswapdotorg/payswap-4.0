@@ -168,6 +168,12 @@ export interface InstallDesktopPayswapConnectionsOptions {
   /** 意图运行时的时钟/铸造/新鲜度覆盖（全缺省 —— accountRuntimeWiring 法则 7）。 */
   intentRuntimeOptions?: PayswapDesktopIntentRuntimeOptions;
   /**
+   * J-MVP-8（Fix B —— protected-data opt-in 落账）：金融工作区 opt-in 的 live 读
+   * （desktop financialMode reader —— S2 配置旗现读）。在位 → 同名转发
+   * accountRuntimeWiring（缺席 = 门保持 fail-closed 锁定）。
+   */
+  financialWorkspaceActive?: () => boolean;
+  /**
    * P6 wave V2 —— 协议宿主信任上下文（操作员显式 provision）。缺省 = 不传 →
    * 生产缺省 fail-closed 空集（全部验证答 unable-to-verify 直到显式 provision）。
    */
@@ -263,6 +269,11 @@ export function installDesktopPayswapConnections(
     ...(options.intentResolvers !== undefined ? { intentResolvers: options.intentResolvers } : {}),
     ...(options.intentRuntimeOptions !== undefined
       ? { intentRuntimeOptions: options.intentRuntimeOptions }
+      : {}),
+    // J-MVP-8（Fix B）：protected-data opt-in 的 live 读同名转发（缺席 = 门保持
+    // fail-closed 锁定 —— 不记录、不降级）。
+    ...(options.financialWorkspaceActive !== undefined
+      ? { financialWorkspaceActive: options.financialWorkspaceActive }
       : {}),
     // P6 wave V2：协议宿主信任上下文同名转发（缺省不传 = fail-closed 空集）。
     ...(options.protocolTrustContext !== undefined

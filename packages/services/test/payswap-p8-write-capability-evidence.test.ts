@@ -508,12 +508,16 @@ describe("one record satisfies both laws (I23/I24) — the write half rides the 
     expect(record.evidence.hasCapabilityEvidence).toBe(true);
   });
 
-  it("without write evidence the record carries no write entry — writes stay unknown in both engines", () => {
+  it("without structured write evidence the card_payments flag itself evidences collections.create — the transfers write stays unknown in both engines", () => {
     const record = recordOf(null);
     if (record === null) throw new Error("record missing");
-    expect(writeEntries(record)).toEqual([]);
+    // J-MVP-7（Fix A）：card_payments active 本身就是 provider 侧收款证据 ——
+    // collections.create 条目自此在场（enabled；restrictions 由 requirements 面派生）。
+    expect(writeEntries(record).map((op) => op.operation)).toEqual(["collections.create"]);
+    expect(entryOf(record, "collections.create")?.status).toBe("enabled");
     expect(entryOf(record, "collections.read")?.status).toBe("enabled");
-    // 编译面：提名写操作 = typed 拒绝（记录无该操作证据 —— 用户提名永不压过证据）。
+    // 编译面：提名 transfers 写操作 = typed 拒绝（transfers 词汇仍只映射读 ——
+    // 用户提名永不压过证据）。
     expect(compileLeg(record)).toMatchObject({ kind: "refused", refused: { code: "intent_operation_unsupported" } });
     // 引擎/写门：按编译器对已证据操作产出的同一腿查询形状（§D 首行已证三维度）
     // 直接求值 —— 无条目 = unknown。
@@ -551,7 +555,9 @@ describe("one record satisfies both laws (I23/I24) — the write half rides the 
       now: NOW,
     });
     if (record === null) throw new Error("record missing");
-    expect(writeEntries(record)).toEqual([]);
+    // J-MVP-7：typed 缺口连接的全部词汇表操作都 unavailable —— 条目在场（gap wins）
+    // 但无一可执行（写条目同样 unavailable —— 缺口永不被提升）。
+    expect(writeEntries(record).map((op) => op.operation)).toEqual(["collections.create"]);
     for (const op of record.operations) expect(op.status).toBe("unavailable");
   });
 });
