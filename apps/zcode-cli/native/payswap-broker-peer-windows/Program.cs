@@ -79,6 +79,13 @@ namespace PayswapBrokerPeerHelper
                 if (HasArgument(args, "--custodian-get")) return CustodianClient(args, "get");
                 if (HasArgument(args, "--custodian-drop")) return CustodianClient(args, "drop");
                 if (HasArgument(args, "--custodian-post")) return CustodianClient(args, "post");
+                // J-MVP-11（live 2026-12-19 首收款阻断）：stripe-post 的 argv 派发缺失
+                // —— Fix B 加了客户端 op 线构造（CustodianClient "stripe-post" 臂）与
+                // 服务端处理器，唯独漏了本表：`--custodian-stripe-post` 落到 RunRelay
+                // → stderr "helper_failed" → 零 stdout → 客户端 status 0 → 托管
+                // transport 合成 502 → 写腿 halted（现场：提交面 26s、Stripe 无
+                // session、svc 日志零 POST）。argv 派发与客户端臂一一对应是法则。
+                if (HasArgument(args, "--custodian-stripe-post")) return CustodianClient(args, "stripe-post");
                 if (HasArgument(args, "--custodian-token-get")) return CustodianClient(args, "token-get");
                 if (HasArgument(args, "--custodian-describe")) return CustodianClient(args, "describe");
                 return RunRelay(args);
