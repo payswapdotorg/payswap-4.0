@@ -184,7 +184,12 @@ export function createPayswapReaderBridgeClient(
             : request.op === "compile_intent" ||
                 request.op === "check_intent_eligibility" ||
                 request.op === "discover_routes" ||
-                request.op === "discover_opportunities"
+                request.op === "discover_opportunities" ||
+                // J-MVP-10（live 2026-12-19 首收款阻断）：request_authorization 在
+                // 呈卡前做 live provider IO（验证读 + 写能力证据 ≤ 50s 最坏情形），
+                // 15s 缺省预算在真实安装应用上把发卡面打成 internal_error（现场：
+                // 面工作 26.4s 后桥超时）。与意图面同预算（60s）。
+                request.op === "request_authorization"
               ? PAYSWAP_READER_BRIDGE_DEFAULT_INTENT_TIMEOUT_MS
               : PAYSWAP_READER_BRIDGE_DEFAULT_TIMEOUT_MS);
     const promise = new Promise<T>((resolve, reject) => {
