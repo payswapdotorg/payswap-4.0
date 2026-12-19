@@ -32,6 +32,7 @@ import {
 } from "@zcode/services/node";
 import { PAYSWAP_BROKER_HELPER_PATH_ENV_KEY } from "@zcode/shared/payswap";
 import { resolvePayswapBrokerPeerHelperSupply } from "./brokerPeerHelperSupply.js";
+import { isElectronAppPackaged } from "../desktopElectronApp.js";
 
 /** 服务的端点文件（服务启动即写；SYSTEM + 当前用户 RW —— 与管道 DACL 同面）。 */
 const CUSTODIAN_ENDPOINT_FILE = "C:\\ProgramData\\payswap\\custodian-endpoint.json";
@@ -44,7 +45,13 @@ const EXIT_GATE_REFUSED = 70;
 const EXIT_SERVICE_UNREACHABLE = 71;
 
 function resolveHelperPath(): string | null {
-  const supply = resolvePayswapBrokerPeerHelperSupply();
+  // J-MVP-5（installed-app 修复）：打包态必须解析 resourcesPath/payswap-broker-peer
+  //（缺陷根因 = 本面从未传 isPackaged —— 打包应用只搜 dev bundled-tools 候选，
+  // 托管装配恒 inactive，真实安装应用上托管凭据永不生效）。dev 行为逐字不变。
+  const supply = resolvePayswapBrokerPeerHelperSupply({
+    isPackaged: isElectronAppPackaged(),
+    resourcesPath: process.resourcesPath,
+  });
   const helperPath = supply[PAYSWAP_BROKER_HELPER_PATH_ENV_KEY];
   return helperPath !== undefined && existsSync(helperPath) ? helperPath : null;
 }

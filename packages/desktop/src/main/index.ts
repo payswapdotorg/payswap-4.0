@@ -361,7 +361,14 @@ if (!shouldUseElectronDefaultUserDataPath) {
 process.title = runtimeApplicationName;
 
 process.on("unhandledRejection", (reason) => {
-  logger.error("unhandledRejection:", reason);
+  // J-MVP-5 诊断（installed-app 启动挂起排查）：reason 可能是非 Error 对象（{}）
+  // —— 任何 reason 都要带 stack/序列化面落日志，否则链条死因不可诊断。
+  logger.error(
+    "unhandledRejection:",
+    reason instanceof Error
+      ? `${reason.name}: ${reason.message}\n${reason.stack ?? "(no stack)"}`
+      : JSON.stringify(reason, null, 1),
+  );
 });
 
 const iconPath =
@@ -957,7 +964,18 @@ const rendererActionTraceBroker = createRendererActionTraceBroker({
 let disposeRendererActionTraceIpc: (() => void) | undefined;
 const armsUserIdentitySync = createArmsUserIdentitySync({
   deviceMid,
-  setUser: (user) => armsRum.setConfig("user", user),
+  // J-MVP-5：ARMS SDK 降级（init 失败）时 setConfig 同步抛 —— 遥测写入永不承载
+  // 启动链或任何调用方：typed 降级落日志后吞掉（诚实：无 ARMS 上报——非资金面）。
+  setUser: (user) => {
+    try {
+      armsRum.setConfig("user", user);
+    } catch (error) {
+      logger.warn(
+        "[arms] setUser skipped (SDK degraded):",
+        error instanceof Error ? error.message : error,
+      );
+    }
+  },
 });
 const webRemoteControlAppVersion = ZCODE_VERSION || app.getVersion();
 const defaultZCodeEndpointUrls = buildZCodeEndpointUrls(DEFAULT_ZCODE_ENDPOINT_ORIGIN, {
@@ -2891,7 +2909,17 @@ app.whenReady().then(async () => {
   });
 
   // 等待 ARMS 完成 init（含渲染进程注入监听），避免首窗 dom-ready 早于 SDK 注册导致无上报
-  await armsInitPromise;
+  // J-MVP-5（installed-app 启动挂起修复）：ARMS init 在本机打包/隔离 profile 下会以
+  // "Failed to get 'userData' path" 拒绝 —— 遥测组件的失败**永不承载启动链**：
+  // `await armsInitPromise`（未守卫）把该拒绝沿 whenReady 链上抛，主窗口创建永远
+  // 不可达（缺陷现象 = 安装后启动无窗口，进程活着但 hwnd=0）。降级 = 诚实落日志
+  //（无 ARMS 上报——非资金面），启动链继续走到主窗口。
+  await armsInitPromise.catch((error) => {
+    logger.warn(
+      "[arms] init rejected; telemetry stays degraded and startup continues:",
+      error instanceof Error ? `${error.name}: ${error.message}` : error,
+    );
+  });
 
   // ARMS init 完成后首次写入 user.name（落 device_mid）
   void armsUserIdentitySync.refresh();
@@ -2995,6 +3023,15 @@ app.whenReady().then(async () => {
       resolveApplicationWindow: () => getApplicationWindowsExcludingCuaIndicator()[0] ?? null,
     });
   }
+}).catch((error) => {
+  // J-MVP-5 诊断（installed-app 启动挂起排查）：whenReady 链死亡 = 无窗口启动的
+  // 直接死因 —— 死点必须带完整 stack 落日志（空对象 reason 也序列化）。
+  logger.error(
+    "whenReady startup chain failed:",
+    error instanceof Error
+      ? `${error.name}: ${error.message}\n${error.stack ?? "(no stack)"}`
+      : JSON.stringify(error, null, 1),
+  );
 });
 
 app.on("browser-window-created", (_, win) => {
