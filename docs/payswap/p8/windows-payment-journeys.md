@@ -35,6 +35,8 @@ For Checkout, require matching Session, PaymentIntent and Charge IDs and object 
 
 ### Review the original Preview 2 payment
 
+The [20 December correction](https://github.com/payswapdotorg/payswap-4.0/pull/201#issuecomment-7894288288) records a successful local comparison of the creation response and a separate paid Session snapshot. The steps below are for reproducing that audit if needed. Resume normal acceptance at [Fresh Windows x64 setup](#fresh-windows-x64-setup). Do not recreate the prior payment.
+
 With Preview fully closed, inspect the original authorised profile locally. The database is under the app data root at `payswap/payswap-state.sqlite`. Use Node 24 with the repository open. Keep the original files and any private snapshots outside the repository. Never put a credential, card, checkout URL or provider ID on the command line.
 
 ```powershell
@@ -56,6 +58,8 @@ Exit 0 means the supplied objects match the selected plan. Exit 1 indicates inva
 
 ### Fresh Windows x64 setup
 
+Use the candidate linked in the [P8 status register](../p0/10-roadmap.md#live-delivery-status--single-authoritative-register). A documentation update does not change the tested executable. The public Preview 2 release predates the fixes. An upgrade over an existing service cannot count as a fresh installation.
+
 The **PaySwap Windows preview** workflow builds without provider or signing credentials. Use a successful run at the exact reviewed commit. Check the installer size, SHA-256 and signing status in its job output against the downloaded bytes and `windows-preview.json`. The CI artifact is a test candidate. A CI registration check does not establish a signed-in account read.
 
 1. On an authorised clean Windows test machine, install the verified **ZCode Preview** candidate. Quit Preview including its tray icon. If a PaySwap service, state directory or previous credentials exist, leave them untouched. An existing profile cannot establish a clean install.
@@ -73,7 +77,7 @@ if ((Get-FileHash -LiteralPath $setup -Algorithm SHA256).Hash -ne $scriptHash) {
 
 3. Default mode verifies the CLI, plugin, manifest, service image, LocalSystem identity, bound user and executable paths. After a reboot use `-Start` with the same helper digest for a verified stopped service. A mismatch requires a separate review. Do not use `--svc-uninstall` to upgrade or repair a profile because it may delete credentials.
 4. Relaunch Preview normally. Verify About, sign in using the regular app UI, opt in and connect the dedicated Stripe **test** merchant. Require the masked account, balance and activity. If the operator cannot sign in, record this checkpoint without requesting secrets in chat.
-5. Run the controls and ST01–ST08 below once for a separately authorised fresh case. Use the same proposal for duplicate testing while the session exists. Verify one Session create and zero additional writes after two status reads, a duplicate continuation, denial, opt-out and two restarts. A typed refusal for an expired proposal must never turn into a new intent. Test the signed-out payer page with Preview closed. Record amounts and counts only.
+5. Run the controls and ST01–ST08 below once for a separately authorised fresh case. Use the same proposal for duplicate testing while the session exists. Verify one Session create and zero additional writes after two status reads, a duplicate continuation, denial, opt-out and two restarts. A typed refusal for an expired proposal must never turn into a new intent. Exit Preview using **Quit** in the Windows tray and confirm the app processes exit normally. Leave the custodian running. Pay that same link on a separate device with no PaySwap installation and check the signed-out return page before reopening Preview. A second browser profile or manually stopping processes must be reported separately. Verify the original Session, PaymentIntent and captured Charge, one receipt for that operation and survival across both restarts. Record amounts and counts only.
 6. On a disposable test VM, disconnect the test merchant in the UI, quit, uninstall Preview via Windows Installed Apps and restore the clean test snapshot. The app uninstaller and machine-wide custodian are distinct. Never remove old service data to simulate a clean run.
 
 ### Code map
