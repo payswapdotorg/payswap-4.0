@@ -161,3 +161,21 @@ describe("startup customer-action projection (Fix E UI half)", () => {
     expect(hostile).toHaveLength(0);
   });
 });
+
+
+// J-MVP-14 回归钉（live 2026-12-20 安装包首启 ReferenceError）：main 入口引用的
+// customer 动作通道常量必须有对应 import —— 静态源面钉（whenReady 链的运行时
+// ReferenceError 不经模块求值，vitest 主入口导入钉不覆盖）。
+describe("main entry channel import discipline (J-MVP-14 regression)", () => {
+  it("imports every customer-action channel constant it references", async () => {
+  const { readFileSync } = await import("node:fs");
+  const { fileURLToPath } = await import("node:url");
+  const entry = fileURLToPath(new URL("../src/main/index.ts", import.meta.url));
+  const source = readFileSync(entry, "utf8");
+  const referenced = new Set(source.match(/PAYSWAP_DESKTOP_CUSTOMER_ACTION_\w+/g) ?? []);
+  expect(referenced.size).toBeGreaterThan(0);
+  for (const name of referenced) {
+    expect(source).toMatch(new RegExp("import [^;]*\\b" + name + "\\b"));
+  }
+  });
+});

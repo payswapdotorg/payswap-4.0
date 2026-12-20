@@ -322,6 +322,7 @@ import {
   installPayswapCustomerActionIpc,
   payswapCustomerActionSystemPort,
 } from "./payswap/customerActionIpc.js";
+import { PAYSWAP_DESKTOP_CUSTOMER_ACTION_LIST_CHANNEL } from "@zcode/shared/payswap";
 import { projectPayswapCustomerActionStartupBanners } from "./payswap/customerActionPush.js";
 import { buildPayswapReaderBridgeSpawnOptions } from "./payswap/readerBridgeSpawnOptions.js";
 // J-FIX-16（§4 首收款 host 落地面）：Checkout 托管页支付完成后的 app 落点 ——

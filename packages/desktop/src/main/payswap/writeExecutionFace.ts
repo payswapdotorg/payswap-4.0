@@ -53,6 +53,7 @@ import {
   evaluatePayswapOperationCapability,
   isPayswapProposalContinuationRequest,
   payswapLegIdempotencyKey,
+  payswapFinalStatusViewOf,
   payswapTupleDigest,
   planPayswapWrite,
 } from "@zcode/shared/payswap";
