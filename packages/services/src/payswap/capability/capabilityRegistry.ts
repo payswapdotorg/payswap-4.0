@@ -22,12 +22,16 @@
  *    状态闭集（不二开词汇）；证据里没有的写操作不产条目（unknown）。typed 缺口
  *    连接（capabilityGap / identityGap）下写证据不生效（缺口压倒一切）；证据
  *    provider 与记录 provider 错配、或证据不合 strict schema = 装配错误 → 抛出。
+ *    J-MVP-12 调和（GAP-1 × J-MVP-7）：读回旗经共享词汇映射到的**写操作**只在写
+ *    证据在场时应用（词汇映射 ≠ 应用）—— 写条目的唯一开写权威是写证据半；
+ *    写证据缺席时读回旗只开读操作，写操作保持 unknown。
  */
 
 import { z } from "zod";
 import {
   PAYSWAP_ACCOUNT_IDENTITY_GAP_CODE,
   PAYSWAP_READONLY_CATEGORIES,
+  PAYSWAP_WRITE_OPERATIONS,
   type PayswapAccountCapabilityEvidence,
   type PayswapAccountReadBackOutcome,
   type PayswapReadonlyCategory,
@@ -99,6 +103,8 @@ export const PAYSWAP_CAPABILITY_OPERATION_VOCABULARY: Readonly<Record<string, re
   // card_payments 旗即 hosted Checkout 收款的账户级能力）。缺此映射时资格/能力门
   // 恒答 unevidenced（live 现象 = 11/13 能力 "no PaySwap operation mapping"，
   // collections.create 永不可执行 —— 真实安装应用上的首收款阻断）。
+  // J-MVP-12 调和注：词汇映射 ≠ 应用。旗对写操作的映射只在写证据在场时被应用
+  // （下方推导的 J-MVP-12 门）—— key 类权威住写证据半，读回旗不能单独开写。
   card_payments: ["collections.create", "collections.read", "payment_objects.read"],
   transfers: ["transfers.read"],
   payouts: ["payouts.read"],
@@ -306,6 +312,18 @@ export function derivePayswapCapabilityRecord(
         const status: PayswapCapabilityOperationStatus =
           capability.status === "active" ? "enabled" : capability.status === "pending" ? "pending" : "unavailable";
         for (const operation of operations) {
+          // J-MVP-12（GAP-1 × J-MVP-7 法则调和，live 2026-12-19 回归发现）：读回旗
+          // 对**写操作**的映射只在写证据在场时生效 —— key 类权威住 custodian 写证据
+          // 半（J-FIX-1），账户读回旗不能区分 key 类（restricted key 的账户照样
+          // 读回 card_payments active）。写证据缺席 → 写操作不产条目（unknown，
+          // GAP-1 fail-closed 钉原样）；写证据在场 → 本条目保留，与写半自己的
+          // 条目保守序合并（restricted 压 enabled —— 低值胜）。
+          if (
+            writeEvidence === undefined &&
+            (PAYSWAP_WRITE_OPERATIONS as readonly string[]).includes(operation)
+          ) {
+            continue;
+          }
           upsert(operation, status, requirementRestrictions);
         }
       }
