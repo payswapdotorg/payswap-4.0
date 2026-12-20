@@ -69,10 +69,10 @@ export function createDesktopPlatform(options: {
       window.zcode.onPayswapCustomerAction?.(handler) ?? (() => {}),
     payswapListCustomerActions: async () =>
       (await window.zcode.payswapListCustomerActions?.()) ?? { ok: false, payloads: [] },
-    payswapOpenCheckoutLink: (url) =>
-      window.zcode.payswapOpenCheckoutLink?.(url) ?? Promise.resolve({ ok: false }),
-    payswapCopyCheckoutLink: (url) =>
-      window.zcode.payswapCopyCheckoutLink?.(url) ?? Promise.resolve({ ok: false }),
+    payswapOpenCheckoutLink: (actionId) =>
+      window.zcode.payswapOpenCheckoutLink?.(actionId) ?? Promise.resolve({ ok: false }),
+    payswapCopyCheckoutLink: (actionId) =>
+      window.zcode.payswapCopyCheckoutLink?.(actionId) ?? Promise.resolve({ ok: false }),
     disposeRemoteSession: (sessionId) => window.zcode.disposeRemoteSession(sessionId),
     isDockerAvailable: () => window.zcode.isDockerAvailable(),
     listWSLDistros: () => window.zcode.listWSLDistros(),

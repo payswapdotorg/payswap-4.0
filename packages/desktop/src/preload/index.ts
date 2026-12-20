@@ -333,7 +333,7 @@ contextBridge.exposeInMainWorld("zcode", {
   },
   /**
    * J-MVP-3（Fix D/E）：customer 动作推送订阅（main → renderer：awaiting_payment /
-   * paid 卡）。URL 只经本通道进受信 UI（永不进 agent 面）；open/copy 在 main 重新
+   * paid 卡）。通知不带 URL，open/copy 只传动作标识，由 main 重新
    * 走允许表校验 —— preload 结构化透传，不持有任何判定。
    */
   onPayswapCustomerAction: (callback: (event: unknown) => void): (() => void) => {
@@ -343,10 +343,10 @@ contextBridge.exposeInMainWorld("zcode", {
   },
   payswapListCustomerActions: (): Promise<unknown> =>
     ipcRenderer.invoke(PAYSWAP_DESKTOP_CUSTOMER_ACTION_LIST_CHANNEL),
-  payswapOpenCheckoutLink: (url: string): Promise<unknown> =>
-    ipcRenderer.invoke(PAYSWAP_DESKTOP_CUSTOMER_ACTION_OPEN_CHANNEL, url),
-  payswapCopyCheckoutLink: (url: string): Promise<unknown> =>
-    ipcRenderer.invoke(PAYSWAP_DESKTOP_CUSTOMER_ACTION_COPY_CHANNEL, url),
+  payswapOpenCheckoutLink: (actionId: string): Promise<unknown> =>
+    ipcRenderer.invoke(PAYSWAP_DESKTOP_CUSTOMER_ACTION_OPEN_CHANNEL, actionId),
+  payswapCopyCheckoutLink: (actionId: string): Promise<unknown> =>
+    ipcRenderer.invoke(PAYSWAP_DESKTOP_CUSTOMER_ACTION_COPY_CHANNEL, actionId),
   /**
    * PaySwap P2.2 账户连接 RPC（ADR-P2-2 Decision 4）：结构化透传 —— 三检/闭集
    * 法则在 desktop main 侧执法；preload 不持有任何判定。operatorSecret 只在

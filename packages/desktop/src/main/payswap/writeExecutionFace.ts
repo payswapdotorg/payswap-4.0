@@ -1,3 +1,4 @@
+import type { PayswapWindowChannel } from "./paymentWindows.js";
 import { recordedPayswapOutcomes } from "./recordedOutcome.js";
 /**
  * PaySwap P8 §6（handoff TL 设计）—— New Task 写管线的桌面 host 链（`submitProviderWrite`）。
@@ -161,6 +162,7 @@ export function createPayswapProviderWriteFace(deps: {
   readonly writeExecution: PayswapDesktopWriteExecutionDependencies;
   readonly intentRuntime: PayswapIntentRuntime | null;
   readonly durableState: () => PayswapDurableStateProduction;
+  readonly windowChannel?: PayswapWindowChannel;
 }): PayswapProviderWriteFace {
   const now = deps.writeExecution.now ?? (() => new Date().toISOString());
 
@@ -615,6 +617,10 @@ export function createPayswapProviderWriteFace(deps: {
       }
 
       // ---- (g) 规划入册（durable —— 同键异指纹 = plan_replayed typed 拒绝）----
+      // 审批后窗口可能已关闭、导航或切换会话。派发前重新核对原始通道。
+      if (deps.windowChannel && !deps.windowChannel.owns(context, submission.idempotencyKey)) {
+        return refusal("card_target_unresolved", "The original approval window is no longer active.");
+      }
       durableState.plannedOperations.put(submission);
 
       // ---- (h)+(i) saga（P7 协调执行引擎 —— 唯一执行路径）----

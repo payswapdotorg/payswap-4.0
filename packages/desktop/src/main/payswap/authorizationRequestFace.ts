@@ -1,3 +1,4 @@
+import type { PayswapWindowChannel } from "./paymentWindows.js";
 /**
  * PaySwap P8 wave J **J-FIX-19**（handoff 2026-12-16 §1 —— `request_authorization`
  * 的 **desktop host face**）：模型经插件工具请求授权 → broker（三码门 + seam）→
@@ -38,6 +39,7 @@ export interface PayswapRequestAuthorizationContext {
 }
 
 export interface PayswapRequestAuthorizationFaceDependencies {
+  readonly windowChannel?: PayswapWindowChannel;
   /** direct 决策面（scope 隔离原样 —— J-FIX-15）。 */
   readonly intentRuntime: PayswapIntentRuntime;
   /** 既有 approval host 的发卡半（D12.6 —— 卡推送住 host）。 */
@@ -222,7 +224,8 @@ export function createPayswapRequestAuthorizationFace(
     if (
       typeof cardTargetWebContentsId !== "number" ||
       !Number.isInteger(cardTargetWebContentsId) ||
-      cardTargetWebContentsId < 1
+      cardTargetWebContentsId < 1 ||
+      (deps.windowChannel && deps.windowChannel.resolve(context) !== cardTargetWebContentsId)
     ) {
       // 属主窗口不可解析 → 不发卡（无 proposal、无 challenge、无卡面 —— 不落到猜测的窗口）。
       return {
@@ -250,6 +253,7 @@ export function createPayswapRequestAuthorizationFace(
         refusal: { code: `proposal_${issued.reason}`, message: "the approval host refused to issue the proposal" },
       };
     }
+    deps.windowChannel?.issued(context, operationKey, issued.proposalId);
     // ---- 零凭据 wire（操作身份 + material terms）----
     return {
       kind: "proposal_issued",

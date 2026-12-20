@@ -186,9 +186,6 @@ export interface PayswapDesktopApprovalHost {
   revokePendingProposals(): readonly PayswapProposalRecord[];
   /** 审计/测试观察面。 */
   proposals(): readonly PayswapProposalRecord[];
-  /** J-MVP-16（窗口绑定）：幂等键 → 发起窗口 webContentsId（会话期绑定；缺席 =
-   *  null —— 调用侧回退主窗口）。可选成员：测试/既有装配不受影响。 */
-  targetForIdempotencyKey?(idempotencyKey: string): number | null;
   grants(): readonly PayswapGrantRecord[];
   /**
    * P8 §6（New Task 写管线）：配对 grant ledger 的读取半 —— 写宿主链的 authority/saga

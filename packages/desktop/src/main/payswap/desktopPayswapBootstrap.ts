@@ -1,3 +1,4 @@
+import type { PayswapWindowChannel } from "./paymentWindows.js";
 /**
  * PaySwap 桌面 main 入口装配（ADR-12 D12.7 ——「the real IPC mapping, the production
  * trusted-origin value … arrive with the surface work」；playbook P1.8 desktop Browser
@@ -220,7 +221,7 @@ export interface PayswapDesktopConnectionsInstallation {
    * 失败返回 null（fail-safe，spawn 照常）。调用方：main/index.ts 的 spawnHostProcess
    * 接线（mintPayswapReaderBridgePort 选项）。
    */
-  mintReaderBridgePortForUtilityProcess(): MessagePortMain | null;
+  mintReaderBridgePortForUtilityProcess(owner?: PayswapWindowChannel): MessagePortMain | null;
 }
 
 /**

@@ -1,5 +1,7 @@
 # desktop-payswap
 
+Payment approvals use the originating window’s reader port. Main validates the current frame, principal, workspace, session and consent before issuing a card or dispatching an approved request. Customer-action notifications carry no checkout data. The renderer requests an owner-filtered snapshot and submits an action ID for open/copy. Main resolves the URL from durable state and validates it again. A navigation invalidates the old channel. See [customer journey acceptance](../../../../../docs/payswap/p8/windows-payment-journeys.md#preview-2-regression-contract).
+
 PaySwap 桌面 main 进程 payswap 装配（ADR-12 D12.7 批准通道「the real IPC mapping,
 the production trusted-origin value」+ ADR-15 D15.4 broker-peer helper 桌面供给）。
 法则（三检/映射/host/challenge 存储、helper 供给键常量）住 shared-payswap；本模块

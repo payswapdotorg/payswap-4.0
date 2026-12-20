@@ -55,6 +55,8 @@ import { randomUUID } from "node:crypto";
 import type { UtilityProcess as ElectronUtilityProcess } from "electron";
 import { spawn } from "node:child_process";
 import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+import { createPaymentWindows } from "./payswap/paymentWindows.js";
 import { homedir, hostname } from "node:os";
 import {
   createCredentialService,
@@ -315,7 +317,7 @@ import { createStripeWriteCustodianApiClient } from "./payswap/stripeWriteCustod
 import {
   buildPayswapCustomerActionCardPayload,
   PAYSWAP_DESKTOP_CUSTOMER_ACTION_CHANNEL,
-  type PayswapCustomerActionDesktopEvent,
+  PAYSWAP_LOCAL_DESKTOP_PRINCIPAL_ID,
 } from "@zcode/shared/payswap";
 import { createPayswapProviderReadBackPort } from "@zcode/services/node";
 import {
@@ -1988,7 +1990,7 @@ function openUpdateStatusWindow() {
 // PaySwap P2.2 slice 9（ADR-P2-2 Addendum B）：窗口 host spawn 时的 reader 桥端口铸造器。
 // 模块级可空持有 —— spawn 接线（createWindowInstance 内）先于 whenReady 的连接装配
 // 定义，但只在窗口 spawn 时调用（装配完成后），可空判据 = 装配缺席时零行为变化。
-let mintPayswapReaderBridgePortForHost: (() => Electron.MessagePortMain | null) | null = null;
+let mintPayswapReaderBridgePortForHost: ((win: BrowserWindow) => Electron.MessagePortMain | null) | null = null;
 
 function createWindowInstance(startupBootstrap: StartupWindowBootstrap = {}) {
   const runtimeProcessEnvPreparation = takeRuntimeProcessEnvPreparation();
@@ -2095,7 +2097,7 @@ function createWindowInstance(startupBootstrap: StartupWindowBootstrap = {}) {
           // 被丢弃）—— options 里恒无铸造器，端口从未转移（2026-11-18 live 证实：host
           // "main port attached" 从不出现 → agent spawn env 无桥标记 → reader 缺席 →
           // get_account_overview 恒 not_connected）。回归保护：buildPayswapReaderBridgeSpawnOptions。
-          ...buildPayswapReaderBridgeSpawnOptions(mintPayswapReaderBridgePortForHost),
+          ...buildPayswapReaderBridgeSpawnOptions(() => mintPayswapReaderBridgePortForHost?.(win) ?? null),
         },
       ),
     disposeHostProcess: (child, label, forceKillDelayMs) =>
@@ -2251,9 +2253,12 @@ app.whenReady().then(async () => {
   // J-MVP-8（Fix B）：金融工作区 S2 旗的**单一 live 读** —— 批准发卡门与
   // protected-data opt-in 落账共用同一 reader（同一配置文件、同一投影）。
   const payswapFinancialMode = createDesktopPayswapFinancialModeReader();
+  // 受信来源只从启动配置派生，不能从任意首个窗口反向推断。
+  const payswapEntry = !app.isPackaged && process.env["ELECTRON_RENDERER_URL"]
+    ? new URL(process.env["ELECTRON_RENDERER_URL"])
+    : pathToFileURL(join(import.meta.dirname, "../renderer/index.html"));
   const payswapApprovalRegistration = installDesktopPayswapApproval({
-    getMainWindowFrameUrl: () =>
-      getApplicationWindowsExcludingCuaIndicator()[0]?.webContents.getURL() ?? "",
+    getMainWindowFrameUrl: () => payswapEntry.href,
     financialMode: payswapFinancialMode,
   });
   // PaySwap P2.2 账户连接通道（ADR-P2-2 Decision 4）：受监督账户运行时（slice 6）
@@ -2295,40 +2300,66 @@ app.whenReady().then(async () => {
     now: () => new Date().toISOString(),
     recipientRegistry: payswapRecipientRegistry,
   });
-  // J-MVP-3（Fix D）：customer 动作的受信投影推送端口（cardPush 同模式 —— main
-  // 是投影的单一来源；renderer 只渲染推送，状态权威在 durable 表 + 对账裁决）。
-  const payswapCustomerActionPushPort = {
-    sendTo(webContentsId: number, event: PayswapCustomerActionDesktopEvent): void {
-      const target = webContents.fromId(webContentsId);
-      if (target && !target.isDestroyed()) {
-        target.send(PAYSWAP_DESKTOP_CUSTOMER_ACTION_CHANNEL, event);
-      }
-    },
-  };
-  // J-MVP-3：open/copy 通道（renderer 请求系统浏览器打开/复制链接 —— main 每次现走
-  // 允许表裁决；renderer 输入永不信任）。
-  installPayswapCustomerActionIpc({
-    ipcMain,
-    openExternal: payswapCustomerActionSystemPort.openExternal,
-    writeClipboard: payswapCustomerActionSystemPort.writeClipboard,
+  const paymentSessions = new Map<number, string | null>();
+  const paymentWindows = () => getMainApplicationWindows().flatMap((win) => {
+    if (win.webContents.isDestroyed()) return [];
+    const url = URL.parse(win.webContents.getURL());
+    if (!url || url.protocol !== payswapEntry.protocol || url.host !== payswapEntry.host ||
+        url.pathname !== payswapEntry.pathname) return [];
+    const id = win.webContents.id;
+    return [{ id, sessionId: paymentSessions.get(id) ?? null,
+      workspaces: windowWorkspaceMap.get(win.id) ?? new Set<string>() }];
   });
+  const owners = createPaymentWindows(paymentWindows, (workspaceId) => {
+    if (!payswapFinancialMode().active) return false;
+    try {
+      const gate = payswapConnectionsInstallation.runtime.durableState.store.resolveProtectedDataState({
+        workspaceId, principalId: PAYSWAP_LOCAL_DESKTOP_PRINCIPAL_ID,
+      });
+      return gate.status === "ok" && (gate.record.state === "opted-in" || gate.record.state === "never-opted-in");
+    } catch {
+      return false;
+    }
+  }, PAYSWAP_LOCAL_DESKTOP_PRINCIPAL_ID, (id) => payswapApprovalRegistration.host.invalidateProposal(id));
 
-  // J-MVP-14：customer 动作卡的**拉取**通道 —— 启动推送跑在 warmup 之后，renderer
-  // 挂载普遍晚于该推送（竞态实测三连丢）；host 挂载时经本通道现算同一次启动投影，
-  // 卡按 actionId 幂等去重 —— 推送 + 拉取双面不重复。投影函数与启动块字面同源。
-  const payswapCustomerActionProjectionNow = () =>
-    projectPayswapCustomerActionStartupBanners({
-      evidenceRecords: payswapConnectionsInstallation.runtime.durableState.evidence.records(),
-      lookupPlan: (key) => payswapConnectionsInstallation.runtime.durableState.plannedOperations.lookup(key),
-      listActions: (key) => payswapConnectionsInstallation.runtime.durableState.customerActions.list(key),
+  // 通知不携带支付数据；每个主框架从当前属主范围重新拉取，列表与打开/复制共用裁决。
+  function refreshPaymentWindows() {
+    owners.invalidateStale();
+    for (const { id } of paymentWindows()) {
+      webContents.fromId(id)?.send(PAYSWAP_DESKTOP_CUSTOMER_ACTION_CHANNEL, {
+        kind: "payswap-customer-actions-changed",
+      });
+    }
+  }
+  function actionsFor(event: Electron.IpcMainInvokeEvent) {
+    const sender = event.sender;
+    if (sender.isDestroyed() || !event.senderFrame || event.senderFrame !== sender.mainFrame ||
+        !paymentWindows().some((w) => w.id === sender.id) || !payswapFinancialMode().active) return [];
+    const state = payswapConnectionsInstallation.runtime.durableState;
+    return projectPayswapCustomerActionStartupBanners({
+      evidenceRecords: state.evidence.records(),
+      lookupPlan: (key) => {
+        const plan = state.plannedOperations.lookup(key);
+        return plan && owners.target(key, plan) === sender.id ? plan : null;
+      },
+      listActions: (key) => state.customerActions.list(key),
       buildPayload: buildPayswapCustomerActionCardPayload,
     });
-  ipcMain.handle(PAYSWAP_DESKTOP_CUSTOMER_ACTION_LIST_CHANNEL, () => {
+  }
+  ipcMain.handle(PAYSWAP_DESKTOP_CUSTOMER_ACTION_LIST_CHANNEL, (event) => {
     try {
-      return { ok: true, payloads: payswapCustomerActionProjectionNow() };
+      const payloads = actionsFor(event).map(({ openUrl: _privateUrl, ...card }) => card);
+      return { ok: true, payloads };
     } catch {
       return { ok: false, payloads: [] };
     }
+  });
+  installPayswapCustomerActionIpc({
+    ipcMain,
+    resolveUrl: (event, actionId) => actionsFor(event).find((card) =>
+      card.actionId === actionId && card.status === "awaiting_payment")?.openUrl,
+    openExternal: payswapCustomerActionSystemPort.openExternal,
+    writeClipboard: payswapCustomerActionSystemPort.writeClipboard,
   });
 
   // J-MVP-2（Fix B）+ J-MVP-3（Fix D）：Stripe 写适配层的生产注册表（写宿主链与
@@ -2407,40 +2438,7 @@ app.whenReady().then(async () => {
             createdAt: new Date().toISOString(),
           });
           if (put.status !== "recorded") return;
-          // 卡面金额 = durable 规划表的提交金额（规划入册先于 saga 派发 —— sink
-          // 运行时该行已在册；与启动投影同一事实源）。
-          const plan = payswapConnectionsInstallation.runtime.durableState.plannedOperations.lookup(
-            action.operationRef.idempotencyKey,
-          );
-          if (plan === null || plan.amount === null) return;
-          const built = buildPayswapCustomerActionCardPayload({
-            action,
-            status: "awaiting_payment",
-            amount: plan.amount,
-          });
-          if (!built.ok) return; // fail-closed：校验拒绝的 URL 绝不呈现。
-          // J-MVP-16（窗口绑定）：收据/checkout 推送跟随**发起窗口** —— 该幂等键
-          // 的授权卡在哪个窗口签发，结果就回哪个窗口（回退 = 主窗口）。
-          const boundWebContentsId = payswapApprovalRegistration.host.targetForIdempotencyKey?.(
-            action.operationRef.idempotencyKey,
-          ) ?? null;
-          const candidate =
-            boundWebContentsId !== null
-              ? getApplicationWindowsExcludingCuaIndicator().find(
-                  (w) => w.webContents.id === boundWebContentsId,
-                )
-              : undefined;
-          const trusted = candidate ?? getApplicationWindowsExcludingCuaIndicator()[0];
-          const trustedWebContentsId =
-            trusted !== undefined && !trusted.webContents.isDestroyed()
-              ? trusted.webContents.id
-              : null;
-          if (trustedWebContentsId !== null) {
-            payswapCustomerActionPushPort.sendTo(trustedWebContentsId, {
-              kind: "payswap-customer-action-issued",
-              payload: built.payload,
-            });
-          }
+          refreshPaymentWindows();
         },
       }),
     );
@@ -2448,8 +2446,7 @@ app.whenReady().then(async () => {
   };
   let payswapConnectionsInstallation: PayswapDesktopConnectionsInstallation;
   payswapConnectionsInstallation = installDesktopPayswapConnections({
-    getMainWindowFrameUrl: () =>
-      getApplicationWindowsExcludingCuaIndicator()[0]?.webContents.getURL() ?? "",
+    getMainWindowFrameUrl: () => payswapEntry.href,
     runtimeDependencies: {
       ...(custodianProvisioning.state === "active"
         ? { custodianBridge: custodianProvisioning.bridge }
@@ -2477,15 +2474,6 @@ app.whenReady().then(async () => {
     // Settings 里显式开启金融工作区 = protected-data opt-in 的权威事实）。首次
     // 控制面受读时落账 "opted-in"（wiring 内 fail-closed：旗缺席/未开 = 不记录）。
     financialWorkspaceActive: () => payswapFinancialMode().active,
-    // J-FIX-20（handoff 2026-12-17 §2）：受信卡目标解析 —— 发卡半的 webContentsId 由
-    // 主窗口面权威供给（固定 id 永不回到发卡半）；主窗口不可得/已销毁 = 不发卡
-    //（fail-closed —— 卡永不落到猜测的窗口）。
-    resolveCardTarget: () => {
-      const trusted = getApplicationWindowsExcludingCuaIndicator()[0];
-      return trusted !== undefined && !trusted.webContents.isDestroyed()
-        ? trusted.webContents.id
-        : null;
-    },
     writeExecution: {
       grantLedger: () => payswapApprovalRegistration.host.grantLedger(),
       approvalProposals: () => payswapApprovalRegistration.host.proposals(),
@@ -2515,8 +2503,20 @@ app.whenReady().then(async () => {
   });
   // P2.2 slice 9（ADR-P2-2 Addendum B）：连接装配持有受监督运行时 —— 窗口 host spawn
   // 接线从这里取 reader 桥端口铸造器（每窗口 host 一个通道：port1 serve、port2 转移）。
-  mintPayswapReaderBridgePortForHost =
-    payswapConnectionsInstallation.mintReaderBridgePortForUtilityProcess;
+  mintPayswapReaderBridgePortForHost = (win) => {
+    const contents = win.webContents;
+    const id = contents.id;
+    const owner = owners.attach(id);
+    const detach = () => {
+      paymentSessions.delete(id);
+      owners.detach(id);
+    };
+    contents.once("destroyed", detach);
+    contents.on("did-start-navigation", (_event, _url, inPlace, isMainFrame) => {
+      if (isMainFrame && !inPlace) detach();
+    });
+    return payswapConnectionsInstallation.mintReaderBridgePortForUtilityProcess(owner);
+  };
   // P8 wave D3：production durable 装配由受监督运行时拥有；真实退出时关闭 store
   // （桌面单写者；重启重开同库）。
   app.once("will-quit", () => payswapConnectionsInstallation.runtime.dispose());
@@ -2593,19 +2593,7 @@ app.whenReady().then(async () => {
         }),
         now: new Date().toISOString(),
       });
-      const trustedWindow = getApplicationWindowsExcludingCuaIndicator()[0];
-      const trustedWebContentsId =
-        trustedWindow !== undefined && !trustedWindow.webContents.isDestroyed()
-          ? trustedWindow.webContents.id
-          : null;
-      if (trustedWebContentsId !== null) {
-        for (const payload of payswapCustomerActionProjectionNow()) {
-          payswapCustomerActionPushPort.sendTo(trustedWebContentsId, {
-            kind: "payswap-customer-action-issued",
-            payload,
-          });
-        }
-      }
+      refreshPaymentWindows();
     } catch (error) {
       // 对账/投影失败 = 诚实保持开放（fail-safe —— 永不阻断启动，也绝不伪终局）。
       logger.warn("[payswap] startup reconciliation or customer-action projection failed:", error);
@@ -2851,9 +2839,13 @@ app.whenReady().then(async () => {
     executeDesktopCommand: executeDesktopCommandForApp,
     acknowledgePostUpdateReleaseNotes: (version) =>
       acknowledgePostUpdateReleaseNotes(version, mainSettingService),
-    syncActiveTaskSession: (windowId, sessionId) =>
-      cuaPipFocusRouter.updateActiveSession(windowId, sessionId),
+    syncActiveTaskSession: (windowId, sessionId) => {
+      cuaPipFocusRouter.updateActiveSession(windowId, sessionId);
+      paymentSessions.set(windowId, sessionId);
+      refreshPaymentWindows();
+    },
     syncTaskRealtimeWorkspaceKeys: (windowId, workspaceKeys) => {
+      refreshPaymentWindows();
       const hostId = windowTaskRealtimeHostIdMap.get(windowId);
       if (hostId) {
         taskRealtimeBus.updateHostWorkspaceKeys(hostId, workspaceKeys);

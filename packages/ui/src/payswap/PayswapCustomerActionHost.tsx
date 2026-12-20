@@ -18,7 +18,6 @@ import { useCallback, useEffect, useState } from "react";
 import {
   payswapCustomerActionCardPayloadSchema,
   type PayswapCustomerActionCardPayload,
-  type PayswapCustomerActionDesktopEvent,
 } from "@zcode/shared/payswap-customer-action-desktop";
 import { Button } from "@/components/ui/button.js";
 import { useOptionalPlatform } from "@/hooks/usePlatform.js";
@@ -31,59 +30,36 @@ export function PayswapCustomerActionHost(): React.ReactNode {
   );
 
   useEffect(() => {
-    if (!platform?.onPayswapCustomerAction) return;
-    return platform.onPayswapCustomerAction((event: PayswapCustomerActionDesktopEvent) => {
-      if (!event || typeof event !== "object") return;
-      if (event.kind === "payswap-customer-action-issued") {
-        const parsed = payswapCustomerActionCardPayloadSchema.safeParse(event.payload);
-        if (!parsed.success) return; // fail-closed：malformed 推送不渲染。
-        setBanners((prev) => {
-          const next = new Map(prev);
-          next.set(parsed.data.actionId, parsed.data);
-          return next;
-        });
-      } else if (event.kind === "payswap-customer-action-closed") {
-        setBanners((prev) => {
-          if (!prev.has(event.actionId)) return prev;
-          const next = new Map(prev);
-          next.delete(event.actionId);
-          return next;
-        });
-      }
-    });
-  }, [platform]);
-
-  // J-MVP-14：挂载时拉取现行卡（启动推送跑在 renderer 挂载之前 —— 竞态实测三连
-  // 丢）；main 现算同一次启动投影，actionId 幂等去重 —— 推送 + 拉取双面不重复。
-  useEffect(() => {
     if (!platform?.payswapListCustomerActions) return;
-    let disposed = false;
-    platform.payswapListCustomerActions()
-      .then((result: unknown) => {
-        if (disposed || !result || typeof result !== "object") return;
+    let generation = 0;
+    // 只接受最新一轮主框架裁决；窗口切换或撤销时旧响应不得恢复支付入口。
+    const refresh = async () => {
+      const current = ++generation;
+      setBanners(new Map());
+      try {
+        const result = await platform.payswapListCustomerActions?.();
+        if (generation !== current || !result || typeof result !== "object") return;
         const payloads = (result as { payloads?: unknown }).payloads;
         if (!Array.isArray(payloads)) return;
-        setBanners((prev) => {
-          const next = new Map(prev);
-          for (const raw of payloads) {
-            const parsed = payswapCustomerActionCardPayloadSchema.safeParse(raw);
-            if (parsed.success) next.set(parsed.data.actionId, parsed.data);
-          }
-          return next;
-        });
-      })
-      .catch(() => {
-        // 拉取失败静默 —— 推送面仍在（启动投影在下一次重启重试）。
-      });
-    return () => {
-      disposed = true;
+        const next = new Map<string, PayswapCustomerActionCardPayload>();
+        for (const raw of payloads) {
+          const parsed = payswapCustomerActionCardPayloadSchema.safeParse(raw);
+          if (parsed.success) next.set(parsed.data.actionId, parsed.data);
+        }
+        setBanners(next);
+      } catch {
+        // 主进程不可用时保持清空。
+      }
     };
+    const unsubscribe = platform.onPayswapCustomerAction?.(() => { void refresh(); });
+    void refresh();
+    return () => { generation++; unsubscribe?.(); };
   }, [platform]);
 
   const open = useCallback(
-    async (url: string) => {
+    async (actionId: string) => {
       try {
-        await platform?.payswapOpenCheckoutLink?.(url);
+        await platform?.payswapOpenCheckoutLink?.(actionId);
       } catch {
         // 打开失败静默 —— 复制面仍可用。
       }
@@ -92,9 +68,9 @@ export function PayswapCustomerActionHost(): React.ReactNode {
   );
 
   const copy = useCallback(
-    async (url: string) => {
+    async (actionId: string) => {
       try {
-        await platform?.payswapCopyCheckoutLink?.(url);
+        await platform?.payswapCopyCheckoutLink?.(actionId);
       } catch {
         // 剪贴板失败静默 —— 用户可手动选择链接文本。
       }
@@ -132,8 +108,8 @@ function PayswapCustomerActionBanner({
   onDismiss,
 }: {
   payload: PayswapCustomerActionCardPayload;
-  onOpen: (url: string) => void;
-  onCopy: (url: string) => void;
+  onOpen: (actionId: string) => void;
+  onCopy: (actionId: string) => void;
   onDismiss: () => void;
 }): React.ReactNode {
   const { intl } = useZCodeIntl();
@@ -178,7 +154,7 @@ function PayswapCustomerActionBanner({
             variant="outline"
             data-testid="payswap-customer-action-copy"
             onClick={() => {
-              void onCopy(payload.openUrl);
+              void onCopy(payload.actionId);
             }}
           >
             {intl.formatMessage({ id: "payswap.customerAction.copyLink" })}
@@ -188,7 +164,7 @@ function PayswapCustomerActionBanner({
             variant="default"
             data-testid="payswap-customer-action-open"
             onClick={() => {
-              void onOpen(payload.openUrl);
+              void onOpen(payload.actionId);
             }}
           >
             {intl.formatMessage({ id: "payswap.customerAction.openCheckout" })}

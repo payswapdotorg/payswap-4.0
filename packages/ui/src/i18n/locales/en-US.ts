@@ -1554,7 +1554,7 @@ const enUS: Record<string, string> = {
   "payswap.customerAction.awaitingTitle": "Payment request created",
   "payswap.customerAction.awaitingBody": "Awaiting payment — the customer can pay now via the hosted checkout. PaySwap confirms the payment by reading the provider directly; this banner updates only after verified settlement.",
   "payswap.customerAction.underReviewTitle": "Payment under review",
-  "payswap.customerAction.underReviewBody": "The settled amount differs from the approved request. The receipt is withheld pending operator review — do not fulfil against this card.",
+  "payswap.customerAction.underReviewBody": "We could not verify the payment against the approved request. Check the original transaction before fulfilling or retrying.",
   "payswap.customerAction.paidTitle": "Payment received",
   "payswap.customerAction.paidBody": "Verified against the provider after settlement. The receipt is stored with the payment evidence.",
   "payswap.customerAction.copyLink": "Copy payment link",

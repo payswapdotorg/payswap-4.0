@@ -1,3 +1,4 @@
+import { createPaymentWindows } from "../src/main/payswap/paymentWindows.js";
 import { describe, expect, it } from "vitest";
 import {
   buildPayswapCustomerActionCardPayload,
@@ -239,4 +240,53 @@ describe("main entry channel import discipline (J-MVP-14 regression)", () => {
     }
   });
 
+});
+describe("payment actions stay on the issuing host bridge", () => {
+  const scope = { workspaceKey: "books", sessionId: "s9" };
+  const plan = { principalId: "me", workspaceId: "books" };
+  const key = "payment";
+  it("binds by live port independent of enumeration and refuses stale owners", () => {
+    let active = true;
+    let windows = [
+      { id: 7, sessionId: "s7", workspaces: new Set(["books"]) },
+      { id: 9, sessionId: "s9", workspaces: new Set(["books"]) },
+    ];
+    const owners = createPaymentWindows(() => windows, () => active, "me");
+    const a = owners.attach(7);
+    const b = owners.attach(9);
+    expect(a.resolve(scope)).toBeNull();
+    expect(b.resolve(scope)).toBe(9);
+    b.issued(scope, key, "proposal");
+    windows.reverse();
+    expect(owners.target(key, plan)).toBe(9);
+    expect(a.owns(scope, key)).toBe(false);
+    expect(b.owns(scope, key)).toBe(true);
+    expect(b.owns({ ...scope, sessionId: "s7" }, key)).toBe(false);
+    expect(owners.target(key, { ...plan, principalId: "other" })).toBeNull();
+    expect(owners.target(key, { ...plan, workspaceId: "other" })).toBeNull();
+    active = false;
+    expect(owners.target(key, plan)).toBeNull();
+    active = true;
+    windows = windows.filter((w) => w.id !== 9);
+    expect(owners.target(key, plan)).toBeNull();
+    owners.attach(9);
+    windows.push({ id: 9, sessionId: "s9", workspaces: new Set(["books"]) });
+    expect(b.resolve(scope)).toBeNull();
+    expect(owners.target(key, plan)).toBeNull();
+  });
+
+  it("restores only to an unambiguous owner and invalidates a navigated bridge", () => {
+    const windows = [{ id: 9, sessionId: "s9", workspaces: new Set(["books"]) }];
+    const owners = createPaymentWindows(() => windows, () => true, "me");
+    const b = owners.attach(9);
+    expect(owners.target(key, plan)).toBe(9);
+    windows.push({ id: 7, sessionId: "s7", workspaces: new Set(["books"]) });
+    owners.attach(7);
+    expect(owners.target(key, plan)).toBeNull();
+    b.issued(scope, key, "proposal");
+    owners.detach(9);
+    expect(owners.target(key, plan)).toBeNull();
+    expect(b.resolve(scope)).toBeNull();
+    expect(b.owns(scope, key)).toBe(false);
+  });
 });

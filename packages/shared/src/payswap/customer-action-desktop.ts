@@ -59,7 +59,7 @@ export const payswapCustomerActionCardPayloadSchema = z
     /** 结算金额/币种（awaiting = 请求金额；paid = 请求金额 —— 金额对账在证据层）。 */
     amount: payswapMoneySchema,
     /** 已验证的 checkout URL（构造半重新走允许表 —— renderer 永不自解析）。 */
-    openUrl: z.string().min(12).max(2048),
+    openUrl: z.string().min(12).max(2048).optional(),
     destination: z
       .object({ scheme: z.literal("https"), host: z.string().min(1).max(253) })
       .strict(),
@@ -72,6 +72,7 @@ export type PayswapCustomerActionCardPayload = z.infer<
 >;
 
 export type PayswapCustomerActionDesktopEvent =
+  | { readonly kind: "payswap-customer-actions-changed" }
   | { readonly kind: "payswap-customer-action-issued"; readonly payload: PayswapCustomerActionCardPayload }
   | { readonly kind: "payswap-customer-action-closed"; readonly actionId: string };
 

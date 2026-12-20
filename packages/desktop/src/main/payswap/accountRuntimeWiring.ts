@@ -1,3 +1,4 @@
+import type { PayswapWindowChannel } from "./paymentWindows.js";
 import { recordedPayswapOutcomes } from "./recordedOutcome.js";
 /**
  * PaySwap P2.2 —— desktop main 账户运行时装配 + reader 桥服务端（ADR-P2-2
@@ -263,7 +264,7 @@ export interface PayswapDesktopAccountRuntime {
   /** app-ready 预热（现读组装，结果不缓存 —— accountWarmup 法则 1）。 */
   warmup(): Promise<PayswapPspWarmupResult>;
   /** reader 桥服务端（shared 法则；请求串行内嵌 warmup + 按需重建 —— 法则 1/4）。 */
-  serve(port: PayswapReaderBridgePort): PayswapReaderBridgeServer;
+  serve(port: PayswapReaderBridgePort, owner?: PayswapWindowChannel): PayswapReaderBridgeServer;
   /**
    * 协议运行时（P3-D，法则 6）：恰装配一次 —— 只含 `protocolHost` 面（无证据
    * 签发能力）；不随账户运行时重建而重建。
@@ -416,7 +417,7 @@ export function createPayswapDesktopAccountRuntime(
             keyStore: options.keyStore,
             onWarmupError: options.onWarmupError,
           }),
-    serve(port) {
+    serve(port, owner) {
       return servePayswapReaderBridge({
         port,
         accountOverviewReader: async () => {
@@ -533,6 +534,7 @@ export function createPayswapDesktopAccountRuntime(
               submitProviderWrite: (request, context) =>
                 createPayswapProviderWriteFace({
                   writeExecution: options.writeExecution!,
+                  ...(owner ? { windowChannel: owner } : {}),
                   intentRuntime,
                   durableState: () => getDurableState(),
                 })(request, {
@@ -555,7 +557,8 @@ export function createPayswapDesktopAccountRuntime(
                         issueProposal: options.requestAuthorizationIssuer!.issueProposal,
                         resolveConnectionFacts:
                           options.writeExecution?.resolveConnectionFacts ?? null,
-                        resolveCardTarget: options.resolveCardTarget ?? null,
+                        resolveCardTarget: owner?.resolve ?? options.resolveCardTarget ?? null,
+                        ...(owner ? { windowChannel: owner } : {}),
                       })(intentId, {
                         sessionId: context.sessionId,
                         principalId: context.resolvedScope.principalId,

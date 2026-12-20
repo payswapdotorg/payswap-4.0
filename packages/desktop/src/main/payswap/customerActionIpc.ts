@@ -2,13 +2,13 @@
  * PaySwap **J-MVP-3**（Fix D）—— customer 动作 open/copy 通道的 Electron main
  * 接线（approvalIpc 同模式：结构化透传，判定在 main）。
  *
- * 法则：renderer 传来的 URL **永不信任** —— 每次调用现走 shared 允许表裁决
+ * 法则：renderer 只提交动作标识，main 从属主账本重新解析 URL —— 每次调用现走 shared 允许表裁决
  * （https + 全等 host）；非法 = typed 拒绝（不打开、不复制、不投影）。open 用
  * `shell.openExternal`（系统浏览器 —— 支付可与本机无关）；copy 用 Electron
  * clipboard（user gesture 的结构化等价面）。
  */
 
-import { clipboard, shell, type IpcMain } from "electron";
+import { clipboard, shell, type IpcMain, type IpcMainInvokeEvent } from "electron";
 import {
   PAYSWAP_DESKTOP_CUSTOMER_ACTION_COPY_CHANNEL,
   PAYSWAP_DESKTOP_CUSTOMER_ACTION_OPEN_CHANNEL,
@@ -19,6 +19,7 @@ export { PAYSWAP_DESKTOP_CUSTOMER_ACTION_COPY_CHANNEL, PAYSWAP_DESKTOP_CUSTOMER_
 
 export interface PayswapCustomerActionIpcOptions {
   readonly ipcMain: Pick<IpcMain, "handle" | "removeHandler">;
+  readonly resolveUrl: (event: IpcMainInvokeEvent, actionId: string) => string | undefined;
   readonly openExternal: (url: string) => Promise<void>;
   readonly writeClipboard: (text: string) => void;
 }
@@ -32,7 +33,8 @@ export function installPayswapCustomerActionIpc(
 ): PayswapCustomerActionIpcRegistration {
   options.ipcMain.handle(
     PAYSWAP_DESKTOP_CUSTOMER_ACTION_OPEN_CHANNEL,
-    (_event, url: unknown): { ok: boolean; code?: string } => {
+    (event, actionId: unknown): { ok: boolean; code?: string } => {
+      const url = typeof actionId === "string" ? options.resolveUrl(event, actionId) : undefined;
       if (typeof url !== "string" || !payswapCustomerActionLinkAllowed(url)) {
         return { ok: false, code: "customer_action_url_not_allowed" };
       }
@@ -44,7 +46,8 @@ export function installPayswapCustomerActionIpc(
   );
   options.ipcMain.handle(
     PAYSWAP_DESKTOP_CUSTOMER_ACTION_COPY_CHANNEL,
-    (_event, url: unknown): { ok: boolean; code?: string } => {
+    (event, actionId: unknown): { ok: boolean; code?: string } => {
+      const url = typeof actionId === "string" ? options.resolveUrl(event, actionId) : undefined;
       if (typeof url !== "string" || !payswapCustomerActionLinkAllowed(url)) {
         return { ok: false, code: "customer_action_url_not_allowed" };
       }
