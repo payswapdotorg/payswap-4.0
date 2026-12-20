@@ -178,4 +178,19 @@ describe("main entry channel import discipline (J-MVP-14 regression)", () => {
     expect(source).toMatch(new RegExp("import [^;]*\\b" + name + "\\b"));
   }
   });
+
+  it("maps every customer-action method into the renderer platform (createDesktopPlatform is an explicit per-method mapping — J-MVP-14b)", async () => {
+    const { readFileSync } = await import("node:fs");
+    const { fileURLToPath } = await import("node:url");
+    const entry = fileURLToPath(new URL("../src/renderer/src/desktopPlatform.ts", import.meta.url));
+    const source = readFileSync(entry, "utf8");
+    for (const method of [
+      "onPayswapCustomerAction",
+      "payswapListCustomerActions",
+      "payswapOpenCheckoutLink",
+      "payswapCopyCheckoutLink",
+    ]) {
+      expect(source).toContain(method);
+    }
+  });
 });
