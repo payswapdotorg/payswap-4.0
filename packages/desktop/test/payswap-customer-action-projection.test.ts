@@ -160,6 +160,50 @@ describe("startup customer-action projection (Fix E UI half)", () => {
     );
     expect(hostile).toHaveLength(0);
   });
+  describe("J-MVP-15 receipt mismatch law (architect ruling 2026-12-20)", () => {
+    it("a settled verdict with an amount contradiction projects under_review with the OBSERVED amount — never the requested amount as paid", () => {
+      const cards = projection(
+        [
+          { kind: "leg-submitted", idempotencyKey: "idem_test_key_0000000000000001" },
+          { kind: "read-back", idempotencyKey: "idem_test_key_0000000000000001", outcome: "settled", settledAt: "2026-12-20T02:00:00.000Z", settledAmount: { value: "24.00", currency: "USD" } },
+          { kind: "reconciliation-verdict", idempotencyKey: "idem_test_key_0000000000000001", verdict: "settled", contradiction: true },
+        ],
+        [VALID_ACTION],
+      );
+      expect(cards).toHaveLength(1);
+      expect(cards[0]!.status).toBe("under_review");
+      expect(cards[0]!.amount).toEqual({ value: "24.00", currency: "USD" });
+      expect(cards[0]!.settledAt).toBeUndefined();
+    });
+
+    it("a settled verdict with a currency contradiction projects under_review", () => {
+      const cards = projection(
+        [
+          { kind: "leg-submitted", idempotencyKey: "idem_test_key_0000000000000001" },
+          { kind: "read-back", idempotencyKey: "idem_test_key_0000000000000001", outcome: "settled", settledAmount: { value: "25.00", currency: "EUR" } },
+          { kind: "reconciliation-verdict", idempotencyKey: "idem_test_key_0000000000000001", verdict: "settled", contradiction: true },
+        ],
+        [VALID_ACTION],
+      );
+      expect(cards).toHaveLength(1);
+      expect(cards[0]!.status).toBe("under_review");
+      expect(cards[0]!.amount).toEqual({ value: "25.00", currency: "EUR" });
+    });
+
+    it("a settled verdict without contradiction projects paid with the observed (== requested) amount", () => {
+      const cards = projection(
+        [
+          { kind: "leg-submitted", idempotencyKey: "idem_test_key_0000000000000001" },
+          { kind: "read-back", idempotencyKey: "idem_test_key_0000000000000001", outcome: "settled", settledAt: "2026-12-20T02:00:00.000Z", settledAmount: { value: "25.00", currency: "USD" } },
+          { kind: "reconciliation-verdict", idempotencyKey: "idem_test_key_0000000000000001", verdict: "settled" },
+        ],
+        [VALID_ACTION],
+      );
+      expect(cards).toHaveLength(1);
+      expect(cards[0]!.status).toBe("paid");
+      expect(cards[0]!.amount).toEqual({ value: "25.00", currency: "USD" });
+    });
+  });
 });
 
 
@@ -193,4 +237,5 @@ describe("main entry channel import discipline (J-MVP-14 regression)", () => {
       expect(source).toContain(method);
     }
   });
+
 });

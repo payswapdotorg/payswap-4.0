@@ -38,6 +38,7 @@ import type {
   PayswapOpportunityCandidate,
   PayswapProviderAdapterRegistry,
   PayswapProposalRecord,
+  PayswapFinalStatus,
   PayswapResolvedBeneficiary,
   PayswapResolvedTransaction,
   PayswapSubmitProviderWriteParams,

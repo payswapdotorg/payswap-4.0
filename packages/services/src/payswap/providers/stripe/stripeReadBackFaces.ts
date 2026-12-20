@@ -300,3 +300,69 @@ export function extractStripeCheckoutActionFaces(
   const paymentIntentId = intentObject === null ? null : readString(intentObject, "id");
   return { ok: true, sessionId, url, paymentIntentId };
 }
+
+/**
+ * J-MVP-17（架构裁定 2026-12-20 —— Session → PaymentIntent → Charge 全链验证）：
+ * session 的 paid 主张**不足以入账** —— 必须逐跳核实：
+ *   1. PaymentIntent（GET /v1/payment_intents/{id}）：status=succeeded、
+ *      amount_received == session.amount_total、livemode 同环境；
+ *   2. Charge（GET /v1/charges/{latest_charge}）：captured && paid、
+ *      amount == session.amount_total、livemode 同环境。
+ * 任一跳缺席/不符 = unknown（诚实未证 —— 绝不让未核实的 paid 主张变成收据）。
+ * getObject 由 adapter 注入（同凭据同 transport 的 GET 面）。
+ */
+export async function verifyCheckoutSessionChain(
+  body: unknown,
+  ref: PayswapProviderObjectRef,
+  expectedLiveMode: boolean,
+  getObject: (path: string) => Promise<{ ok: boolean; body: unknown }>,
+): Promise<PayswapReadBackOutcome> {
+  const base = classifyCheckoutSessionReadBack(body, ref, expectedLiveMode);
+  if (base.kind !== "settled") return base;
+  const piId = checkoutSessionPaymentIntentId(body);
+  if (piId === null) {
+    return { kind: "unknown", note: "session paid but carries no payment_intent reference; the Session→PaymentIntent→Charge chain cannot be verified" };
+  }
+  const pi = await getObject(`/v1/payment_intents/${encodeURIComponent(piId)}`);
+  if (!pi.ok) {
+    return { kind: "unknown", note: "session paid but the PaymentIntent read-back did not answer 200" };
+  }
+  const piStatus = readString(pi.body, "status");
+  if (piStatus !== "succeeded") {
+    return { kind: "unknown", note: `session paid but PaymentIntent status is '${piStatus ?? "absent"}'` };
+  }
+  const piLivemode = readBoolean(pi.body, "livemode");
+  if (piLivemode !== null && piLivemode !== expectedLiveMode) {
+    return { kind: "unknown", note: "PaymentIntent livemode does not match the credential environment" };
+  }
+  const piReceived = readIntegerString(pi.body, "amount_received");
+  const sessionAmount = readIntegerString(body, "amount_total");
+  if (piReceived === null || sessionAmount === null) {
+    return { kind: "unknown", note: "PaymentIntent/session amounts missing; the chain cannot be verified" };
+  }
+  if (piReceived !== sessionAmount) {
+    return { kind: "unknown", note: `PaymentIntent amount_received (${piReceived}) != session amount_total (${sessionAmount})` };
+  }
+  const chargeId = readString(pi.body, "latest_charge");
+  if (chargeId === null || chargeId.length === 0) {
+    return { kind: "unknown", note: "PaymentIntent succeeded but carries no latest_charge; the chain cannot be verified" };
+  }
+  const charge = await getObject(`/v1/charges/${encodeURIComponent(chargeId)}`);
+  if (!charge.ok) {
+    return { kind: "unknown", note: "the Charge read-back did not answer 200" };
+  }
+  const captured = readBoolean(charge.body, "captured");
+  const paid = readBoolean(charge.body, "paid");
+  if (captured !== true || paid !== true) {
+    return { kind: "unknown", note: `charge captured=${String(captured)} paid=${String(paid)} — settlement not proven` };
+  }
+  const chargeAmount = readIntegerString(charge.body, "amount");
+  if (chargeAmount !== null && chargeAmount !== sessionAmount) {
+    return { kind: "unknown", note: `charge amount (${chargeAmount}) != session amount_total (${sessionAmount})` };
+  }
+  const chargeLivemode = readBoolean(charge.body, "livemode");
+  if (chargeLivemode !== null && chargeLivemode !== expectedLiveMode) {
+    return { kind: "unknown", note: "Charge livemode does not match the credential environment" };
+  }
+  return base;
+}

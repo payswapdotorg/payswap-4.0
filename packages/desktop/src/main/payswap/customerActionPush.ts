@@ -12,6 +12,7 @@
 
 import type {
   PayswapCustomerActionCardPayload,
+  PayswapCustomerActionCardStatus,
   PayswapCustomerActionDesktopEvent,
 } from "@zcode/shared/payswap";
 import { PAYSWAP_DESKTOP_CUSTOMER_ACTION_CHANNEL } from "@zcode/shared/payswap";
@@ -35,6 +36,7 @@ export interface PayswapCustomerActionStartupProjectionInput {
     readonly kind: string;
     readonly idempotencyKey?: string;
     readonly verdict?: string;
+    readonly contradiction?: boolean;
     readonly at?: string;
   }[];
   /** 规划表 lookup（幂等键 → 提交记录；workspaceId/amount 在案）。 */
@@ -72,7 +74,7 @@ export interface PayswapCustomerActionStartupProjectionInput {
       readonly actionId: string;
       readonly createdAt: string;
     };
-    readonly status: "awaiting_payment" | "paid";
+    readonly status: PayswapCustomerActionCardStatus;
     readonly amount: { readonly value: string; readonly currency: string };
     readonly settledAt?: string;
   }) => { readonly ok: true; readonly payload: PayswapCustomerActionCardPayload } | {
@@ -95,16 +97,27 @@ const CLOSING_REFUSAL_VERDICTS = new Set(["failed", "no-provider-record"]);
 export function projectPayswapCustomerActionStartupBanners(
   input: PayswapCustomerActionStartupProjectionInput,
 ): PayswapCustomerActionCardPayload[] {
-  const verdictByKey = new Map<string, { verdict: string; at?: string }>();
+  const verdictByKey = new Map<string, { verdict: string; contradiction: boolean; at?: string }>();
+  // J-MVP-15：settled 主张的**观察到的**结算金额（provider 权威面）—— 收据展示
+  // 观察值，绝不展示请求值；与请求错位 = under_review（架构裁定 2026-12-20）。
+  const settledAmountByKey = new Map<string, { value: string; currency: string }>();
   const settledAtByKey = new Map<string, string>();
   for (const record of input.evidenceRecords) {
     if (record.kind === "reconciliation-verdict" && record.idempotencyKey !== undefined) {
-      verdictByKey.set(record.idempotencyKey, { verdict: record.verdict ?? "", ...(record.at !== undefined ? { at: record.at } : {}) });
+      verdictByKey.set(record.idempotencyKey, { verdict: record.verdict ?? "", contradiction: record.contradiction === true, ...(record.at !== undefined ? { at: record.at } : {}) });
     }
     if (record.kind === "read-back" && record.idempotencyKey !== undefined) {
       const settledAt = (record as { settledAt?: string }).settledAt;
       if (typeof settledAt === "string" && settledAt.length > 0) {
         settledAtByKey.set(record.idempotencyKey, settledAt);
+      }
+      const settledAmount = (record as { settledAmount?: { value?: unknown; currency?: unknown } }).settledAmount;
+      if (
+        settledAmount !== null && typeof settledAmount === "object" &&
+        typeof settledAmount.value === "string" && settledAmount.value.length > 0 &&
+        typeof settledAmount.currency === "string" && settledAmount.currency.length > 0
+      ) {
+        settledAmountByKey.set(record.idempotencyKey, { value: settledAmount.value, currency: settledAmount.currency });
       }
     }
   }
@@ -129,10 +142,23 @@ export function projectPayswapCustomerActionStartupBanners(
       continue;
     }
     if (verdict !== undefined && verdict.verdict === "settled") {
+      // J-MVP-15（架构裁定 2026-12-20 —— 收据错位发布阻断）：settled + contradiction
+      // （观察金额/币种与批准错位）= **under_review** —— 收据扣发，卡面展示观察到的
+      // 金额；无矛盾 = paid，金额展示观察值（无矛盾时与请求一致）。
+      const observed = settledAmountByKey.get(key) ?? plan.amount;
+      if (verdict.contradiction) {
+        const built = input.buildPayload({
+          action: latestAction.action,
+          status: "under_review",
+          amount: observed,
+        });
+        if (built.ok) banners.push(built.payload);
+        continue;
+      }
       const built = input.buildPayload({
         action: latestAction.action,
         status: "paid",
-        amount: plan.amount,
+        amount: observed,
         ...(settledAtByKey.has(key) ? { settledAt: settledAtByKey.get(key)! } : {}),
       });
       if (built.ok) banners.push(built.payload);

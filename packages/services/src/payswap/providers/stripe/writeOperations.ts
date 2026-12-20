@@ -39,6 +39,7 @@ import {
   classifyCheckoutSessionReadBack,
   classifyReadBack,
   emitCheckoutCustomerAction,
+  verifyCheckoutSessionChain,
   readString,
 } from "./stripeReadBackFaces.js";
 import type { PayswapCustomerNextAction } from "@zcode/shared/payswap";
@@ -719,7 +720,23 @@ export function createStripeWriteAdapter(
         // J-FIX-17：session 读回 = 权威分类面（重定向永不关闭支付 —— 结算/在途/
         // 过期只由本读回答）。动作的持久化单一来源 = create 应答（携带完整操作
         // 绑定 —— 读回 ref 无 operationId，绝不编造）。
-        return classifyCheckoutSessionReadBack(body, ref.providerRef, slot.environment === "live");
+        // J-MVP-17（架构裁定 2026-12-20）：paid 主张再过 Session → PaymentIntent
+        // → Charge 全链验证（PI succeeded + amount_received 对齐 + Charge
+        // captured/paid）—— 同凭据同 transport 的 GET 面逐跳核实，任一跳不符 =
+        // unknown（诚实未证，收据永不骑在未核实的 paid 主张上）。
+        return verifyCheckoutSessionChain(body, ref.providerRef, slot.environment === "live", async (path) => {
+          const r = await apiClient.request(`${apiBase}${path}`, {
+            method: "GET",
+            headers: { Authorization: `Bearer ${credential.secret}` },
+            timeoutMs,
+          });
+          if (!r.ok) return { ok: false, body: null };
+          try {
+            return { ok: true, body: await r.json() };
+          } catch {
+            return { ok: false, body: null };
+          }
+        });
       }
       return classifyReadBack(ref.providerRef.canonicalKind, body, ref.providerRef);
     },

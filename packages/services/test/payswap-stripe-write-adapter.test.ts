@@ -340,6 +340,31 @@ describe("Stripe write adapter — request mapping", () => {
           livemode: false,
         },
       },
+      {
+        // J-MVP-17：链验证第 2 跳 —— PI 现读（succeeded + amount_received 对齐 +
+        // latest_charge 在场 + livemode 同环境）。
+        status: 200,
+        body: {
+          id: "pi_9",
+          object: "payment_intent",
+          status: "succeeded",
+          amount_received: 2500,
+          livemode: false,
+          latest_charge: "ch_9",
+        },
+      },
+      {
+        // J-MVP-17：链验证第 3 跳 —— Charge 现读（captured && paid + amount 对齐）。
+        status: 200,
+        body: {
+          id: "ch_9",
+          object: "charge",
+          captured: true,
+          paid: true,
+          amount: 2500,
+          livemode: false,
+        },
+      },
     ]);
     const adapter = createStripeWriteAdapter({
       apiClient: transport.client as never,

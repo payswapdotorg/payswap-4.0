@@ -272,7 +272,15 @@ export function expandContinuationRequest(input: {
   readonly message: string;
 } {
   if (input.continuation !== null) {
-    return buildContinuationRequest(input);
+    return buildContinuationRequest({
+      continuation: input.continuation,
+      routeId: input.routeId,
+      legProviderOperation: input.legProviderOperation,
+      legCapabilityRevision: input.legCapabilityRevision,
+      legProviderId: input.legProviderId,
+      environment: input.environment,
+      requestedAt: input.requestedAt,
+    });
   }
   if (input.fullRequest === undefined) {
     throw new Error("payswap provider write: continuation resolution produced no request");

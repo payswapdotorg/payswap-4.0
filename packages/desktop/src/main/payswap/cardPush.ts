@@ -52,6 +52,8 @@ export function withPayswapCardPush(
   host: PayswapDesktopApprovalHost,
   port: PayswapCardPushPort,
 ): PayswapDesktopApprovalHost {
+  // J-MVP-16：幂等键 → 发起窗口 webContentsId（会话期绑定；重启后启动投影用主窗口）。
+  const issuedTargets = new Map<string, number>();
   return {
     trustedAppOrigins() {
       return host.trustedAppOrigins();
@@ -59,6 +61,10 @@ export function withPayswapCardPush(
     issueProposal(input) {
       const verdict = host.issueProposal(input);
       if (verdict.status === "issued") {
+        // J-MVP-16（架构裁定 2026-12-20）：发起窗口绑定 —— 卡的 webContentsId 按
+        // 幂等键留档；同键的 checkout/收据推送跟随发起窗口，永不猜「第一个窗口」。
+        const legKey = input.tuple.route.legs[0]?.idempotencyKey;
+        if (legKey) issuedTargets.set(legKey, input.target.webContentsId);
         port.sendTo(input.target.webContentsId, {
           kind: "payswap-card-issued",
           payload: verdict.cardPayload,
@@ -89,6 +95,9 @@ export function withPayswapCardPush(
     },
     proposals() {
       return host.proposals();
+    },
+    targetForIdempotencyKey(key) {
+      return issuedTargets.get(key) ?? null;
     },
     grants() {
       return host.grants();

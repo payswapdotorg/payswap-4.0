@@ -1412,6 +1412,8 @@ const zhCN: Record<string, string> = {
   "payswap.card.title": "需要授权",
   "payswap.customerAction.awaitingTitle": "收款请求已创建",
   "payswap.customerAction.awaitingBody": "等待支付 —— 客户可立即通过托管收银台付款。PaySwap 直接向服务商读回以确认支付；仅在验证结算后本条才会更新。",
+  "payswap.customerAction.underReviewTitle": "付款待复核",
+  "payswap.customerAction.underReviewBody": "结算金额与批准金额不一致。收据暂扣，待操作员复核 —— 请勿据此卡发货。",
   "payswap.customerAction.paidTitle": "已收到付款",
   "payswap.customerAction.paidBody": "已在结算后向服务商验证。收据与支付证据一同保存。",
   "payswap.customerAction.copyLink": "复制支付链接",

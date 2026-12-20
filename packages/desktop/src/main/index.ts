@@ -2413,7 +2413,18 @@ app.whenReady().then(async () => {
             amount: plan.amount,
           });
           if (!built.ok) return; // fail-closed：校验拒绝的 URL 绝不呈现。
-          const trusted = getApplicationWindowsExcludingCuaIndicator()[0];
+          // J-MVP-16（窗口绑定）：收据/checkout 推送跟随**发起窗口** —— 该幂等键
+          // 的授权卡在哪个窗口签发，结果就回哪个窗口（回退 = 主窗口）。
+          const boundWebContentsId = payswapApprovalRegistration.host.targetForIdempotencyKey?.(
+            action.operationRef.idempotencyKey,
+          ) ?? null;
+          const candidate =
+            boundWebContentsId !== null
+              ? getApplicationWindowsExcludingCuaIndicator().find(
+                  (w) => w.webContents.id === boundWebContentsId,
+                )
+              : undefined;
+          const trusted = candidate ?? getApplicationWindowsExcludingCuaIndicator()[0];
           const trustedWebContentsId =
             trusted !== undefined && !trusted.webContents.isDestroyed()
               ? trusted.webContents.id

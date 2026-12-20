@@ -138,6 +138,9 @@ function PayswapCustomerActionBanner({
 }): React.ReactNode {
   const { intl } = useZCodeIntl();
   const paid = payload.status === "paid";
+  // J-MVP-15：settled + contradiction = under_review —— 收据扣发，操作员复核；
+  // 卡面金额 = 观察到的结算金额（provider 权威面），永不展示请求值。
+  const underReview = payload.status === "under_review";
   return (
     <section
       data-testid="payswap-customer-action-banner"
@@ -146,18 +149,24 @@ function PayswapCustomerActionBanner({
       aria-label={
         paid
           ? intl.formatMessage({ id: "payswap.customerAction.paidTitle" })
-          : intl.formatMessage({ id: "payswap.customerAction.awaitingTitle" })
+          : underReview
+            ? intl.formatMessage({ id: "payswap.customerAction.underReviewTitle" })
+            : intl.formatMessage({ id: "payswap.customerAction.awaitingTitle" })
       }
     >
       <h2 className="text-ui-base font-semibold text-foreground">
         {paid
           ? intl.formatMessage({ id: "payswap.customerAction.paidTitle" })
-          : intl.formatMessage({ id: "payswap.customerAction.awaitingTitle" })}
+          : underReview
+            ? intl.formatMessage({ id: "payswap.customerAction.underReviewTitle" })
+            : intl.formatMessage({ id: "payswap.customerAction.awaitingTitle" })}
       </h2>
       <p data-testid="payswap-customer-action-status" className="mt-1 text-ui-sm text-foreground">
         {paid
           ? intl.formatMessage({ id: "payswap.customerAction.paidBody" })
-          : intl.formatMessage({ id: "payswap.customerAction.awaitingBody" })}
+          : underReview
+            ? intl.formatMessage({ id: "payswap.customerAction.underReviewBody" })
+            : intl.formatMessage({ id: "payswap.customerAction.awaitingBody" })}
       </p>
       <p className="mt-2 text-ui-sm font-semibold text-foreground">
         {payload.amount.value} {payload.amount.currency}

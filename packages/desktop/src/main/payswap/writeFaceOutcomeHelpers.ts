@@ -28,8 +28,8 @@ import type { PayswapCapabilityRecord } from "@zcode/services/node";
 import {
   payswapRouteEvaluationSchema,
   type PayswapDurableStateProduction,
-  type PayswapExecutedLegRecord,
-  type PayswapRouteVerdict,
+  type PayswapExecutionSagaVerdict,
+  type PayswapRouteVerdict,  type PayswapExecutedLegRecord,
 } from "@zcode/services/node";
 
 export function approvalVerdictFromProposals(input: {
@@ -275,7 +275,7 @@ export function narrowPayswapSettlementVerdict(
 /** saga halted 裁决 → wire halted 结局（未知腿 = 未闭合；全腿已决 = 闭合由调用方定）。
  * J-MVP-11（maxFileLines 切片）：投影面自 writeExecutionFace.ts 抽出 —— 字段面逐字不变。 */
 export function haltedVerdictOutcome(
-  verdict: Extract<PayswapRouteVerdict, { kind: "halted" }>,
+  verdict: Extract<PayswapExecutionSagaVerdict, { kind: "halted" }>,
 ): PayswapWriteOutcomeWire {
   return {
     kind: "halted",
@@ -338,7 +338,7 @@ export async function assemblePayswapWriteHostContext(input: {
   }) => Promise<PayswapResolvedTransaction | null>;
   readonly approvalProposals: () => readonly PayswapProposalRecord[];
   /** durable 证据记录读取半（leg-submitted 计数 —— attempt 派生的输入）。 */
-  readonly evidenceRecords: () => ReadonlyArray<{ readonly kind: string; readonly idempotencyKey: string }>;
+  readonly evidenceRecords: () => ReadonlyArray<{ readonly kind: string; readonly idempotencyKey?: string }>;
 }): Promise<{
   readonly hostContext: PayswapWriteHostContext;
   readonly transaction: PayswapResolvedTransaction | null;

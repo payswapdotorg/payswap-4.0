@@ -44,14 +44,16 @@ export const PAYSWAP_DESKTOP_CUSTOMER_ACTION_COPY_CHANNEL =
 export const PAYSWAP_DESKTOP_CUSTOMER_ACTION_LIST_CHANNEL =
   "payswap:customer-action:list" as const;
 
-export type PayswapCustomerActionCardStatus = "awaiting_payment" | "paid";
+// J-MVP-15：under_review = 资金事实与批准错位（settled + contradiction —— 金额/币种
+// 与批准不符）。收据扣发，操作员复核后才定性；卡面展示**观察到的**金额。
+export type PayswapCustomerActionCardStatus = "awaiting_payment" | "paid" | "under_review";
 
 export const payswapCustomerActionCardPayloadSchema = z
   .object({
     actionId: z
       .string()
       .regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/),
-    status: z.enum(["awaiting_payment", "paid"]),
+    status: z.enum(["awaiting_payment", "paid", "under_review"]),
     provider: z.enum(PAYSWAP_PSP_PROVIDERS),
     environment: z.enum(PAYSWAP_OPERATION_ENVIRONMENTS),
     /** 结算金额/币种（awaiting = 请求金额；paid = 请求金额 —— 金额对账在证据层）。 */
