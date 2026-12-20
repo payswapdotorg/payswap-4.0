@@ -53,6 +53,33 @@ export function PayswapCustomerActionHost(): React.ReactNode {
     });
   }, [platform]);
 
+  // J-MVP-14：挂载时拉取现行卡（启动推送跑在 renderer 挂载之前 —— 竞态实测三连
+  // 丢）；main 现算同一次启动投影，actionId 幂等去重 —— 推送 + 拉取双面不重复。
+  useEffect(() => {
+    if (!platform?.payswapListCustomerActions) return;
+    let disposed = false;
+    platform.payswapListCustomerActions()
+      .then((result: unknown) => {
+        if (disposed || !result || typeof result !== "object") return;
+        const payloads = (result as { payloads?: unknown }).payloads;
+        if (!Array.isArray(payloads)) return;
+        setBanners((prev) => {
+          const next = new Map(prev);
+          for (const raw of payloads) {
+            const parsed = payswapCustomerActionCardPayloadSchema.safeParse(raw);
+            if (parsed.success) next.set(parsed.data.actionId, parsed.data);
+          }
+          return next;
+        });
+      })
+      .catch(() => {
+        // 拉取失败静默 —— 推送面仍在（启动投影在下一次重启重试）。
+      });
+    return () => {
+      disposed = true;
+    };
+  }, [platform]);
+
   const open = useCallback(
     async (url: string) => {
       try {

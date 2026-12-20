@@ -40,6 +40,10 @@ export const PAYSWAP_DESKTOP_CUSTOMER_ACTION_OPEN_CHANNEL =
 export const PAYSWAP_DESKTOP_CUSTOMER_ACTION_COPY_CHANNEL =
   "payswap:customer-action:copy" as const;
 
+/** J-MVP-14：renderer 挂载时的**拉取**通道（main 现算同一次启动投影 —— 挂载竞态下推送不再丢）。 */
+export const PAYSWAP_DESKTOP_CUSTOMER_ACTION_LIST_CHANNEL =
+  "payswap:customer-action:list" as const;
+
 export type PayswapCustomerActionCardStatus = "awaiting_payment" | "paid";
 
 export const payswapCustomerActionCardPayloadSchema = z

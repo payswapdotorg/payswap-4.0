@@ -2312,6 +2312,24 @@ app.whenReady().then(async () => {
     writeClipboard: payswapCustomerActionSystemPort.writeClipboard,
   });
 
+  // J-MVP-14：customer 动作卡的**拉取**通道 —— 启动推送跑在 warmup 之后，renderer
+  // 挂载普遍晚于该推送（竞态实测三连丢）；host 挂载时经本通道现算同一次启动投影，
+  // 卡按 actionId 幂等去重 —— 推送 + 拉取双面不重复。投影函数与启动块字面同源。
+  const payswapCustomerActionProjectionNow = () =>
+    projectPayswapCustomerActionStartupBanners({
+      evidenceRecords: payswapConnectionsInstallation.runtime.durableState.evidence.records(),
+      lookupPlan: (key) => payswapConnectionsInstallation.runtime.durableState.plannedOperations.lookup(key),
+      listActions: (key) => payswapConnectionsInstallation.runtime.durableState.customerActions.list(key),
+      buildPayload: buildPayswapCustomerActionCardPayload,
+    });
+  ipcMain.handle(PAYSWAP_DESKTOP_CUSTOMER_ACTION_LIST_CHANNEL, () => {
+    try {
+      return { ok: true, payloads: payswapCustomerActionProjectionNow() };
+    } catch {
+      return { ok: false, payloads: [] };
+    }
+  });
+
   // J-MVP-2（Fix B）+ J-MVP-3（Fix D）：Stripe 写适配层的生产注册表（写宿主链与
   // 启动对账共用同一构造 —— 恰一注册面）。
   const buildPayswapWriteAdapterRegistry = () => {
@@ -2563,12 +2581,7 @@ app.whenReady().then(async () => {
           ? trustedWindow.webContents.id
           : null;
       if (trustedWebContentsId !== null) {
-        for (const payload of projectPayswapCustomerActionStartupBanners({
-          evidenceRecords: durableState.evidence.records(),
-          lookupPlan: (key) => durableState.plannedOperations.lookup(key),
-          listActions: (key) => durableState.customerActions.list(key),
-          buildPayload: buildPayswapCustomerActionCardPayload,
-        })) {
+        for (const payload of payswapCustomerActionProjectionNow()) {
           payswapCustomerActionPushPort.sendTo(trustedWebContentsId, {
             kind: "payswap-customer-action-issued",
             payload,

@@ -884,6 +884,9 @@ export interface IPlatformService {
     ) => void,
   ): () => void;
 
+  /** J-MVP-14：挂载时拉取现行 customer 动作卡（main 现算启动投影；payload 形状同推送事件）。 */
+  payswapListCustomerActions?(): Promise<unknown[]>;
+
   /** J-MVP-3：请求系统浏览器打开 checkout 链接（main 侧重新走允许表校验）。 */
   payswapOpenCheckoutLink?(url: string): Promise<unknown>;
 

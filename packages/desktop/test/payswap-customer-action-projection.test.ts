@@ -132,6 +132,18 @@ describe("startup customer-action projection (Fix E UI half)", () => {
     expect(projection([{ kind: "leg-submitted", idempotencyKey: "idem_test_key_0000000000000001" }], [])).toHaveLength(0);
   });
 
+  it("J-MVP-13: an indeterminate (non-closing) verdict still projects the awaiting_payment banner — outcome not established keeps the link available", () => {
+    const awaiting = projection(
+      [
+        { kind: "leg-submitted", idempotencyKey: "idem_test_key_0000000000000001" },
+        { kind: "reconciliation-verdict", idempotencyKey: "idem_test_key_0000000000000001", verdict: "indeterminate" },
+      ],
+      [VALID_ACTION],
+    );
+    expect(awaiting).toHaveLength(1);
+    expect(awaiting[0]!.status).toBe("awaiting_payment");
+  });
+
   it("law 6: repeated leg-submitted rows for the same key project one banner; a not-allowed URL projects nothing (fail-closed)", () => {
     const repeated = projection(
       [

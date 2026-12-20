@@ -1209,10 +1209,14 @@ namespace PayswapBrokerPeerHelper
         };
 
         /** J-MVP-2（Fix B）：对象读路径的 id 段形状（前缀之后）：恰 [A-Za-z0-9_-]
-         *  且 1..64 字符 —— 拒绝路径遍历/查询注入/通配列举（fail-closed）。 */
+         *  且 1..128 字符 —— 拒绝路径遍历/查询注入/通配列举（fail-closed）。
+         *  J-MVP-13（live 2026-12-20 首收款读回阻断）：上限 64 → 128 —— 现行
+         *  Stripe Checkout session id（cs_test_… = 66 字符实测）超旧上限，对象读
+         *  被 egress-forbidden → 读回恒 unknown → verdict indeterminate → 付款后
+         *  重启的 paid 投影永不出现（svc diag 实证：get-egress-forbidden）。 */
         private static bool IsSafeObjectIdSegment(string segment)
         {
-            if (string.IsNullOrEmpty(segment) || segment.Length > 64) return false;
+            if (string.IsNullOrEmpty(segment) || segment.Length > 128) return false;
             foreach (char c in segment)
             {
                 bool ok = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')

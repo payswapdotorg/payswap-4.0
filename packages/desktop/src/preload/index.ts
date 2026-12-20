@@ -107,6 +107,7 @@ import {
   PAYSWAP_DESKTOP_CARD_CHANNEL,
   PAYSWAP_DESKTOP_CONNECTION_IPC_CHANNEL,
   PAYSWAP_DESKTOP_CUSTOMER_ACTION_CHANNEL,
+  PAYSWAP_DESKTOP_CUSTOMER_ACTION_LIST_CHANNEL,
   PAYSWAP_DESKTOP_CUSTOMER_ACTION_COPY_CHANNEL,
   PAYSWAP_DESKTOP_CUSTOMER_ACTION_OPEN_CHANNEL,
 } from "@zcode/shared/payswap";
@@ -340,6 +341,8 @@ contextBridge.exposeInMainWorld("zcode", {
     ipcRenderer.on(PAYSWAP_DESKTOP_CUSTOMER_ACTION_CHANNEL, handler);
     return () => ipcRenderer.removeListener(PAYSWAP_DESKTOP_CUSTOMER_ACTION_CHANNEL, handler);
   },
+  payswapListCustomerActions: (): Promise<unknown> =>
+    ipcRenderer.invoke(PAYSWAP_DESKTOP_CUSTOMER_ACTION_LIST_CHANNEL),
   payswapOpenCheckoutLink: (url: string): Promise<unknown> =>
     ipcRenderer.invoke(PAYSWAP_DESKTOP_CUSTOMER_ACTION_OPEN_CHANNEL, url),
   payswapCopyCheckoutLink: (url: string): Promise<unknown> =>

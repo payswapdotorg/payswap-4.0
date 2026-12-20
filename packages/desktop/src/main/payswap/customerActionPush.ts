@@ -89,6 +89,9 @@ export interface PayswapCustomerActionStartupProjectionInput {
  * - 其余（无动作的开放腿 / failed / no-provider-record）= 无卡（诚实：无链接可
  *   呈现或资金未动）。构造半拒绝的动作 = 无卡（绝不呈现未校验 URL）。
  */
+// 闭合拒绝裁决闭集（这些 = 无卡可呈：资金未动/链接作废；其余非闭合裁决仍投 awaiting）。
+const CLOSING_REFUSAL_VERDICTS = new Set(["failed", "no-provider-record"]);
+
 export function projectPayswapCustomerActionStartupBanners(
   input: PayswapCustomerActionStartupProjectionInput,
 ): PayswapCustomerActionCardPayload[] {
@@ -135,7 +138,10 @@ export function projectPayswapCustomerActionStartupBanners(
       if (built.ok) banners.push(built.payload);
       continue;
     }
-    if (verdict === undefined) {
+    // J-MVP-13（live 2026-12-20 投影缺口修复）：非闭合裁决（indeterminate / open 等
+    // —— 结局未确立）与无裁决同答 awaiting_payment 卡 —— 资金未证闭合 = 客户仍可能
+    // 欠付，链接必须持续可得。仅闭合拒绝（failed / no-provider-record）不投影。
+    if (verdict === undefined || !CLOSING_REFUSAL_VERDICTS.has(verdict.verdict)) {
       const built = input.buildPayload({
         action: latestAction.action,
         status: "awaiting_payment",
