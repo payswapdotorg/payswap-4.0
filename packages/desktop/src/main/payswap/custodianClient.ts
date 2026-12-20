@@ -32,7 +32,16 @@ import {
 } from "@zcode/services/node";
 import { PAYSWAP_BROKER_HELPER_PATH_ENV_KEY } from "@zcode/shared/payswap";
 import { resolvePayswapBrokerPeerHelperSupply } from "./brokerPeerHelperSupply.js";
-import { isElectronAppPackaged } from "../desktopElectronApp.js";
+import { app } from "electron";
+
+/** J-MVP-11 架构行修复：isPackaged 内联（bare electron import —— 模块法则允许；
+ * desktop-payswap 未声明依赖 desktop 模块文件 desktopElectronApp.js）。语义与
+ * desktopElectronApp.isElectronAppPackaged 逐字同源。 */
+function isElectronAppPackaged(): boolean {
+  return (
+    (app as unknown as { isPackaged?: boolean } | undefined)?.isPackaged === true
+  );
+}
 
 /** 服务的端点文件（服务启动即写；SYSTEM + 当前用户 RW —— 与管道 DACL 同面）。 */
 const CUSTODIAN_ENDPOINT_FILE = "C:\\ProgramData\\payswap\\custodian-endpoint.json";
