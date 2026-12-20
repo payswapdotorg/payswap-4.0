@@ -35,8 +35,7 @@
 
 import {
   READ_BACK_PATHS,
-  checkoutSessionPaymentIntentId,
-  classifyCheckoutSessionReadBack,
+  checkoutMetadataProblem,
   classifyReadBack,
   emitCheckoutCustomerAction,
   type StripeCheckoutBinding,
@@ -250,7 +249,7 @@ function buildRequest(
       const minor = minorUnitsFor(command.amount);
       if (!minor.ok) return { ok: false, code: minor.code, detail: command.amount.value };
       if (command.captureMethod === "automatic") {
-        if (collectionSuccessUrl === undefined || collectionSuccessUrl.trim().length === 0) {
+        if (!collectionSuccessUrl?.startsWith("https://")) {
           return {
             ok: false,
             code: "customer_checkout_landing_unprovisioned",
@@ -587,7 +586,21 @@ export function createStripeWriteAdapter(
         //（origin=provider_response；validate 半单一校验点；sink 缺席 = 动作不持久化，
         // session 读回可恢复提取）。
         const isCheckoutSession = built.request.path === "/v1/checkout/sessions";
-        if (isCheckoutSession && dependencies.customerActionSink !== undefined) {
+        if (isCheckoutSession && (!/^cs_[A-Za-z0-9_]+$/.test(objectId) ||
+            readString(body, "object") !== "checkout.session")) {
+          return { kind: "unknown", note: "Stripe did not return a Checkout Session reference" };
+        }
+        // Retain the genuine Session reference for reconciliation even if the
+        // response cannot yet establish ownership of its payer URL.
+        if (isCheckoutSession && dependencies.customerActionSink &&
+            readString(body, "mode") === "payment" && readString(body, "status") === "open" &&
+            (body as { livemode?: unknown }).livemode === (command.environment === "live") &&
+            checkoutMetadataProblem(body, {
+              idempotency_key: command.idempotencyKey,
+              operation_id: command.operationId,
+              leg_id: command.legId,
+              authorization_id: command.authorizationId,
+            }) === null) {
           await emitCheckoutCustomerAction(body, command, dependencies.customerActionSink);
         }
         return {
@@ -663,7 +676,7 @@ export function createStripeWriteAdapter(
       // 走 **Session retrieve 面**（独立于重定向的权威读回），并按需展开
       // payment_intent（三态引用的关联面）。其余 canonicalKind 照旧。
       const isCheckoutRef =
-        ref.providerRef.providerObjectId.startsWith("cs_") &&
+        /^cs_[A-Za-z0-9_]+$/.test(ref.providerRef.providerObjectId) &&
         ref.providerRef.canonicalKind === "collection";
       const path = isCheckoutRef
         ? "/v1/checkout/sessions/{id}"
@@ -681,6 +694,9 @@ export function createStripeWriteAdapter(
             "the adapter cannot tell which connected account to read: no approved plan is " +
             "resolvable for this idempotency key (Stripe needs Stripe-Account to reach the right account).",
         };
+      }
+      if ((slot.checkout || ref.providerRef.providerObjectId.startsWith("cs_")) && !isCheckoutRef) {
+        return { kind: "unknown", note: "Expected the original Checkout Session reference" };
       }
       const credential = await credentialFor(slot);
       if (!credential.ok) {

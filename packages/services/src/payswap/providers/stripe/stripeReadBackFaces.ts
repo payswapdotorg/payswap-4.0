@@ -309,6 +309,19 @@ export interface StripeCheckoutBinding {
   readonly authorization_id: string;
 }
 
+/** Report field names only. Never include actual or expected identifiers in a diagnostic. */
+export function checkoutMetadataProblem(body: unknown, binding: StripeCheckoutBinding): string | null {
+  const metadata = (body as { metadata?: unknown } | null)?.metadata;
+  if (!metadata || typeof metadata !== "object" || Array.isArray(metadata)) return "Session metadata missing";
+  for (const key of ["idempotency_key", "operation_id", "leg_id", "authorization_id"] as const) {
+    if (!Object.prototype.hasOwnProperty.call(metadata, key)) return "Session metadata missing " + key;
+    if (!binding?.[key] || (metadata as Record<string, unknown>)[key] !== binding[key]) {
+      return "Session metadata mismatch on " + key;
+    }
+  }
+  return null;
+}
+
 export async function verifyCheckoutSessionChain(
   body: unknown,
   ref: PayswapProviderObjectRef,
@@ -322,11 +335,8 @@ export async function verifyCheckoutSessionChain(
   if (field(body, "livemode") !== expectedLiveMode) return unknown("Session livemode missing or mismatched");
   if (field(body, "object") !== "checkout.session" || field(body, "mode") !== "payment" ||
       field(body, "id") !== ref.providerObjectId) return unknown("Session identity mismatch");
-  const metadata = field(body, "metadata");
-  if (!binding || (["idempotency_key", "operation_id", "leg_id", "authorization_id"] as const)
-    .some((key) => !binding[key] || field(metadata, key) !== binding[key])) {
-    return unknown("Session metadata does not identify the approved operation");
-  }
+  const problem = checkoutMetadataProblem(body, binding);
+  if (problem !== null) return unknown(problem);
   const base = classifyCheckoutSessionReadBack(body, ref, expectedLiveMode);
   if (base.kind !== "settled") return base;
   const currency = field(body, "currency");

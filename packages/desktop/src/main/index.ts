@@ -2380,10 +2380,7 @@ app.whenReady().then(async () => {
       custodianProvisioning.state === "active" ? custodianProvisioning.bridge : null;
     registry.register(
       createStripeWriteAdapter({
-        // J-FIX-16：Checkout 托管页支付完成后的 app 落点（payswap-checkout://
-        // return?session={CHECKOUT_SESSION_ID} —— shared 单一事实源构造；协议
-        // handler 已在 defaultSession 安装）。缺席 = typed
-        // customer_checkout_landing_unprovisioned（法则保留）。
+        // The payer can finish on a different device without installing PaySwap.
         collectionSuccessUrl: buildPayswapCheckoutReturnSuccessUrl(),
         // 托管模式 = 标记占位符（真实 Bearer 在 SYSTEM 服务内按槽补）；环境判定来自
         // 托管自有凭据权威元数据（describe —— push 时服务按收下的明文分类；
@@ -2417,19 +2414,23 @@ app.whenReady().then(async () => {
           : {}),
         resolveAccount: (idempotencyKey) => {
           const plan = payswapConnectionsInstallation.runtime.durableState.plannedOperations.lookup(idempotencyKey);
-          return plan === null
-            ? null
-            : {
-                connectedAccountId: plan.connectedAccountId,
-                providerAccountId: plan.providerAccountId,
-                environment: plan.environment,
-                checkout: {
-                  idempotency_key: plan.idempotencyKey,
-                  operation_id: plan.operationId,
-                  leg_id: plan.legId,
-                  authorization_id: plan.authorizationId,
-                },
-              };
+          if (!plan || plan.provider !== "stripe") return null;
+          const account = {
+            connectedAccountId: plan.connectedAccountId,
+            providerAccountId: plan.providerAccountId,
+            environment: plan.environment,
+          };
+          if (plan.operation !== "collections.create" || plan.captureMethod === "manual") return account;
+          if (plan.captureMethod !== "automatic") return null;
+          return {
+            ...account,
+            checkout: {
+              idempotency_key: plan.idempotencyKey,
+              operation_id: plan.operationId,
+              leg_id: plan.legId,
+              authorization_id: plan.authorizationId,
+            },
+          };
         },
         // J-FIX-19/§2 + J-MVP-3（Fix D）：customer 动作的 durable 持久化半（0007
         // 迁移）+ 受信投影推送 —— provider 产生的 checkout 动作（validate 过的

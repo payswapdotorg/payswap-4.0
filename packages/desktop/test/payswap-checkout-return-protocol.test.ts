@@ -1,21 +1,7 @@
-/**
- * PaySwap P8 wave J **J-FIX-16** —— Checkout 支付完成落地面（app 自有 scheme 的
- * 协议安装 + 静态收据提示页）法则电池。
- *
- * 被测法则（模块文件头 + shared checkout-return.ts）：
- * 1. **单一事实源**：success_url = `payswap-checkout://return?session={CHECKOUT_SESSION_ID}`
- *    （shared builder —— adapter 的 collectionSuccessUrl、协议 handler、本电池共用）。
- * 2. **严格解析**：scheme/host/session 三重裁决 —— 不匹配 = 404（不发明内容）。
- * 3. **静态、无脚本、零凭据**：200 = 纯 HTML（J-FIX-17 中性验证态 —— 重定向不证明
- *    结算，页面零结算断言（结算只来自权威读回）+ session id 只读回显），CSP
- *    `default-src 'none'`（无脚本/无外联）；session id HTML 转义。
- * 4. **幂等安装**：重复安装不重复注册（WeakSet 同款）。
- */
-
+/** Sandbox returns use HTTPS. Previously issued links keep their local protocol handler. */
 import { describe, expect, it } from "vitest";
 import {
   PAYSWAP_CHECKOUT_RETURN_SCHEME,
-  PAYSWAP_CHECKOUT_SESSION_ID_TEMPLATE,
   buildPayswapCheckoutReturnSuccessUrl,
 } from "@zcode/shared/payswap";
 import {
@@ -25,10 +11,11 @@ import {
 } from "../src/main/payswap/checkoutReturnProtocol.js";
 
 describe("payswap checkout return protocol (J-FIX-16) — the host landing surface", () => {
-  it("the shared builder produces the app scheme with the Stripe template verbatim", () => {
-    expect(buildPayswapCheckoutReturnSuccessUrl()).toBe(
-      `${PAYSWAP_CHECKOUT_RETURN_SCHEME}://return?session=${PAYSWAP_CHECKOUT_SESSION_ID_TEMPLATE}`,
-    );
+  it("uses a pinned HTTPS page with no payment identifiers, query or fragment", () => {
+    const url = new URL(buildPayswapCheckoutReturnSuccessUrl());
+    expect(url.origin).toBe("https://github.com");
+    expect(url.pathname).toMatch(/^\/payswapdotorg\/payswap-4\.0\/blob\/[a-f0-9]{40}\/docs\/payswap\/checkout-return\.md$/);
+    expect(url.href).toBe(url.origin + url.pathname);
   });
 
   it("a lawful return URL answers 200 with static script-free HTML echoing the session id read-only", async () => {

@@ -21,7 +21,7 @@
 
 import { describe, expect, it } from "vitest";
 import { createStripeWriteAdapter, type PayswapStripeCredentialSlot } from "../src/payswap/providers/stripe/writeOperations.js";
-import type { PayswapProviderSubmission } from "@zcode/shared/payswap";
+import { buildPayswapCheckoutReturnSuccessUrl, type PayswapProviderSubmission } from "@zcode/shared/payswap";
 
 const LIVE_SECRET = (process.env.ZCODE_PAYSWAP_STRIPE_TEST_SECRET_KEY ?? "").trim();
 
@@ -63,17 +63,19 @@ function submission(overrides: Partial<PayswapProviderSubmission> = {}): Payswap
     it("pins the write journey rows against the real Stripe test-mode API", { timeout: 120_000 }, async () => {
       const adapter = createStripeWriteAdapter({
         resolveCredential: (s: PayswapStripeCredentialSlot) => (s.environment === "sandbox" ? LIVE_SECRET : null),
-        // J-FIX-13：automatic 捕获的客户托管页路径的落地面 —— 测试值（生产由 host
-        // 决策注入）。
-        collectionSuccessUrl: "https://return.example.test/complete",
-        // 读回定位（§2A）：host 装配把账户解析接到 durable 规划存储 —— 本旅程的
-        // 等价物是直接给槽位（fail-closed 缺席 = unknown，绝不猜）。
-        resolveAccount: (idempotencyKey: string) =>
-          idempotencyKey.startsWith("p8live_") ? slot() : null,
+        collectionSuccessUrl: buildPayswapCheckoutReturnSuccessUrl(),
+        resolveAccount: (key: string) => {
+          if (key !== KEY) return key.startsWith("p8live_") ? slot() : null;
+          const plan = submission();
+          return { ...slot(), checkout: {
+            idempotency_key: key, operation_id: plan.operationId,
+            leg_id: plan.legId, authorization_id: plan.authorizationId,
+          } };
+        },
       });
 
       // ---- 0) J-FIX-13：automatic 捕获 = Checkout Session 机制（客户托管页）----
-      // 会话创建 → 展开的 payment_intent 成为本操作的结算对象（pi_ 引用）；
+      // Checkout owns the Session. Its PaymentIntent may not exist yet.
       // providerStatus = 会话状态（"open" —— 区别于 PI 路径的 requires_payment_method）。
       const checkout = await adapter.submit(submission());
       expect(checkout.kind === "submitted" || checkout.kind === "unknown").toBe(true);
@@ -85,8 +87,10 @@ function submission(overrides: Partial<PayswapProviderSubmission> = {}): Payswap
         throw new Error(`checkout session create did not submit: ${detail}`);
       }
       expect(checkout.providerRef.canonicalKind).toBe("collection");
-      const intentId = checkout.providerRef.providerObjectId;
-      expect(intentId.startsWith("pi_")).toBe(true);
+      const sessionId = checkout.providerRef.providerObjectId;
+      expect(sessionId.startsWith("cs_")).toBe(true);
+      expect(await adapter.readBack({ idempotencyKey: KEY, providerRef: checkout.providerRef }))
+        .toMatchObject({ kind: "pending", providerStatus: "open:unpaid" });
       expect(checkout.providerStatus).toBe("open");
 
       // ---- 1) collections.create（manual 捕获 = PaymentIntent 路径；J-FIX-13 后
@@ -106,10 +110,10 @@ function submission(overrides: Partial<PayswapProviderSubmission> = {}): Payswap
       expect(manualIntentId.startsWith("pi_")).toBe(true);
 
       // ---- 5) 幂等重放：同键重复 create → 同一对象（provider 去重）----
-      const replayed = await adapter.submit(submission()); // checkout 会话重放（同键 → 同会话 → 同 PI）
+      const replayed = await adapter.submit(submission());
       expect(replayed.kind).toBe("submitted");
       if (replayed.kind !== "submitted") throw new Error("replay did not submit");
-      expect(replayed.providerRef.providerObjectId).toBe(intentId);
+      expect(replayed.providerRef.providerObjectId).toBe(sessionId);
 
       // ---- 2) 收款面模拟：客户完成支付（生产中发生在受信收款 UI / Checkout ——
       //         adapter 不携带支付方式字段，契约正确；测试经 API 把 test 卡挂到

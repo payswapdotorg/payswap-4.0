@@ -1,21 +1,8 @@
 /**
- * PaySwap P8 wave J continuation **J-FIX-15**（§4 首收款工作流的 host 落地面 ——
- * Checkout 托管页支付完成后客户浏览器的落点）。
- *
- * 法则（normative）：
- * 1. **单一事实源**：scheme、参数名、`{CHECKOUT_SESSION_ID}` 模板与 URL 构造/解析
- *    只住本模块 —— adapter 的 `collectionSuccessUrl` 依赖、desktop main 的协议
- *    安装、电池全部消费同一组常量/纯函数；绝不发明第二 URL 形状。
- * 2. **自定义 app scheme**（Stripe 移动集成的既定模式）：`payswap-checkout://return?`
- *    —— 无本地监听端口、无额外网络面；支付完成后集成的 app 内浏览器会话内解析
- *    （Electron protocol.handle —— 同 browser-local-preview 的既有惯例）。
- * 3. **session id 只读回显**：Stripe 在重定向时把 `{CHECKOUT_SESSION_ID}` 模板替换
- *    为真实 session id；落地面把该 id 只读呈现（ receipt 提示面），绝不携带/推导
- *    任何凭据（零凭据纪律原样）。
- * 4. **缺席 = typed 拒绝不变**：host 未供给 success_url 时 adapter 仍答
- *    `customer_checkout_landing_unprovisioned`（J-FIX-13 法则原样 —— 绝不发明 URL）。
+ * Only previously issued links use the local Electron protocol. New sandbox
+ * sessions return to static payer instructions without sending a Session ID.
+ * The redirect never supplies payment evidence.
  */
-
 /** checkout 落地面 scheme（app 自有 —— 与既有 privileged scheme 注册同一次调用）。 */
 export const PAYSWAP_CHECKOUT_RETURN_SCHEME = "payswap-checkout" as const;
 
@@ -26,9 +13,9 @@ export const PAYSWAP_CHECKOUT_RETURN_SESSION_PARAM = "session" as const;
 /** Stripe 在重定向时替换的 session id 模板（官方占位符 —— 逐字）。 */
 export const PAYSWAP_CHECKOUT_SESSION_ID_TEMPLATE = "{CHECKOUT_SESSION_ID}" as const;
 
-/** host 供给 adapter 的 success_url（含 Stripe 模板占位符 —— 构造即单一事实源）。 */
+/** Immutable, public instructions for the Windows Stripe sandbox preview. */
 export function buildPayswapCheckoutReturnSuccessUrl(): string {
-  return `${PAYSWAP_CHECKOUT_RETURN_SCHEME}://${PAYSWAP_CHECKOUT_RETURN_HOST}?${PAYSWAP_CHECKOUT_RETURN_SESSION_PARAM}=${PAYSWAP_CHECKOUT_SESSION_ID_TEMPLATE}`;
+  return "https://github.com/payswapdotorg/payswap-4.0/blob/a687aee8e6f5c5fcea98ee4c707bad2fa5bee118/docs/payswap/checkout-return.md";
 }
 
 export type PayswapCheckoutReturnParse =
