@@ -149,7 +149,7 @@ describe("stripe write custodian transport (J-MVP-2 Fix B)", () => {
           return {
             status: 200,
             body: JSON.stringify({
-              id: "cs_test_123",
+              id: "cs_test_123", object: "checkout.session", mode: "payment", livemode: false,
               status: "open",
               url: "https://checkout.stripe.com/c/pay/cs_test_123",
             }),
@@ -172,6 +172,11 @@ describe("stripe write custodian transport (J-MVP-2 Fix B)", () => {
     });
     const body = stripePostCalls[0]!.body as string;
     expect(body).toContain("mode=payment");
+    const fields = new URLSearchParams(body);
+    expect(fields.get("metadata[idempotency_key]")).toBe(submission().idempotencyKey);
+    expect(fields.get("metadata[authorization_id]")).toBe(submission().authorizationId);
+    expect(fields.get("metadata[operation_id]")).toBe(submission().operationId);
+    expect(fields.get("metadata[leg_id]")).toBe(submission().legId);
     expect(body).toContain("unit_amount%5D=2500");
     // 秘密零外泄：请求体永不携带凭据材料。
     expect(body).not.toContain(CUSTODIAN_SECRET_MARKER);

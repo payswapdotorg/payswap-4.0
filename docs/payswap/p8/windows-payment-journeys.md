@@ -33,6 +33,49 @@ For Checkout, require matching Session, PaymentIntent and Charge IDs and object 
 - For automatic Stripe collection require the original Checkout Session. Reject a substituted PaymentIntent even if it succeeded. Check all four top-level Session fields against the durable plan on pending and paid reads. Missing, empty, changed, or unverified evidence cannot unlock a receipt. A status or repeat submission must never create another Session.
 - Compare the original Session with the original plan privately, using retained request history for historical claims. Never patch the object. An automated reproduction or a later GET cannot prove what Stripe returned earlier. Keep installation, two-window isolation and the independent payment separate in the evidence.
 
+### Review the original Preview 2 payment
+
+With Preview fully closed, inspect the original authorised profile locally. The database is under the app data root at `payswap/payswap-state.sqlite`. Use Node 24 with the repository open. Keep the original files and any private snapshots outside the repository. Never put a credential, card, checkout URL or provider ID on the command line.
+
+```powershell
+$db = Read-Host 'Full local path to payswap-state.sqlite'
+node scripts/payswap/inspect-checkout.mjs "$db" 79
+```
+
+This read-only diagnostic is specific to the reported USD 25.00 case. It checks the evidence chain, plan digest, one submission, one dispatch, one customer action, the exact Session reference and the linked pending and settled verdicts. Compare the resulting sequences with 79/80, 85/86 and 91/92. Keep sequence 57 separate. It does not query Stripe, modify the database or decide settlement.
+
+Use the original test merchant’s authenticated Stripe request history to compare the two historical Session responses and the creation request. If available, use private local copies of the two Session response objects, preserving only `object`, `id`, `mode`, `livemode`, `amount_total`, `currency` and the four top-level metadata fields. Do not supply a request log envelope, PaymentIntent or Charge. Record source and time separately. Never upload the snapshots.
+
+```powershell
+$open = Read-Host 'Local path to the historical open Session JSON'
+$paid = Read-Host 'Local path to the historical paid Session JSON'
+node scripts/payswap/inspect-checkout.mjs "$db" 79 "$open" "$paid"
+```
+
+Exit 0 means the supplied objects match the selected plan. Exit 1 indicates invalid inputs or inconsistent local evidence. Exit 2 indicates missing or mismatched Session evidence. If only a current authenticated Session response is available, supply it alone and label it current. Matching a later snapshot does not establish what was returned earlier. A filtered export or unavailable history leaves that part unverified. No second payment, retroactive mutation or retry is permitted for this investigation.
+
+### Fresh Windows x64 setup
+
+The **PaySwap Windows preview** workflow builds without provider or signing credentials. Use a successful run at the exact reviewed commit. Check the installer size, SHA-256 and signing status in its job output against the downloaded bytes and `windows-preview.json`. The CI artifact is a test candidate. A CI registration check does not establish a signed-in account read.
+
+1. On an authorised clean Windows test machine, install the verified **ZCode Preview** candidate. Quit Preview including its tray icon. If a PaySwap service, state directory or previous credentials exist, leave them untouched. An existing profile cannot establish a clean install.
+2. Open elevated PowerShell under the **same Windows user**. Use the installed program directory containing `ZCode Preview.exe`. Use the digests printed by the reviewed workflow. Verify the script before executing it. Keep the machine’s execution policy unchanged.
+
+```powershell
+$root = Read-Host 'Installed ZCode Preview directory'
+$setup = Join-Path $root 'resources\PaySwap-Setup.ps1'
+$scriptHash = Read-Host 'Reviewed setupSha256'
+$helperHash = Read-Host 'Reviewed helperSha256'
+if ((Get-FileHash -LiteralPath $setup -Algorithm SHA256).Hash -ne $scriptHash) { throw 'Wrong setup script' }
+& $setup -ExpectedHelperSha256 $helperHash -Install
+& $setup -ExpectedHelperSha256 $helperHash
+```
+
+3. Default mode verifies the CLI, plugin, manifest, service image, LocalSystem identity, bound user and executable paths. After a reboot use `-Start` with the same helper digest for a verified stopped service. A mismatch requires a separate review. Do not use `--svc-uninstall` to upgrade or repair a profile because it may delete credentials.
+4. Relaunch Preview normally. Verify About, sign in using the regular app UI, opt in and connect the dedicated Stripe **test** merchant. Require the masked account, balance and activity. If the operator cannot sign in, record this checkpoint without requesting secrets in chat.
+5. Run the controls and ST01–ST08 below once for a separately authorised fresh case. Use the same proposal for duplicate testing while the session exists. Verify one Session create and zero additional writes after two status reads, a duplicate continuation, denial, opt-out and two restarts. A typed refusal for an expired proposal must never turn into a new intent. Test the signed-out payer page with Preview closed. Record amounts and counts only.
+6. On a disposable test VM, disconnect the test merchant in the UI, quit, uninstall Preview via Windows Installed Apps and restore the clean test snapshot. The app uninstaller and machine-wide custodian are distinct. Never remove old service data to simulate a clean run.
+
 ### Code map
 
 Paths are relative to the repository root on the research head. Confirm them after fetching. Extend existing owners.
@@ -92,7 +135,7 @@ sequenceDiagram
 - Authorise one `POST /v1/checkout/sessions`, payment mode, one card line, quantity 1, currency USD, unit amount 2500, automatic capture, non-secret operation correlation and approved HTTPS return page. Keep the manual PaymentIntent route separate. The returned open `cs_` is a request. Do not require a PaymentIntent at creation.
 - Persist the reference before calling any optional action sink. Interrupt delivery immediately after acceptance. Reopen and recover the same active Session via `GET /v1/checkout/sessions/{id}`. Show **Awaiting payment**, expiry, **Open checkout** and **Copy payment link** on trusted UI after validating the HTTPS host. If the response was lost before persistence, use saved attempt identity and authenticated evidence or keep under review. Never open a replacement while the old one might complete.
 - Close the merchant desktop. Pay this exact Session using Stripe test data on a second device with no PaySwap client. Verify a neutral return page works even if the buyer never returns. On startup and explicit refresh retrieve the Session, check exact type, ID, test flag, account, operation metadata, paid status, amount and currency. Expand or fetch the linked `pi_` at `GET /v1/payment_intents/{id}`, then its `latest_charge` at `GET /v1/charges/{id}`. Verify the reverse link, successful capture, amount and merchant. Persist the typed relationship. Show one paid receipt after restart.
-- Fix `payswap-stripe-write-live-conformance.test.ts` where the automatic flow expects a `pi_` and moves on to a different manual payment. Keep manual coverage distinct. The direct-decision harness also bypassed the actual button and read grants by hand. Neither approach proves this journey.
+- The opt-in `payswap-stripe-write-live-conformance.test.ts` checks the automatic `cs_` Session in its pending state. Its separate manual PaymentIntent cannot prove a paid Checkout. Keep manual coverage distinct. The direct-decision harness also bypassed the actual button and read grants by hand. Neither approach proves this journey.
 
 **Full P8 follow-up after the first build**
 

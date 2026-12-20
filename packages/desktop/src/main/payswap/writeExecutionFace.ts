@@ -409,7 +409,8 @@ export function createPayswapProviderWriteFace(deps: {
       return refusal(expansion.code, expansion.message);
     }
     const request = expansion.request;
-    if (!matchesCheckoutApproval(grant.tuple, request, connectionFacts, decisionRecord.settlementVerdict?.cost?.feeCeilingTotal)) {
+    const routeVerdict = narrowPayswapSettlementVerdict(decisionRecord);
+    if (!matchesCheckoutApproval(grant.tuple, request, connectionFacts, routeVerdict?.cost?.feeCeilingTotal)) {
       return refusal("checkout_terms_mismatch", "The collection no longer matches the approved merchant, mode, capture, amount or PaySwap fee.");
     }
     const assembled = await assemblePayswapWriteHostContext({
@@ -676,7 +677,6 @@ export function createPayswapProviderWriteFace(deps: {
       });
       // stage 5「逐腿重导绿」：裁决取决策记录自带的同批 settlementVerdict；收窄失败 =
       // 不带裁决 → 引擎自答 typed execution_leg_ineligible / verdict_missing（fail-closed）。
-      const routeVerdict = narrowPayswapSettlementVerdict(decisionRecord);
       const verdict = await saga.executeRoute(
         buildPayswapExecutionAttemptInput({
           decisionRecord,

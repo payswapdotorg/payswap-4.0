@@ -30,6 +30,7 @@ import type {
   PayswapDesktopCardInstanceTarget,
   PayswapDesktopProposalIssueVerdict,
 } from "@zcode/shared/payswap";
+import { narrowPayswapSettlementVerdict } from "./writeFaceOutcomeHelpers.js";
 import type { PayswapIntentRuntime } from "@zcode/services/node";
 
 export interface PayswapRequestAuthorizationContext {
@@ -182,7 +183,7 @@ export function createPayswapRequestAuthorizationFace(
     }
     // ---- 授权 tuple（host 派生 —— 调用方永不自供绑定字段）----
     const checkout = leg.providerOperation === "collections.create" && leg.payer.providerId === "stripe";
-    const cost = candidate.settlementVerdict?.cost;
+    const cost = narrowPayswapSettlementVerdict(candidate)?.cost;
     if (facts.providerId !== leg.payer.providerId || (checkout && (
       facts.mode !== "test" || !providerAccountId.trim() || cost?.feeCeilingTotal !== "0.00" ||
       cost.currency !== leg.amount.currency

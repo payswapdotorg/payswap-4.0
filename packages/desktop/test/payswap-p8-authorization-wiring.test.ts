@@ -347,29 +347,29 @@ describe("J-FIX-20 — the production startup assembly drives the authorization 
       expect(grants).toHaveLength(1);
       const grant = grants[0]!;
       const originalRequest = {
-          contractVersion: "5.2.0",
-          operation: "collections.create",
-          provider: "stripe",
-          environment: "sandbox",
-          principal: { principalId: PAYSWAP_LOCAL_DESKTOP_PRINCIPAL_ID, workspaceId: SCOPE.workspaceKey },
-          account: { connectionId: CONNECTION_ID, providerAccountId: ACCOUNT_ID, capabilityRevision: 2 },
-          subject: { kind: "new_collection", money: { value: "25.00", currency: "USD" }, captureMethod: "automatic" },
-          fees: { basis: "none", amount: { value: "0.00", currency: "USD" }, disclosedAt: NOW },
-          intent: {
-            intentId: compiled.intentId,
-            intentRevision: 1,
-            routeId: `direct:${compiled.intentId}`,
-            legId: `leg-direct:${compiled.intentId}`,
-            factsDigest: wire.digest,
-          },
-          authorization: {
-            authorizationId: grant.authorizationId,
-            grantId: grant.authorizationId,
-            grantSequence: grant.sequence,
-          },
-          approval: { approvalId: wire.proposalId, cardDigest: payswapTupleDigest(grant.tuple) },
-          idempotency: { key: wire.operationKey, derivationVersion: 1 },
-          requestedAt: NOW,
+        contractVersion: "5.2.0",
+        operation: "collections.create",
+        provider: "stripe",
+        environment: "sandbox",
+        principal: { principalId: PAYSWAP_LOCAL_DESKTOP_PRINCIPAL_ID, workspaceId: SCOPE.workspaceKey },
+        account: { connectionId: CONNECTION_ID, providerAccountId: ACCOUNT_ID, capabilityRevision: 2 },
+        subject: { kind: "new_collection", money: { value: "25.00", currency: "USD" }, captureMethod: "automatic" },
+        fees: { basis: "none", amount: { value: "0.00", currency: "USD" }, disclosedAt: NOW },
+        intent: {
+          intentId: compiled.intentId,
+          intentRevision: 1,
+          routeId: `direct:${compiled.intentId}`,
+          legId: `leg-direct:${compiled.intentId}`,
+          factsDigest: wire.digest,
+        },
+        authorization: {
+          authorizationId: grant.authorizationId,
+          grantId: grant.authorizationId,
+          grantSequence: grant.sequence,
+        },
+        approval: { approvalId: wire.proposalId, cardDigest: payswapTupleDigest(grant.tuple) },
+        idempotency: { key: wire.operationKey, derivationVersion: 1 },
+        requestedAt: NOW,
       } as const;
       for (const change of [
         { subject: { ...originalRequest.subject, captureMethod: "manual" } },

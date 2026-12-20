@@ -164,7 +164,7 @@ function PayswapAuthorizationCard({
             <dt className="text-foreground-subtle">{intl.formatMessage({ id: "payswap.card.expires" })}</dt>
             <dd>
               <time data-testid="payswap-checkout-expiry" dateTime={new Date(expiresAt).toISOString()}>
-                {new Date(expiresAt).toLocaleString(intl.locale)}
+                {new Date(expiresAt).toLocaleString()}
               </time>
             </dd>
           </>

@@ -201,6 +201,9 @@ jobs:
       # 本步一并补入。live DoD 电池 env 门控（无键整组跳过 —— CI 零网络，与 P3 的
       # paystack/paypal live 行同一模式）；C# 服务侧的 describe 行为由 payswap-roadmap
       # 验收 runner 的 custodian-service-probe 电池钉死（console 模式原生 Windows）。
+      - name: Verify offline Stripe acceptance evidence inspection
+        run: node --test scripts/payswap/inspect-checkout.test.mjs
+
       - name: Payswap P8 write-pipe + write-capability-evidence law battery (root engineering project)
         run: >
           pnpm exec vitest run --project engineering
@@ -219,6 +222,10 @@ jobs:
           packages/services/test/payswap-p8i-control-surface.test.ts
           packages/desktop/test/payswap-checkout-return-protocol.test.ts
           packages/desktop/test/payswap-customer-action-projection.test.ts
+          packages/services/test/payswap-p7d-evidence-ledger.test.ts
+          packages/desktop/test/payswap-protected-data-invalidation.test.ts
+          packages/desktop/test/payswap-stripe-write-custodian-transport.test.ts
+          packages/desktop/test/payswap-p8-direct-decision-law.test.ts
           packages/desktop/test/payswap-p8-authorization-wiring.test.ts
           packages/desktop/test/payswap-p8-newtask-write-pipe.test.ts
           packages/desktop/test/payswap-p8-write-capability-wiring.test.ts

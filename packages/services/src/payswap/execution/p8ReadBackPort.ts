@@ -75,6 +75,18 @@ export function createPayswapProviderReadBackPort(
 
       // ---- 3) 对象引用解析（durable 规划存储 → 证据账本兜底）----
       const providerRef = resolveProviderObjectRef(deps, plan.operation, key);
+      if (plan.provider === "stripe" && plan.operation === "collections.create" &&
+          plan.captureMethod === "automatic") {
+        const session = providerRef?.providerObjectId;
+        // Both stores can be present. Never let one silently replace the
+        // Session named by the other, even with another valid cs_ identifier.
+        if (providerRef?.canonicalKind !== "collection" || !session || !/^cs_[A-Za-z0-9_]+$/.test(session) ||
+            deps.evidence.records().some((row) => row.kind === "leg-outcome" &&
+              row.idempotencyKey === key && row.outcome === "submitted" &&
+              row.providerRef !== undefined && row.providerRef !== session)) {
+          return { kind: "unknown", note: PAYSWAP_READ_BACK_BRIDGE_NOTE_PREFIX + "checkout_reference_conflict" };
+        }
+      }
 
       // ---- 4) 权威读回（adapter 抛出 = unknown 证据）----
       let raw: PayswapProviderReadBackOutcome;
