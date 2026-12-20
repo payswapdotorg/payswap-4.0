@@ -541,7 +541,7 @@ export function createPayswapDesktopAccountRuntime(
                   sessionId: context.sessionId,
                   principalId: context.resolvedScope.principalId,
                   workspaceKey: context.resolvedScope.workspaceKey,
-                }),
+                }).finally(() => owner?.refresh()),
               // J-FIX-19（handoff 2026-12-16 §1）：request_authorization face —— host
               // 派生 direct 决策并经既有 approval host 发卡（D12.6 生产发卡路径）；face
               // 内属主门先于一切（与写 face 同门）。缺席 = 诚实 reader_error（配置事实）。
@@ -586,9 +586,9 @@ export function createPayswapDesktopAccountRuntime(
           const records = durable.evidence.records();
           const outcomes = recordedPayswapOutcomes(records);
           const submitted = records.filter(
-              (record): record is Extract<typeof record, { kind: "leg-submitted" }> =>
-                record.kind === "leg-submitted",
-            );
+            (record): record is Extract<typeof record, { kind: "leg-submitted" }> =>
+              record.kind === "leg-submitted",
+          );
           const owned: typeof submitted = [];
           for (const record of submitted) {
             const plan = durable.plannedOperations.lookup(record.idempotencyKey);

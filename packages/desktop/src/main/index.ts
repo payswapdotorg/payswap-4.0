@@ -2307,6 +2307,7 @@ app.whenReady().then(async () => {
     if (!url || url.protocol !== payswapEntry.protocol || url.host !== payswapEntry.host ||
         url.pathname !== payswapEntry.pathname) return [];
     const id = win.webContents.id;
+    if (!paymentSessions.has(id)) return [];
     return [{ id, sessionId: paymentSessions.get(id) ?? null,
       workspaces: windowWorkspaceMap.get(win.id) ?? new Set<string>() }];
   });
@@ -2320,10 +2321,14 @@ app.whenReady().then(async () => {
     } catch {
       return false;
     }
-  }, PAYSWAP_LOCAL_DESKTOP_PRINCIPAL_ID, (id) => payswapApprovalRegistration.host.invalidateProposal(id));
+  },
+    PAYSWAP_LOCAL_DESKTOP_PRINCIPAL_ID,
+    (id) => payswapApprovalRegistration.host.invalidateProposal(id),
+    refreshPaymentWindows,
+  );
 
   // 通知不携带支付数据；每个主框架从当前属主范围重新拉取，列表与打开/复制共用裁决。
-  function refreshPaymentWindows() {
+  function refreshPaymentWindows(): void {
     owners.invalidateStale();
     for (const { id } of paymentWindows()) {
       webContents.fromId(id)?.send(PAYSWAP_DESKTOP_CUSTOMER_ACTION_CHANNEL, {
@@ -2506,15 +2511,7 @@ app.whenReady().then(async () => {
   mintPayswapReaderBridgePortForHost = (win) => {
     const contents = win.webContents;
     const id = contents.id;
-    const owner = owners.attach(id);
-    const detach = () => {
-      paymentSessions.delete(id);
-      owners.detach(id);
-    };
-    contents.once("destroyed", detach);
-    contents.on("did-start-navigation", (_event, _url, inPlace, isMainFrame) => {
-      if (isMainFrame && !inPlace) detach();
-    });
+    const owner = owners.bind(contents, () => paymentSessions.delete(id));
     return payswapConnectionsInstallation.mintReaderBridgePortForUtilityProcess(owner);
   };
   // P8 wave D3：production durable 装配由受监督运行时拥有；真实退出时关闭 store

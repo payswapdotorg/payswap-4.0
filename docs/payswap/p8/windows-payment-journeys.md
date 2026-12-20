@@ -22,7 +22,7 @@ Use the existing reconciler and append-only ledger. Give `contradiction_needs_op
 
 The durable ledger owns the result. Join a verdict to its actual read-back by sequence and operation key. A recorded contradiction wins over later retries. An orphaned read-back cannot prove payment. Only an open checkout permits open/copy. Apply the same rules to the card, execution status, recovery and duplicate request. The append-only history preserves the original provider observation.
 
-Use the window-specific host bridge for approval and the initiating principal and workspace for the checkout action. Closing or navigating the window invalidates its authority. Never redirect an orphaned card. After restart recover only for a uniquely identifiable owner. The desktop checks the requesting main frame, current consent, durable action and payment state on every list, open and copy.
+Use the window-specific host bridge for approval and the initiating principal and workspace for the checkout action. Closing or navigating the window invalidates its authority. Never redirect an orphaned card. Reloading the renderer revokes its previous approvals. After the trusted session syncs again, a fresh approval must work even when the host process survives the reload. After restart recover only for a uniquely identifiable owner. The desktop checks the requesting main frame, current consent, durable action and payment state on every list, open and copy.
 
 For Checkout, require matching Session, PaymentIntent and Charge IDs and object kinds, explicit mode on each, operation metadata, consistent currency, amount received, amount captured and reverse link. Missing identity or a broken chain keeps the request unresolved. No automatic retry.
 

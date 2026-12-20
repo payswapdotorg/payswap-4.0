@@ -134,6 +134,27 @@ describe("startup customer-action projection (Fix E UI half)", () => {
     expect(projection([{ kind: "leg-submitted", idempotencyKey: "idem_test_key_0000000000000001" }], [])).toHaveLength(0);
   });
 
+  it("never upgrades an orphaned read or a recorded conflict using an unrelated or later success", () => {
+    const idempotencyKey = VALID_ACTION.operationRef.idempotencyKey;
+    const submitted = { kind: "leg-submitted", idempotencyKey, legId: "L" };
+    const read = { kind: "read-back", idempotencyKey, legId: "L", seq: 2, outcome: "settled",
+      settledAmount: AMOUNT, settledAt: "2026-12-18T02:00:00.000Z" };
+    const verdict = { kind: "reconciliation-verdict", idempotencyKey, legId: "L",
+      readBackEventId: 2, verdict: "settled", contradiction: false };
+    for (const history of [
+      [submitted, read],
+      [submitted, read, { ...verdict, readBackEventId: 99 }],
+      [submitted, { ...read, legId: "foreign" }, verdict],
+      [submitted, { ...read, idempotencyKey: "foreign" }, verdict],
+      [submitted, read, { ...verdict, contradiction: true },
+        { ...read, seq: 4 }, { ...verdict, readBackEventId: 4 }],
+    ]) {
+      const result = projection(history, [VALID_ACTION]);
+      expect(result[0]?.status).toBe("under_review");
+      expect(result[0]?.settledAt).toBeUndefined();
+    }
+  });
+
   it("an indeterminate verdict requires review until a verified open or paid checkout is read back", () => {
     const awaiting = projection(
       [
@@ -275,7 +296,41 @@ describe("payment actions stay on the issuing host bridge", () => {
     expect(owners.target(key, plan)).toBeNull();
   });
 
-  it("restores only to an unambiguous owner and invalidates a navigated bridge", () => {
+  it("revokes old cards across a renderer reload while accepting a fresh approval on the retained host", () => {
+    const invalidated: string[] = [];
+    let sessionId: string | null = "s9";
+    const owners = createPaymentWindows(
+      () => [{ id: 9, sessionId, workspaces: new Set(["books"]) }],
+      () => true,
+      "me",
+      (id) => invalidated.push(id),
+    );
+    let navigate!: (details: { isMainFrame: boolean; isSameDocument: boolean }) => void;
+    let destroy!: () => void;
+    const host = owners.bind({
+      id: 9,
+      once: (_, listener) => { destroy = listener; },
+      on: (_, listener) => { navigate = listener; },
+    }, () => { sessionId = null; });
+    host.issued(scope, key, "before-reload");
+    navigate({ isMainFrame: false, isSameDocument: false });
+    navigate({ isMainFrame: true, isSameDocument: true });
+    expect(host.owns(scope, key)).toBe(true);
+    navigate({ isMainFrame: true, isSameDocument: false });
+    expect(invalidated[0]).toBe("before-reload");
+    expect(host.resolve(scope)).toBeNull();
+    sessionId = "s9";
+    expect(host.owns(scope, key)).toBe(false);
+    expect(owners.target(key, plan)).toBeNull();
+    host.issued(scope, "fresh", "after-reload");
+    expect(host.owns(scope, "fresh")).toBe(true);
+    expect(owners.target("fresh", plan)).toBe(9);
+    destroy();
+    expect(host.resolve(scope)).toBeNull();
+    expect(owners.target("fresh", plan)).toBeNull();
+  });
+
+  it("restores only to an unambiguous owner and invalidates a detached bridge", () => {
     const windows = [{ id: 9, sessionId: "s9", workspaces: new Set(["books"]) }];
     const owners = createPaymentWindows(() => windows, () => true, "me");
     const b = owners.attach(9);

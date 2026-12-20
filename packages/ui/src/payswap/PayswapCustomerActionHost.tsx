@@ -3,13 +3,9 @@
  * 等待支付 / 已确认收据）。
  *
  * 法则（normative）：
- * - **内容 origin = host**：payload 是 main 从 durable 动作记录构造的类型化数据
- *   （`payswapCustomerActionCardPayloadSchema` —— 构造半已走 https + 允许表校验）；
- *   renderer 按数据渲染，URL 只进 open/copy 的结构化 IPC（main 侧重新校验）——
- *   **永不**进入 agent/模型面（customer-next-action 零凭据纪律的 UI 半）。
- * - **malformed 推送 fail-closed**：schema 校验失败的 payload 直接丢弃（不渲染）。
- * - **两态**：awaiting_payment（结算未证实）与 paid（权威对账 settled）—— 本组件
- *   永不自行升级状态（重定向/panel 状态不是证据）。
+ * - main 按窗口权限从账本构造快照，renderer 只发送 actionId。支付 URL 不离开 main。
+ * - 变更通知触发全量替换。异常或无权限时清空卡片，不能恢复旧的支付入口。
+ * - 只有 awaiting_payment 可以打开/复制。paid 与 under_review 都由对账裁决产生。
  * - 仅桌面平台有桥（platform.onPayswapCustomerAction）；无桥/无平台 → 不渲染。
  */
 
@@ -72,7 +68,7 @@ export function PayswapCustomerActionHost(): React.ReactNode {
       try {
         await platform?.payswapCopyCheckoutLink?.(actionId);
       } catch {
-        // 剪贴板失败静默 —— 用户可手动选择链接文本。
+        // 剪贴板不可用时保持链接私密，用户仍可直接打开。
       }
     },
     [platform],

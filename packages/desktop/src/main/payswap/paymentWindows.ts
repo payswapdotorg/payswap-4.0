@@ -5,6 +5,7 @@ interface Scope {
 }
 
 export interface PayswapWindowChannel {
+  refresh(): void;
   resolve(scope: Scope): number | null;
   issued(scope: Scope, key: string, proposalId: string): void;
   owns(scope: Scope, key: string): boolean;
@@ -26,6 +27,7 @@ export function createPaymentWindows(
   allowed: (workspaceKey: string) => boolean,
   principal: string,
   invalidate?: (proposalId: string) => void,
+  refresh?: () => void,
 ) {
   const channels = new Map<number, PayswapWindowChannel>();
   // 保留已失效键的墓碑。窗口关闭后不能被当成“重启后无绑定”而改投别处。
@@ -48,6 +50,10 @@ export function createPaymentWindows(
   function attach(id: number): PayswapWindowChannel {
     detach(id);
     const channel: PayswapWindowChannel = {
+      refresh() {
+        // 渲染器重载或关闭时，推送失败不能改变已经在册的支付裁决。
+        try { refresh?.(); } catch { /* 下次挂载按账本重建 */ }
+      },
       resolve(scope) {
         if (channels.get(id) !== channel || !scope.sessionId || !scope.workspaceKey ||
             !allowed(scope.workspaceKey)) return null;
@@ -83,5 +89,28 @@ export function createPaymentWindows(
     return candidates.length === 1 ? candidates[0]!.id : null;
   }
 
-  return { attach, detach, target, invalidateStale };
+  // 真实桌面刷新时复用 host 进程及其端口。撤销旧文档权限，在新会话同步前禁止发卡。
+  function bind(contents: {
+    readonly id: number;
+    once(event: "destroyed", listener: () => void): unknown;
+    on(event: "did-start-navigation", listener: (details: {
+      isMainFrame: boolean; isSameDocument: boolean;
+    }) => void): unknown;
+  }, clearSession: () => void) {
+    const id = contents.id;
+    const channel = attach(id);
+    contents.once("destroyed", () => {
+      if (channels.get(id) !== channel) return;
+      clearSession();
+      detach(id);
+    });
+    contents.on("did-start-navigation", (details) => {
+      if (!details.isMainFrame || details.isSameDocument || channels.get(id) !== channel) return;
+      clearSession();
+      invalidateStale();
+    });
+    return channel;
+  }
+
+  return { attach, bind, detach, target, invalidateStale };
 }
