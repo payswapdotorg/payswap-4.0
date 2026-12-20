@@ -26,6 +26,13 @@ Use the window-specific host bridge for approval and the initiating principal an
 
 For Checkout, require matching Session, PaymentIntent and Charge IDs and object kinds, explicit mode on each, operation metadata, consistent currency, amount received, amount captured and reverse link. Missing identity or a broken chain keeps the request unresolved. No automatic retry.
 
+### Preview 2 follow-up checks
+
+- Pin the sandbox return to the public, immutable [payer instructions](../checkout-return.md). No Session ID, query, fragment, app launch or payment claim. Verify signed-out HTTPS access on the payer device. This preview page is for test mode only.
+- Derive the approval from the registered test merchant and approved collection. Show the masked merchant, incoming total, capture, payer action and approval deadline. Scope zero to the PaySwap fee on the supported no-fee path. Keep Stripe processing costs unknown. Recheck those terms before dispatch.
+- For automatic Stripe collection require the original Checkout Session. Reject a substituted PaymentIntent even if it succeeded. Check all four top-level Session fields against the durable plan on pending and paid reads. Missing, empty, changed, or unverified evidence cannot unlock a receipt. A status or repeat submission must never create another Session.
+- Compare the original Session with the original plan privately, using retained request history for historical claims. Never patch the object. An automated reproduction or a later GET cannot prove what Stripe returned earlier. Keep installation, two-window isolation and the independent payment separate in the evidence.
+
 ### Code map
 
 Paths are relative to the repository root on the research head. Confirm them after fetching. Extend existing owners.
