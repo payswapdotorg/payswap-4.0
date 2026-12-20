@@ -1,3 +1,4 @@
+import { recordedPayswapOutcomes } from "./recordedOutcome.js";
 /**
  * PaySwap P8 §6（handoff TL 设计）—— New Task 写管线的桌面 host 链（`submitProviderWrite`）。
  *
@@ -38,7 +39,6 @@ import type {
   PayswapOpportunityCandidate,
   PayswapProviderAdapterRegistry,
   PayswapProposalRecord,
-  PayswapFinalStatus,
   PayswapResolvedBeneficiary,
   PayswapResolvedTransaction,
   PayswapSubmitProviderWriteParams,
@@ -54,7 +54,6 @@ import {
   evaluatePayswapOperationCapability,
   isPayswapProposalContinuationRequest,
   payswapLegIdempotencyKey,
-  payswapFinalStatusViewOf,
   payswapTupleDigest,
   planPayswapWrite,
 } from "@zcode/shared/payswap";
@@ -72,7 +71,6 @@ import {
   haltedVerdictOutcome,
   latestReadBackEvents,
   narrowPayswapSettlementVerdict,
-  priorLegProjections,
   projectLeg,
   refusal,
   replayOutcome,
@@ -458,21 +456,8 @@ export function createPayswapProviderWriteFace(deps: {
     // ---- (e) 恢复决策（§2C 指纹空间 = durable 规划表自身的 planDigestOf）----
     const presentedFingerprint = planDigestOf(submission);
     const priorSubmission = durableState.plannedOperations.lookup(submission.idempotencyKey);
-    const closingStatusByVerdict: Partial<Record<string, PayswapFinalStatus>> = {
-      settled: "settled",
-      failed: "failed_not_settled",
-      "no-provider-record": "contradiction_needs_operator",
-    };
-    let storedOutcomeStatus: PayswapFinalStatus | undefined;
-    for (const record of durableState.evidence.records()) {
-      if (
-        record.kind === "reconciliation-verdict" &&
-        record.idempotencyKey === submission.idempotencyKey
-      ) {
-        const mapped = closingStatusByVerdict[record.verdict];
-        if (mapped !== undefined) storedOutcomeStatus = mapped;
-      }
-    }
+    const stored = recordedPayswapOutcomes(durableState.evidence.records()).get(submission.idempotencyKey);
+    const storedOutcomeStatus = stored?.closed ? stored.status : undefined;
     const recovery = decidePayswapRecovery({
       presentedFingerprint,
       prior: {
@@ -610,35 +595,23 @@ export function createPayswapProviderWriteFace(deps: {
     let outcomeClosed = false;
     try {
       if (recovery.action === "read_back_before_submit") {
-        // 恢复法则：指纹在、结局不在 —— 先按同一身份读回，绝不重新提交。
-        const outcome = await createPayswapProviderReadBackPort({
-          adapters: deps.writeExecution.resolveAdapterRegistry(),
-          plans: durableState.plannedOperations,
-          evidence: durableState.evidence,
-        }).readBackLeg({ idempotencyKey: submission.idempotencyKey });
-        if (outcome.kind === "settled") {
-          outcomeClosed = true;
-          return replayOutcome("settled", payer.principalId, durableState, submission.idempotencyKey);
+        // 裸读回不能绕过金额对账或持久化。只恢复原操作，写入失败保持未决和预留。
+        const key = submission.idempotencyKey;
+        const reconciliation = await durableState.reconcileExecution({
+          readBack: createPayswapProviderReadBackPort({
+            adapters: deps.writeExecution.resolveAdapterRegistry(),
+            plans: durableState.plannedOperations,
+            evidence: durableState.evidence,
+          }),
+          now: nowIso,
+          onlyKey: key,
+        });
+        if (reconciliation.kind === "refused") {
+          return refusal(reconciliation.code, "Reconciliation unavailable. Do not resubmit.");
         }
-        if (outcome.kind === "failed") {
-          outcomeClosed = true;
-          return replayOutcome(
-            "failed_not_settled",
-            leg.payer.principalId,
-            durableState,
-            submission.idempotencyKey,
-          );
-        }
-        // pending / unknown / no-record → 提交侧不可证明未生效 —— 如实答 awaiting
-        // read-back（绝不重提交；no-record 交对账重问 —— 永不据此重提交）。
-        // 结局未决 → scope 预留保持 held（裁决 3）。
-        return {
-          kind: "executed",
-          legs: priorLegProjections(durableState, submission.idempotencyKey, payer.principalId),
-          finalStatus: payswapFinalStatusViewOf(
-            outcome.kind === "pending" ? "pending_at_provider" : "unknown_do_not_resubmit",
-          ),
-        };
+        const result = recordedPayswapOutcomes(durableState.evidence.records()).get(key);
+        outcomeClosed = result?.status === "settled" || result?.status === "failed_not_settled";
+        return replayOutcome(result?.status ?? "unknown_do_not_resubmit", payer.principalId, durableState, key);
       }
 
       // ---- (g) 规划入册（durable —— 同键异指纹 = plan_replayed typed 拒绝）----

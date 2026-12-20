@@ -171,7 +171,7 @@ function PayswapCustomerActionBanner({
       <p className="mt-2 text-ui-sm font-semibold text-foreground">
         {payload.amount.value} {payload.amount.currency}
       </p>
-      {!paid && (
+      {payload.status === "awaiting_payment" && (
         <div className="mt-3 flex justify-end gap-2">
           <Button
             type="button"
@@ -195,7 +195,7 @@ function PayswapCustomerActionBanner({
           </Button>
         </div>
       )}
-      {paid && (
+      {(paid || underReview) && (
         <div className="mt-3 flex justify-end">
           <Button
             type="button"

@@ -1,3 +1,4 @@
+import { recordedPayswapOutcomes, type PayswapOutcomeEvent } from "./recordedOutcome.js";
 /**
  * PaySwap **J-MVP-3**（Fix D/E）—— customer 动作的桌面 main 推送装配（cardPush
  * 同模式：本模块只做事件搬运，状态权威在 durable 表 + 对账裁决）。
@@ -32,13 +33,7 @@ export function emitPayswapCustomerActionIssued(
 /** 启动投影的输入面（电池注入 —— main 装配传 durable faces 的读取半）。 */
 export interface PayswapCustomerActionStartupProjectionInput {
   /** durable 证据史（leg-submitted / reconciliation-verdict / read-back 行）。 */
-  readonly evidenceRecords: readonly {
-    readonly kind: string;
-    readonly idempotencyKey?: string;
-    readonly verdict?: string;
-    readonly contradiction?: boolean;
-    readonly at?: string;
-  }[];
+  readonly evidenceRecords: readonly PayswapOutcomeEvent[];
   /** 规划表 lookup（幂等键 → 提交记录；workspaceId/amount 在案）。 */
   readonly lookupPlan: (idempotencyKey: string) =>
     | {
@@ -83,44 +78,11 @@ export interface PayswapCustomerActionStartupProjectionInput {
   };
 }
 
-/**
- * 启动投影（纯函数）：每个 leg-submitted 幂等键 → 0..1 张卡。
- * - 有 closing verdict（settled/failed/no-provider-record）且 settled = **paid** 卡
- *   （settledAt 取该键最新 read-back 的 settledAt —— 缺席则省略）；
- * - 无 closing verdict（提交后仍开放）且动作在册 = **awaiting_payment** 卡；
- * - 其余（无动作的开放腿 / failed / no-provider-record）= 无卡（诚实：无链接可
- *   呈现或资金未动）。构造半拒绝的动作 = 无卡（绝不呈现未校验 URL）。
- */
-// 闭合拒绝裁决闭集（这些 = 无卡可呈：资金未动/链接作废；其余非闭合裁决仍投 awaiting）。
-const CLOSING_REFUSAL_VERDICTS = new Set(["failed", "no-provider-record"]);
-
+/** 收据、查询与重放共用同一个持久裁决。未决时禁止再次打开支付入口。 */
 export function projectPayswapCustomerActionStartupBanners(
   input: PayswapCustomerActionStartupProjectionInput,
 ): PayswapCustomerActionCardPayload[] {
-  const verdictByKey = new Map<string, { verdict: string; contradiction: boolean; at?: string }>();
-  // J-MVP-15：settled 主张的**观察到的**结算金额（provider 权威面）—— 收据展示
-  // 观察值，绝不展示请求值；与请求错位 = under_review（架构裁定 2026-12-20）。
-  const settledAmountByKey = new Map<string, { value: string; currency: string }>();
-  const settledAtByKey = new Map<string, string>();
-  for (const record of input.evidenceRecords) {
-    if (record.kind === "reconciliation-verdict" && record.idempotencyKey !== undefined) {
-      verdictByKey.set(record.idempotencyKey, { verdict: record.verdict ?? "", contradiction: record.contradiction === true, ...(record.at !== undefined ? { at: record.at } : {}) });
-    }
-    if (record.kind === "read-back" && record.idempotencyKey !== undefined) {
-      const settledAt = (record as { settledAt?: string }).settledAt;
-      if (typeof settledAt === "string" && settledAt.length > 0) {
-        settledAtByKey.set(record.idempotencyKey, settledAt);
-      }
-      const settledAmount = (record as { settledAmount?: { value?: unknown; currency?: unknown } }).settledAmount;
-      if (
-        settledAmount !== null && typeof settledAmount === "object" &&
-        typeof settledAmount.value === "string" && settledAmount.value.length > 0 &&
-        typeof settledAmount.currency === "string" && settledAmount.currency.length > 0
-      ) {
-        settledAmountByKey.set(record.idempotencyKey, { value: settledAmount.value, currency: settledAmount.currency });
-      }
-    }
-  }
+  const outcomes = recordedPayswapOutcomes(input.evidenceRecords);
   const seenKeys = new Set<string>();
   const banners: PayswapCustomerActionCardPayload[] = [];
   for (const record of input.evidenceRecords) {
@@ -130,7 +92,7 @@ export function projectPayswapCustomerActionStartupBanners(
     seenKeys.add(key);
     const plan = input.lookupPlan(key);
     if (plan === null || plan.amount === null) continue;
-    const verdict = verdictByKey.get(key);
+    const result = outcomes.get(key);
     const actions = input.listActions(key);
     const latestAction = actions.at(-1);
     // 形状守门（fail-closed）：记录缺 action 主体 = 不投影（绝不崩溃、绝不呈现）。
@@ -141,40 +103,19 @@ export function projectPayswapCustomerActionStartupBanners(
     ) {
       continue;
     }
-    if (verdict !== undefined && verdict.verdict === "settled") {
-      // J-MVP-15（架构裁定 2026-12-20 —— 收据错位发布阻断）：settled + contradiction
-      // （观察金额/币种与批准错位）= **under_review** —— 收据扣发，卡面展示观察到的
-      // 金额；无矛盾 = paid，金额展示观察值（无矛盾时与请求一致）。
-      const observed = settledAmountByKey.get(key) ?? plan.amount;
-      if (verdict.contradiction) {
-        const built = input.buildPayload({
-          action: latestAction.action,
-          status: "under_review",
-          amount: observed,
-        });
-        if (built.ok) banners.push(built.payload);
-        continue;
-      }
-      const built = input.buildPayload({
-        action: latestAction.action,
-        status: "paid",
-        amount: observed,
-        ...(settledAtByKey.has(key) ? { settledAt: settledAtByKey.get(key)! } : {}),
-      });
-      if (built.ok) banners.push(built.payload);
-      continue;
-    }
-    // J-MVP-13（live 2026-12-20 投影缺口修复）：非闭合裁决（indeterminate / open 等
-    // —— 结局未确立）与无裁决同答 awaiting_payment 卡 —— 资金未证闭合 = 客户仍可能
-    // 欠付，链接必须持续可得。仅闭合拒绝（failed / no-provider-record）不投影。
-    if (verdict === undefined || !CLOSING_REFUSAL_VERDICTS.has(verdict.verdict)) {
-      const built = input.buildPayload({
-        action: latestAction.action,
-        status: "awaiting_payment",
-        amount: plan.amount,
-      });
-      if (built.ok) banners.push(built.payload);
-    }
+    if (result?.status === "failed_not_settled" || result?.verdict === "no-provider-record") continue;
+    const status = result === undefined || result.status === "pending_at_provider"
+      ? "awaiting_payment"
+      : result.status === "settled" ? "paid" : "under_review";
+    const built = input.buildPayload({
+      action: latestAction.action,
+      status,
+      amount: result?.observation?.settledAmount ?? plan.amount,
+      ...(status === "paid" && result?.observation?.settledAt
+        ? { settledAt: result.observation.settledAt }
+        : {}),
+    });
+    if (built.ok) banners.push(built.payload);
   }
   return banners;
 }

@@ -1,3 +1,4 @@
+import { recordedPayswapOutcomes } from "./recordedOutcome.js";
 /**
  * PaySwap P2.2 —— desktop main 账户运行时装配 + reader 桥服务端（ADR-P2-2
  * Decision 1/2/3 的模块半；入口接线〔main 入口装配 + spawn 时的端口转移〕随
@@ -579,9 +580,9 @@ export function createPayswapDesktopAccountRuntime(
             );
           }
           const durable = getDurableState();
-          const submitted = durable
-            .evidence.records()
-            .filter(
+          const records = durable.evidence.records();
+          const outcomes = recordedPayswapOutcomes(records);
+          const submitted = records.filter(
               (record): record is Extract<typeof record, { kind: "leg-submitted" }> =>
                 record.kind === "leg-submitted",
             );
@@ -607,18 +608,11 @@ export function createPayswapDesktopAccountRuntime(
             if (params.executionId !== undefined && record.operationId !== params.executionId) {
               continue;
             }
-            const readBacks = durable
-              .evidence.records()
-              .filter(
-                (row): row is Extract<typeof row, { kind: "read-back" }> =>
-                  row.kind === "read-back" && row.idempotencyKey === record.idempotencyKey,
-              );
-            const latest = readBacks.at(-1);
             items.push({
               idempotencyKey: record.idempotencyKey,
               operationId: record.operationId,
               legId: record.legId,
-              status: latest === undefined ? "submitted" : latest.outcome,
+              status: outcomes.get(record.idempotencyKey)?.status ?? "submitted",
             });
           }
           return { kind: "execution_status" as const, items };

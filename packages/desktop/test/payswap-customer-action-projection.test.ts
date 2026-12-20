@@ -111,8 +111,8 @@ describe("startup customer-action projection (Fix E UI half)", () => {
     const paid = projection(
       [
         { kind: "leg-submitted", idempotencyKey: "idem_test_key_0000000000000001" },
-        { kind: "read-back", idempotencyKey: "idem_test_key_0000000000000001", outcome: "settled", settledAt: "2026-12-18T02:00:00.000Z" },
-        { kind: "reconciliation-verdict", idempotencyKey: "idem_test_key_0000000000000001", verdict: "settled" },
+        { kind: "read-back", seq: 2, idempotencyKey: "idem_test_key_0000000000000001", outcome: "settled", settledAt: "2026-12-18T02:00:00.000Z", settledAmount: AMOUNT },
+        { kind: "reconciliation-verdict", readBackEventId: 2, idempotencyKey: "idem_test_key_0000000000000001", verdict: "settled", contradiction: false },
       ],
       [VALID_ACTION],
     );
@@ -124,7 +124,8 @@ describe("startup customer-action projection (Fix E UI half)", () => {
       projection(
         [
           { kind: "leg-submitted", idempotencyKey: "idem_test_key_0000000000000001" },
-          { kind: "reconciliation-verdict", idempotencyKey: "idem_test_key_0000000000000001", verdict: "failed" },
+          { kind: "read-back", seq: 2, idempotencyKey: VALID_ACTION.operationRef.idempotencyKey, outcome: "failed" },
+          { kind: "reconciliation-verdict", readBackEventId: 2, idempotencyKey: VALID_ACTION.operationRef.idempotencyKey, verdict: "failed" },
         ],
         [VALID_ACTION],
       ),
@@ -132,16 +133,16 @@ describe("startup customer-action projection (Fix E UI half)", () => {
     expect(projection([{ kind: "leg-submitted", idempotencyKey: "idem_test_key_0000000000000001" }], [])).toHaveLength(0);
   });
 
-  it("J-MVP-13: an indeterminate (non-closing) verdict still projects the awaiting_payment banner — outcome not established keeps the link available", () => {
+  it("an indeterminate verdict requires review until a verified open or paid checkout is read back", () => {
     const awaiting = projection(
       [
         { kind: "leg-submitted", idempotencyKey: "idem_test_key_0000000000000001" },
-        { kind: "reconciliation-verdict", idempotencyKey: "idem_test_key_0000000000000001", verdict: "indeterminate" },
+        { kind: "reconciliation-verdict", readBackEventId: 2, idempotencyKey: "idem_test_key_0000000000000001", verdict: "indeterminate" },
       ],
       [VALID_ACTION],
     );
     expect(awaiting).toHaveLength(1);
-    expect(awaiting[0]!.status).toBe("awaiting_payment");
+    expect(awaiting[0]!.status).toBe("under_review");
   });
 
   it("law 6: repeated leg-submitted rows for the same key project one banner; a not-allowed URL projects nothing (fail-closed)", () => {
@@ -165,8 +166,8 @@ describe("startup customer-action projection (Fix E UI half)", () => {
       const cards = projection(
         [
           { kind: "leg-submitted", idempotencyKey: "idem_test_key_0000000000000001" },
-          { kind: "read-back", idempotencyKey: "idem_test_key_0000000000000001", outcome: "settled", settledAt: "2026-12-20T02:00:00.000Z", settledAmount: { value: "24.00", currency: "USD" } },
-          { kind: "reconciliation-verdict", idempotencyKey: "idem_test_key_0000000000000001", verdict: "settled", contradiction: true },
+          { kind: "read-back", seq: 2, idempotencyKey: "idem_test_key_0000000000000001", outcome: "settled", settledAt: "2026-12-20T02:00:00.000Z", settledAmount: { value: "24.00", currency: "USD" } },
+          { kind: "reconciliation-verdict", readBackEventId: 2, idempotencyKey: "idem_test_key_0000000000000001", verdict: "settled", contradiction: true },
         ],
         [VALID_ACTION],
       );
@@ -180,8 +181,8 @@ describe("startup customer-action projection (Fix E UI half)", () => {
       const cards = projection(
         [
           { kind: "leg-submitted", idempotencyKey: "idem_test_key_0000000000000001" },
-          { kind: "read-back", idempotencyKey: "idem_test_key_0000000000000001", outcome: "settled", settledAmount: { value: "25.00", currency: "EUR" } },
-          { kind: "reconciliation-verdict", idempotencyKey: "idem_test_key_0000000000000001", verdict: "settled", contradiction: true },
+          { kind: "read-back", seq: 2, idempotencyKey: "idem_test_key_0000000000000001", outcome: "settled", settledAmount: { value: "25.00", currency: "EUR" } },
+          { kind: "reconciliation-verdict", readBackEventId: 2, idempotencyKey: "idem_test_key_0000000000000001", verdict: "settled", contradiction: true },
         ],
         [VALID_ACTION],
       );
@@ -194,8 +195,8 @@ describe("startup customer-action projection (Fix E UI half)", () => {
       const cards = projection(
         [
           { kind: "leg-submitted", idempotencyKey: "idem_test_key_0000000000000001" },
-          { kind: "read-back", idempotencyKey: "idem_test_key_0000000000000001", outcome: "settled", settledAt: "2026-12-20T02:00:00.000Z", settledAmount: { value: "25.00", currency: "USD" } },
-          { kind: "reconciliation-verdict", idempotencyKey: "idem_test_key_0000000000000001", verdict: "settled" },
+          { kind: "read-back", seq: 2, idempotencyKey: "idem_test_key_0000000000000001", outcome: "settled", settledAt: "2026-12-20T02:00:00.000Z", settledAmount: { value: "25.00", currency: "USD" } },
+          { kind: "reconciliation-verdict", readBackEventId: 2, idempotencyKey: "idem_test_key_0000000000000001", verdict: "settled", contradiction: false },
         ],
         [VALID_ACTION],
       );

@@ -2387,6 +2387,12 @@ app.whenReady().then(async () => {
                 connectedAccountId: plan.connectedAccountId,
                 providerAccountId: plan.providerAccountId,
                 environment: plan.environment,
+                checkout: {
+                  idempotency_key: plan.idempotencyKey,
+                  operation_id: plan.operationId,
+                  leg_id: plan.legId,
+                  authorization_id: plan.authorizationId,
+                },
               };
         },
         // J-FIX-19/§2 + J-MVP-3（Fix D）：customer 动作的 durable 持久化半（0007

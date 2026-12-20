@@ -39,6 +39,7 @@ import {
   classifyCheckoutSessionReadBack,
   classifyReadBack,
   emitCheckoutCustomerAction,
+  type StripeCheckoutBinding,
   verifyCheckoutSessionChain,
   readString,
 } from "./stripeReadBackFaces.js";
@@ -92,6 +93,7 @@ export type PayswapStripeWriteRefusalCode = (typeof PAYSWAP_STRIPE_WRITE_REFUSAL
 
 /** 凭据槽标识：适配层只需要「哪个连接账户、哪个环境」。 */
 export interface PayswapStripeCredentialSlot {
+  readonly checkout?: StripeCheckoutBinding;
   readonly connectedAccountId: string;
   readonly providerAccountId: string;
   readonly environment: PayswapOperationEnvironment;
@@ -685,6 +687,15 @@ export function createStripeWriteAdapter(
         return { kind: "unknown", note: credential.reason.message ?? "no credential for read-back" };
       }
 
+      // 读回沿用创建时的同一账户和规划元数据，不能只按对象前缀认领支付。
+      const checkout = slot.checkout;
+      if (isCheckoutRef && (!slot.providerAccountId || checkout?.idempotency_key !== ref.idempotencyKey)) {
+        return { kind: "unknown", note: "Missing Checkout account or operation binding" };
+      }
+      const headers = {
+        Authorization: `Bearer ${credential.secret}`,
+        ...(isCheckoutRef ? { "Stripe-Account": slot.providerAccountId } : {}),
+      };
       let response: Response;
       try {
         const suffix = isCheckoutRef ? "?expand[0]=payment_intent" : "";
@@ -692,7 +703,7 @@ export function createStripeWriteAdapter(
           `${apiBase}${path.replace("{id}", encodeURIComponent(ref.providerRef.providerObjectId))}${suffix}`,
           {
             method: "GET",
-            headers: { Authorization: `Bearer ${credential.secret}` },
+            headers,
             timeoutMs,
           },
         );
@@ -716,7 +727,7 @@ export function createStripeWriteAdapter(
       } catch {
         return { kind: "unknown", note: "stripe read-back answered with a non-JSON payload" };
       }
-      if (isCheckoutRef) {
+      if (isCheckoutRef && checkout) {
         // J-FIX-17：session 读回 = 权威分类面（重定向永不关闭支付 —— 结算/在途/
         // 过期只由本读回答）。动作的持久化单一来源 = create 应答（携带完整操作
         // 绑定 —— 读回 ref 无 operationId，绝不编造）。
@@ -724,10 +735,10 @@ export function createStripeWriteAdapter(
         // → Charge 全链验证（PI succeeded + amount_received 对齐 + Charge
         // captured/paid）—— 同凭据同 transport 的 GET 面逐跳核实，任一跳不符 =
         // unknown（诚实未证，收据永不骑在未核实的 paid 主张上）。
-        return verifyCheckoutSessionChain(body, ref.providerRef, slot.environment === "live", async (path) => {
+        return verifyCheckoutSessionChain(body, ref.providerRef, slot.environment === "live", checkout, async (path) => {
           const r = await apiClient.request(`${apiBase}${path}`, {
             method: "GET",
-            headers: { Authorization: `Bearer ${credential.secret}` },
+            headers,
             timeoutMs,
           });
           if (!r.ok) return { ok: false, body: null };
@@ -743,4 +754,4 @@ export function createStripeWriteAdapter(
   };
 }
 
-
+

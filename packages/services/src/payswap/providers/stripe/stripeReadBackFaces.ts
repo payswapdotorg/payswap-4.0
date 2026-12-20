@@ -301,68 +301,59 @@ export function extractStripeCheckoutActionFaces(
   return { ok: true, sessionId, url, paymentIntentId };
 }
 
-/**
- * J-MVP-17（架构裁定 2026-12-20 —— Session → PaymentIntent → Charge 全链验证）：
- * session 的 paid 主张**不足以入账** —— 必须逐跳核实：
- *   1. PaymentIntent（GET /v1/payment_intents/{id}）：status=succeeded、
- *      amount_received == session.amount_total、livemode 同环境；
- *   2. Charge（GET /v1/charges/{latest_charge}）：captured && paid、
- *      amount == session.amount_total、livemode 同环境。
- * 任一跳缺席/不符 = unknown（诚实未证 —— 绝不让未核实的 paid 主张变成收据）。
- * getObject 由 adapter 注入（同凭据同 transport 的 GET 面）。
- */
+/** 身份和金额必须由同一条已认证的证据链给出；缺失不能按匹配处理。 */
+export interface StripeCheckoutBinding {
+  readonly idempotency_key: string;
+  readonly operation_id: string;
+  readonly leg_id: string;
+  readonly authorization_id: string;
+}
+
 export async function verifyCheckoutSessionChain(
   body: unknown,
   ref: PayswapProviderObjectRef,
   expectedLiveMode: boolean,
+  binding: StripeCheckoutBinding,
   getObject: (path: string) => Promise<{ ok: boolean; body: unknown }>,
 ): Promise<PayswapReadBackOutcome> {
+  const unknown = (note: string): PayswapReadBackOutcome => ({ kind: "unknown", note });
+  const field = (obj: unknown, name: string): unknown =>
+    obj && typeof obj === "object" ? (obj as Record<string, unknown>)[name] : undefined;
+  if (field(body, "livemode") !== expectedLiveMode) return unknown("Session livemode missing or mismatched");
+  if (field(body, "object") !== "checkout.session" || field(body, "mode") !== "payment" ||
+      field(body, "id") !== ref.providerObjectId) return unknown("Session identity mismatch");
+  const metadata = field(body, "metadata");
+  if (!binding || (["idempotency_key", "operation_id", "leg_id", "authorization_id"] as const)
+    .some((key) => !binding[key] || field(metadata, key) !== binding[key])) {
+    return unknown("Session metadata does not identify the approved operation");
+  }
   const base = classifyCheckoutSessionReadBack(body, ref, expectedLiveMode);
   if (base.kind !== "settled") return base;
+  const currency = field(body, "currency");
+  const total = field(body, "amount_total");
+  if (typeof currency !== "string" || !/^[a-z]{3}$/.test(currency) ||
+      typeof total !== "number" || !Number.isSafeInteger(total) || total <= 0) {
+    return unknown("Session amount or currency invalid");
+  }
   const piId = checkoutSessionPaymentIntentId(body);
-  if (piId === null) {
-    return { kind: "unknown", note: "session paid but carries no payment_intent reference; the Session→PaymentIntent→Charge chain cannot be verified" };
+  if (!piId || !/^pi_[A-Za-z0-9]+$/.test(piId)) return unknown("PaymentIntent reference missing");
+  const pi = await getObject("/v1/payment_intents/" + piId);
+  if (!pi.ok || field(pi.body, "id") !== piId || field(pi.body, "object") !== "payment_intent" ||
+      field(pi.body, "livemode") !== expectedLiveMode || field(pi.body, "status") !== "succeeded" ||
+      field(pi.body, "amount_received") !== total || field(pi.body, "currency") !== currency) {
+    return unknown("PaymentIntent identity or settlement details disagree with the Session");
   }
-  const pi = await getObject(`/v1/payment_intents/${encodeURIComponent(piId)}`);
-  if (!pi.ok) {
-    return { kind: "unknown", note: "session paid but the PaymentIntent read-back did not answer 200" };
+  const chargeId = field(pi.body, "latest_charge");
+  if (typeof chargeId !== "string" || !/^ch_[A-Za-z0-9]+$/.test(chargeId)) {
+    return unknown("Charge reference missing");
   }
-  const piStatus = readString(pi.body, "status");
-  if (piStatus !== "succeeded") {
-    return { kind: "unknown", note: `session paid but PaymentIntent status is '${piStatus ?? "absent"}'` };
-  }
-  const piLivemode = readBoolean(pi.body, "livemode");
-  if (piLivemode !== null && piLivemode !== expectedLiveMode) {
-    return { kind: "unknown", note: "PaymentIntent livemode does not match the credential environment" };
-  }
-  const piReceived = readIntegerString(pi.body, "amount_received");
-  const sessionAmount = readIntegerString(body, "amount_total");
-  if (piReceived === null || sessionAmount === null) {
-    return { kind: "unknown", note: "PaymentIntent/session amounts missing; the chain cannot be verified" };
-  }
-  if (piReceived !== sessionAmount) {
-    return { kind: "unknown", note: `PaymentIntent amount_received (${piReceived}) != session amount_total (${sessionAmount})` };
-  }
-  const chargeId = readString(pi.body, "latest_charge");
-  if (chargeId === null || chargeId.length === 0) {
-    return { kind: "unknown", note: "PaymentIntent succeeded but carries no latest_charge; the chain cannot be verified" };
-  }
-  const charge = await getObject(`/v1/charges/${encodeURIComponent(chargeId)}`);
-  if (!charge.ok) {
-    return { kind: "unknown", note: "the Charge read-back did not answer 200" };
-  }
-  const captured = readBoolean(charge.body, "captured");
-  const paid = readBoolean(charge.body, "paid");
-  if (captured !== true || paid !== true) {
-    return { kind: "unknown", note: `charge captured=${String(captured)} paid=${String(paid)} — settlement not proven` };
-  }
-  const chargeAmount = readIntegerString(charge.body, "amount");
-  if (chargeAmount !== null && chargeAmount !== sessionAmount) {
-    return { kind: "unknown", note: `charge amount (${chargeAmount}) != session amount_total (${sessionAmount})` };
-  }
-  const chargeLivemode = readBoolean(charge.body, "livemode");
-  if (chargeLivemode !== null && chargeLivemode !== expectedLiveMode) {
-    return { kind: "unknown", note: "Charge livemode does not match the credential environment" };
+  const charge = await getObject("/v1/charges/" + chargeId);
+  if (!charge.ok || field(charge.body, "id") !== chargeId || field(charge.body, "object") !== "charge" ||
+      field(charge.body, "payment_intent") !== piId || field(charge.body, "livemode") !== expectedLiveMode ||
+      field(charge.body, "status") !== "succeeded" || field(charge.body, "paid") !== true ||
+      field(charge.body, "captured") !== true || field(charge.body, "amount") !== total ||
+      field(charge.body, "amount_captured") !== total || field(charge.body, "currency") !== currency) {
+    return unknown("Charge identity or capture details disagree with the PaymentIntent");
   }
   return base;
 }

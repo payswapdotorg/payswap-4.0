@@ -18,6 +18,14 @@ Procedures for [the P8 decision](../p0/10-roadmap.md#p8--unified-psp-operations-
 
 Use the existing reconciler and append-only ledger. Give `contradiction_needs_operator` precedence over raw provider success. All readers must use the same reconciled meaning. A new observation cannot erase a conflict by replay. Only an authorised resolution with evidence may clear it. Recovery may append a newly verified verdict but must not invent one from a submitted leg. On any append failure retain reservations, expose a recovery requirement and prevent resubmission.
 
+### Preview 2 regression contract
+
+The durable ledger owns the result. Join a verdict to its actual read-back by sequence and operation key. A recorded contradiction wins over later retries. An orphaned read-back cannot prove payment. Only an open checkout permits open/copy. Apply the same rules to the card, execution status, recovery and duplicate request. The append-only history preserves the original provider observation.
+
+Use the window-specific host bridge for approval and the initiating principal and workspace for the checkout action. Closing or navigating the window invalidates its authority. Never redirect an orphaned card. After restart recover only for a uniquely identifiable owner. The desktop checks the requesting main frame, current consent, durable action and payment state on every list, open and copy.
+
+For Checkout, require matching Session, PaymentIntent and Charge IDs and object kinds, explicit mode on each, operation metadata, consistent currency, amount received, amount captured and reverse link. Missing identity or a broken chain keeps the request unresolved. No automatic retry.
+
 ### Code map
 
 Paths are relative to the repository root on the research head. Confirm them after fetching. Extend existing owners.

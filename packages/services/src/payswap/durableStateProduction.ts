@@ -69,6 +69,7 @@ export interface PayswapDurableStateProduction {
   ) => PayswapExecutionSaga;
   /** 生产对账：消费同一 durable 证据面（篡改 → typed 拒绝、零 read-back 调用）。 */
   readonly reconcileExecution: (params: {
+    readonly onlyKey?: string;
     readonly readBack: PayswapExecutionReadBackPort;
     readonly now: string;
   }) => Promise<PayswapReconciliationOutcome>;
@@ -130,6 +131,7 @@ export function createPayswapDurableStateProduction(options: {
       reconcilePayswapExecution({
         evidence,
         readBack: params.readBack,
+        ...(params.onlyKey !== undefined ? { onlyKey: params.onlyKey } : {}),
         now: params.now,
       }),
     readEvidence: () => store.recordsEvidence(),

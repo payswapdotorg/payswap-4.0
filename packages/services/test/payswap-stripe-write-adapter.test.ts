@@ -326,12 +326,16 @@ describe("Stripe write adapter — request mapping", () => {
     expect(received).toHaveLength(0);
   });
 
+  const CHECKOUT_METADATA = {
+    idempotency_key: KEY, operation_id: "op_1", authorization_id: "auth_1", leg_id: "leg_1",
+  };
+
   it("J-FIX-17 (session retrieve read-back): a cs_ reference reads the Session (not the PI path) with the PI expanded — open = pending, paid = settled with the amount and PI association, expired = failed", async () => {
-    const transport = fakeTransport([
+    const responses = [
       {
         status: 200,
         body: {
-          id: "cs_1",
+          id: "cs_1", object: "checkout.session", mode: "payment", metadata: CHECKOUT_METADATA,
           status: "complete",
           payment_status: "paid",
           currency: "usd",
@@ -346,7 +350,7 @@ describe("Stripe write adapter — request mapping", () => {
         status: 200,
         body: {
           id: "pi_9",
-          object: "payment_intent",
+          object: "payment_intent", currency: "usd",
           status: "succeeded",
           amount_received: 2500,
           livemode: false,
@@ -358,19 +362,20 @@ describe("Stripe write adapter — request mapping", () => {
         status: 200,
         body: {
           id: "ch_9",
-          object: "charge",
+          object: "charge", currency: "usd", status: "succeeded", payment_intent: "pi_9", amount_captured: 2500,
           captured: true,
           paid: true,
           amount: 2500,
           livemode: false,
         },
       },
-    ]);
+    ];
+    const transport = fakeTransport(responses);
     const adapter = createStripeWriteAdapter({
       apiClient: transport.client as never,
       resolveCredential: async () => TEST_KEY,
       timeoutMs: 1000,
-      resolveAccount: () => ({ connectedAccountId: "conn_1", providerAccountId: "acct_1QxWiring", environment: "sandbox" }),
+      resolveAccount: () => ({ connectedAccountId: "conn_1", providerAccountId: "acct_1QxWiring", environment: "sandbox", checkout: CHECKOUT_METADATA }),
     });
     const outcome = await adapter.readBack({
       idempotencyKey: KEY,
@@ -382,6 +387,29 @@ describe("Stripe write adapter — request mapping", () => {
       providerStatus: "paid;payment_intent=pi_9",
       settledAmount: { value: "25.00", currency: "USD" },
     });
+    for (const request of transport.captured) {
+      expect(request.headers["Stripe-Account"]).toBe("acct_1QxWiring");
+    }
+    const failures: Array<[number, Record<string, unknown>]> = [
+      [0, { id: "cs_other" }], [0, { object: "payment_intent" }], [0, { mode: "setup" }],
+      [0, { livemode: undefined }], [0, { metadata: { ...CHECKOUT_METADATA, operation_id: "foreign" } }],
+      [1, { id: "pi_other" }], [1, { currency: "eur" }], [1, { livemode: undefined }],
+      [1, { amount_received: 2400 }], [1, { status: "processing" }],
+      [2, { id: "ch_other" }], [2, { payment_intent: "pi_other" }], [2, { currency: "eur" }],
+      [2, { amount: undefined }], [2, { amount_captured: 2400 }], [2, { livemode: undefined }],
+      [2, { paid: false }], [2, { captured: false }], [2, { status: "failed" }],
+    ];
+    for (const [hop, delta] of failures) {
+      const bad = fakeTransport(responses.map((r, i) =>
+        i === hop ? { ...r, body: { ...r.body, ...delta } } : r));
+      const result = await createStripeWriteAdapter({
+        apiClient: bad.client as never,
+        resolveCredential: async () => TEST_KEY,
+        resolveAccount: () => ({ connectedAccountId: "conn_1", providerAccountId: "acct_1QxWiring",
+          environment: "sandbox", checkout: CHECKOUT_METADATA }),
+      }).readBack({ idempotencyKey: KEY, providerRef: { canonicalKind: "collection", providerObjectId: "cs_1" } });
+      expect(result.kind, "hop " + hop + " " + Object.keys(delta).join(",")).toBe("unknown");
+    }
     // 读回 = GET session retrieve（独立于重定向），PI 按需展开。
     expect(transport.captured[0]).toMatchObject({
       method: "GET",
@@ -395,21 +423,21 @@ describe("Stripe write adapter — request mapping", () => {
         apiClient: fakeTransport([{ status: 200, body }]).client as never,
         resolveCredential: async () => TEST_KEY,
         timeoutMs: 1000,
-        resolveAccount: () => ({ connectedAccountId: "conn_1", providerAccountId: "acct_1QxWiring", environment: "sandbox" }),
+        resolveAccount: () => ({ connectedAccountId: "conn_1", providerAccountId: "acct_1QxWiring", environment: "sandbox", checkout: CHECKOUT_METADATA }),
       });
     const openRef = { idempotencyKey: KEY, providerRef: { canonicalKind: "collection" as const, providerObjectId: "cs_1" } };
     const pending = await buildAdapter({
-      id: "cs_1", status: "open", payment_status: "unpaid", livemode: false,
+      id: "cs_1", object: "checkout.session", mode: "payment", metadata: CHECKOUT_METADATA, status: "open", payment_status: "unpaid", livemode: false,
     }).readBack(openRef);
     expect(pending).toMatchObject({ kind: "pending", providerStatus: "open:unpaid" });
 
     const expired = await buildAdapter({
-      id: "cs_1", status: "expired", payment_status: "unpaid", livemode: false,
+      id: "cs_1", object: "checkout.session", mode: "payment", metadata: CHECKOUT_METADATA, status: "expired", payment_status: "unpaid", livemode: false,
     }).readBack(openRef);
     expect(expired).toMatchObject({ kind: "failed", reason: "checkout_session_expired" });
 
     const crossMode = await buildAdapter({
-      id: "cs_1", status: "complete", payment_status: "paid", currency: "usd", amount_total: 2500, livemode: true,
+      id: "cs_1", object: "checkout.session", mode: "payment", metadata: CHECKOUT_METADATA, status: "complete", payment_status: "paid", currency: "usd", amount_total: 2500, livemode: true,
     }).readBack(openRef);
     expect(crossMode).toMatchObject({ kind: "unknown" });
     if (crossMode.kind === "unknown") {
