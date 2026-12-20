@@ -24,6 +24,28 @@ import {
   payswapTupleDigest,
 } from "@zcode/shared/payswap";
 
+/** Both proposal continuations and full requests must match the card, including
+ * fields that the provider operation name alone cannot distinguish. */
+export function matchesCheckoutApproval(
+  tuple: PayswapAuthorizationTuple,
+  request: PayswapOperationRequest,
+  account: { providerId: string; mode: string; status: string },
+  currentFeeCeiling: string | undefined,
+): boolean {
+  const terms = tuple.checkout;
+  if (!terms) return !(request.provider === "stripe" && request.operation === "collections.create");
+  const subject = request.subject;
+  return request.operation === "collections.create" && request.provider === terms.provider &&
+    account.providerId === terms.provider && account.status === "connected" && account.mode === "test" &&
+    request.environment === terms.environment && request.account.connectionId === tuple.source.connectionId &&
+    request.account.providerAccountId === tuple.source.accountId && subject.kind === "new_collection" &&
+    subject.captureMethod === terms.captureMethod && subject.money?.value === tuple.amount.value &&
+    subject.money.currency === tuple.amount.currency && terms.usage === "single" && terms.feeScope === "payswap" &&
+    tuple.fees.maxTotalFees === "0.00" && currentFeeCeiling === tuple.fees.maxTotalFees &&
+    request.fees.basis === "none" && request.fees.amount.value === tuple.fees.maxTotalFees &&
+    request.fees.amount.currency === tuple.amount.currency;
+}
+
 /** 续接解析的阶段一产物（发现/绑定/规划所需全部权威事实 —— 无请求可自供字段）。 */
 export interface PayswapResolvedProposalContinuation {
   readonly tuple: PayswapAuthorizationTuple;

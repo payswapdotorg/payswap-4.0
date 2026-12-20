@@ -255,7 +255,13 @@ describe("P1.8 D12.7：PaySwap 桌面批准通道真实窗口臂", () => {
     await setFinancialWorkspace(false);
     const { mainWebContentsId } = await payswapBridge<{ mainWebContentsId: number }>("status");
     const issueInput: IssueInput = {
-      tuple: buildTuple("leg-t3", "10.00"),
+      tuple: {
+        ...buildTuple("leg-t3", "25.00"),
+        purpose: "business_payment",
+        fees: { maxTotalFees: "0.00" },
+        checkout: { provider: "stripe", environment: "sandbox", captureMethod: "automatic",
+          feeScope: "payswap", usage: "single" },
+      },
       workspaceId: "e2e-workspace",
       target: { kind: "card_instance", webContentsId: mainWebContentsId, principal: "e2e-operator" },
     };
@@ -270,10 +276,18 @@ describe("P1.8 D12.7：PaySwap 桌面批准通道真实窗口臂", () => {
 
     // host-derived 内容（§1.6.0：展示值来自 host 的 proposal 记录）。
     const summary = await $(`[data-testid="${TID_CARD_SUMMARY}"]`).getText();
-    expect(summary).toContain("10.00");
+    expect(summary).toContain("25.00");
     expect(summary).toContain("USD");
     const amount = await $(`[data-testid="${TID_CARD_AMOUNT}"]`).getText();
-    expect(amount).toContain("10.00");
+    expect(amount).toContain("25.00");
+    const card = await $(`[data-testid="${TID_CARD}"]`).getText();
+    expect(card).toContain("Stripe");
+    expect(card).toContain("••••");
+    expect(card).not.toContain("acct_e2e");
+    expect(card).not.toContain("rcp_e2e");
+    expect(card).toContain("0.00");
+    expect(await $('[data-testid="payswap-checkout-expiry"]').getAttribute("datetime"))
+      .toBe(new Date(issueInput.tuple.expiresAt).toISOString());
 
     // 未批准前无 grant。
     const grantsBefore = await payswapBridge<unknown[]>("grants");
@@ -423,6 +437,82 @@ describe("P1.8 D12.7：PaySwap 桌面批准通道真实窗口臂", () => {
     const grantsBeforeRevokeArm = await grantCount();
     expect(grantsBeforeRevokeArm).toBeGreaterThan(0);
     expect(await grantCount()).toBe(grantsBeforeRevokeArm);
+  });
+
+  it("keeps approval in the issuing app window when focus moves", async function () {
+    this.timeout(90_000);
+    await setFinancialWorkspace(true);
+    const { mainWebContentsId } = await payswapBridge<{ mainWebContentsId: number }>("status");
+    const page = await browser.electron.execute((electron, id: number) =>
+      electron.webContents.fromId(id)!.getURL(), mainWebContentsId);
+    const preload = fileURLToPath(new URL("../preload/index.cjs", page));
+    const before = await grantCount();
+    const results = await browser.electron.execute(
+      async (electron, id: number, preloadPath: string, tuples: PayswapAuthorizationTuple[]) => {
+        const main = electron.BrowserWindow.fromWebContents(electron.webContents.fromId(id)!);
+        const bridge = (globalThis as { __zcodePayswapDesktopApprovalE2E?: {
+          host: { issueProposal(input: IssueInput): IssueVerdict };
+        } }).__zcodePayswapDesktopApprovalE2E;
+        if (!main || !bridge) throw new Error("missing trusted approval host");
+        const second = new electron.BrowserWindow({
+          show: false,
+          webPreferences: { preload: preloadPath, contextIsolation: true, nodeIntegration: false },
+        });
+        const rows = [];
+        try {
+          await second.loadURL(main.webContents.getURL());
+          second.show();
+          for (const win of [main, second]) {
+            await win.webContents.executeJavaScript(`
+              window.__stopCardProbe = window.zcode.onPayswapCard(event => {
+                if (event.kind === 'payswap-card-issued') window.__seenCard = event.payload.proposalId;
+              });
+              true
+            `);
+          }
+          for (const [index, tuple] of tuples.entries()) {
+            const owner = index === 0 ? main : second;
+            const other = index === 0 ? second : main;
+            other.focus();
+            const issued = bridge.host.issueProposal({
+              tuple, workspaceId: "e2e-workspace",
+              target: { kind: "card_instance", webContentsId: owner.webContents.id, principal: tuple.principal },
+            });
+            if (issued.status !== "issued") throw new Error("card refused");
+            const event = JSON.stringify({
+              proposalId: issued.proposalId, challengeId: issued.cardPayload.challenge.challengeId,
+              challengeSecret: issued.cardPayload.challenge.secret, decision: "deny",
+            });
+            const invoke = "window.zcode.payswapResolveApproval(" + event + ").then(v => v.status)";
+            const rejected = await other.webContents.executeJavaScript(invoke);
+            const ownerSaw = await owner.webContents.executeJavaScript("window.__seenCard") === issued.proposalId;
+            const otherSaw = await other.webContents.executeJavaScript("window.__seenCard") === issued.proposalId;
+            const accepted = await owner.webContents.executeJavaScript(invoke);
+            rows.push({ ownerSaw, otherSaw, rejected, accepted });
+          }
+          const access = await second.webContents.executeJavaScript(`
+            Promise.all([window.zcode.payswapListCustomerActions(),
+              window.zcode.payswapOpenCheckoutLink('unowned'),
+              window.zcode.payswapCopyCheckoutLink('unowned')])
+              .then(([list, open, copy]) => [list.payloads.length, open.ok, copy.ok])
+          `);
+          return { rows, access };
+        } finally {
+          second.destroy();
+          main.focus();
+          await main.webContents.executeJavaScript(
+            "window.__stopCardProbe?.(); delete window.__stopCardProbe; delete window.__seenCard; true",
+          );
+        }
+      }, mainWebContentsId, preload, [buildTuple("window-a", "18.00"), buildTuple("window-b", "19.00")],
+    );
+    expect(results.rows).toHaveLength(2);
+    for (const row of results.rows) {
+      expect(row).toEqual({ ownerSaw: true, otherSaw: false, rejected: "sender_rejected", accepted: "denied" });
+    }
+    expect(results.access).toEqual([0, false, false]);
+    expect(await grantCount()).toBe(before);
+    await waitForCardCount(0);
   });
 });
 

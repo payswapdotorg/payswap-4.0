@@ -32,6 +32,7 @@ import { fileURLToPath } from "node:url";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import {
   PAYSWAP_LOCAL_DESKTOP_PRINCIPAL_ID,
+  buildPayswapAuthorizationCardPayload,
   createPayswapCardInstanceChallengeStore,
   createPayswapDesktopApprovalHost,
   createPayswapReaderBridgeClient,
@@ -232,15 +233,15 @@ function assembleStartupJourney(options: {
                     submitted.push(command as unknown as Record<string, unknown>);
                     return {
                       kind: "submitted" as const,
-                      providerRef: { canonicalKind: "collection" as const, providerObjectId: "pi_startup" },
-                      providerStatus: "requires_payment_method" as const,
+                      providerRef: { canonicalKind: "collection" as const, providerObjectId: "cs_test_startup" },
+                      providerStatus: "open" as const,
                       acknowledgedAt: NOW,
                     };
                   },
                   async readBack() {
                     return {
                       kind: "settled" as const,
-                      providerRef: { canonicalKind: "collection" as const, providerObjectId: "pi_startup" },
+                      providerRef: { canonicalKind: "collection" as const, providerObjectId: "cs_test_startup" },
                       providerStatus: "succeeded" as const,
                       settledAt: NOW,
                       settledAmount: { value: "25.00", currency: "USD" },
@@ -325,6 +326,13 @@ describe("J-FIX-20 — the production startup assembly drives the authorization 
       expect(issuedChallenges).toHaveLength(1);
       const challenge = issuedChallenges[0]!;
       expect(challenge.proposalId).toBe(wire.proposalId);
+      const card = buildPayswapAuthorizationCardPayload({ proposal: approvalHost.proposals()[0]!, challenge });
+      expect(card.summary).toBe("Receive USD 25.00");
+      expect(card.authorization).toMatchObject({
+        checkout: { provider: "stripe", environment: "sandbox", captureMethod: "automatic",
+          feeScope: "payswap", usage: "single" },
+        fees: { maxTotalFees: "0.00" }, expiresAt: approvalHost.proposals()[0]!.expiresAt,
+      });
       const verdict = approvalHost.handleApprovalResolution({
         ipcEvent: trustedCardFrameEvent(),
         payload: {
@@ -338,8 +346,7 @@ describe("J-FIX-20 — the production startup assembly drives the authorization 
       const grants = approvalHost.grants();
       expect(grants).toHaveLength(1);
       const grant = grants[0]!;
-      const outcome = await client.submitProviderWrite(
-        {
+      const originalRequest = {
           contractVersion: "5.2.0",
           operation: "collections.create",
           provider: "stripe",
@@ -363,13 +370,31 @@ describe("J-FIX-20 — the production startup assembly drives the authorization 
           approval: { approvalId: wire.proposalId, cardDigest: payswapTupleDigest(grant.tuple) },
           idempotency: { key: wire.operationKey, derivationVersion: 1 },
           requestedAt: NOW,
-        } as never,
-        "sess-direct-law",
-        SCOPE,
-      );
+      } as const;
+      for (const change of [
+        { subject: { ...originalRequest.subject, captureMethod: "manual" } },
+        { fees: { ...originalRequest.fees, basis: "host-estimated", amount: { value: "0.50", currency: "USD" } } },
+        { environment: "live" },
+      ]) {
+        const refused = await client.submitProviderWrite(
+          { ...originalRequest, ...change } as never, "sess-direct-law", SCOPE,
+        );
+        expect(refused).toMatchObject({ kind: "refused" });
+        expect(submitted).toHaveLength(0);
+      }
+      const continuation = { contractVersion: "5.2.0", proposalId: wire.proposalId } as const;
+      const outcome = await client.submitProviderWrite(continuation, "sess-direct-law", SCOPE);
       expect(outcome.kind === "reconciled" || outcome.kind === "executed", JSON.stringify(outcome)).toBe(true);
       expect(submitted).toHaveLength(1);
-      expect((submitted[0] as { amount?: { value: string } }).amount?.value).toBe("25.00");
+      expect(submitted[0]).toMatchObject({ amount: { value: "25.00", currency: "USD" }, captureMethod: "automatic" });
+      for (let read = 0; read < 2; read++) {
+        expect(await client.getExecutionStatus({ intentId: compiled.intentId }, "sess-direct-law", SCOPE))
+          .toMatchObject({ kind: "execution_status", items: [{ status: "settled", idempotencyKey: wire.operationKey }] });
+      }
+      const repeat = await client.submitProviderWrite(continuation, "sess-direct-law", SCOPE);
+      expect(repeat).toMatchObject({ kind: "executed", finalStatus: { status: "settled" } });
+      expect(submitted).toHaveLength(1);
+      expect(approvalHost.grants()).toHaveLength(1);
     } finally {
       client.dispose();
       server.stop();

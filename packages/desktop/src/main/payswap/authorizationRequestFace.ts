@@ -181,6 +181,17 @@ export function createPayswapRequestAuthorizationFace(
       };
     }
     // ---- 授权 tuple（host 派生 —— 调用方永不自供绑定字段）----
+    const checkout = leg.providerOperation === "collections.create" && leg.payer.providerId === "stripe";
+    const cost = candidate.settlementVerdict?.cost;
+    if (facts.providerId !== leg.payer.providerId || (checkout && (
+      facts.mode !== "test" || !providerAccountId.trim() || cost?.feeCeilingTotal !== "0.00" ||
+      cost.currency !== leg.amount.currency
+    ))) {
+      return {
+        kind: "refused",
+        refusal: { code: "checkout_terms_unverified", message: "Cannot verify the Stripe test merchant or PaySwap fee." },
+      };
+    }
     const nowMs = Date.now();
     const operationKey = payswapLegIdempotencyKey(
       { intentId: obligation.intentId, intentRevision: obligation.intentRevision },
@@ -205,7 +216,12 @@ export function createPayswapRequestAuthorizationFace(
           },
         ],
       },
-      fees: { maxTotalFees: "0.00" },
+      ...(checkout ? {
+        checkout: {
+          provider: "stripe", environment: "sandbox", usage: "single", captureMethod: "automatic", feeScope: "payswap",
+        } as const,
+      } : {}),
+      fees: { maxTotalFees: cost?.feeCeilingTotal ?? "0.00" },
       intent: {
         intentId: obligation.intentId,
         intentRevision: obligation.intentRevision,

@@ -62,6 +62,7 @@ import type { PayswapOperationId, PayswapPspProvider } from "@zcode/shared/paysw
 import { resolveTransactionForReversal } from "./transactionBinding.js";
 import {
   intentBindingOf,
+  matchesCheckoutApproval,
   resolveProposalContinuation,
   expandContinuationRequest,
 } from "./writeExecutionContinuation.js";
@@ -408,6 +409,9 @@ export function createPayswapProviderWriteFace(deps: {
       return refusal(expansion.code, expansion.message);
     }
     const request = expansion.request;
+    if (!matchesCheckoutApproval(grant.tuple, request, connectionFacts, decisionRecord.settlementVerdict?.cost?.feeCeilingTotal)) {
+      return refusal("checkout_terms_mismatch", "The collection no longer matches the approved merchant, mode, capture, amount or PaySwap fee.");
+    }
     const assembled = await assemblePayswapWriteHostContext({
       payerPrincipalId: payer.principalId,
       payerConnectionId: payer.connectionId,

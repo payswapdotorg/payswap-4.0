@@ -93,7 +93,7 @@ export function PayswapAuthorizationCardHost(): React.ReactNode {
 
   if (cards.size === 0) return null;
   return (
-    <div className="pointer-events-none fixed bottom-4 right-4 z-50 flex w-[380px] flex-col gap-2">
+    <div className="pointer-events-none fixed bottom-4 right-4 z-50 flex max-h-[90vh] w-[380px] max-w-[95vw] flex-col gap-2 overflow-y-auto">
       {[...cards.values()].map(({ payload }) => (
         <PayswapAuthorizationCard key={payload.proposalId} payload={payload} onResolve={resolve} />
       ))}
@@ -109,6 +109,8 @@ function PayswapAuthorizationCard({
   onResolve: (payload: PayswapAuthorizationCardPayload, decision: "approve" | "deny") => void;
 }): React.ReactNode {
   const { intl } = useZCodeIntl();
+  const { checkout, amount, expiresAt, source } = payload.authorization;
+  const merchant = source.accountId.length > 4 ? "••••" + source.accountId.slice(-4) : "••••";
   const busyRef = useRef(false);
   const approveLabel =
     payload.options.find((option) => option.optionId === "approve")?.label ?? "Approve";
@@ -132,7 +134,9 @@ function PayswapAuthorizationCard({
       </h2>
       {/* host 计算的摘要行（permission-prompt 的 summary 同位 —— 内容 origin = host）。 */}
       <p data-testid="payswap-card-summary" className="mt-1 text-ui-sm text-foreground">
-        {payload.summary}
+        {checkout
+          ? intl.formatMessage({ id: "payswap.card.receive" }, { currency: amount.currency, value: amount.value })
+          : payload.summary}
       </p>
       <dl className="mt-3 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-ui-sm">
         <dt className="text-foreground-subtle">{intl.formatMessage({ id: "payswap.card.amount" })}</dt>
@@ -140,18 +144,37 @@ function PayswapAuthorizationCard({
           {payload.authorization.amount.value} {payload.authorization.amount.currency}
         </dd>
         <dt className="text-foreground-subtle">
-          {intl.formatMessage({ id: "payswap.card.recipient" })}
+          {intl.formatMessage({ id: checkout ? "payswap.card.testMerchant" : "payswap.card.recipient" })}
         </dt>
         <dd className="truncate text-foreground">
-          {payload.authorization.recipient.recipientId}
+          {checkout ? merchant : payload.authorization.recipient.recipientId}
         </dd>
         <dt className="text-foreground-subtle">{intl.formatMessage({ id: "payswap.card.purpose" })}</dt>
         <dd className="truncate text-foreground">{payload.authorization.purpose}</dd>
-        <dt className="text-foreground-subtle">{intl.formatMessage({ id: "payswap.card.fees" })}</dt>
+        <dt className="text-foreground-subtle">
+          {intl.formatMessage({ id: checkout ? "payswap.card.addedFee" : "payswap.card.fees" })}
+        </dt>
         <dd className="text-foreground">
           {payload.authorization.fees.maxTotalFees} {payload.authorization.amount.currency}
         </dd>
+        {checkout && (
+          <>
+            <dt className="text-foreground-subtle">{intl.formatMessage({ id: "payswap.card.stripeFee" })}</dt>
+            <dd>{intl.formatMessage({ id: "payswap.card.unquoted" })}</dd>
+            <dt className="text-foreground-subtle">{intl.formatMessage({ id: "payswap.card.expires" })}</dt>
+            <dd>
+              <time data-testid="payswap-checkout-expiry" dateTime={new Date(expiresAt).toISOString()}>
+                {new Date(expiresAt).toLocaleString(intl.locale)}
+              </time>
+            </dd>
+          </>
+        )}
       </dl>
+      {checkout && (
+        <p className="mt-3 text-ui-sm text-foreground" data-testid="payswap-checkout-instructions">
+          {intl.formatMessage({ id: "payswap.card.nextStep" })}
+        </p>
+      )}
       <div className="mt-4 flex justify-end gap-2">
         <Button
           type="button"

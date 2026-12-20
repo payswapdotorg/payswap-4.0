@@ -1422,6 +1422,13 @@ const zhCN: Record<string, string> = {
   "payswap.card.amount": "金额",
   "payswap.card.recipient": "收款方",
   "payswap.card.purpose": "用途",
+  "payswap.card.receive": "收款 {currency} {value}",
+  "payswap.card.testMerchant": "Stripe 测试商户",
+  "payswap.card.addedFee": "PaySwap 手续费",
+  "payswap.card.stripeFee": "Stripe 处理费",
+  "payswap.card.unquoted": "尚未报价",
+  "payswap.card.expires": "授权到期时间",
+  "payswap.card.nextStep": "将一次性 Stripe Checkout 链接发给付款人。付款人在 Stripe 托管页面输入测试卡信息后，Stripe 将自动扣款。",
   "payswap.card.fees": "费用上限",
   "settings.payswap.title": "支付连接",
   "payswap.connections.description":
