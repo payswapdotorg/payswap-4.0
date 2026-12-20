@@ -1,0 +1,89 @@
+name: PaySwap Windows preview
+on:
+  workflow_dispatch:
+  push:
+    branches: ['fix/p8-first-payment']
+permissions:
+  contents: read
+jobs:
+  packaged-preview:
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[windows-preview]')
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      ZCODE_ENV: production
+      ZCODE_PREVIEW_IDENTITY: "1"
+      ZCODE_SKIP_BUILD: "0"
+      ZCODE_SKIP_PREPARE: "0"
+      ZCODE_DESKTOP_DIST_DIR: dist
+      CSC_IDENTITY_AUTO_DISCOVERY: "false"
+      NODE_OPTIONS: --max-old-space-size=6144
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.14.0
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm -r --workspace-concurrency=2 --filter '!@zcode/desktop' run build
+      - name: Build the Windows x64 installer without provider or signing credentials
+        run: pnpm bundle:desktop -- --os win --arch x64
+      - name: Check the commit and install the exact candidate on this disposable Windows runner
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $meta = Get-Content -Raw 'packages/desktop/out/metadata/build-meta.json' | ConvertFrom-Json
+          if ($meta.buildCommitId -ne $env:GITHUB_SHA.Substring(0,8)) { throw 'Unexpected build commit' }
+          $file = Get-Item "packages/desktop/dist/ZCode Preview-$($meta.appVersion)-win-x64.exe"
+          $installRoot = Join-Path $env:RUNNER_TEMP 'PaySwap Acceptance\ZCode Preview'
+          $installer = Start-Process -FilePath $file.FullName -ArgumentList "/S /D=$installRoot" -Wait -PassThru
+          if ($installer.ExitCode -ne 0) { throw 'NSIS install failed' }
+          $resources = Join-Path $installRoot 'resources'
+          $setup = Join-Path $resources 'PaySwap-Setup.ps1'
+          $helper = Join-Path $resources 'payswap-broker-peer\payswap-broker-peer-helper.exe'
+          $expected = (Get-FileHash -LiteralPath 'packages/desktop/bundled-tools/win32-x64/payswap-broker-peer/payswap-broker-peer-helper.exe').Hash
+          if ((Get-FileHash $helper).Hash -ne $expected) { throw 'Bundled helper differs from build' }
+          if ((Get-FileHash $setup).Hash -ne (Get-FileHash 'packages/desktop/build/PaySwap-Setup.ps1').Hash) { throw 'Unexpected setup script' }
+          $wrongHashRefused = $false
+          try { & $setup -ExpectedHelperSha256 ('0' * 64) -Install } catch {
+            if ($_.Exception.Message -match 'Unexpected helper') { $wrongHashRefused = $true } else { throw }
+          }
+          if (-not $wrongHashRefused) { throw 'Wrong digest accepted' }
+          & $setup -ExpectedHelperSha256 $expected -Install
+          $alreadyInstalledRefused = $false
+          try { & $setup -ExpectedHelperSha256 $expected -Install } catch {
+            if ($_.Exception.Message -match 'Refusing to overwrite') { $alreadyInstalledRefused = $true } else { throw }
+          }
+          if (-not $alreadyInstalledRefused) { throw 'Second setup not refused' }
+          & $setup -ExpectedHelperSha256 $expected
+          $result = [ordered]@{
+            commit = $env:GITHUB_SHA
+            file = $file.Name
+            bytes = $file.Length
+            installerSha256 = (Get-FileHash $file.FullName).Hash
+            helperSha256 = $expected
+            setupSha256 = (Get-FileHash $setup).Hash
+            signature = (Get-AuthenticodeSignature $file.FullName).Status.ToString()
+          }
+          $result | ConvertTo-Json | Tee-Object -FilePath 'packages/desktop/dist/windows-preview.json'
+          Start-Process -FilePath (Join-Path $installRoot 'ZCode Preview.exe') | Out-Null
+          $deadline = [DateTime]::UtcNow.AddMinutes(2)
+          do {
+            $registered = Select-String -Quiet -LiteralPath 'C:\ProgramData\payswap\custodian-diag.log' -Pattern 'custodian:register-ok' -ErrorAction SilentlyContinue
+            if ($registered) { Write-Host 'Installed Preview registered with the protected service.'; break }
+            Start-Sleep -Seconds 2
+          } while ([DateTime]::UtcNow -lt $deadline)
+          if (-not $registered) { throw 'No installed-app registration observed' }
+      - name: Retain only the tested installer and its public digests
+        uses: actions/upload-artifact@v4
+        with:
+          name: payswap-windows-preview-${{ github.sha }}
+          path: |
+            packages/desktop/dist/ZCode Preview-*-win-x64.exe
+            packages/desktop/dist/windows-preview.json
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14

@@ -1473,13 +1473,39 @@ namespace PayswapBrokerPeerHelper
                 !string.IsNullOrWhiteSpace(parsed["--client-helper"])
                 ? parsed["--client-helper"]
                 : selfImage;
-            string userSid = WindowsIdentity.GetCurrent().User.Value;
-            Directory.CreateDirectory(CustodianProgramDataDir);
+            var identity = WindowsIdentity.GetCurrent();
+            if (!new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator))
+                throw new InvalidOperationException("svc-install-requires-admin");
+            image = Path.GetFullPath(image);
+            clientHelper = Path.GetFullPath(clientHelper);
+            if (!File.Exists(image) || !File.Exists(clientHelper) ||
+                !String.Equals(clientHelper, selfImage, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("svc-install-invalid-application");
+            // A fresh install cannot take ownership of an old user's service, endpoint or keys.
+            if (Directory.Exists(CustodianProgramDataDir) || File.Exists(CustodianProgramDataDir) ||
+                ServiceController.GetServices().Any(service => String.Equals(
+                    service.ServiceName, CustodianServiceName, StringComparison.OrdinalIgnoreCase)))
+                throw new InvalidOperationException("svc-install-existing-state");
+            string userSid = identity.User.Value;
+            var rootAcl = new DirectorySecurity();
+            rootAcl.SetAccessRuleProtection(true, false);
+            foreach (var sid in new IdentityReference[] {
+                new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null), IdentityAdministrators() })
+            {
+                rootAcl.AddAccessRule(new FileSystemAccessRule(sid, FileSystemRights.FullControl,
+                    InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit,
+                    PropagationFlags.None, AccessControlType.Allow));
+            }
+            rootAcl.AddAccessRule(new FileSystemAccessRule(identity.User,
+                FileSystemRights.ReadAndExecute, AccessControlType.Allow));
+            Directory.CreateDirectory(CustodianProgramDataDir, rootAcl);
+            if ((File.GetAttributes(CustodianProgramDataDir) & FileAttributes.ReparsePoint) != 0)
+                throw new InvalidOperationException("svc-install-invalid-root");
             // A4 服务二进制边界：复制到受保护目录（更新 = 覆盖复制），目录/文件 ACL
             // 显式收紧并当场验证（违者安装失败 —— 大声失败，不静默弱化）。
             Directory.CreateDirectory(CustodianServiceBinDir);
             HardenDirectorySystemAdminsOnly(CustodianServiceBinDir);
-            File.Copy(selfImage, CustodianServiceImage, true);
+            File.Copy(selfImage, CustodianServiceImage, false);
             HardenFileSystemAdminsOnly(CustodianServiceImage);
             if (!VerifyNoUserAccess(CustodianServiceImage))
                 throw new InvalidOperationException("svc-acl-verify-failed");
@@ -1490,6 +1516,8 @@ namespace PayswapBrokerPeerHelper
                 "\",\"serviceImage\":\"" + CustodianServiceImage.Replace("\\", "\\\\") + "\"}");
             HardenFileSystemAdminsOnly(CustodianConfigFile);
             string binPath = "\"" + CustodianServiceImage + "\" --svc-run --image \"" + image + "\"";
+            // sc.exe needs the embedded quotes preserved in its single binPath argument.
+            binPath = binPath.Replace("\"", "\\\"");
             RunSc("create " + CustodianServiceName + " binPath= \"" + binPath + "\" start= demand DisplayName= \"PaySwap Credential Custodian\"");
             RunSc("start " + CustodianServiceName);
             Console.Out.WriteLine("svc-install:ok");
@@ -1509,7 +1537,7 @@ namespace PayswapBrokerPeerHelper
 
         private static void RunSc(string arguments)
         {
-            var psi = new ProcessStartInfo("sc.exe", arguments);
+            var psi = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "sc.exe"), arguments);
             psi.UseShellExecute = false;
             psi.CreateNoWindow = true;
             var p = Process.Start(psi);
