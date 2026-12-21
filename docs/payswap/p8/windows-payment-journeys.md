@@ -64,6 +64,8 @@ Collect two separate results on the same build. The disposable Windows runner co
 
 The opt-in `[windows-upgrade]` check on the preview branch exercises an upgrade between two retained installers. Pin both sources and published digests. Require a fresh runner, both installer checks before installation, a single installation directory, distinct helper hashes, unchanged profile marker and binding, and a new app registration after upgrading. Never reuse a previous registration log line as proof. This test handles no credentials or payments. Update the pins together when either artifact expires.
 
+Before replacing the desktop executable, run `Get-ExecutionPolicy` and `Get-ExecutionPolicy -List` in the same elevated Windows PowerShell session that will run setup. Keep the policy unchanged. If that policy does not permit the reviewed setup package (for example, `Restricted` refuses script files), stop before installing Preview and obtain a supported, administrator-approved deployment route. A script signature alone does not allow execution under `Restricted`.
+
 1. For an upgrade, keep the previous verified installer and helper digest for recovery. Under the original Windows account, record About and the installed path. Quit Preview through the tray. Check the old bundled helper against its trusted manifest and the protected service digest. Stop on a mismatch, unknown provenance or an unresolved payment. Keep the profile, keys and original binding in place. Install the verified candidate in the **same directory**. Quit any automatically launched Preview before continuing.
 2. Use an elevated PowerShell under that same account. Verify the setup script with the digest shown in the successful run. Keep the execution policy unchanged.
 
