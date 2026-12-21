@@ -1,0 +1,100 @@
+﻿# Disposable Windows runner only. No merchant credentials or provider calls.
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory=$true)][string]$PreviousDirectory,
+    [Parameter(Mandatory=$true)][string]$CandidateDirectory
+)
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+$state = 'C:\ProgramData\payswap'
+$root = Join-Path $env:RUNNER_TEMP 'PaySwap existing installation\ZCode Preview'
+$profilePath = Join-Path $env:APPDATA 'ZCode Preview'
+$service = 'PayswapCustodianSvc'
+if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or
+    (Test-Path -LiteralPath $state) -or (Test-Path -LiteralPath $root) -or
+    (Test-Path -LiteralPath $profilePath) -or (Get-Service -Name $service -ErrorAction SilentlyContinue) -or
+    (Get-Process -Name 'ZCode Preview' -ErrorAction SilentlyContinue)) {
+    throw 'Requires an empty GitHub-hosted Windows runner.'
+}
+
+function Assert-Digest([string]$Path, [string]$Expected) {
+    if ((Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash -ne $Expected) {
+        throw 'File does not match the reviewed release digest.'
+    }
+}
+function Confirm-Release($Release) {
+    $info = Get-Content -LiteralPath (Join-Path $Release.Directory 'windows-preview.json') -Raw | ConvertFrom-Json
+    if ($info.commit -ne $Release.Commit -or $info.installerSha256 -ne $Release.Installer -or
+        $info.helperSha256 -ne $Release.Helper -or $info.setupSha256 -ne $Release.Setup -or
+        $info.file -ne 'ZCode Preview-3.17.2-win-x64.exe') { throw 'Wrong preview artifact.' }
+    Assert-Digest (Join-Path $Release.Directory $info.file) $Release.Installer
+}
+$previous = @{
+    Directory = $PreviousDirectory
+    Commit = 'd46600cfde5fb91d9c37ae8c97c477759d7e1c41'
+    Installer = 'CB7B0A8873C7D5C7FCB3F14313831A3FABC0BA606AC23583EE463CC3D8C04796'
+    Helper = 'C5FA13AE83F2C801D6F3B90E54E9990848FC277369A3C7BAE273ABB065F62DE3'
+    Setup = '34CC8648CA6748E56AD7CFED4C4AF6512979F1F91AE3739484DD158AA7961EEC'
+}
+$candidate = @{
+    Directory = $CandidateDirectory
+    Commit = '79a8dfc3891dcf4deefacd3447197bd2a19e9957'
+    Installer = 'ABFB610163CBBA89D324463BB544BA26E4F3FF3484C991422CE9118764A56DFE'
+    Helper = 'F5B04687B7076C99574CFA2F04D1494225509382489B5D8E7FD9FA5E08F32FEC'
+    Setup = 'DDA96082BB030D7C95614655E22E2A0BF1FF1D819A868690BD4E3AA058DC8381'
+}
+Confirm-Release $previous
+Confirm-Release $candidate
+if ($previous.Helper -eq $candidate.Helper) { throw 'Need two different helper versions.' }
+Write-Host 'Both retained installers match the reviewed builds.'
+
+$setup = Join-Path $root 'resources\PaySwap-Setup.ps1'
+$peer = Join-Path $root 'resources\payswap-broker-peer\payswap-broker-peer-helper.exe'
+$binary = Join-Path $state 'svc-bin\payswap-custodian-svc.exe'
+$config = Join-Path $state 'custodian-config.json'
+function Install-Preview($Release) {
+    $file = Join-Path $Release.Directory 'ZCode Preview-3.17.2-win-x64.exe'
+    $installer = Start-Process -FilePath $file -ArgumentList "/S /D=$root" -PassThru -Wait
+    if ($installer.ExitCode -ne 0) { throw 'NSIS installation failed.' }
+    Assert-Digest $setup $Release.Setup
+    Assert-Digest $peer $Release.Helper
+}
+Install-Preview $previous
+& $setup -ExpectedHelperSha256 $previous.Helper -Install
+Assert-Digest $binary $previous.Helper
+$configHash = (Get-FileHash -LiteralPath $config).Hash
+New-Item -ItemType Directory -Path $profilePath -Force | Out-Null
+$marker = Join-Path $profilePath 'payswap-upgrade-test.txt'
+[IO.File]::WriteAllText($marker, [Guid]::NewGuid().ToString('N'))
+$markerHash = (Get-FileHash -LiteralPath $marker).Hash
+
+# 同一安装目录原位更新。先核实 NSIS 未改动旧服务和用户数据，再执行受保护的服务升级。
+Install-Preview $candidate
+Assert-Digest $binary $previous.Helper
+Assert-Digest $config $configHash
+Assert-Digest $marker $markerHash
+& $setup -ExpectedHelperSha256 $candidate.Helper -Upgrade -ExpectedCurrentSha256 $previous.Helper
+& $setup -ExpectedHelperSha256 $candidate.Helper
+Assert-Digest $binary $candidate.Helper
+Assert-Digest $config $configHash
+Assert-Digest $marker $markerHash
+Write-Host 'In-place desktop and service upgrades preserved binding and profile marker.'
+
+# 只接受本次启动后新增且属于该进程的注册记录，禁止复用旧日志。
+$log = Join-Path $state 'custodian-diag.log'
+$oldLines = @(Get-Content -LiteralPath $log -ErrorAction SilentlyContinue).Count
+$app = Start-Process -FilePath (Join-Path $root 'ZCode Preview.exe') -PassThru
+$pattern = 'custodian:register-ok parent=' + $app.Id + '\b'
+$timer = [Diagnostics.Stopwatch]::StartNew()
+do {
+    if ($app.HasExited) { throw 'Upgraded Preview exited before registration.' }
+    $recent = Get-Content -LiteralPath $log -ErrorAction SilentlyContinue | Select-Object -Skip $oldLines
+    if ($recent -match $pattern) {
+        Assert-Digest $config $configHash
+        Assert-Digest $marker $markerHash
+        Write-Host 'New Preview process registered with the upgraded service. No signed-in payment attempted.'
+        return
+    }
+    Start-Sleep -Seconds 2
+} while ($timer.Elapsed.TotalMinutes -lt 2)
+throw 'No new registration for the upgraded Preview process.'

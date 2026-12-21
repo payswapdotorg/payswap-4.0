@@ -251,7 +251,8 @@ jobs:
   # 纪律套件 + macOS 平台套件 + peer-verification 的跨平台 fail-closed 行）；全量门禁
   # 仍在 ubuntu 的 gates job —— 两 job 互补，不是重复。
   gates-macos:
-    runs-on: macos-latest
+    # macos-latest 多次在分配主机之前取消。固定另一款 Apple Silicon 镜像，保留原生编译和全部平台断言。
+    runs-on: macos-15
     timeout-minutes: 45
     env:
       NODE_OPTIONS: --max-old-space-size=3072

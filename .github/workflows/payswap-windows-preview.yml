@@ -6,6 +6,33 @@ on:
 permissions:
   contents: read
 jobs:
+  installed-upgrade:
+    if: github.event_name == 'push' && contains(github.event.head_commit.message, '[windows-upgrade]')
+    runs-on: windows-latest
+    timeout-minutes: 12
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: payswap-windows-preview-d46600cfde5fb91d9c37ae8c97c477759d7e1c41
+          run-id: 50805044759
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/previous-preview
+      - uses: actions/download-artifact@v4
+        with:
+          name: payswap-windows-preview-79a8dfc3891dcf4deefacd3447197bd2a19e9957
+          run-id: 50851247853
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/candidate-preview
+      - name: Upgrade the installed application and service together and verify new registration
+        shell: pwsh
+        run: |
+          ./scripts/payswap/windows/test-installed-upgrade.ps1 -PreviousDirectory "$env:RUNNER_TEMP\previous-preview" -CandidateDirectory "$env:RUNNER_TEMP\candidate-preview"
   custodian-upgrade:
     if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[windows-preview]')
     runs-on: windows-latest
