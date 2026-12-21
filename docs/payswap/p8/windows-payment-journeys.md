@@ -58,12 +58,12 @@ Exit 0 means the supplied objects match the selected plan. Exit 1 indicates inva
 
 ### Fresh Windows x64 setup
 
-Use the candidate linked in the [P8 status register](../p0/10-roadmap.md#live-delivery-status--single-authoritative-register). A documentation update does not change the tested executable. The public Preview 2 release predates the fixes. An upgrade over an existing service cannot count as a fresh installation.
+Use the [P8 register](../p0/10-roadmap.md#live-delivery-status--single-authoritative-register) to select the successful **PaySwap Windows preview** run at the reviewed code revision. Check the artifact digest, commit, installer size, SHA-256 and signing status against the job output and `windows-preview.json`. This is an unsigned sandbox candidate. Public Preview 2 predates the fixes.
 
-The **PaySwap Windows preview** workflow builds without provider or signing credentials. Use a successful run at the exact reviewed commit. Check the installer size, SHA-256 and signing status in its job output against the downloaded bytes and `windows-preview.json`. The CI artifact is a test candidate. A CI registration check does not establish a signed-in account read.
+Collect two separate results on the same build. The disposable Windows runner covers clean provisioning, repeat-install refusal and app registration. Use the **current Windows PC** for the signed-in upgrade and payment. No local VM or reset is required. A first-time signed-in replay remains a separate observation. Never remove state to manufacture it.
 
-1. On an authorised clean Windows test machine, install the verified **ZCode Preview** candidate. Quit Preview including its tray icon. If a PaySwap service, state directory or previous credentials exist, leave them untouched. An existing profile cannot establish a clean install.
-2. Open elevated PowerShell under the **same Windows user**. Use the installed program directory containing `ZCode Preview.exe`. Use the digests printed by the reviewed workflow. Verify the script before executing it. Keep the machine’s execution policy unchanged.
+1. For an upgrade, keep the previous verified installer and helper digest for recovery. Under the original Windows account, record About and the installed path. Quit Preview through the tray. Check the old bundled helper against its trusted manifest and the protected service digest. Stop on a mismatch, unknown provenance or an unresolved payment. Keep the profile, keys and original binding in place. Install the verified candidate in the **same directory**. Quit any automatically launched Preview before continuing.
+2. Use an elevated PowerShell under that same account. Verify the setup script with the digest shown in the successful run. Keep the execution policy unchanged.
 
 ```powershell
 $root = Read-Host 'Installed ZCode Preview directory'
@@ -71,16 +71,17 @@ $setup = Join-Path $root 'resources\PaySwap-Setup.ps1'
 $scriptHash = Read-Host 'Reviewed setupSha256'
 $helperHash = Read-Host 'Reviewed helperSha256'
 if ((Get-FileHash -LiteralPath $setup -Algorithm SHA256).Hash -ne $scriptHash) { throw 'Wrong setup script' }
-& $setup -ExpectedHelperSha256 $helperHash -Install
+$previousHash = Read-Host 'Verified previous service SHA-256 recorded before upgrade'
+& $setup -ExpectedHelperSha256 $helperHash -Upgrade -ExpectedCurrentSha256 $previousHash
 & $setup -ExpectedHelperSha256 $helperHash
 ```
 
-3. Default mode verifies the CLI, plugin, manifest, service image, LocalSystem identity, bound user and executable paths. After a reboot use `-Start` with the same helper digest for a verified stopped service. A mismatch requires a separate review. Do not use `--svc-uninstall` to upgrade or repair a profile because it may delete credentials.
-   - **Upgrading an existing installation:** after installing the corrected application over the old one (user data untouched), run the same script with `-Upgrade` instead. It stops the service, backs up the service binary and binding config, swaps in the new helper, updates the binding, re-runs the full verification, and starts the service. On any failure it restores the backups (rollback) and reports the original error. Payment state and keys are never read or modified. Quit Preview (including the tray) first.
-   - **Evidence categories:** a clean-profile installation proven by CI covers fresh install and service registration; an upgraded existing machine covers signed-in upgrade compatibility and the end-to-end payment journey. Record them as separate evidence categories.
+3. Use `-Install` only on an empty machine with no service or state. Default mode verifies. After reboot use `-Start` for a matching stopped service. Never run `--svc-uninstall` to repair an upgrade. It may delete credentials.
+   - Setup owns the service image transition. It must refuse another account, path, command, untrusted service files, an unexpected previous digest, a transitional service or an active Preview before stopping anything. The binding file must remain byte-identical. Both running and stopped services are valid starting states.
+   - Stage and verify a private copy before switching. Hold one upgrade at a time. Verify the installed digest, original binding, running service and refreshed endpoint. Reapplying a matching build with its current digest must avoid a needless restart. A failed switch or startup must restore the previous image and original service state and report the failure. If rollback fails, preserve the recovery files and stop. Never remove custody data. The service rollback does not revert the desktop installer. Restore the previous verified desktop build in place before resuming on the previous helper.
 4. Relaunch Preview normally. Verify About, sign in using the regular app UI, opt in and connect the dedicated Stripe **test** merchant. Require the masked account, balance and activity. If the operator cannot sign in, record this checkpoint without requesting secrets in chat.
 5. Run the controls and ST01–ST08 below once for a separately authorised fresh case. Use the same proposal for duplicate testing while the session exists. Verify one Session create and zero additional writes after two status reads, a duplicate continuation, denial, opt-out and two restarts. A typed refusal for an expired proposal must never turn into a new intent. Exit Preview using **Quit** in the Windows tray and confirm the app processes exit normally. Leave the custodian running. Pay that same link on a separate device with no PaySwap installation and check the signed-out return page before reopening Preview. A second browser profile or manually stopping processes must be reported separately. Verify the original Session, PaymentIntent and captured Charge, one receipt for that operation and survival across both restarts. Record amounts and counts only.
-6. On a disposable test VM, disconnect the test merchant in the UI, quit, uninstall Preview via Windows Installed Apps and restore the clean test snapshot. The app uninstaller and machine-wide custodian are distinct. Never remove old service data to simulate a clean run.
+6. Leave the current machine, custodian and payment history intact. Capture the redacted evidence and restore the operator’s prior opt-in setting. Record any unavailable login, second device or sandbox authorisation explicitly.
 
 ### Code map
 

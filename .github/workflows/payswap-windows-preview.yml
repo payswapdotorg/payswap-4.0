@@ -6,7 +6,22 @@ on:
 permissions:
   contents: read
 jobs:
+  custodian-upgrade:
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[windows-preview]')
+    runs-on: windows-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.14.0
+      - name: Exercise real service upgrades and rollback on an empty Windows runner
+        shell: powershell
+        run: ./scripts/payswap/windows/test-custodian-upgrade.ps1
   packaged-preview:
+    needs: custodian-upgrade
     if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[windows-preview]')
     runs-on: windows-latest
     timeout-minutes: 60
@@ -76,6 +91,11 @@ jobs:
             if ($_.Exception.Message -match 'Refusing to overwrite') { $alreadyInstalledRefused = $true } else { throw }
           }
           if (-not $alreadyInstalledRefused) { throw 'Second setup not refused' }
+          $originalPid = (Get-CimInstance Win32_Service -Filter "Name='PayswapCustodianSvc'").ProcessId
+          & $setup -ExpectedHelperSha256 $expected -Upgrade -ExpectedCurrentSha256 $expected
+          if ((Get-CimInstance Win32_Service -Filter "Name='PayswapCustodianSvc'").ProcessId -ne $originalPid) {
+            throw 'Same-version upgrade restarted the service'
+          }
           & $setup -ExpectedHelperSha256 $expected
           $result = [ordered]@{
             commit = $env:GITHUB_SHA
