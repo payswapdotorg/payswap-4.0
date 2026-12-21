@@ -179,7 +179,7 @@ describe("Stripe write adapter — request mapping", () => {
       // J-FIX-17：providerRef 锚定 **session**（durable 权威对象 —— 独立 retrieve
       // 面读回；PI 是支付完成后的关联面，不冒充结算锚）。
       providerRef: { canonicalKind: "collection", providerObjectId: "cs_1" },
-      providerStatus: "open:unpaid",
+      providerStatus: "open",
     });
     expect(captured).toHaveLength(1);
     expect(captured[0]).toMatchObject({
@@ -790,7 +790,7 @@ describe("Stripe write adapter — request mapping", () => {
     expect(outcome).toMatchObject({
       kind: "submitted",
       providerRef: { canonicalKind: "collection", providerObjectId: "cs_1" },
-      providerStatus: "open:unpaid",
+      providerStatus: "open",
     });
     expect(captured).toHaveLength(1);
   });
