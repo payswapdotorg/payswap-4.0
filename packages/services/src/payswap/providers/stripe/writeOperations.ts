@@ -599,24 +599,18 @@ export function createStripeWriteAdapter(
         // 读回恢复半（§2B）可再提取。A catch around the notification alone leaves
         // the crash window open —— durable 绑定必须先于投递。
         let customerAction: PayswapCustomerNextAction | undefined;
-        if (isCheckoutSession &&
-            readString(body, "mode") === "payment" && readString(body, "status") === "open" &&
+        const binding: StripeCheckoutBinding = {
+          approvedAmount: command.amount,
+          idempotency_key: command.idempotencyKey,
+          operation_id: command.operationId,
+          leg_id: command.legId,
+          authorization_id: command.authorizationId,
+        };
+        if (isCheckoutSession && readString(body, "mode") === "payment" &&
             (body as { livemode?: unknown }).livemode === (command.environment === "live") &&
-            checkoutMetadataProblem(body, {
-              idempotency_key: command.idempotencyKey,
-              operation_id: command.operationId,
-              leg_id: command.legId,
-              authorization_id: command.authorizationId,
-            }) === null) {
+            checkoutMetadataProblem(body, binding) === null) {
           customerAction = prepareCheckoutCustomerAction({
-            responseBody: body,
-            environment: command.environment,
-            binding: {
-              idempotency_key: command.idempotencyKey,
-              operation_id: command.operationId,
-              leg_id: command.legId,
-              authorization_id: command.authorizationId,
-            },
+            responseBody: body, environment: command.environment, binding,
           }) ?? undefined;
         }
         return {

@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import {
   payswapFromMinorUnits,
+  payswapToMinorUnits,
   validatePayswapCustomerNextAction,
 } from "@zcode/shared/payswap";
 import type {
@@ -229,6 +230,7 @@ export function prepareCheckoutCustomerAction(input: {
   readonly environment: PayswapProviderSubmission["environment"];
   readonly binding: StripeCheckoutBinding;
 }): PayswapCustomerNextAction | null {
+  if (!matchesOpenCheckoutTerms(input.responseBody, input.binding)) return null;
   const faces = extractStripeCheckoutActionFaces(input.responseBody);
   if (!faces.ok) return null;
   let host: string;
@@ -266,7 +268,8 @@ export function prepareCheckoutCustomerAction(input: {
 function sessionExpiryIso(responseBody: unknown): string | undefined {
   if (typeof responseBody !== "object" || responseBody === null) return undefined;
   const value = (responseBody as Record<string, unknown>)["expires_at"];
-  if (typeof value !== "number" || !Number.isSafeInteger(value) || value <= 0) return undefined;
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value <= 0 ||
+      value > 8_640_000_000_000) return undefined;
   return new Date(value * 1000).toISOString();
 }
 export type StripeCheckoutActionFaces =
@@ -303,10 +306,27 @@ export function extractStripeCheckoutActionFaces(
 
 /** 身份和金额必须由同一条已认证的证据链给出；缺失不能按匹配处理。 */
 export interface StripeCheckoutBinding {
+  /** 来自宿主的已批准规划，绝不取自 Stripe metadata 或渲染器。 */
+  readonly approvedAmount: PayswapProviderSubmission["amount"];
   readonly idempotency_key: string;
   readonly operation_id: string;
   readonly leg_id: string;
   readonly authorization_id: string;
+}
+
+/** open 时就核准付款条件。仅在 paid 后对账会让客户先看到错价的支付入口。 */
+function matchesOpenCheckoutTerms(body: unknown, binding: StripeCheckoutBinding): boolean {
+  const expected = binding.approvedAmount;
+  if (!expected || !body || typeof body !== "object") return false;
+  const session = body as Record<string, unknown>;
+  const minor = payswapToMinorUnits(expected);
+  const total = session.amount_total;
+  const expiry = sessionExpiryIso(body);
+  return session.status === "open" && session.payment_status === "unpaid" &&
+    session.currency === expected.currency.toLowerCase() &&
+    minor.ok && typeof total === "number" && Number.isSafeInteger(total) &&
+    total > 0 && String(total) === minor.value &&
+    expiry !== undefined && Date.parse(expiry) > Date.now();
 }
 
 /** Report field names only. Never include actual or expected identifiers in a diagnostic. */
@@ -338,6 +358,10 @@ export async function verifyCheckoutSessionChain(
   const problem = checkoutMetadataProblem(body, binding);
   if (problem !== null) return unknown(problem);
   const base = classifyCheckoutSessionReadBack(body, ref, expectedLiveMode);
+  // 已有动作也必须失效，不能把错价 GET 记成仍可支付的 pending。
+  if (base.kind === "pending" && !matchesOpenCheckoutTerms(body, binding)) {
+    return unknown("Open Checkout Session terms missing, expired or inconsistent with approval");
+  }
   if (base.kind !== "settled") return base;
   const currency = field(body, "currency");
   const total = field(body, "amount_total");

@@ -87,9 +87,11 @@ export function PayswapCustomerActionHost(): React.ReactNode {
   const checkPayment = useCallback(
     async (actionId: string) => {
       try {
-        await platform?.payswapCheckCustomerPayment?.(actionId);
+        const result = await platform?.payswapCheckCustomerPayment?.(actionId);
+        return !!result && typeof result === "object" && "ok" in result && result.ok === true;
       } catch {
-        // 查询失败静默 —— 卡片保持现状，用户可再次点击。
+        // 只反馈检查未完成，不能将网络故障当作支付失败，也不暴露底层错误。
+        return false;
       }
     },
     [platform],
@@ -132,10 +134,11 @@ function PayswapCustomerActionBanner({
   nowMs: number;
   onOpen: (actionId: string) => void;
   onCopy: (actionId: string) => void;
-  onCheckPayment: (actionId: string) => void;
+  onCheckPayment: (actionId: string) => Promise<boolean>;
   onDismiss: () => void;
 }): React.ReactNode {
   const { intl } = useZCodeIntl();
+  const [checkState, setCheckState] = useState<"idle" | "checking" | "failed">("idle");
   const paid = payload.status === "paid";
   // J-MVP-15：settled + contradiction = under_review —— 收据扣发，操作员复核；
   // 卡面金额 = 观察到的结算金额（provider 权威面），永不展示请求值。
@@ -174,17 +177,27 @@ function PayswapCustomerActionBanner({
       <p className="mt-2 text-ui-sm font-semibold text-foreground">
         {payload.amount.value} {payload.amount.currency}
       </p>
+      {payload.status === "awaiting_payment" && checkState === "failed" && (
+        <p role="alert" className="mt-2 text-ui-sm text-foreground" data-testid="payswap-check-error">
+          {intl.formatMessage({ id: "payswap.customerAction.checkFailed" })}
+        </p>
+      )}
       {payload.status === "awaiting_payment" && (
-        <div className="mt-3 flex justify-end gap-2">
+        <div className="mt-3 flex flex-wrap justify-end gap-2">
           <Button
             type="button"
             variant="outline"
             data-testid="payswap-customer-action-check"
+            disabled={checkState === "checking"}
+            aria-busy={checkState === "checking"}
             onClick={() => {
-              onCheckPayment(payload.actionId);
+              setCheckState("checking");
+              void onCheckPayment(payload.actionId).then((ok) => setCheckState(ok ? "idle" : "failed"));
             }}
           >
-            {intl.formatMessage({ id: "payswap.customerAction.checkPayment" })}
+            {checkState === "checking"
+              ? intl.formatMessage({ id: "payswap.customerAction.checking" })
+              : intl.formatMessage({ id: "payswap.customerAction.checkPayment" })}
           </Button>
           <Button
             type="button"

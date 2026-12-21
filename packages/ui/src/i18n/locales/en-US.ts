@@ -1567,6 +1567,8 @@ const enUS: Record<string, string> = {
   "payswap.customerAction.copyLink": "Copy payment link",
   "payswap.customerAction.openCheckout": "Open checkout",
   "payswap.customerAction.dismiss": "Dismiss",
+  "payswap.customerAction.checking": "Checking…",
+  "payswap.customerAction.checkFailed": "Could not check this payment. Check again before sending another request.",
   "payswap.customerAction.checkPayment": "Check payment",
   "settings.payswap.title": "Payment connections",
   "payswap.connections.description":

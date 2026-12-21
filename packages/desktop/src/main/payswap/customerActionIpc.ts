@@ -12,7 +12,7 @@
  *   （`resolveUrl` 给出 expiresAt，本安装半对照注入时钟执法）—— renderer 的禁用
  *   按钮从来不是权威；过期 = typed `customer_action_expired`（不打开、不复制）。
  *   批准卡自身的过期与此无关（两套时效互不隶属）。
- * - **Check payment 单飞**：显式查询按 actionId 单飞 —— 并发点击共享同一次在途
+ * - **Check payment 单飞**：显式查询按已授权的操作键单飞 —— 并发点击共享同一次在途
  *   解析（对账读回），同一裁决收敛；完成后不缓存（新点击 = 新的权威读回）。
  *   查询故障 = typed `customer_action_check_failed`（绝不把内部错误泄漏进 renderer）。
  */
@@ -47,7 +47,8 @@ export interface PayswapCustomerActionIpcOptions {
   readonly openExternal: (url: string) => Promise<void>;
   readonly writeClipboard: (text: string) => void;
   /** 显式 Check payment 的 main 侧实现（属主过滤 + 作用域对账；由装配注入）。 */
-  readonly resolveCheck?: (event: IpcMainInvokeEvent, actionId: string) => Promise<PayswapCustomerActionCheckResolution>;
+  readonly resolveCheckKey?: (event: IpcMainInvokeEvent, actionId: string) => string | null;
+  readonly resolveCheck?: (key: string) => Promise<PayswapCustomerActionCheckResolution>;
   /** 注入时钟（默认 Date.now）—— 过期执法可测。 */
   readonly now?: () => number;
 }
@@ -67,7 +68,7 @@ export function installPayswapCustomerActionIpc(
     // 点击时刻过期复核（受信 host 内执法 —— renderer 输入永不信任）。
     if (resolution.expiresAt !== undefined) {
       const expiresAtMs = Date.parse(resolution.expiresAt);
-      if (Number.isFinite(expiresAtMs) && now() >= expiresAtMs) {
+      if (!Number.isFinite(expiresAtMs) || now() >= expiresAtMs) {
         return { ok: false, code: "customer_action_expired" };
       }
     }
@@ -100,25 +101,30 @@ export function installPayswapCustomerActionIpc(
       return { ok: true };
     },
   );
-  // 显式 Check payment：按 actionId 单飞（并发点击共享同一次在途对账）。
+  // 显式 Check payment：按已授权的操作键单飞（并发点击共享同一次在途对账）。
   const inFlightChecks = new Map<string, Promise<PayswapCustomerActionCheckResolution>>();
   options.ipcMain.handle(
     PAYSWAP_DESKTOP_CUSTOMER_ACTION_CHECK_CHANNEL,
-    (event, actionId: unknown): Promise<{ ok: boolean; code?: string; status?: string }> => {
-      if (options.resolveCheck === undefined || typeof actionId !== "string" || actionId === "") {
-        return Promise.resolve({ ok: false, code: "customer_action_check_unavailable" });
+    async (event, actionId: unknown): Promise<PayswapCustomerActionCheckResolution> => {
+      const { resolveCheckKey, resolveCheck } = options;
+      if (!resolveCheckKey || !resolveCheck || typeof actionId !== "string" || !actionId) {
+        return { ok: false, code: "customer_action_check_unavailable" };
       }
-      const existing = inFlightChecks.get(actionId);
-      if (existing !== undefined) return existing;
-      const check = options.resolveCheck(event, actionId).catch(() => ({
-        ok: false as const,
-        code: "customer_action_check_failed",
-      })).finally(() => {
-        // 完成即清除 —— 新的一次点击是新的权威读回（对账裁决可能已变化）。
-        if (inFlightChecks.get(actionId) === check) inFlightChecks.delete(actionId);
-      });
-      inFlightChecks.set(actionId, check);
-      return check;
+      const denied = { ok: false, code: "customer_action_owner_unresolved" } as const;
+      try {
+        // 共享的是同一操作的读回，不是第一个调用者的权限。等待期间可能切窗、重载或撤销。
+        const key = resolveCheckKey(event, actionId);
+        if (!key) return denied;
+        let pending = inFlightChecks.get(key);
+        if (!pending) {
+          pending = resolveCheck(key).finally(() => { inFlightChecks.delete(key); });
+          inFlightChecks.set(key, pending);
+        }
+        const result = await pending;
+        return resolveCheckKey(event, actionId) === key ? result : denied;
+      } catch {
+        return { ok: false, code: "customer_action_check_failed" };
+      }
     },
   );
   return {

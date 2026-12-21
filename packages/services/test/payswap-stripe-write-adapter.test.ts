@@ -179,7 +179,7 @@ describe("Stripe write adapter — request mapping", () => {
       // J-FIX-17：providerRef 锚定 **session**（durable 权威对象 —— 独立 retrieve
       // 面读回；PI 是支付完成后的关联面，不冒充结算锚）。
       providerRef: { canonicalKind: "collection", providerObjectId: "cs_1" },
-      providerStatus: "open",
+      providerStatus: "open:unpaid",
     });
     expect(captured).toHaveLength(1);
     expect(captured[0]).toMatchObject({
@@ -259,10 +259,9 @@ describe("Stripe write adapter — request mapping", () => {
             id: "cs_1", object: "checkout.session", mode: "payment", livemode: false,
             metadata: { operation_id: "stripe:collections.create:leg_1", authorization_id: "auth_1",
               leg_id: "leg_1", idempotency_key: KEY },
-            status: "open",
+            status: "open", payment_status: "unpaid", amount_total: 5000, currency: "usd", expires_at: 1893456000,
             url: "https://checkout.stripe.com/c/pay/cs_1",
             payment_intent: null,
-            expires_at: 1893456000,
           },
         },
       ],
@@ -310,7 +309,7 @@ describe("Stripe write adapter — request mapping", () => {
             id: "cs_1", object: "checkout.session", mode: "payment", livemode: false,
             metadata: { operation_id: "stripe:collections.create:leg_1", authorization_id: "auth_1",
               leg_id: "leg_1", idempotency_key: KEY },
-            status: "open",
+            status: "open", payment_status: "unpaid", amount_total: 5000, currency: "usd", expires_at: 1893456000,
             url: "https://checkout.stripe.com/c/pay/cs_1",
             payment_intent: null,
           },
@@ -342,7 +341,7 @@ describe("Stripe write adapter — request mapping", () => {
     const received: unknown[] = [];
     const { adapter } = adapterWith([{ status: 200, body: {
       id: "cs_1", object: "checkout.session", mode: "payment", livemode: false,
-      status: "open", metadata: {}, url: "https://checkout.stripe.com/c/pay/cs_1",
+      status: "open", payment_status: "unpaid", amount_total: 5000, currency: "usd", expires_at: 1893456000, metadata: {}, url: "https://checkout.stripe.com/c/pay/cs_1",
     } }], TEST_KEY, buildPayswapCheckoutReturnSuccessUrl(), {
       customerActionSink: async (action) => { received.push(action); },
     });
@@ -361,7 +360,7 @@ describe("Stripe write adapter — request mapping", () => {
             id: "cs_1", object: "checkout.session", mode: "payment", livemode: false,
             metadata: { operation_id: "stripe:collections.create:leg_1", authorization_id: "auth_1",
               leg_id: "leg_1", idempotency_key: KEY },
-            status: "open",
+            status: "open", payment_status: "unpaid", amount_total: 5000, currency: "usd", expires_at: 1893456000,
             url: "https://checkout.evil.example/c/pay/cs_1",
             payment_intent: null,
           },
@@ -399,7 +398,7 @@ describe("Stripe write adapter — request mapping", () => {
             id: "cs_1", object: "checkout.session", mode: "payment", livemode: false,
             metadata: { operation_id: "stripe:collections.create:leg_1", authorization_id: "auth_1",
               leg_id: "leg_1", idempotency_key: KEY },
-            status: "open",
+            status: "open", payment_status: "unpaid", amount_total: 5000, currency: "usd", expires_at: 1893456000,
             // Stripe 的 Session URL 可为 null（deferred PaymentIntent / 迟到渲染面）。
             url: null,
             payment_intent: null,
@@ -437,7 +436,7 @@ describe("Stripe write adapter — request mapping", () => {
           id: "cs_1", object: "checkout.session", mode: "payment", livemode: false,
           metadata: { operation_id: "stripe:collections.create:leg_1", authorization_id: "auth_1",
             leg_id: "leg_1", idempotency_key: KEY },
-          status: "open", url: null, payment_intent: null,
+          status: "open", payment_status: "unpaid", amount_total: 5000, currency: "usd", expires_at: 1893456000, url: null, payment_intent: null,
         },
       },
       {
@@ -446,10 +445,9 @@ describe("Stripe write adapter — request mapping", () => {
           id: "cs_1", object: "checkout.session", mode: "payment", livemode: false,
           metadata: { operation_id: "stripe:collections.create:leg_1", authorization_id: "auth_1",
             leg_id: "leg_1", idempotency_key: KEY },
-          status: "open",
+          status: "open", payment_status: "unpaid", amount_total: 5000, currency: "usd", expires_at: 1893456000,
           url: "https://checkout.stripe.com/c/pay/cs_1",
           payment_intent: null,
-          expires_at: 1893456000,
         },
       },
     ]);
@@ -463,6 +461,7 @@ describe("Stripe write adapter — request mapping", () => {
         providerAccountId: "acct_1Sandbox",
         environment: "sandbox" as const,
         checkout: {
+          approvedAmount: { value: "50.00", currency: "USD" },
           idempotency_key: KEY,
           operation_id: "stripe:collections.create:leg_1",
           leg_id: "leg_1",
@@ -485,7 +484,7 @@ describe("Stripe write adapter — request mapping", () => {
       providerRef: { canonicalKind: "collection", providerObjectId: "cs_1" },
     });
     // open Session = pending（结算判定不变），同时动作经 sink 恢复。
-    expect(restored).toMatchObject({ kind: "pending", providerStatus: "open" });
+    expect(restored).toMatchObject({ kind: "pending", providerStatus: "open:unpaid" });
     expect(transport.captured).toHaveLength(2);
     expect(transport.captured[1]).toMatchObject({
       url: "https://api.stripe.com/v1/checkout/sessions/cs_1?expand[0]=payment_intent",
@@ -509,7 +508,7 @@ describe("Stripe write adapter — request mapping", () => {
           id: "cs_1", object: "checkout.session", mode: "payment", livemode: false,
           metadata: { operation_id: "stripe:collections.create:leg_1", authorization_id: "auth_1",
             leg_id: "leg_1", idempotency_key: KEY },
-          status: "open",
+          status: "open", payment_status: "unpaid", amount_total: 5000, currency: "usd", expires_at: 1893456000,
           // 非允许表 host：恢复半必须拒绝（与创建同一张表）。
           url: "https://checkout.evil.example/c/pay/cs_1",
           payment_intent: null,
@@ -522,7 +521,7 @@ describe("Stripe write adapter — request mapping", () => {
           // 元数据换绑（他键注入）：恢复半必须拒绝。
           metadata: { operation_id: "stripe:collections.create:leg_1", authorization_id: "auth_1",
             leg_id: "leg_1", idempotency_key: "idem_forged_0000000000000000000000" },
-          status: "open",
+          status: "open", payment_status: "unpaid", amount_total: 5000, currency: "usd", expires_at: 1893456000,
           url: "https://checkout.stripe.com/c/pay/cs_1",
           payment_intent: null,
         },
@@ -538,6 +537,7 @@ describe("Stripe write adapter — request mapping", () => {
         providerAccountId: "acct_1Sandbox",
         environment: "sandbox" as const,
         checkout: {
+          approvedAmount: { value: "50.00", currency: "USD" },
           idempotency_key: KEY,
           operation_id: "stripe:collections.create:leg_1",
           leg_id: "leg_1",
@@ -562,13 +562,55 @@ describe("Stripe write adapter — request mapping", () => {
     idempotency_key: KEY, operation_id: "op_1", authorization_id: "auth_1", leg_id: "leg_1",
   };
 
+  it.each([
+    ["wrong total", { amount_total: 2400 }],
+    ["wrong currency", { currency: "eur" }],
+    ["missing amount", { amount_total: undefined }],
+    ["missing currency", { currency: undefined }],
+    ["string total", { amount_total: "2500" }],
+    ["fractional cents", { amount_total: 2500.5 }],
+    ["already paid", { payment_status: "paid" }],
+    ["expired", { expires_at: 1 }],
+    ["missing expiry", { expires_at: undefined }],
+    ["out-of-range expiry", { expires_at: Number.MAX_SAFE_INTEGER }],
+  ] as const)("withholds checkout on create and recovery for %s without discarding the Session", async (_reason, delta) => {
+    const command = submission({
+      operation: "collections.create", operationId: CHECKOUT_METADATA.operation_id,
+      captureMethod: "automatic", amount: { value: "25.00", currency: "USD" },
+    });
+    const observed = {
+      id: "cs_1", object: "checkout.session", mode: "payment", livemode: false,
+      metadata: CHECKOUT_METADATA, status: "open", payment_status: "unpaid",
+      amount_total: 2500, currency: "usd", expires_at: 1893456000,
+      url: "https://checkout.stripe.com/c/pay/cs_1", ...delta,
+    };
+    const delivered: unknown[] = [];
+    const { adapter, captured } = adapterWith([{ status: 200, body: observed }], TEST_KEY,
+      "https://return.example.test/complete", {
+        resolveAccount: () => ({
+          connectedAccountId: "conn_stripe_1", providerAccountId: "acct_1Sandbox", environment: "sandbox",
+          checkout: { ...CHECKOUT_METADATA, approvedAmount: command.amount },
+        }),
+        customerActionSink: (action) => { delivered.push(action); },
+      });
+    const outcome = await adapter.submit(command);
+    expect(outcome).toMatchObject({ kind: "submitted", providerRef: { providerObjectId: "cs_1" } });
+    expect(outcome).not.toHaveProperty("customerAction");
+    const result = await adapter.readBack({
+      idempotencyKey: KEY, providerRef: { canonicalKind: "collection", providerObjectId: "cs_1" },
+    });
+    expect(result.kind).toBe("unknown");
+    expect(delivered).toHaveLength(0);
+    expect(captured.map((call) => call.method)).toEqual(["POST", "GET"]);
+  });
+
   it("never falls back to a direct PaymentIntent read for a Checkout plan", async () => {
     const transport = fakeTransport([]);
     const adapter = createStripeWriteAdapter({
       apiClient: transport.client as never,
       resolveCredential: async () => TEST_KEY,
       resolveAccount: () => ({ connectedAccountId: "conn_1", providerAccountId: "acct_1QxWiring",
-        environment: "sandbox", checkout: CHECKOUT_METADATA }),
+        environment: "sandbox", checkout: { ...CHECKOUT_METADATA, approvedAmount: { value: "25.00", currency: "USD" } } }),
     });
     for (const providerObjectId of ["pi_9", "cs_", "cs_1?expand=customer"]) {
       const outcome = await adapter.readBack({
@@ -592,7 +634,7 @@ describe("Stripe write adapter — request mapping", () => {
         const adapter = createStripeWriteAdapter({
           apiClient: transport.client as never, resolveCredential: async () => TEST_KEY,
           resolveAccount: () => ({ connectedAccountId: "conn_1", providerAccountId: "acct_1QxWiring",
-            environment: "sandbox", checkout: CHECKOUT_METADATA }),
+            environment: "sandbox", checkout: { ...CHECKOUT_METADATA, approvedAmount: { value: "25.00", currency: "USD" } } }),
         });
         const outcome = await adapter.readBack({
           idempotencyKey: KEY, providerRef: { canonicalKind: "collection", providerObjectId: "cs_1" },
@@ -649,7 +691,7 @@ describe("Stripe write adapter — request mapping", () => {
       apiClient: transport.client as never,
       resolveCredential: async () => TEST_KEY,
       timeoutMs: 1000,
-      resolveAccount: () => ({ connectedAccountId: "conn_1", providerAccountId: "acct_1QxWiring", environment: "sandbox", checkout: CHECKOUT_METADATA }),
+      resolveAccount: () => ({ connectedAccountId: "conn_1", providerAccountId: "acct_1QxWiring", environment: "sandbox", checkout: { ...CHECKOUT_METADATA, approvedAmount: { value: "25.00", currency: "USD" } } }),
     });
     const outcome = await adapter.readBack({
       idempotencyKey: KEY,
@@ -680,7 +722,7 @@ describe("Stripe write adapter — request mapping", () => {
         apiClient: bad.client as never,
         resolveCredential: async () => TEST_KEY,
         resolveAccount: () => ({ connectedAccountId: "conn_1", providerAccountId: "acct_1QxWiring",
-          environment: "sandbox", checkout: CHECKOUT_METADATA }),
+          environment: "sandbox", checkout: { ...CHECKOUT_METADATA, approvedAmount: { value: "25.00", currency: "USD" } } }),
       }).readBack({ idempotencyKey: KEY, providerRef: { canonicalKind: "collection", providerObjectId: "cs_1" } });
       expect(result.kind, "hop " + hop + " " + Object.keys(delta).join(",")).toBe("unknown");
     }
@@ -697,11 +739,11 @@ describe("Stripe write adapter — request mapping", () => {
         apiClient: fakeTransport([{ status: 200, body }]).client as never,
         resolveCredential: async () => TEST_KEY,
         timeoutMs: 1000,
-        resolveAccount: () => ({ connectedAccountId: "conn_1", providerAccountId: "acct_1QxWiring", environment: "sandbox", checkout: CHECKOUT_METADATA }),
+        resolveAccount: () => ({ connectedAccountId: "conn_1", providerAccountId: "acct_1QxWiring", environment: "sandbox", checkout: { ...CHECKOUT_METADATA, approvedAmount: { value: "25.00", currency: "USD" } } }),
       });
     const openRef = { idempotencyKey: KEY, providerRef: { canonicalKind: "collection" as const, providerObjectId: "cs_1" } };
     const pending = await buildAdapter({
-      id: "cs_1", object: "checkout.session", mode: "payment", metadata: CHECKOUT_METADATA, status: "open", payment_status: "unpaid", livemode: false,
+      id: "cs_1", object: "checkout.session", mode: "payment", metadata: CHECKOUT_METADATA, status: "open", payment_status: "unpaid", currency: "usd", amount_total: 2500, expires_at: 1893456000, livemode: false,
     }).readBack(openRef);
     expect(pending).toMatchObject({ kind: "pending", providerStatus: "open:unpaid" });
 
@@ -748,7 +790,7 @@ describe("Stripe write adapter — request mapping", () => {
     expect(outcome).toMatchObject({
       kind: "submitted",
       providerRef: { canonicalKind: "collection", providerObjectId: "cs_1" },
-      providerStatus: "open",
+      providerStatus: "open:unpaid",
     });
     expect(captured).toHaveLength(1);
   });

@@ -1,3 +1,5 @@
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -363,7 +365,7 @@ describe("P8 §2A crash window — the acknowledged Checkout Session survives ac
         });
       },
     };
-    return { client, captured };
+    return { client, captured, openSession };
   }
 
   function stripeAdapter(
@@ -382,6 +384,7 @@ describe("P8 §2A crash window — the acknowledged Checkout Session survives ac
         ...(idempotencyKey === CS_KEY
           ? {
               checkout: {
+                approvedAmount: checkoutPlan().amount,
                 idempotency_key: CS_KEY,
                 operation_id: "stripe:collections.create:leg_1",
                 leg_id: "leg_1",
@@ -459,27 +462,52 @@ describe("P8 §2A crash window — the acknowledged Checkout Session survives ac
     reopened.close();
   });
 
-  it("fault: the process dies immediately after the dispatch record commits (no delivery, no evidence row) — restart still retrieves the same Session and never resubmits", async () => {
-    const { store, path } = freshDb();
-    const plans = createPayswapDurablePlannedOperationStoreAdapter({ faces: store, now: () => NOW });
-    const { client, captured } = checkoutTransport();
-    const { adapter, registry } = stripeAdapter(client, { deliverCustomerAction: () => undefined });
-    // 派发记录落库后进程立即死亡：动作投递与证据追加都不发生。
-    const legPort = legPortFor(adapter, plans);
-    plans.put(checkoutPlan());
-    const legOutcome = await legPort.submitLeg(checkoutLeg());
-    expect(legOutcome).toEqual({ kind: "submitted", providerRef: "cs_test_1" });
-
-    const { reopened, reopenedPlans } = reopenedStores(path);
-    // 证据账本为空（崩溃先于 saga 追加）—— 派发事实是唯一的定位源，且无矛盾引用。
+  it("recovers one acknowledged Session after the writer exits before delivery", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "payswap-crash-"));
+    dirs.push(dir);
+    const path = join(dir, "state.sqlite");
+    // 在真实派发事务提交后的第一个投递回调直接终止独立进程，不运行 close 或清理逻辑。
+    // 子进程只使用合成应答，不读取商户凭据，父进程第一次打开该文件时只能 GET 原会话。
+    const root = new URL("../src/payswap/", import.meta.url);
+    const writer = `
+      import { createPayswapDurableStateStore } from "${new URL("durableState.ts", root).href}";
+      import { createPayswapDurablePlannedOperationStoreAdapter } from "${new URL("durableStatePlannedOperations.ts", root).href}";
+      import { createPayswapProviderLegPort } from "${new URL("execution/p8ProviderLegPort.ts", root).href}";
+      import { createStripeWriteAdapter } from "${new URL("providers/stripe/writeOperations.ts", root).href}";
+      const [path, plan, leg, response] = JSON.parse(process.argv[1]);
+      const store = createPayswapDurableStateStore({databasePath: path});
+      const plans = createPayswapDurablePlannedOperationStoreAdapter({faces: store, now: () => new Date().toISOString()});
+      plans.put(plan);
+      let creates = 0;
+      const adapter = createStripeWriteAdapter({
+        apiClient: {request: async (_, init) => {
+          if (init.method !== "POST" || ++creates !== 1) process.exit(71);
+          return Response.json(response);
+        }},
+        collectionSuccessUrl: "https://return.example.test/complete",
+        resolveCredential: async () => ["sk", "test", "fixture", "0".repeat(24)].join("_"),
+      });
+      const port = createPayswapProviderLegPort({plans, adapter,
+        deliverCustomerAction: () => process.exit(creates === 1 ? 73 : 72)});
+      await port.submitLeg(leg);
+      process.exit(74);
+    `;
+    const { client, captured, openSession } = checkoutTransport();
+    const args = JSON.stringify([path, checkoutPlan(), checkoutLeg(), openSession]);
+    const code = await promisify(execFile)(process.execPath,
+      ["--import", "tsx", "--input-type=module", "--eval", writer, args],
+      { timeout: 25_000 }).then(() => 0, (error: NodeJS.ErrnoException & { stderr?: string }) => {
+        if (Number(error.code) !== 73) throw new Error(error.stderr || error.message);
+        return Number(error.code);
+      });
+    expect(code).toBe(73);
+    const { reopenedPlans } = reopenedStores(path);
+    const { registry } = stripeAdapter(client, {});
     const bridge = createPayswapProviderReadBackPort({
-      adapters: registry,
-      plans: reopenedPlans,
-      evidence: createPayswapExecutionEvidenceLedger(),
+      adapters: registry, plans: reopenedPlans, evidence: createPayswapExecutionEvidenceLedger(),
     });
-    const outcome = await bridge.readBackLeg({ idempotencyKey: CS_KEY });
-    expect(outcome).toMatchObject({ kind: "pending", note: "open:unpaid" });
-    expect(captured.filter((row) => row.method === "POST")).toHaveLength(1);
-    reopened.close();
-  });
+    expect(await bridge.readBackLeg({ idempotencyKey: CS_KEY })).toMatchObject({ kind: "pending" });
+    expect(captured).toEqual([{ method: "GET",
+      url: "https://api.stripe.com/v1/checkout/sessions/cs_test_1?expand[0]=payment_intent" }]);
+  }, 30_000);
 });

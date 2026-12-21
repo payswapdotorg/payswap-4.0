@@ -223,3 +223,22 @@ P8 wave I-b-1（control surface 桥 op + desktop 生产接线，2026-12-07）：
 recipient 证据恒自 durable resolveRecipientRecord —— 进程内注册表自生产路径退役；execution
 /journey 快照经注入读取面，缺席 = 诚实空，永不伪造 authorized）；身份违规抛出 reader_error，
 权威裁决（门拒绝 / 输入无效）= typed 值原值上网；face 时钟 = 运行时时钟。
+
+### Windows checkout recovery · 2026-12-21
+
+The saved plan owns the approved amount and currency. Stripe's authenticated create and open Session reads must match both before the desktop may offer checkout. Persist the original Session reference even when no link can be offered. Never promote a conflict to a new request. The host authorizes each check before joining and before returning. Coalesce only the provider read for the original operation. A revoked caller receives no status. The renderer owns transient progress and localized failure feedback. Only durable reconciliation determines the payment result.
+
+```mermaid
+sequenceDiagram
+    participant Card
+    participant Host
+    participant Ledger
+    participant Stripe
+    Card->>Host: Check payment
+    Host->>Ledger: Verify owner, consent and operation
+    Host->>Stripe: Join or start original Session GET
+    Stripe-->>Host: Provider observation
+    Host->>Ledger: Verify terms and record verdict
+    Host->>Ledger: Recheck current caller access
+    Host-->>Card: Authorized update or refusal
+```

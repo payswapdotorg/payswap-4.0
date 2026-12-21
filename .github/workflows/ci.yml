@@ -218,6 +218,9 @@ jobs:
           packages/services/test/payswap-p8-write-capability-negative.test.ts
           packages/desktop/test/payswap-custodian-authority-describe.test.ts
           packages/services/test/payswap-stripe-write-adapter.test.ts
+          packages/services/test/payswap-p8-durable-planned-operations.test.ts
+          packages/services/test/payswap-p8-provider-leg-port.test.ts
+          packages/desktop/test/payswap-customer-action-ipc.test.ts
           packages/services/test/payswap-p8-read-back-port.test.ts
           packages/services/test/payswap-p8i-control-surface.test.ts
           packages/desktop/test/payswap-checkout-return-protocol.test.ts

@@ -68,6 +68,7 @@ function submission(overrides: Partial<PayswapProviderSubmission> = {}): Payswap
           if (key !== KEY) return key.startsWith("p8live_") ? slot() : null;
           const plan = submission();
           return { ...slot(), checkout: {
+            approvedAmount: plan.amount,
             idempotency_key: key, operation_id: plan.operationId,
             leg_id: plan.legId, authorization_id: plan.authorizationId,
           } };

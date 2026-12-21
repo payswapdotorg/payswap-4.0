@@ -92,6 +92,7 @@ describe("customer action IPC — explicit Check payment (single-flight, zero pr
       resolveUrl: () => ({ ok: false as const, code: "customer_action_owner_unresolved" }),
       openExternal: async () => {},
       writeClipboard: () => {},
+      resolveCheckKey: (_event, actionId) => actionId,
       resolveCheck: async () => {
         checks += 1;
         await new Promise((resolve) => setTimeout(resolve, 10));
@@ -119,7 +120,8 @@ describe("customer action IPC — explicit Check payment (single-flight, zero pr
       resolveUrl: () => ({ ok: false as const, code: "customer_action_owner_unresolved" }),
       openExternal: async () => {},
       writeClipboard: () => {},
-      resolveCheck: async (_event, actionId) => {
+      resolveCheckKey: (_event, actionId) => actionId,
+      resolveCheck: async (actionId) => {
         checked.push(String(actionId));
         return { ok: true as const, status: "awaiting_payment" as const };
       },
@@ -129,6 +131,36 @@ describe("customer action IPC — explicit Check payment (single-flight, zero pr
     expect(checked.sort()).toEqual(["a-1", "a-2"]);
   });
 
+  it("rechecks every caller before joining and after consent changes during a check", async () => {
+    const ipc = fakeIpcMain();
+    let allowed = true;
+    let reads = 0;
+    let release!: () => void;
+    const waiting = new Promise<void>((resolve) => { release = resolve; });
+    installPayswapCustomerActionIpc({
+      ipcMain: ipc,
+      resolveUrl: () => ({ ok: false, code: "unused" }),
+      openExternal: async () => {},
+      writeClipboard: () => {},
+      resolveCheckKey: (event) => allowed && event.sender.id === EVENT.sender.id ? "owned" : null,
+      resolveCheck: async () => {
+        reads++;
+        await waiting;
+        return { ok: true, status: "paid" };
+      },
+    });
+    const check = ipc.handlers.get(PAYSWAP_DESKTOP_CUSTOMER_ACTION_CHECK_CHANNEL)!;
+    const owner = check(EVENT, "action-1");
+    const foreign = check({ sender: { id: 10 } }, "action-1");
+    allowed = false;
+    const revoked = check(EVENT, "action-1");
+    release();
+    for (const result of await Promise.all([owner, foreign, revoked])) {
+      expect(result).toEqual({ ok: false, code: "customer_action_owner_unresolved" });
+    }
+    expect(reads).toBe(1);
+  });
+
   it("a failing check answers typed without leaking the error", async () => {
     const ipc = fakeIpcMain();
     installPayswapCustomerActionIpc({
@@ -136,6 +168,7 @@ describe("customer action IPC — explicit Check payment (single-flight, zero pr
       resolveUrl: () => ({ ok: false as const, code: "customer_action_owner_unresolved" }),
       openExternal: async () => {},
       writeClipboard: () => {},
+      resolveCheckKey: (_event, actionId) => actionId,
       resolveCheck: async () => {
         throw new Error("reconciliation ledger failure");
       },

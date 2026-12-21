@@ -493,8 +493,9 @@ describe("P1.8 D12.7：PaySwap 桌面批准通道真实窗口臂", () => {
           const access = await second.webContents.executeJavaScript(`
             Promise.all([window.zcode.payswapListCustomerActions(),
               window.zcode.payswapOpenCheckoutLink('unowned'),
-              window.zcode.payswapCopyCheckoutLink('unowned')])
-              .then(([list, open, copy]) => [list.payloads.length, open.ok, copy.ok])
+              window.zcode.payswapCopyCheckoutLink('unowned'),
+              window.zcode.payswapCheckCustomerPayment('unowned')])
+              .then(([list, open, copy, check]) => [list.payloads.length, open.ok, copy.ok, check.ok, check.status === undefined])
           `);
           return { rows, access };
         } finally {
@@ -510,7 +511,7 @@ describe("P1.8 D12.7：PaySwap 桌面批准通道真实窗口臂", () => {
     for (const row of results.rows) {
       expect(row).toEqual({ ownerSaw: true, otherSaw: false, rejected: "sender_rejected", accepted: "denied" });
     }
-    expect(results.access).toEqual([0, false, false]);
+    expect(results.access).toEqual([0, false, false, false, true]);
     expect(await grantCount()).toBe(before);
     await waitForCardCount(0);
   });

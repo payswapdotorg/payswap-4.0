@@ -2392,13 +2392,14 @@ app.whenReady().then(async () => {
     // （onlyKey 作用域到该操作）做权威读回，随后刷新受信投影。并发点击由安装半
     // 单飞收敛；查询零 provider 写（读回是 GET 面）。收据卡（无 durable 动作行）
     // 与他窗卡片一律 typed 拒绝。
-    resolveCheck: async (event, actionId) => {
-      const card = actionsFor(event).find((row) => row.actionId === actionId);
-      if (card === undefined) return { ok: false, code: "customer_action_owner_unresolved" };
+    // 每个调用者在加入共享读回之前和返回之前都走当前属主、主框架和授权裁决。
+    resolveCheckKey: (event, actionId) => {
+      if (!actionsFor(event).some((card) => card.actionId === actionId)) return null;
       const state = payswapConnectionsInstallation.runtime.durableState;
-      const record = state.customerActions.lookup(actionId);
-      if (record === null) return { ok: false, code: "customer_action_owner_unresolved" };
-      const key = record.idempotencyKey;
+      return state.customerActions.lookup(actionId)?.idempotencyKey ?? null;
+    },
+    resolveCheck: async (key) => {
+      const state = payswapConnectionsInstallation.runtime.durableState;
       const reconciliation = await state.reconcileExecution({
         readBack: createPayswapProviderReadBackPort({
           adapters: buildPayswapWriteAdapterRegistry(),
@@ -2494,6 +2495,7 @@ app.whenReady().then(async () => {
           return {
             ...account,
             checkout: {
+              approvedAmount: plan.amount,
               idempotency_key: plan.idempotencyKey,
               operation_id: plan.operationId,
               leg_id: plan.legId,
