@@ -251,8 +251,9 @@ jobs:
   # 纪律套件 + macOS 平台套件 + peer-verification 的跨平台 fail-closed 行）；全量门禁
   # 仍在 ubuntu 的 gates job —— 两 job 互补，不是重复。
   gates-macos:
-    # macos-latest 多次在分配主机之前取消。固定另一款 Apple Silicon 镜像，保留原生编译和全部平台断言。
-    runs-on: macos-15
+    # GitHub 提示 arm64 容量不足，任务在主机分配前反复取消（run 50851262421）。
+    # 保留 macOS 26 和原生编译、内核及权限检查，改用标准 Intel 主机。
+    runs-on: macos-26-intel
     timeout-minutes: 45
     env:
       NODE_OPTIONS: --max-old-space-size=3072
