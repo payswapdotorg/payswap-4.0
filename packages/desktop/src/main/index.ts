@@ -51,7 +51,7 @@ import {
   shell,
   webContents,
 } from "electron";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type { UtilityProcess as ElectronUtilityProcess } from "electron";
 import { spawn } from "node:child_process";
 import { join, resolve } from "node:path";
@@ -316,6 +316,7 @@ import { createStripeWriteAdapter, CUSTODIAN_SECRET_MARKER } from "@zcode/servic
 import { createStripeWriteCustodianApiClient } from "./payswap/stripeWriteCustodianTransport.js";
 import {
   buildPayswapCustomerActionCardPayload,
+  buildPayswapCustomerActionReceiptPayload,
   PAYSWAP_DESKTOP_CUSTOMER_ACTION_CHANNEL,
   PAYSWAP_LOCAL_DESKTOP_PRINCIPAL_ID,
 } from "@zcode/shared/payswap";
@@ -326,6 +327,7 @@ import {
 } from "./payswap/customerActionIpc.js";
 import { PAYSWAP_DESKTOP_CUSTOMER_ACTION_LIST_CHANNEL } from "@zcode/shared/payswap";
 import { projectPayswapCustomerActionStartupBanners } from "./payswap/customerActionPush.js";
+import { recordedPayswapOutcomes } from "./payswap/recordedOutcome.js";
 import { buildPayswapReaderBridgeSpawnOptions } from "./payswap/readerBridgeSpawnOptions.js";
 // J-FIX-16（§4 首收款 host 落地面）：Checkout 托管页支付完成后的 app 落点 ——
 // scheme privileged 注册并入下方同一次调用；ready 后安装 handler；
@@ -2336,6 +2338,12 @@ app.whenReady().then(async () => {
       });
     }
   }
+  // handoff 2026-12-21 §2B：收据标识由幂等键确定性派生（sha256 → uuid 形状）——
+  // 无动作行的 paid 收据跨重启仍是同一张卡（键控去重/消除都成立）。
+  function mintPayswapReceiptId(idempotencyKey: string): string {
+    const hex = createHash("sha256").update(`payswap-receipt:${idempotencyKey}`).digest("hex").slice(0, 32);
+    return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`;
+  }
   function actionsFor(event: Electron.IpcMainInvokeEvent) {
     const sender = event.sender;
     if (sender.isDestroyed() || !event.senderFrame || event.senderFrame !== sender.mainFrame ||
@@ -2349,6 +2357,8 @@ app.whenReady().then(async () => {
       },
       listActions: (key) => state.customerActions.list(key),
       buildPayload: buildPayswapCustomerActionCardPayload,
+      buildReceiptPayload: buildPayswapCustomerActionReceiptPayload,
+      mintReceiptId: mintPayswapReceiptId,
     });
   }
   ipcMain.handle(PAYSWAP_DESKTOP_CUSTOMER_ACTION_LIST_CHANNEL, (event) => {
@@ -2361,12 +2371,71 @@ app.whenReady().then(async () => {
   });
   installPayswapCustomerActionIpc({
     ipcMain,
-    resolveUrl: (event, actionId) => actionsFor(event).find((card) =>
-      card.actionId === actionId && card.status === "awaiting_payment")?.openUrl,
+    // §2C：点击时刻裁决在受信 host 内执法 —— 属主过滤（actionsFor）、awaiting 态、
+    // Session 过期（安装半对照注入时钟复核）与 HTTPS 允许表；renderer 的禁用按钮
+    // 从来不是权威。找不到卡/非 awaiting 与旧语义一致答 not_allowed（不泄漏存在性）。
+    resolveUrl: (event, actionId) => {
+      const card = actionsFor(event).find((row) =>
+        row.actionId === actionId && row.status === "awaiting_payment");
+      if (card === undefined || card.openUrl === undefined) {
+        return { ok: false, code: "customer_action_url_not_allowed" };
+      }
+      return {
+        ok: true,
+        url: card.openUrl,
+        ...(card.expiresAt !== undefined ? { expiresAt: card.expiresAt } : {}),
+      };
+    },
     openExternal: payswapCustomerActionSystemPort.openExternal,
     writeClipboard: payswapCustomerActionSystemPort.writeClipboard,
+    // §2C：显式 Check payment —— 同一属主裁决定位卡片，经既有 reconciliation 路径
+    // （onlyKey 作用域到该操作）做权威读回，随后刷新受信投影。并发点击由安装半
+    // 单飞收敛；查询零 provider 写（读回是 GET 面）。收据卡（无 durable 动作行）
+    // 与他窗卡片一律 typed 拒绝。
+    resolveCheck: async (event, actionId) => {
+      const card = actionsFor(event).find((row) => row.actionId === actionId);
+      if (card === undefined) return { ok: false, code: "customer_action_owner_unresolved" };
+      const state = payswapConnectionsInstallation.runtime.durableState;
+      const record = state.customerActions.lookup(actionId);
+      if (record === null) return { ok: false, code: "customer_action_owner_unresolved" };
+      const key = record.idempotencyKey;
+      const reconciliation = await state.reconcileExecution({
+        readBack: createPayswapProviderReadBackPort({
+          adapters: buildPayswapWriteAdapterRegistry(),
+          plans: state.plannedOperations,
+          evidence: state.evidence,
+        }),
+        now: new Date().toISOString(),
+        onlyKey: key,
+      });
+      if (reconciliation.kind === "refused") {
+        return { ok: false, code: reconciliation.code };
+      }
+      refreshPaymentWindows();
+      const result = recordedPayswapOutcomes(state.evidence.records()).get(key);
+      const status = result === undefined || result.status === "pending_at_provider"
+        ? "awaiting_payment"
+        : result.status === "settled" ? "paid" : "under_review";
+      return { ok: true, status };
+    },
   });
 
+  // J-MVP-2（Fix B）+ J-MVP-3（Fix D）+ handoff 2026-12-21 §2A/§2B：customer 动作的
+  // 唯一投递半（提交路径经腿端口在派发事实入册后调用；读回恢复半以容器化故障调用）。
+  const payswapDeliverCustomerAction = (
+    action: import("@zcode/shared/payswap").PayswapCustomerNextAction,
+  ): void => {
+    const state = payswapConnectionsInstallation.runtime.durableState;
+    // 同键去重（INSERT-only 表 —— 重复读/重复投递绝不铸第二行动作）。
+    const key = action.operationRef?.idempotencyKey;
+    if (typeof key === "string" && state.customerActions.list(key).length > 0) return;
+    const put = state.customerActions.put({
+      action,
+      createdAt: new Date().toISOString(),
+    });
+    if (put.status !== "recorded") return;
+    refreshPaymentWindows();
+  };
   // J-MVP-2（Fix B）+ J-MVP-3（Fix D）：Stripe 写适配层的生产注册表（写宿主链与
   // 启动对账共用同一构造 —— 恰一注册面）。
   const buildPayswapWriteAdapterRegistry = () => {
@@ -2432,20 +2501,14 @@ app.whenReady().then(async () => {
             },
           };
         },
-        // J-FIX-19/§2 + J-MVP-3（Fix D）：customer 动作的 durable 持久化半（0007
-        // 迁移）+ 受信投影推送 —— provider 产生的 checkout 动作（validate 过的
-        // closed record）按幂等键锚定入表，并立即呈现在受信主窗口（「等待支付」
-        // 卡，Open checkout / Copy payment link）。URL 永不进 agent 面（wire 只带
-        // actionId）。持久化故障绝不放大提交（adapter 的 sink 法则：抛错 = 动作未
-        // 持久化，提交照常）；推送失败静默（重启投影可重建）。
-        customerActionSink: (action) => {
-          const put = payswapConnectionsInstallation.runtime.durableState.customerActions.put({
-            action,
-            createdAt: new Date().toISOString(),
-          });
-          if (put.status !== "recorded") return;
-          refreshPaymentWindows();
-        },
+        // J-FIX-19/§2 + J-MVP-3（Fix D）+ handoff 2026-12-21 §2A/§2B：customer 动作的
+        // durable 持久化半（0007 迁移）+ 受信投影推送 —— validate 过的 closed record
+        // 按幂等键锚定入表（同键去重：创建投递半与读回恢复半共用本 sink，重复读绝不
+        // 铸第二行），并立即呈现在受信主窗口。URL 永不进 agent 面（wire 只带 actionId）。
+        // 推送失败静默（重启投影可重建）。本 sink 只在腿端口的派发事实入册之后被
+        // 调用（提交路径），或被读回恢复半以容器化故障调用 —— 持久化故障绝不放大
+        // 提交/读回答案。
+        customerActionSink: payswapDeliverCustomerAction,
       }),
     );
     return registry;
@@ -2484,6 +2547,9 @@ app.whenReady().then(async () => {
       grantLedger: () => payswapApprovalRegistration.host.grantLedger(),
       approvalProposals: () => payswapApprovalRegistration.host.proposals(),
       resolveAdapterRegistry: buildPayswapWriteAdapterRegistry,
+      // handoff 2026-12-21 §2A：腿端口的动作投递半 —— 派发事实 durable 入册之后才
+      // 调用（腿端口法则）；与 adapter 读回恢复半共用同一 sink（恰一投递路径）。
+      deliverCustomerAction: payswapDeliverCustomerAction,
       resolveConnectionFacts: async (connectionId) => {
         const service = (await payswapConnectionsInstallation.runtime.getRuntime()).accountService;
         const projections = await service.listConnections();

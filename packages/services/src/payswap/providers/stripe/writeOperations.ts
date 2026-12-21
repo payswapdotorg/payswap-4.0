@@ -37,9 +37,9 @@ import {
   READ_BACK_PATHS,
   checkoutMetadataProblem,
   classifyReadBack,
-  emitCheckoutCustomerAction,
+  prepareCheckoutCustomerAction,
+  readBackCheckoutSession,
   type StripeCheckoutBinding,
-  verifyCheckoutSessionChain,
   readString,
 } from "./stripeReadBackFaces.js";
 import type { PayswapCustomerNextAction } from "@zcode/shared/payswap";
@@ -592,7 +592,14 @@ export function createStripeWriteAdapter(
         }
         // Retain the genuine Session reference for reconciliation even if the
         // response cannot yet establish ownership of its payer URL.
-        if (isCheckoutSession && dependencies.customerActionSink &&
+        // P8 Windows TL handoff 2026-12-21 §2A：已 validate 的动作**附着在结局上**，
+        // 绝不在 submit 内直投 sink —— 动作存储/窗口通知是可选半，其故障（插入失败 /
+        // 抛错 / 进程死亡）不能改写已收悉结局，更不能丢掉唯一能定位本次收款的
+        // Session 引用。腿端口在派发事实 durable 入册**之后**才投递；动作缺席时
+        // 读回恢复半（§2B）可再提取。A catch around the notification alone leaves
+        // the crash window open —— durable 绑定必须先于投递。
+        let customerAction: PayswapCustomerNextAction | undefined;
+        if (isCheckoutSession &&
             readString(body, "mode") === "payment" && readString(body, "status") === "open" &&
             (body as { livemode?: unknown }).livemode === (command.environment === "live") &&
             checkoutMetadataProblem(body, {
@@ -601,7 +608,16 @@ export function createStripeWriteAdapter(
               leg_id: command.legId,
               authorization_id: command.authorizationId,
             }) === null) {
-          await emitCheckoutCustomerAction(body, command, dependencies.customerActionSink);
+          customerAction = prepareCheckoutCustomerAction({
+            responseBody: body,
+            environment: command.environment,
+            binding: {
+              idempotency_key: command.idempotencyKey,
+              operation_id: command.operationId,
+              leg_id: command.legId,
+              authorization_id: command.authorizationId,
+            },
+          }) ?? undefined;
         }
         return {
           kind: "submitted",
@@ -611,6 +627,7 @@ export function createStripeWriteAdapter(
           },
           providerStatus: readString(body, "status") ?? "created",
           acknowledgedAt: new Date().toISOString(),
+          ...(customerAction === undefined ? {} : { customerAction }),
         };
       }
 
@@ -745,24 +762,30 @@ export function createStripeWriteAdapter(
       }
       if (isCheckoutRef && checkout) {
         // J-FIX-17：session 读回 = 权威分类面（重定向永不关闭支付 —— 结算/在途/
-        // 过期只由本读回答）。动作的持久化单一来源 = create 应答（携带完整操作
-        // 绑定 —— 读回 ref 无 operationId，绝不编造）。
-        // J-MVP-17（架构裁定 2026-12-20）：paid 主张再过 Session → PaymentIntent
-        // → Charge 全链验证（PI succeeded + amount_received 对齐 + Charge
-        // captured/paid）—— 同凭据同 transport 的 GET 面逐跳核实，任一跳不符 =
-        // unknown（诚实未证，收据永不骑在未核实的 paid 主张上）。
-        return verifyCheckoutSessionChain(body, ref.providerRef, slot.environment === "live", checkout, async (path) => {
-          const r = await apiClient.request(`${apiBase}${path}`, {
-            method: "GET",
-            headers,
-            timeoutMs,
-          });
-          if (!r.ok) return { ok: false, body: null };
-          try {
-            return { ok: true, body: await r.json() };
-          } catch {
-            return { ok: false, body: null };
-          }
+        // 过期只由本读回答）。J-MVP-17（架构裁定 2026-12-20）：paid 主张再过
+        // Session → PaymentIntent → Charge 全链验证。§2B 恢复半：已验证、仍开放的
+        // Session 在权威 GET 上重新铸发受保护动作（同一 validate 半；host sink 的
+        // 同键幂等半负责去重；恢复故障被容器接住 —— 法则全文住 stripeReadBackFaces
+        // 的 readBackCheckoutSession，本切片仅为 max-file-lines 门）。
+        return readBackCheckoutSession({
+          body,
+          ref: ref.providerRef,
+          environment: slot.environment,
+          binding: checkout,
+          getObject: async (path) => {
+            const r = await apiClient.request(`${apiBase}${path}`, {
+              method: "GET",
+              headers,
+              timeoutMs,
+            });
+            if (!r.ok) return { ok: false, body: null };
+            try {
+              return { ok: true, body: await r.json() };
+            } catch {
+              return { ok: false, body: null };
+            }
+          },
+          restoreSink: dependencies.customerActionSink ?? null,
         });
       }
       return classifyReadBack(ref.providerRef.canonicalKind, body, ref.providerRef);

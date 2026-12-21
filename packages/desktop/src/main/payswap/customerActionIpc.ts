@@ -1,27 +1,55 @@
 /**
- * PaySwap **J-MVP-3**（Fix D）—— customer 动作 open/copy 通道的 Electron main
+ * PaySwap **J-MVP-3**（Fix D）—— customer 动作 open/copy/check 通道的 Electron main
  * 接线（approvalIpc 同模式：结构化透传，判定在 main）。
  *
  * 法则：renderer 只提交动作标识，main 从属主账本重新解析 URL —— 每次调用现走 shared 允许表裁决
  * （https + 全等 host）；非法 = typed 拒绝（不打开、不复制、不投影）。open 用
  * `shell.openExternal`（系统浏览器 —— 支付可与本机无关）；copy 用 Electron
  * clipboard（user gesture 的结构化等价面）。
+ *
+ * P8 Windows TL handoff 2026-12-21 §2C：
+ * - **点击时刻过期复核**：受信 host 在每次 open/copy 调用时复核 Session 过期
+ *   （`resolveUrl` 给出 expiresAt，本安装半对照注入时钟执法）—— renderer 的禁用
+ *   按钮从来不是权威；过期 = typed `customer_action_expired`（不打开、不复制）。
+ *   批准卡自身的过期与此无关（两套时效互不隶属）。
+ * - **Check payment 单飞**：显式查询按 actionId 单飞 —— 并发点击共享同一次在途
+ *   解析（对账读回），同一裁决收敛；完成后不缓存（新点击 = 新的权威读回）。
+ *   查询故障 = typed `customer_action_check_failed`（绝不把内部错误泄漏进 renderer）。
  */
 
 import { clipboard, shell, type IpcMain, type IpcMainInvokeEvent } from "electron";
 import {
+  PAYSWAP_DESKTOP_CUSTOMER_ACTION_CHECK_CHANNEL,
   PAYSWAP_DESKTOP_CUSTOMER_ACTION_COPY_CHANNEL,
   PAYSWAP_DESKTOP_CUSTOMER_ACTION_OPEN_CHANNEL,
   payswapCustomerActionLinkAllowed,
 } from "@zcode/shared/payswap";
 
-export { PAYSWAP_DESKTOP_CUSTOMER_ACTION_COPY_CHANNEL, PAYSWAP_DESKTOP_CUSTOMER_ACTION_OPEN_CHANNEL };
+export {
+  PAYSWAP_DESKTOP_CUSTOMER_ACTION_CHECK_CHANNEL,
+  PAYSWAP_DESKTOP_CUSTOMER_ACTION_COPY_CHANNEL,
+  PAYSWAP_DESKTOP_CUSTOMER_ACTION_OPEN_CHANNEL,
+};
+
+/** open/copy 的点击时刻裁决（main 侧属主解析 + 允许表 + 过期执法）。 */
+export type PayswapCustomerActionClickResolution =
+  | { readonly ok: true; readonly url: string; readonly expiresAt?: string }
+  | { readonly ok: false; readonly code: string };
+
+/** 显式查询的裁决（main 侧对账半的结果投影）。 */
+export type PayswapCustomerActionCheckResolution =
+  | { readonly ok: true; readonly status: "awaiting_payment" | "paid" | "under_review" }
+  | { readonly ok: false; readonly code: string };
 
 export interface PayswapCustomerActionIpcOptions {
   readonly ipcMain: Pick<IpcMain, "handle" | "removeHandler">;
-  readonly resolveUrl: (event: IpcMainInvokeEvent, actionId: string) => string | undefined;
+  readonly resolveUrl: (event: IpcMainInvokeEvent, actionId: string) => PayswapCustomerActionClickResolution;
   readonly openExternal: (url: string) => Promise<void>;
   readonly writeClipboard: (text: string) => void;
+  /** 显式 Check payment 的 main 侧实现（属主过滤 + 作用域对账；由装配注入）。 */
+  readonly resolveCheck?: (event: IpcMainInvokeEvent, actionId: string) => Promise<PayswapCustomerActionCheckResolution>;
+  /** 注入时钟（默认 Date.now）—— 过期执法可测。 */
+  readonly now?: () => number;
 }
 
 export interface PayswapCustomerActionIpcRegistration {
@@ -31,14 +59,31 @@ export interface PayswapCustomerActionIpcRegistration {
 export function installPayswapCustomerActionIpc(
   options: PayswapCustomerActionIpcOptions,
 ): PayswapCustomerActionIpcRegistration {
+  const now = options.now ?? (() => Date.now());
+  const adjudicate = (
+    resolution: PayswapCustomerActionClickResolution,
+  ): { ok: true; url: string } | { ok: false; code: string } => {
+    if (!resolution.ok) return { ok: false, code: resolution.code };
+    // 点击时刻过期复核（受信 host 内执法 —— renderer 输入永不信任）。
+    if (resolution.expiresAt !== undefined) {
+      const expiresAtMs = Date.parse(resolution.expiresAt);
+      if (Number.isFinite(expiresAtMs) && now() >= expiresAtMs) {
+        return { ok: false, code: "customer_action_expired" };
+      }
+    }
+    if (!payswapCustomerActionLinkAllowed(resolution.url)) {
+      return { ok: false, code: "customer_action_url_not_allowed" };
+    }
+    return { ok: true, url: resolution.url };
+  };
   options.ipcMain.handle(
     PAYSWAP_DESKTOP_CUSTOMER_ACTION_OPEN_CHANNEL,
     (event, actionId: unknown): { ok: boolean; code?: string } => {
-      const url = typeof actionId === "string" ? options.resolveUrl(event, actionId) : undefined;
-      if (typeof url !== "string" || !payswapCustomerActionLinkAllowed(url)) {
-        return { ok: false, code: "customer_action_url_not_allowed" };
-      }
-      void options.openExternal(url).catch(() => {
+      const verdict = adjudicate(
+        typeof actionId === "string" ? options.resolveUrl(event, actionId) : { ok: false, code: "customer_action_url_not_allowed" },
+      );
+      if (!verdict.ok) return { ok: false, code: verdict.code };
+      void options.openExternal(verdict.url).catch(() => {
         // 打开失败静默 —— 客户仍可用复制面（不把 shell 错误投影进 UI）。
       });
       return { ok: true };
@@ -47,18 +92,40 @@ export function installPayswapCustomerActionIpc(
   options.ipcMain.handle(
     PAYSWAP_DESKTOP_CUSTOMER_ACTION_COPY_CHANNEL,
     (event, actionId: unknown): { ok: boolean; code?: string } => {
-      const url = typeof actionId === "string" ? options.resolveUrl(event, actionId) : undefined;
-      if (typeof url !== "string" || !payswapCustomerActionLinkAllowed(url)) {
-        return { ok: false, code: "customer_action_url_not_allowed" };
-      }
-      options.writeClipboard(url);
+      const verdict = adjudicate(
+        typeof actionId === "string" ? options.resolveUrl(event, actionId) : { ok: false, code: "customer_action_url_not_allowed" },
+      );
+      if (!verdict.ok) return { ok: false, code: verdict.code };
+      options.writeClipboard(verdict.url);
       return { ok: true };
+    },
+  );
+  // 显式 Check payment：按 actionId 单飞（并发点击共享同一次在途对账）。
+  const inFlightChecks = new Map<string, Promise<PayswapCustomerActionCheckResolution>>();
+  options.ipcMain.handle(
+    PAYSWAP_DESKTOP_CUSTOMER_ACTION_CHECK_CHANNEL,
+    (event, actionId: unknown): Promise<{ ok: boolean; code?: string; status?: string }> => {
+      if (options.resolveCheck === undefined || typeof actionId !== "string" || actionId === "") {
+        return Promise.resolve({ ok: false, code: "customer_action_check_unavailable" });
+      }
+      const existing = inFlightChecks.get(actionId);
+      if (existing !== undefined) return existing;
+      const check = options.resolveCheck(event, actionId).catch(() => ({
+        ok: false as const,
+        code: "customer_action_check_failed",
+      })).finally(() => {
+        // 完成即清除 —— 新的一次点击是新的权威读回（对账裁决可能已变化）。
+        if (inFlightChecks.get(actionId) === check) inFlightChecks.delete(actionId);
+      });
+      inFlightChecks.set(actionId, check);
+      return check;
     },
   );
   return {
     unregister() {
       options.ipcMain.removeHandler(PAYSWAP_DESKTOP_CUSTOMER_ACTION_OPEN_CHANNEL);
       options.ipcMain.removeHandler(PAYSWAP_DESKTOP_CUSTOMER_ACTION_COPY_CHANNEL);
+      options.ipcMain.removeHandler(PAYSWAP_DESKTOP_CUSTOMER_ACTION_CHECK_CHANNEL);
     },
   };
 }

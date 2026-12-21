@@ -1567,6 +1567,7 @@ const enUS: Record<string, string> = {
   "payswap.customerAction.copyLink": "Copy payment link",
   "payswap.customerAction.openCheckout": "Open checkout",
   "payswap.customerAction.dismiss": "Dismiss",
+  "payswap.customerAction.checkPayment": "Check payment",
   "settings.payswap.title": "Payment connections",
   "payswap.connections.description":
     "Connect payment provider accounts for financial workspaces. Secrets are wrapped by the OS keychain and never leave this device's main process.",

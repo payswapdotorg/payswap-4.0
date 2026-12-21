@@ -1,0 +1,149 @@
+import { describe, expect, it } from "vitest";
+import {
+  PAYSWAP_DESKTOP_CUSTOMER_ACTION_CHECK_CHANNEL,
+  PAYSWAP_DESKTOP_CUSTOMER_ACTION_COPY_CHANNEL,
+  PAYSWAP_DESKTOP_CUSTOMER_ACTION_OPEN_CHANNEL,
+  installPayswapCustomerActionIpc,
+} from "../src/main/payswap/customerActionIpc.js";
+
+/**
+ * P8 Windows TL handoff 2026-12-21 §2C —— open/copy 的**点击时刻**过期复核（受信
+ * host 内执法，renderer 的禁用按钮从来不是权威）+ **Check payment** 显式查询通道
+ * 的单飞收敛（并发点击共享同一次读回 —— 零 provider 写）。
+ */
+
+const ALLOWED_URL = "https://checkout.stripe.com/c/pay/cs_test_123";
+
+type Handler = (event: unknown, payload: unknown) => unknown;
+
+function fakeIpcMain() {
+  const handlers = new Map<string, Handler>();
+  return {
+    handlers,
+    handle(channel: string, handler: Handler) {
+      handlers.set(channel, handler);
+    },
+    removeHandler(channel: string) {
+      handlers.delete(channel);
+    },
+  };
+}
+
+const EVENT = { sender: { id: 9 }, senderFrame: {} };
+
+describe("customer action IPC — click-time expiry recheck (trusted host law)", () => {
+  it("an expired Session refuses open and copy with customer_action_expired even though the URL itself is allowlisted", () => {
+    const ipc = fakeIpcMain();
+    let opened = 0;
+    let copied = 0;
+    installPayswapCustomerActionIpc({
+      ipcMain: ipc,
+      resolveUrl: () => ({ ok: true as const, url: ALLOWED_URL, expiresAt: "2026-12-18T00:00:00.000Z" }),
+      openExternal: async () => { opened += 1; },
+      writeClipboard: () => { copied += 1; },
+      now: () => Date.parse("2026-12-19T00:00:01.000Z"),
+    });
+    const open = ipc.handlers.get(PAYSWAP_DESKTOP_CUSTOMER_ACTION_OPEN_CHANNEL)!;
+    const copy = ipc.handlers.get(PAYSWAP_DESKTOP_CUSTOMER_ACTION_COPY_CHANNEL)!;
+    expect(open(EVENT, "action-1")).toEqual({ ok: false, code: "customer_action_expired" });
+    expect(copy(EVENT, "action-1")).toEqual({ ok: false, code: "customer_action_expired" });
+    expect(opened).toBe(0);
+    expect(copied).toBe(0);
+  });
+
+  it("an unexpired Session opens and copies as before (expiry is an additive gate, not a replacement)", () => {
+    const ipc = fakeIpcMain();
+    let openedWith: string | null = null;
+    let copiedWith: string | null = null;
+    installPayswapCustomerActionIpc({
+      ipcMain: ipc,
+      resolveUrl: () => ({ ok: true as const, url: ALLOWED_URL, expiresAt: "2026-12-25T00:00:00.000Z" }),
+      openExternal: async (url) => { openedWith = url; },
+      writeClipboard: (text) => { copiedWith = text; },
+      now: () => Date.parse("2026-12-19T00:00:00.000Z"),
+    });
+    const open = ipc.handlers.get(PAYSWAP_DESKTOP_CUSTOMER_ACTION_OPEN_CHANNEL)!;
+    const copy = ipc.handlers.get(PAYSWAP_DESKTOP_CUSTOMER_ACTION_COPY_CHANNEL)!;
+    expect(open(EVENT, "action-1")).toEqual({ ok: true });
+    expect(openedWith).toBe(ALLOWED_URL);
+    expect(copy(EVENT, "action-1")).toEqual({ ok: true });
+    expect(copiedWith).toBe(ALLOWED_URL);
+  });
+
+  it("a host-resolved refusal passes through typed (owner/permission decisions stay in the resolver)", () => {
+    const ipc = fakeIpcMain();
+    installPayswapCustomerActionIpc({
+      ipcMain: ipc,
+      resolveUrl: () => ({ ok: false as const, code: "customer_action_owner_unresolved" }),
+      openExternal: async () => {},
+      writeClipboard: () => {},
+    });
+    const open = ipc.handlers.get(PAYSWAP_DESKTOP_CUSTOMER_ACTION_OPEN_CHANNEL)!;
+    expect(open(EVENT, "action-1")).toEqual({ ok: false, code: "customer_action_owner_unresolved" });
+  });
+});
+
+describe("customer action IPC — explicit Check payment (single-flight, zero provider writes)", () => {
+  it("concurrent clicks converge on one in-flight resolution and receive the same verdict", async () => {
+    const ipc = fakeIpcMain();
+    let checks = 0;
+    installPayswapCustomerActionIpc({
+      ipcMain: ipc,
+      resolveUrl: () => ({ ok: false as const, code: "customer_action_owner_unresolved" }),
+      openExternal: async () => {},
+      writeClipboard: () => {},
+      resolveCheck: async () => {
+        checks += 1;
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        return { ok: true as const, status: "paid" as const };
+      },
+    });
+    const check = ipc.handlers.get(PAYSWAP_DESKTOP_CUSTOMER_ACTION_CHECK_CHANNEL)!;
+    const [first, second] = await Promise.all([
+      check(EVENT, "action-1") as Promise<{ ok: boolean; status?: string }>,
+      check(EVENT, "action-1") as Promise<{ ok: boolean; status?: string }>,
+    ]);
+    expect(first).toEqual({ ok: true, status: "paid" });
+    expect(second).toEqual({ ok: true, status: "paid" });
+    expect(checks).toBe(1);
+    // 已完成的查询不缓存：新的一次点击是新的权威读回（对账裁决可能已变化）。
+    await check(EVENT, "action-1");
+    expect(checks).toBe(2);
+  });
+
+  it("different action ids check independently (no cross-operation convergence)", async () => {
+    const ipc = fakeIpcMain();
+    const checked: string[] = [];
+    installPayswapCustomerActionIpc({
+      ipcMain: ipc,
+      resolveUrl: () => ({ ok: false as const, code: "customer_action_owner_unresolved" }),
+      openExternal: async () => {},
+      writeClipboard: () => {},
+      resolveCheck: async (_event, actionId) => {
+        checked.push(String(actionId));
+        return { ok: true as const, status: "awaiting_payment" as const };
+      },
+    });
+    const check = ipc.handlers.get(PAYSWAP_DESKTOP_CUSTOMER_ACTION_CHECK_CHANNEL)!;
+    await Promise.all([check(EVENT, "a-1"), check(EVENT, "a-2")]);
+    expect(checked.sort()).toEqual(["a-1", "a-2"]);
+  });
+
+  it("a failing check answers typed without leaking the error", async () => {
+    const ipc = fakeIpcMain();
+    installPayswapCustomerActionIpc({
+      ipcMain: ipc,
+      resolveUrl: () => ({ ok: false as const, code: "customer_action_owner_unresolved" }),
+      openExternal: async () => {},
+      writeClipboard: () => {},
+      resolveCheck: async () => {
+        throw new Error("reconciliation ledger failure");
+      },
+    });
+    const check = ipc.handlers.get(PAYSWAP_DESKTOP_CUSTOMER_ACTION_CHECK_CHANNEL)!;
+    await expect(check(EVENT, "action-1")).resolves.toEqual({
+      ok: false,
+      code: "customer_action_check_failed",
+    });
+  });
+});

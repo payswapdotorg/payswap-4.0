@@ -34,10 +34,12 @@ export function emitPayswapCustomerActionIssued(
 export interface PayswapCustomerActionStartupProjectionInput {
   /** durable 证据史（leg-submitted / reconciliation-verdict / read-back 行）。 */
   readonly evidenceRecords: readonly PayswapOutcomeEvent[];
-  /** 规划表 lookup（幂等键 → 提交记录；workspaceId/amount 在案）。 */
+  /** 规划表 lookup（幂等键 → 提交记录；workspaceId/provider/environment/amount 在案）。 */
   readonly lookupPlan: (idempotencyKey: string) =>
     | {
         readonly workspaceId?: string;
+        readonly provider?: string;
+        readonly environment?: string;
         readonly amount: { readonly value: string; readonly currency: string } | null;
         readonly route: { readonly intentId: string };
       }
@@ -55,6 +57,7 @@ export interface PayswapCustomerActionStartupProjectionInput {
       readonly operationRef: { readonly idempotencyKey: string };
       readonly actionId: string;
       readonly createdAt: string;
+      readonly expiresAt?: string;
     };
   }[];
   /** 卡片构造半（shared 单一校验点 —— 直接传 shared 函数）。 */
@@ -68,6 +71,7 @@ export interface PayswapCustomerActionStartupProjectionInput {
       readonly operationRef: { readonly idempotencyKey: string };
       readonly actionId: string;
       readonly createdAt: string;
+      readonly expiresAt?: string;
     };
     readonly status: PayswapCustomerActionCardStatus;
     readonly amount: { readonly value: string; readonly currency: string };
@@ -76,6 +80,20 @@ export interface PayswapCustomerActionStartupProjectionInput {
     readonly ok: false;
     readonly code: string;
   };
+  /** 收据构造半（handoff 2026-12-21 §2B —— shared 单一校验点的收据面）。 */
+  readonly buildReceiptPayload: (input: {
+    readonly provider: string;
+    readonly environment: string;
+    readonly amount: { readonly value: string; readonly currency: string };
+    readonly settledAt: string;
+    readonly receiptId: string;
+    readonly createdAt: string;
+  }) => { readonly ok: true; readonly payload: PayswapCustomerActionCardPayload } | {
+    readonly ok: false;
+    readonly code: string;
+  };
+  /** 收据标识铸造半（幂等键 → 稳定 uuid 形状 id；重启不漂移）。 */
+  readonly mintReceiptId: (idempotencyKey: string) => string;
 }
 
 /** 收据、查询与重放共用同一个持久裁决。未决时禁止再次打开支付入口。 */
@@ -95,19 +113,36 @@ export function projectPayswapCustomerActionStartupBanners(
     const result = outcomes.get(key);
     const actions = input.listActions(key);
     const latestAction = actions.at(-1);
-    // 形状守门（fail-closed）：记录缺 action 主体 = 不投影（绝不崩溃、绝不呈现）。
+    if (result?.status === "failed_not_settled" || result?.verdict === "no-provider-record") continue;
+    const status = result === undefined || result.status === "pending_at_provider"
+      ? "awaiting_payment"
+      : result.status === "settled" ? "paid" : "under_review";
+    // 形状守门（fail-closed）：记录缺 action 主体 = 不借动作投影。但 **paid 收据
+    // 独立于动作存储**（handoff §2B）：owned plan + 已验证 durable 裁决就足以渲染
+    // 一张不带支付入口的收据 —— 链接从未入册绝不能吞掉已证实的收款事实。open/
+    // under_review 没有动作仍然不投影（链接无法凭空捏造 —— 读回恢复半再铸发）。
     if (
       latestAction === undefined ||
       latestAction.action === undefined ||
       latestAction.action === null
     ) {
+      if (status === "paid" && result?.observation?.settledAt !== undefined &&
+          typeof plan.provider === "string" && typeof plan.environment === "string") {
+        const receipt = input.buildReceiptPayload({
+          provider: plan.provider,
+          environment: plan.environment,
+          amount: result.observation.settledAmount ?? plan.amount,
+          settledAt: result.observation.settledAt,
+          receiptId: input.mintReceiptId(key),
+          createdAt: result.observation.settledAt,
+        });
+        if (receipt.ok) banners.push(receipt.payload);
+      }
       continue;
     }
-    if (result?.status === "failed_not_settled" || result?.verdict === "no-provider-record") continue;
-    const status = result === undefined || result.status === "pending_at_provider"
-      ? "awaiting_payment"
-      : result.status === "settled" ? "paid" : "under_review";
     const built = input.buildPayload({
+      // expiresAt 随动作原样进入构造半（§2C：renderer 按它禁用 Open/Copy，main
+      // 在点击时刻复核 —— 禁用按钮从来不是权威）。
       action: latestAction.action,
       status,
       amount: result?.observation?.settledAmount ?? plan.amount,

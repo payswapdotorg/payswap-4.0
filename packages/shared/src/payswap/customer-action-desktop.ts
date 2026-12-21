@@ -44,6 +44,11 @@ export const PAYSWAP_DESKTOP_CUSTOMER_ACTION_COPY_CHANNEL =
 export const PAYSWAP_DESKTOP_CUSTOMER_ACTION_LIST_CHANNEL =
   "payswap:customer-action:list" as const;
 
+/** handoff 2026-12-21 §2C：renderer → main 的显式支付查询通道（受信 host 内按幂等键
+ *  作用域对账 —— 单飞收敛、零 provider 写；属主三检与 open/copy 同一法则）。 */
+export const PAYSWAP_DESKTOP_CUSTOMER_ACTION_CHECK_CHANNEL =
+  "payswap:customer-action:check" as const;
+
 // J-MVP-15：under_review = 资金事实与批准错位（settled + contradiction —— 金额/币种
 // 与批准不符）。收据扣发，操作员复核后才定性；卡面展示**观察到的**金额。
 export type PayswapCustomerActionCardStatus = "awaiting_payment" | "paid" | "under_review";
@@ -58,11 +63,16 @@ export const payswapCustomerActionCardPayloadSchema = z
     environment: z.enum(PAYSWAP_OPERATION_ENVIRONMENTS),
     /** 结算金额/币种（awaiting = 请求金额；paid = 请求金额 —— 金额对账在证据层）。 */
     amount: payswapMoneySchema,
-    /** 已验证的 checkout URL（构造半重新走允许表 —— renderer 永不自解析）。 */
+    /** 已验证的 checkout URL（构造半重新走允许表 —— renderer 永不自解析）。
+     *  收据面（paid without stored action）没有支付入口 —— 缺席。 */
     openUrl: z.string().min(12).max(2048).optional(),
     destination: z
       .object({ scheme: z.literal("https"), host: z.string().min(1).max(253) })
-      .strict(),
+      .strict()
+      .optional(),
+    /** Session 过期时刻（handoff 2026-12-21 §2C：Open/Copy 按它在 renderer 禁用、
+     *  main 在点击时刻复核 —— renderer 的禁用按钮从来不是权威）。 */
+    expiresAt: payswapIsoDateTimeSchema.optional(),
     createdAt: payswapIsoDateTimeSchema,
     settledAt: payswapIsoDateTimeSchema.optional(),
   })
@@ -95,6 +105,7 @@ export function buildPayswapCustomerActionCardPayload(input: {
     readonly operationRef: { readonly idempotencyKey: string };
     readonly actionId: string;
     readonly createdAt: string;
+    readonly expiresAt?: string;
   };
   readonly status: PayswapCustomerActionCardStatus;
   readonly amount: { readonly value: string; readonly currency: string };
@@ -125,8 +136,45 @@ export function buildPayswapCustomerActionCardPayload(input: {
     amount: input.amount,
     openUrl: input.action.url,
     destination: { scheme: "https", host: parsedUrl.host },
+    ...(input.action.expiresAt !== undefined ? { expiresAt: input.action.expiresAt } : {}),
     createdAt: input.action.createdAt,
     ...(input.status === "paid" && input.settledAt !== undefined ? { settledAt: input.settledAt } : {}),
+  });
+  if (!parsed.success) {
+    return { ok: false, code: "customer_action_input_invalid" };
+  }
+  return { ok: true, payload: parsed.data };
+}
+
+/**
+ * P8 Windows TL handoff 2026-12-21 §2B —— **收据面**构造半：paid 收据独立于动作
+ * 存储（链接从未入册 —— sink 故障 / 创建应答缺 URL）也能从 owned plan + 已验证的
+ * durable 裁决渲染。收据**不携带** openUrl/destination（重定向本身证明不了任何事；
+ * 未验证的动作面绝不借收据复活）。单一校验点：同一 schema、同一 provider/environment
+ * 闭集。
+ */
+export function buildPayswapCustomerActionReceiptPayload(input: {
+  readonly provider: string;
+  readonly environment: string;
+  readonly amount: { readonly value: string; readonly currency: string };
+  readonly settledAt: string;
+  /** host 铸造的稳定收据标识（uuid 形状 —— 由幂等键确定性派生，重启不漂移）。 */
+  readonly receiptId: string;
+  readonly createdAt: string;
+}): PayswapCustomerActionCardBuild {
+  const provider = input.provider as PayswapPspProvider;
+  const environment = input.environment as PayswapOperationEnvironment;
+  if (!PAYSWAP_PSP_PROVIDERS.includes(provider) || !PAYSWAP_OPERATION_ENVIRONMENTS.includes(environment)) {
+    return { ok: false, code: "customer_action_input_invalid" };
+  }
+  const parsed = payswapCustomerActionCardPayloadSchema.safeParse({
+    actionId: input.receiptId,
+    status: "paid",
+    provider,
+    environment,
+    amount: input.amount,
+    createdAt: input.createdAt,
+    settledAt: input.settledAt,
   });
   if (!parsed.success) {
     return { ok: false, code: "customer_action_input_invalid" };

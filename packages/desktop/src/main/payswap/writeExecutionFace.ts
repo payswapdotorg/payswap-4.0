@@ -116,6 +116,14 @@ export interface PayswapDesktopWriteExecutionDependencies {
   readonly approvalProposals: () => readonly PayswapProposalRecord[];
   /** 写 adapter 注册表（Stripe 写 adapter 已注册；resolveCredential/resolveAccount 接线）。 */
   readonly resolveAdapterRegistry: () => PayswapProviderAdapterRegistry;
+  /**
+   * P8 Windows TL handoff 2026-12-21 §2A —— 客户动作投递半（可选；生产 = durable
+   * 动作表 put + 受信窗口刷新，与 adapter 读回恢复半同一 sink）。腿端口保证只在
+   * 派发事实 durable 入册之后调用；投递故障由腿端口容器接住（不追改结局）。
+   */
+  readonly deliverCustomerAction?: (
+    action: import("@zcode/shared/payswap").PayswapCustomerNextAction,
+  ) => void | Promise<void>;
   /** 连接权威事实（账户服务连接记录 + 能力记录推导 —— host 环境派生的输入）。 */
   readonly resolveConnectionFacts: (
     connectionId: string,
@@ -673,6 +681,10 @@ export function createPayswapProviderWriteFace(deps: {
         port: createPayswapProviderLegPort({
           adapter,
           plans: durableState.plannedOperations,
+          // §2A：派发事实先入册（腿端口法则），动作投递在其后 —— 投递故障不追改结局。
+          ...(deps.writeExecution.deliverCustomerAction === undefined
+            ? {}
+            : { deliverCustomerAction: deps.writeExecution.deliverCustomerAction }),
         }),
       });
       // stage 5「逐腿重导绿」：裁决取决策记录自带的同批 settlementVerdict；收窄失败 =

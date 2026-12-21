@@ -24,6 +24,9 @@ export function PayswapCustomerActionHost(): React.ReactNode {
   const [banners, setBanners] = useState<Map<string, PayswapCustomerActionCardPayload>>(
     () => new Map(),
   );
+  // §2C：过期感知需要一个前进的「现在」—— 分钟粒度重评估足以驱动禁用态（真正的
+  // 执法在 main 的点击时刻复核；这里的禁用只是呈现半）。
+  const [nowMs, setNowMs] = useState(() => Date.now());
 
   useEffect(() => {
     if (!platform?.payswapListCustomerActions) return;
@@ -52,6 +55,11 @@ export function PayswapCustomerActionHost(): React.ReactNode {
     return () => { generation++; unsubscribe?.(); };
   }, [platform]);
 
+  useEffect(() => {
+    const timer = window.setInterval(() => setNowMs(Date.now()), 30_000);
+    return () => window.clearInterval(timer);
+  }, []);
+
   const open = useCallback(
     async (actionId: string) => {
       try {
@@ -74,6 +82,19 @@ export function PayswapCustomerActionHost(): React.ReactNode {
     [platform],
   );
 
+  // §2C：显式支付查询（受信 host 内按幂等键作用域对账）。查询完成后 main 推送
+  // changed 事件，上面的订阅刷新卡片 —— renderer 不自行判定结果。
+  const checkPayment = useCallback(
+    async (actionId: string) => {
+      try {
+        await platform?.payswapCheckCustomerPayment?.(actionId);
+      } catch {
+        // 查询失败静默 —— 卡片保持现状，用户可再次点击。
+      }
+    },
+    [platform],
+  );
+
   if (banners.size === 0) return null;
   return (
     <div className="pointer-events-none fixed bottom-4 right-4 z-40 flex w-[380px] flex-col gap-2">
@@ -81,8 +102,10 @@ export function PayswapCustomerActionHost(): React.ReactNode {
         <PayswapCustomerActionBanner
           key={payload.actionId}
           payload={payload}
+          nowMs={nowMs}
           onOpen={open}
           onCopy={copy}
+          onCheckPayment={checkPayment}
           onDismiss={() => {
             setBanners((prev) => {
               if (!prev.has(payload.actionId)) return prev;
@@ -99,13 +122,17 @@ export function PayswapCustomerActionHost(): React.ReactNode {
 
 function PayswapCustomerActionBanner({
   payload,
+  nowMs,
   onOpen,
   onCopy,
+  onCheckPayment,
   onDismiss,
 }: {
   payload: PayswapCustomerActionCardPayload;
+  nowMs: number;
   onOpen: (actionId: string) => void;
   onCopy: (actionId: string) => void;
+  onCheckPayment: (actionId: string) => void;
   onDismiss: () => void;
 }): React.ReactNode {
   const { intl } = useZCodeIntl();
@@ -113,6 +140,10 @@ function PayswapCustomerActionBanner({
   // J-MVP-15：settled + contradiction = under_review —— 收据扣发，操作员复核；
   // 卡面金额 = 观察到的结算金额（provider 权威面），永不展示请求值。
   const underReview = payload.status === "under_review";
+  // §2C：Session 过期 = Open/Copy 禁用（呈现半 —— main 在点击时刻仍会复核）。
+  const expired = payload.status === "awaiting_payment" &&
+    payload.expiresAt !== undefined &&
+    nowMs >= Date.parse(payload.expiresAt);
   return (
     <section
       data-testid="payswap-customer-action-banner"
@@ -148,7 +179,18 @@ function PayswapCustomerActionBanner({
           <Button
             type="button"
             variant="outline"
+            data-testid="payswap-customer-action-check"
+            onClick={() => {
+              onCheckPayment(payload.actionId);
+            }}
+          >
+            {intl.formatMessage({ id: "payswap.customerAction.checkPayment" })}
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
             data-testid="payswap-customer-action-copy"
+            disabled={expired}
             onClick={() => {
               void onCopy(payload.actionId);
             }}
@@ -159,6 +201,7 @@ function PayswapCustomerActionBanner({
             type="button"
             variant="default"
             data-testid="payswap-customer-action-open"
+            disabled={expired}
             onClick={() => {
               void onOpen(payload.actionId);
             }}

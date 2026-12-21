@@ -215,51 +215,51 @@ export const READ_BACK_PATHS: Readonly<Record<PayswapProviderObjectRef["canonica
 // ---------------------------------------------------------------------------
 
 /**
- * J-FIX-17 —— checkout 会话应答 → 客户 checkout 动作（提取半 → validate 半 →
- * host sink）。法则：
- * - 提取失败（非 session 形状 / 缺 url）= 静默跳过（提交照常；读回可再提取）。
- * - validate 拒绝（形状 / https / 允许表 / 操作绑定）= 静默跳过 —— **绝不**把未
- *   校验动作交给 host；同因审计留在本函数的返回值（调用方仅当面向诊断时使用，
- *   绝不携带 URL/凭据入证据 —— 动作失败不在 provider 提交结果里改写结局）。
- * - sink 抛错 = 动作未持久化（提交照常 —— 持久化半的故障不由 provider 路径放大）。
+ * J-FIX-17 —— checkout 会话应答 → 客户 checkout 动作（提取半 → validate 半）。
+ * P8 Windows TL handoff 2026-12-21 §2A：本函数**只产出**已 validate 的动作记录，
+ * 绝不投递 —— 提交路径把它附着在已收悉结局上（腿端口在派发事实入册后再投递），
+ * 读回恢复路径（§2B）把它交给 host sink（故障被容器接住，绝不改写读回答案）。
+ * 法则：
+ * - 提取失败（非 session 形状 / 缺 url）= null（提交照常；读回可再提取）。
+ * - validate 拒绝（形状 / https / 允许表 / 操作绑定）= null —— **绝不**产出未
+ *   校验动作（同因审计留在调用方诊断面；URL/凭据绝不入证据）。
  */
-export async function emitCheckoutCustomerAction(
-  responseBody: unknown,
-  command: PayswapProviderSubmission,
-  sink: (action: PayswapCustomerNextAction) => void | Promise<void>,
-): Promise<void> {
-  const faces = extractStripeCheckoutActionFaces(responseBody);
-  if (!faces.ok) return;
+export function prepareCheckoutCustomerAction(input: {
+  readonly responseBody: unknown;
+  readonly environment: PayswapProviderSubmission["environment"];
+  readonly binding: StripeCheckoutBinding;
+}): PayswapCustomerNextAction | null {
+  const faces = extractStripeCheckoutActionFaces(input.responseBody);
+  if (!faces.ok) return null;
   let host: string;
   try {
     host = new URL(faces.url).host;
   } catch {
-    return;
+    return null;
   }
   const candidate = {
     kind: "provider_checkout",
     origin: "provider_response",
     provider: "stripe",
-    environment: command.environment,
+    environment: input.environment,
     url: faces.url,
     destination: { scheme: "https" as const, host },
     operationRef: {
-      idempotencyKey: command.idempotencyKey,
-      operationId: command.operationId,
-      legId: command.legId,
+      idempotencyKey: input.binding.idempotency_key,
+      operationId: input.binding.operation_id,
+      legId: input.binding.leg_id,
     },
     actionId: randomUUID(),
     instruction: "open_and_authorize" as const,
     createdAt: new Date().toISOString(),
-    expiresAt: sessionExpiryIso(responseBody),
+    expiresAt: sessionExpiryIso(input.responseBody),
   };
   const verdict = validatePayswapCustomerNextAction(candidate, {
     provider: "stripe",
-    environment: command.environment,
-    idempotencyKey: command.idempotencyKey,
+    environment: input.environment,
+    idempotencyKey: input.binding.idempotency_key,
   });
-  if (!verdict.ok) return;
-  await sink(verdict.action);
+  return verdict.ok ? verdict.action : null;
 }
 
 /** session 应答的 expires_at（unix 秒）→ ISO；缺席 = 无过期投影（schema 可选）。 */
@@ -366,4 +366,47 @@ export async function verifyCheckoutSessionChain(
     return unknown("Charge identity or capture details disagree with the PaymentIntent");
   }
   return base;
+}
+
+/**
+ * P8 Windows TL handoff 2026-12-21 §2B —— checkout 会话读回的**完整半**（分类 +
+ * PI/Charge 全链验证 + 动作恢复）。从 writeOperations 切出仅为 max-file-lines 门
+ * （J-FIX-17 同款切片纪律 —— 与 writeExecutionContinuation 先例一致；同一职责域）。
+ *
+ * 恢复法则：创建应答可能未持久化动作（缺 URL / sink 故障 / 崩溃）。同一**已验证、
+ * 仍开放**的 Session 在权威 GET 上重新铸发受保护动作（同一 validate 半：属主/商户/
+ * 环境/操作绑定/HTTPS 允许表全过才投递；重复读的去重由 host sink 的同键幂等半负责
+ * —— adapter 无状态，绝不自记第二事实源）。恢复故障被容器接住，绝不改写分类答案
+ * （下一次读回可再试）；paid Session 不需要动作（收据另投影）。
+ */
+export async function readBackCheckoutSession(input: {
+  readonly body: unknown;
+  readonly ref: PayswapProviderObjectRef;
+  readonly environment: PayswapOperationEnvironment;
+  readonly binding: StripeCheckoutBinding;
+  readonly getObject: (path: string) => Promise<{ ok: boolean; body: unknown }>;
+  readonly restoreSink: ((action: PayswapCustomerNextAction) => void | Promise<void>) | null;
+}): Promise<PayswapReadBackOutcome> {
+  const verdict = await verifyCheckoutSessionChain(
+    input.body,
+    input.ref,
+    input.environment === "live",
+    input.binding,
+    input.getObject,
+  );
+  if (verdict.kind === "pending" && input.restoreSink !== null) {
+    const restored = prepareCheckoutCustomerAction({
+      responseBody: input.body,
+      environment: input.environment,
+      binding: input.binding,
+    });
+    if (restored !== null) {
+      try {
+        await input.restoreSink(restored);
+      } catch {
+        // 动作未持久化 —— 分类照答；重启投影/下一次读回可再恢复。
+      }
+    }
+  }
+  return verdict;
 }

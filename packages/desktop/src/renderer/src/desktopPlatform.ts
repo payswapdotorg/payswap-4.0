@@ -73,6 +73,9 @@ export function createDesktopPlatform(options: {
       window.zcode.payswapOpenCheckoutLink?.(actionId) ?? Promise.resolve({ ok: false }),
     payswapCopyCheckoutLink: (actionId) =>
       window.zcode.payswapCopyCheckoutLink?.(actionId) ?? Promise.resolve({ ok: false }),
+    // handoff 2026-12-21 §2C：显式支付查询 —— 对账在 desktop main 侧执法（单飞收敛）。
+    payswapCheckCustomerPayment: (actionId) =>
+      window.zcode.payswapCheckCustomerPayment?.(actionId) ?? Promise.resolve({ ok: false }),
     disposeRemoteSession: (sessionId) => window.zcode.disposeRemoteSession(sessionId),
     isDockerAvailable: () => window.zcode.isDockerAvailable(),
     listWSLDistros: () => window.zcode.listWSLDistros(),

@@ -249,7 +249,7 @@ describe("Stripe write adapter — request mapping", () => {
     expect(body.get("success_url")).toMatch(/^https:\/\/github\.com\/payswapdotorg\//);
   });
 
-  it("J-FIX-17 (customer action): the create response's checkout URL reaches the host sink as a validated provider_checkout record — bound to the operation, allowlisted, session expiry carried", async () => {
+  it("J-FIX-17 (customer action): the create response's checkout URL is attached to the acknowledged outcome as a validated provider_checkout record — bound to the operation, allowlisted, session expiry carried; the sink is NOT touched during submit (the leg port delivers only after the dispatch record commits)", async () => {
     const received: Array<Record<string, unknown>> = [];
     const { adapter } = adapterWith(
       [
@@ -282,8 +282,12 @@ describe("Stripe write adapter — request mapping", () => {
       }),
     );
     expect(outcome).toMatchObject({ kind: "submitted" });
-    expect(received).toHaveLength(1);
-    const action = received[0]!;
+    // 提交路径绝不触 sink：投递是腿端口在派发事实入册之后的职责（§2A 顺序法则）。
+    expect(received).toHaveLength(0);
+    if (outcome.kind !== "submitted" || outcome.customerAction === undefined) {
+      expect.unreachable("the acknowledged outcome must carry the validated customer action");
+    }
+    const action = outcome.customerAction as unknown as Record<string, unknown>;
     expect(action.kind).toBe("provider_checkout");
     expect(action.origin).toBe("provider_response");
     expect(action.provider).toBe("stripe");
@@ -295,6 +299,43 @@ describe("Stripe write adapter — request mapping", () => {
     expect(action.instruction).toBe("open_and_authorize");
     expect(typeof action.actionId).toBe("string");
     expect(action.expiresAt).toBe(new Date(1893456000 * 1000).toISOString());
+  });
+
+  it("§2A (crash window): a sink fault during submit cannot exist — the adapter never touches the sink on the create path, so a throwing sink leaves the acknowledged Session intact", async () => {
+    const { adapter } = adapterWith(
+      [
+        {
+          status: 200,
+          body: {
+            id: "cs_1", object: "checkout.session", mode: "payment", livemode: false,
+            metadata: { operation_id: "stripe:collections.create:leg_1", authorization_id: "auth_1",
+              leg_id: "leg_1", idempotency_key: KEY },
+            status: "open",
+            url: "https://checkout.stripe.com/c/pay/cs_1",
+            payment_intent: null,
+          },
+        },
+      ],
+      TEST_KEY,
+      "https://return.example.test/complete",
+      {
+        customerActionSink: () => {
+          throw new Error("checkout action insert failed");
+        },
+      },
+    );
+    const outcome = await adapter.submit(
+      submission({
+        operation: "collections.create",
+        operationId: "stripe:collections.create:leg_1",
+        captureMethod: "automatic",
+      }),
+    );
+    // 已收悉的 Session 原样返回（cs_ 引用可读回定位），动作恢复交给读回半。
+    expect(outcome).toMatchObject({
+      kind: "submitted",
+      providerRef: { canonicalKind: "collection", providerObjectId: "cs_1" },
+    });
   });
 
   it("retains a real Session for reconciliation but withholds a link with unbound metadata", async () => {
@@ -342,6 +383,178 @@ describe("Stripe write adapter — request mapping", () => {
       }),
     );
     expect(outcome).toMatchObject({ kind: "submitted" });
+    expect(received).toHaveLength(0);
+    if (outcome.kind === "submitted") {
+      expect(outcome.customerAction).toBeUndefined();
+    }
+  });
+
+  it("§2B (recovery half): a create answer without a URL stays submitted — the Session reference is retained and no action is invented", async () => {
+    const received: unknown[] = [];
+    const { adapter } = adapterWith(
+      [
+        {
+          status: 200,
+          body: {
+            id: "cs_1", object: "checkout.session", mode: "payment", livemode: false,
+            metadata: { operation_id: "stripe:collections.create:leg_1", authorization_id: "auth_1",
+              leg_id: "leg_1", idempotency_key: KEY },
+            status: "open",
+            // Stripe 的 Session URL 可为 null（deferred PaymentIntent / 迟到渲染面）。
+            url: null,
+            payment_intent: null,
+          },
+        },
+      ],
+      TEST_KEY,
+      "https://return.example.test/complete",
+      {
+        customerActionSink: async (action) => { received.push(action); },
+      },
+    );
+    const outcome = await adapter.submit(
+      submission({
+        operation: "collections.create",
+        operationId: "stripe:collections.create:leg_1",
+        captureMethod: "automatic",
+      }),
+    );
+    expect(outcome).toMatchObject({
+      kind: "submitted",
+      providerRef: { canonicalKind: "collection", providerObjectId: "cs_1" },
+    });
+    if (outcome.kind === "submitted") expect(outcome.customerAction).toBeUndefined();
+    expect(received).toHaveLength(0);
+  });
+
+  it("§2B (recovery half): an authenticated open-Session GET restores the protected action through the sink when the create answer carried no URL — validated against the plan binding, never a redirect claim", async () => {
+    const received: Array<Record<string, unknown>> = [];
+    // 创建应答缺 URL；随后一次权威 Session GET（open、带 url、绑定元数据齐全）。
+    const transport = fakeTransport([
+      {
+        status: 200,
+        body: {
+          id: "cs_1", object: "checkout.session", mode: "payment", livemode: false,
+          metadata: { operation_id: "stripe:collections.create:leg_1", authorization_id: "auth_1",
+            leg_id: "leg_1", idempotency_key: KEY },
+          status: "open", url: null, payment_intent: null,
+        },
+      },
+      {
+        status: 200,
+        body: {
+          id: "cs_1", object: "checkout.session", mode: "payment", livemode: false,
+          metadata: { operation_id: "stripe:collections.create:leg_1", authorization_id: "auth_1",
+            leg_id: "leg_1", idempotency_key: KEY },
+          status: "open",
+          url: "https://checkout.stripe.com/c/pay/cs_1",
+          payment_intent: null,
+          expires_at: 1893456000,
+        },
+      },
+    ]);
+    const adapter = createStripeWriteAdapter({
+      apiClient: transport.client as never,
+      resolveCredential: async () => TEST_KEY,
+      timeoutMs: 1000,
+      collectionSuccessUrl: "https://return.example.test/complete",
+      resolveAccount: () => ({
+        connectedAccountId: "conn_stripe_1",
+        providerAccountId: "acct_1Sandbox",
+        environment: "sandbox" as const,
+        checkout: {
+          idempotency_key: KEY,
+          operation_id: "stripe:collections.create:leg_1",
+          leg_id: "leg_1",
+          authorization_id: "auth_1",
+        },
+      }),
+      customerActionSink: async (action) => { received.push(action as unknown as Record<string, unknown>); },
+    } as never);
+    const submitted = await adapter.submit(
+      submission({
+        operation: "collections.create",
+        operationId: "stripe:collections.create:leg_1",
+        captureMethod: "automatic",
+      }),
+    );
+    expect(submitted).toMatchObject({ kind: "submitted" });
+    expect(received).toHaveLength(0);
+    const restored = await adapter.readBack({
+      idempotencyKey: KEY,
+      providerRef: { canonicalKind: "collection", providerObjectId: "cs_1" },
+    });
+    // open Session = pending（结算判定不变），同时动作经 sink 恢复。
+    expect(restored).toMatchObject({ kind: "pending", providerStatus: "open" });
+    expect(transport.captured).toHaveLength(2);
+    expect(transport.captured[1]).toMatchObject({
+      url: "https://api.stripe.com/v1/checkout/sessions/cs_1?expand[0]=payment_intent",
+      method: "GET",
+    });
+    expect(received).toHaveLength(1);
+    const action = received[0]!;
+    expect(action.kind).toBe("provider_checkout");
+    expect(action.url).toBe("https://checkout.stripe.com/c/pay/cs_1");
+    expect(action.destination).toEqual({ scheme: "https", host: "checkout.stripe.com" });
+    expect((action.operationRef as Record<string, unknown>).idempotencyKey).toBe(KEY);
+    expect(action.expiresAt).toBe(new Date(1893456000 * 1000).toISOString());
+  });
+
+  it("§2B (recovery half): a hostile or unbound Session GET never restores an action — restoration passes the same validate half as creation", async () => {
+    const received: unknown[] = [];
+    const transport = fakeTransport([
+      {
+        status: 200,
+        body: {
+          id: "cs_1", object: "checkout.session", mode: "payment", livemode: false,
+          metadata: { operation_id: "stripe:collections.create:leg_1", authorization_id: "auth_1",
+            leg_id: "leg_1", idempotency_key: KEY },
+          status: "open",
+          // 非允许表 host：恢复半必须拒绝（与创建同一张表）。
+          url: "https://checkout.evil.example/c/pay/cs_1",
+          payment_intent: null,
+        },
+      },
+      {
+        status: 200,
+        body: {
+          id: "cs_1", object: "checkout.session", mode: "payment", livemode: false,
+          // 元数据换绑（他键注入）：恢复半必须拒绝。
+          metadata: { operation_id: "stripe:collections.create:leg_1", authorization_id: "auth_1",
+            leg_id: "leg_1", idempotency_key: "idem_forged_0000000000000000000000" },
+          status: "open",
+          url: "https://checkout.stripe.com/c/pay/cs_1",
+          payment_intent: null,
+        },
+      },
+    ]);
+    const adapter = createStripeWriteAdapter({
+      apiClient: transport.client as never,
+      resolveCredential: async () => TEST_KEY,
+      timeoutMs: 1000,
+      collectionSuccessUrl: "https://return.example.test/complete",
+      resolveAccount: () => ({
+        connectedAccountId: "conn_stripe_1",
+        providerAccountId: "acct_1Sandbox",
+        environment: "sandbox" as const,
+        checkout: {
+          idempotency_key: KEY,
+          operation_id: "stripe:collections.create:leg_1",
+          leg_id: "leg_1",
+          authorization_id: "auth_1",
+        },
+      }),
+      customerActionSink: async (action) => { received.push(action); },
+    } as never);
+    for (let round = 0; round < 2; round += 1) {
+      const outcome = await adapter.readBack({
+        idempotencyKey: KEY,
+        providerRef: { canonicalKind: "collection", providerObjectId: "cs_1" },
+      });
+      // 第 1 轮（敌意 URL）：分类照常（open = pending），动作绝不投递。
+      // 第 2 轮（元数据换绑）：身份不符 = unknown（矛盾留存调查，绝不认领）。
+      expect(outcome).toMatchObject(round === 0 ? { kind: "pending" } : { kind: "unknown" });
+    }
     expect(received).toHaveLength(0);
   });
 

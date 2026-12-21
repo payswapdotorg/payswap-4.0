@@ -1419,6 +1419,7 @@ const zhCN: Record<string, string> = {
   "payswap.customerAction.copyLink": "复制支付链接",
   "payswap.customerAction.openCheckout": "打开收银台",
   "payswap.customerAction.dismiss": "知道了",
+  "payswap.customerAction.checkPayment": "查询支付状态",
   "payswap.card.amount": "金额",
   "payswap.card.recipient": "收款方",
   "payswap.card.purpose": "用途",

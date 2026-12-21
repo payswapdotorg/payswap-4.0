@@ -2,6 +2,7 @@ import { createPaymentWindows } from "../src/main/payswap/paymentWindows.js";
 import { describe, expect, it } from "vitest";
 import {
   buildPayswapCustomerActionCardPayload,
+  buildPayswapCustomerActionReceiptPayload,
   payswapCustomerActionLinkAllowed,
 } from "@zcode/shared/payswap";
 import { projectPayswapCustomerActionStartupBanners } from "../src/main/payswap/customerActionPush.js";
@@ -37,6 +38,25 @@ describe("customer action card payload (shared build half)", () => {
     expect(built.payload.openUrl).toBe(VALID_ACTION.url);
     expect(built.payload.destination).toEqual({ scheme: "https", host: "checkout.stripe.com" });
     expect(built.payload.settledAt).toBeUndefined();
+  });
+
+  it("law 1b (handoff 2026-12-21 §2C): the card carries the Session expiry so Open/Copy can be disabled once it passes", () => {
+    const built = buildPayswapCustomerActionCardPayload({
+      action: { ...VALID_ACTION, expiresAt: "2026-12-19T00:00:00.000Z" },
+      status: "awaiting_payment",
+      amount: AMOUNT,
+    });
+    expect(built.ok).toBe(true);
+    if (!built.ok) return;
+    expect(built.payload.expiresAt).toBe("2026-12-19T00:00:00.000Z");
+    // 无过期投影（schema 可选）照常构造。
+    const noExpiry = buildPayswapCustomerActionCardPayload({
+      action: VALID_ACTION,
+      status: "awaiting_payment",
+      amount: AMOUNT,
+    });
+    expect(noExpiry.ok).toBe(true);
+    if (noExpiry.ok) expect(noExpiry.payload.expiresAt).toBeUndefined();
   });
 
   it("law 2: a settled projection carries settledAt; a non-https or off-allow-list URL is refused (fail-closed, never rendered)", () => {
@@ -80,13 +100,73 @@ describe("customer action card payload (shared build half)", () => {
   });
 });
 
+describe("receipt-only paid payload (handoff 2026-12-21 §2B — paid without a stored action)", () => {
+  const RECEIPT_ID = "123e4567-e89b-42d3-a456-426614174000";
+
+  it("builds a paid receipt with no openUrl and no destination — from the owned plan and the verified durable verdict alone", () => {
+    const built = buildPayswapCustomerActionReceiptPayload({
+      provider: "stripe",
+      environment: "sandbox",
+      amount: AMOUNT,
+      settledAt: "2026-12-18T02:00:00.000Z",
+      receiptId: RECEIPT_ID,
+      createdAt: "2026-12-18T00:00:00.000Z",
+    });
+    expect(built.ok).toBe(true);
+    if (!built.ok) return;
+    expect(built.payload.status).toBe("paid");
+    expect(built.payload.provider).toBe("stripe");
+    expect(built.payload.environment).toBe("sandbox");
+    expect(built.payload.amount).toEqual(AMOUNT);
+    expect(built.payload.settledAt).toBe("2026-12-18T02:00:00.000Z");
+    expect(built.payload.openUrl).toBeUndefined();
+    expect(built.payload.destination).toBeUndefined();
+    expect(built.payload.actionId).toBe(RECEIPT_ID);
+  });
+
+  it("refuses an unknown provider or environment (fail-closed — receipts never render unvalidated state)", () => {
+    expect(
+      buildPayswapCustomerActionReceiptPayload({
+        provider: "unknown PSP",
+        environment: "sandbox",
+        amount: AMOUNT,
+        settledAt: "2026-12-18T02:00:00.000Z",
+        receiptId: RECEIPT_ID,
+        createdAt: "2026-12-18T00:00:00.000Z",
+      }),
+    ).toEqual({ ok: false, code: "customer_action_input_invalid" });
+    expect(
+      buildPayswapCustomerActionReceiptPayload({
+        provider: "stripe",
+        environment: "elsewhere",
+        amount: AMOUNT,
+        settledAt: "2026-12-18T02:00:00.000Z",
+        receiptId: RECEIPT_ID,
+        createdAt: "2026-12-18T00:00:00.000Z",
+      }),
+    ).toEqual({ ok: false, code: "customer_action_input_invalid" });
+    // 恶意/坏 shaping 的金额：schema 拒绝。
+    expect(
+      buildPayswapCustomerActionReceiptPayload({
+        provider: "stripe",
+        environment: "sandbox",
+        amount: { value: "", currency: "USD" },
+        settledAt: "2026-12-18T02:00:00.000Z",
+        receiptId: RECEIPT_ID,
+        createdAt: "2026-12-18T00:00:00.000Z",
+      }).ok,
+    ).toBe(false);
+  });
+});
+
 describe("startup customer-action projection (Fix E UI half)", () => {
+  const RECEIPT_ID = "923e4567-e89b-42d3-a456-426614174999";
   function projection(records: Array<Record<string, unknown>>, actions: Array<Record<string, unknown>>) {
     return projectPayswapCustomerActionStartupBanners({
       evidenceRecords: records as never,
       lookupPlan: (key) =>
         key === "idem_test_key_0000000000000001"
-          ? { amount: AMOUNT, route: { intentId: "intent-1" } }
+          ? { provider: "stripe", environment: "sandbox", amount: AMOUNT, route: { intentId: "intent-1" } }
           : null,
       listActions: () =>
         actions.map((action) => ({
@@ -95,6 +175,9 @@ describe("startup customer-action projection (Fix E UI half)", () => {
           action,
         })) as never,
       buildPayload: buildPayswapCustomerActionCardPayload,
+      buildReceiptPayload: buildPayswapCustomerActionReceiptPayload,
+      mintReceiptId: (key: string) =>
+        key === "idem_test_key_0000000000000001" ? RECEIPT_ID : "b23e4567-e89b-42d3-a456-426614174000",
     });
   }
 
@@ -108,7 +191,7 @@ describe("startup customer-action projection (Fix E UI half)", () => {
     expect(banners[0]!.amount).toEqual(AMOUNT);
   });
 
-  it("law 5: a settled leg projects a paid banner with the latest read-back settledAt; failed/no-record legs and action-less legs project nothing", () => {
+  it("law 5: a settled leg projects a paid banner with the latest read-back settledAt; failed/no-record legs project nothing", () => {
     const paid = projection(
       [
         { kind: "leg-submitted", idempotencyKey: "idem_test_key_0000000000000001" },
@@ -131,7 +214,51 @@ describe("startup customer-action projection (Fix E UI half)", () => {
         [VALID_ACTION],
       ),
     ).toHaveLength(0);
+    // 未决的 open 腿没有动作 = 不投影（链接无法凭空捏造 —— 读回恢复半再铸发）。
     expect(projection([{ kind: "leg-submitted", idempotencyKey: "idem_test_key_0000000000000001" }], [])).toHaveLength(0);
+  });
+
+  it("law 5b (handoff 2026-12-21 §2B): a settled leg with NO stored action still projects exactly one paid receipt — the receipt carries no checkout link", () => {
+    const banners = projection(
+      [
+        { kind: "leg-submitted", idempotencyKey: "idem_test_key_0000000000000001" },
+        { kind: "read-back", seq: 2, idempotencyKey: "idem_test_key_0000000000000001", outcome: "settled", settledAt: "2026-12-18T02:00:00.000Z", settledAmount: AMOUNT },
+        { kind: "reconciliation-verdict", readBackEventId: 2, idempotencyKey: "idem_test_key_0000000000000001", verdict: "settled", contradiction: false },
+      ],
+      [], // 动作从未入册（sink 故障 / 创建应答缺 URL）—— 收据必须独立于链接存储。
+    );
+    expect(banners).toHaveLength(1);
+    expect(banners[0]!.status).toBe("paid");
+    expect(banners[0]!.settledAt).toBe("2026-12-18T02:00:00.000Z");
+    expect(banners[0]!.amount).toEqual(AMOUNT);
+    expect(banners[0]!.provider).toBe("stripe");
+    expect(banners[0]!.environment).toBe("sandbox");
+    // 稳定收据标识（由幂等键确定性派生 —— 重启后仍是同一张收据）。
+    expect(banners[0]!.actionId).toBe(RECEIPT_ID);
+    // 收据不携带支付入口：无 openUrl、无 destination（重定向本身证明不了任何事）。
+    expect(banners[0]!.openUrl).toBeUndefined();
+    expect(banners[0]!.destination).toBeUndefined();
+  });
+
+  it("law 5c (handoff 2026-12-21 §2B): an open submitted leg without any stored action projects nothing — the link is only restored by a verified Session read-back", () => {
+    const banners = projection(
+      [
+        { kind: "leg-submitted", idempotencyKey: "idem_test_key_0000000000000001" },
+        { kind: "read-back", seq: 2, idempotencyKey: "idem_test_key_0000000000000001", outcome: "pending" },
+      ],
+      [],
+    );
+    expect(banners).toHaveLength(0);
+  });
+
+  it("law 5d (handoff 2026-12-21 §2C): an awaiting card carries the stored action's Session expiry", () => {
+    const banners = projection(
+      [{ kind: "leg-submitted", idempotencyKey: "idem_test_key_0000000000000001" }],
+      [{ ...VALID_ACTION, expiresAt: "2026-12-19T00:00:00.000Z" }],
+    );
+    expect(banners).toHaveLength(1);
+    expect(banners[0]!.status).toBe("awaiting_payment");
+    expect(banners[0]!.expiresAt).toBe("2026-12-19T00:00:00.000Z");
   });
 
   it("never upgrades an orphaned read or a recorded conflict using an unrelated or later success", () => {
