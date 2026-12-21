@@ -67,7 +67,7 @@ if ($Upgrade) {
         throw 'Service missing. Use -Install only on a clean Windows test system.'
     }
     if (Get-Process -Name 'ZCode Preview' -ErrorAction SilentlyContinue) { throw 'Quit Preview including the tray, then retry.' }
-    if ($service.State -ne 'Running') { throw 'Upgrade requires the existing service in a verifiable state. Use -Start first, then retry.' }
+    Write-Output ("existing service found in state: " + $service.State + "; recording pre-upgrade digest...")
     $serviceBinaryBackup = "$serviceImage.bak"
     $configBackup = "$state\custodian-config.json.bak"
     $oldDigest = Get-PaySwapDigest $serviceImage
