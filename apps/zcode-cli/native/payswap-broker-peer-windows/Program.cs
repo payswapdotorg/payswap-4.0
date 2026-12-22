@@ -1655,13 +1655,19 @@ namespace PayswapBrokerPeerHelper
             int version;
             if (!TryParseJsonInt(manifest, "\"version\":", out version) || version != 1)
                 throw new InvalidOperationException("svc-maint-manifest-version");
-            if (ExtractJsonString(manifest, "\"target\":\"") != "win-x64")
+            string manifestTarget;
+            if (!TryParseJsonString(manifest, "\"target\"", out manifestTarget) ||
+                !string.Equals(manifestTarget, "win-x64", StringComparison.Ordinal))
                 throw new InvalidOperationException("svc-maint-manifest-target");
-            string binaryName = ExtractJsonString(manifest, "\"binaryName\":\"");
+            string binaryName;
+            if (!TryParseJsonString(manifest, "\"binaryName\"", out binaryName))
+                binaryName = null;
             if (string.IsNullOrEmpty(binaryName) ||
                 !string.Equals(binaryName, Path.GetFileName(layout.SelfImage), StringComparison.OrdinalIgnoreCase))
                 throw new InvalidOperationException("svc-maint-manifest-binary");
-            string manifestDigest = ExtractJsonString(manifest, "\"sha256\":\"");
+            string manifestDigest;
+            if (!TryParseJsonString(manifest, "\"sha256\"", out manifestDigest))
+                manifestDigest = null;
             if (!IsSha256Hex(manifestDigest) || !HexEquals(manifestDigest, layout.SelfDigest))
                 throw new InvalidOperationException("svc-maint-manifest-digest");
             if (expectedHelperSha256 != null &&
@@ -1683,6 +1689,31 @@ namespace PayswapBrokerPeerHelper
                 while (end < text.Length && text[end] >= '0' && text[end] <= '9') end++;
                 if (end == cursor) return false;
                 return int.TryParse(text.Substring(cursor, end - cursor), out value);
+            }
+            catch { return false; }
+        }
+
+        /** pretty JSON 字符串字段读取（"key" 后允许空白 —— 真实 manifest 由
+            JSON.stringify(manifest, null, 2) 产出，键后带空格；紧凑假设不适用，
+            与 TryParseJsonInt 同一处理方式。值内不处理转义（契约字段为
+            [A-Za-z0-9.-] 或十六进制摘要，均无转义字符）。 */
+        private static bool TryParseJsonString(string text, string key, out string value)
+        {
+            value = null;
+            try
+            {
+                int start = text.IndexOf(key, StringComparison.Ordinal);
+                if (start < 0) return false;
+                int cursor = start + key.Length;
+                while (cursor < text.Length && char.IsWhiteSpace(text[cursor])) cursor++;
+                if (cursor >= text.Length || text[cursor] != ':') return false;
+                cursor++;
+                while (cursor < text.Length && char.IsWhiteSpace(text[cursor])) cursor++;
+                if (cursor >= text.Length || text[cursor] != '"') return false;
+                int end = text.IndexOf('"', cursor + 1);
+                if (end < 0) return false;
+                value = text.Substring(cursor + 1, end - cursor - 1);
+                return true;
             }
             catch { return false; }
         }
