@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scenario: [installed-upgrade, installed-fresh]
+        scenario: [installed-upgrade, installed-fresh, installed-current]
     if: github.event_name == 'push' && contains(github.event.head_commit.message, '[windows-upgrade]')
     runs-on: windows-latest
     timeout-minutes: 12
@@ -37,11 +37,23 @@ jobs:
           github-token: ${{ github.token }}
           path: ${{ runner.temp }}/previous-preview
       - uses: actions/download-artifact@v4
+        if: matrix.scenario == 'installed-current'
         with:
           name: payswap-windows-preview-7de7ed76d30e8bae66a3934ac996608fa4f0be47
           run-id: 51079615158
           github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/current-preview
+      - uses: actions/download-artifact@v4
+        with:
+          name: payswap-windows-preview-e24461dfa1c86be6e45311f0e3ce014d03b08d45
+          run-id: 51124159184
+          github-token: ${{ github.token }}
           path: ${{ runner.temp }}/candidate-preview
+      - name: Upgrade the engineering build and running custodian
+        if: matrix.scenario == 'installed-current'
+        shell: pwsh
+        run: |
+          ./scripts/payswap/windows/test-installed-upgrade.ps1 -CurrentDirectory "$env:RUNNER_TEMP\current-preview" -CandidateDirectory "$env:RUNNER_TEMP\candidate-preview"
       - name: Provision, restart and verify Preview under Restricted on a clean runner
         if: matrix.scenario == 'installed-fresh'
         shell: pwsh

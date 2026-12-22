@@ -4,6 +4,7 @@ param(
     [Parameter(Mandatory=$true,ParameterSetName='Fresh')][switch]$Fresh,
     [Parameter(Mandatory=$true,ParameterSetName='Upgrade')][string]$ServiceDirectory,
     [Parameter(Mandatory=$true,ParameterSetName='Upgrade')][string]$PreviousDirectory,
+    [Parameter(Mandatory=$true,ParameterSetName='Current')][string]$CurrentDirectory,
     [Parameter(Mandatory=$true)][string]$CandidateDirectory
 )
 Set-StrictMode -Version Latest
@@ -45,11 +46,18 @@ $previous = @{
     Helper = 'F5B04687B7076C99574CFA2F04D1494225509382489B5D8E7FD9FA5E08F32FEC'
     Setup = 'DDA96082BB030D7C95614655E22E2A0BF1FF1D819A868690BD4E3AA058DC8381'
 }
-$candidate = @{
-    Directory = $CandidateDirectory
+$currentBuild = @{
+    Directory = $CurrentDirectory
     Commit = '7de7ed76d30e8bae66a3934ac996608fa4f0be47'
     Installer = '463B23C088410BFFDF4DC092CAE3859C36A9DA8223160C2BC69251468E069712'
     Helper = 'FE3EDF37EF0C62300D038B22F35A1B5D58C4A430BA9F83BD53DABF379B944867'
+    Setup = '000CA03A8D12D35E0522138529717713BE13D4AE4073C0F39B5E7D211FEF3A6A'
+}
+$candidate = @{
+    Directory = $CandidateDirectory
+    Commit = 'e24461dfa1c86be6e45311f0e3ce014d03b08d45'
+    Installer = '97E8387F30F80FC23EC431107A3A8F876C67CCDD21BE8107EBD612B27B2926FC'
+    Helper = 'B58D3FAA2F8BB3BB9B23A2B3DAAD2EBC98C850733D033F1825040140BC76AF07'
     Setup = '000CA03A8D12D35E0522138529717713BE13D4AE4073C0F39B5E7D211FEF3A6A'
 }
 Confirm-Release $candidate
@@ -85,13 +93,10 @@ function Confirm-NewRegistration {
     throw 'No new registration for the launched Preview process.'
 }
 
-# 原检查在允许脚本的宿主中首次安装。单独的空白 runner 验证实际受限策略下的原生入口。
-if ($Fresh) {
-    Install-Preview $candidate
-    $policyBefore = (& powershell.exe -NoProfile -NonInteractive -Command 'Get-ExecutionPolicy') -join ','
+function Install-NativeService($Release) {
     $env:PREVIEW_TEST_PEER = $peer
     $env:PREVIEW_TEST_IMAGE = Join-Path $root 'ZCode Preview.exe'
-    $env:PREVIEW_TEST_NEW = $candidate.Helper
+    $env:PREVIEW_TEST_NEW = $Release.Helper
     $provision = @'
 $ErrorActionPreference = 'Stop'
 if ((Get-ExecutionPolicy) -ne 'Restricted') { throw 'Wrong effective policy' }
@@ -104,7 +109,14 @@ exit 0
 '@
     & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Restricted -Command $provision
     if ($LASTEXITCODE -ne 0) { throw "Native first-time setup failed with exit $LASTEXITCODE" }
-    Assert-Digest $binary $candidate.Helper
+    Assert-Digest $binary $Release.Helper
+}
+
+# 原检查在允许脚本的宿主中首次安装。单独的空白 runner 验证实际受限策略下的原生入口。
+if ($Fresh) {
+    Install-Preview $candidate
+    $policyBefore = (& powershell.exe -NoProfile -NonInteractive -Command 'Get-ExecutionPolicy') -join ','
+    Install-NativeService $candidate
     $configHash = (Get-FileHash -LiteralPath $config).Hash
     if ((Get-Service -Name $service).Status -ne 'Running') { throw 'First start failed' }
     Write-Host 'Native first-time provisioning and verification passed under Restricted.'
@@ -132,31 +144,45 @@ exit 0
     return
 }
 
-Confirm-Release $baseline
-Confirm-Release $previous
-if (@(@($baseline.Helper,$previous.Helper,$candidate.Helper) | Select-Object -Unique).Count -ne 3) {
-    throw 'Need three distinct helper versions.'
+# 已登记工程机的桌面与服务同代且在线，不能把旧机的三代混合场景当成这条升级的证据。
+$runningUpgrade = $PSCmdlet.ParameterSetName -eq 'Current'
+if ($runningUpgrade) {
+    $baseline = $currentBuild
+    $previous = $currentBuild
+    Confirm-Release $currentBuild
+    if ($candidate.Helper -eq $currentBuild.Helper) { throw 'Need a distinct upgrade candidate.' }
+    Write-Host 'Engineering installation and replacement match the reviewed builds.'
+} else {
+    Confirm-Release $baseline
+    Confirm-Release $previous
+    if (@(@($baseline.Helper,$previous.Helper,$candidate.Helper) | Select-Object -Unique).Count -ne 3) {
+        throw 'Need three distinct helper versions.'
+    }
+    Write-Host 'All three retained installers match the reviewed builds.'
 }
-Write-Host 'All three retained installers match the reviewed builds.'
 
 Install-Preview $baseline
-& $setup -ExpectedHelperSha256 $baseline.Helper -Install
-Assert-Digest $binary $baseline.Helper
+if ($runningUpgrade) {
+    Install-NativeService $baseline
+} else {
+    & $setup -ExpectedHelperSha256 $baseline.Helper -Install
+    Assert-Digest $binary $baseline.Helper
+}
 $configHash = (Get-FileHash -LiteralPath $config).Hash
 New-Item -ItemType Directory -Path $profilePath -Force | Out-Null
 $marker = Join-Path $profilePath 'payswap-upgrade-test.txt'
 [IO.File]::WriteAllText($marker, [Guid]::NewGuid().ToString('N'))
 $markerHash = (Get-FileHash -LiteralPath $marker).Hash
 
-# 现场是三代混合状态。先保留原服务及绑定，仅更新桌面，再复现脚本被拒。
-Stop-Service -Name $service -ErrorAction Stop
+$initialStatus = if ($runningUpgrade) { 'Running' } else { 'Stopped' }
+if (-not $runningUpgrade) { Stop-Service -Name $service -ErrorAction Stop }
 function Assert-OriginalState {
-    if ((Get-Service -Name $service).Status -ne 'Stopped') { throw 'Expected previous service to stay stopped' }
+    if ((Get-Service -Name $service).Status -ne $initialStatus) { throw 'Unexpected original service state' }
     Assert-Digest $binary $baseline.Helper
     Assert-Digest $config $configHash
     Assert-Digest $marker $markerHash
 }
-Install-Preview $previous
+if (-not $runningUpgrade) { Install-Preview $previous }
 Assert-OriginalState
 function Invoke-ExpectingStderr([scriptblock]$Native) {
     # 局部变量不得叫 $previous：scriptblock 在本函数作用域内调用，PowerShell
@@ -167,13 +193,15 @@ function Invoke-ExpectingStderr([scriptblock]$Native) {
     try { & $Native } finally { $ErrorActionPreference = $savedPreference }
 }
 $policyBefore = (& powershell.exe -NoProfile -NonInteractive -Command 'Get-ExecutionPolicy') -join ','
-$refusedOutput = Invoke-ExpectingStderr { & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Restricted -File $setup -ExpectedHelperSha256 $previous.Helper -Upgrade -ExpectedCurrentSha256 $baseline.Helper 2>&1 } | Out-String
-if ($LASTEXITCODE -eq 0) { throw 'Restricted policy unexpectedly allowed the setup script' }
-if ($refusedOutput -notmatch 'running scripts is disabled|not digitally signed|cannot be loaded') { throw 'Unexpected script refusal' }
-Assert-OriginalState
-Write-Host 'Restricted refused the intermediate setup. Original stopped service, binding and profile preserved.'
+if (-not $runningUpgrade) {
+    $refusedOutput = Invoke-ExpectingStderr { & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Restricted -File $setup -ExpectedHelperSha256 $previous.Helper -Upgrade -ExpectedCurrentSha256 $baseline.Helper 2>&1 } | Out-String
+    if ($LASTEXITCODE -eq 0) { throw 'Restricted policy unexpectedly allowed the setup script' }
+    if ($refusedOutput -notmatch 'running scripts is disabled|not digitally signed|cannot be loaded') { throw 'Unexpected script refusal' }
+    Assert-OriginalState
+    Write-Host 'Restricted refused the intermediate setup. Original stopped service, binding and profile preserved.'
+}
 
-# 老桌面没有预检标记。并发部署仍必须在旧桌面清理之前被新版安装器拒绝。
+# 不依赖旧桌面是否有预检标记。并发部署必须在旧桌面清理之前被新版安装器拒绝。
 $lock = Join-Path $state 'svc-bin\setup.lock'
 $held = [IO.File]::Open($lock, 'CreateNew', 'ReadWrite', 'None')
 try {
