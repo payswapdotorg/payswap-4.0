@@ -86,9 +86,12 @@ Assert-Digest $marker $markerHash
 # text. This wrapper drops to Continue only for the call; exit-code and text
 # assertions are unaffected and everything outside keeps Stop.
 function Invoke-ExpectingStderr([scriptblock]$Native) {
-    $previous = $ErrorActionPreference
+    # 局部变量不得叫 $previous：scriptblock 在本函数作用域内调用，PowerShell
+    # 动态作用域会让 $previous 遮蔽脚本作用域的发布版 pin（CI run 51058802275
+    # 报 The property 'Helper' cannot be found —— 命中的是本函数的字符串局部）。
+    $savedPreference = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
-    try { & $Native } finally { $ErrorActionPreference = $previous }
+    try { & $Native } finally { $ErrorActionPreference = $savedPreference }
 }
 $policyBefore = (& powershell.exe -NoProfile -NonInteractive -Command 'Get-ExecutionPolicy') -join ','
 $refusedOutput = Invoke-ExpectingStderr { & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Restricted -File $setup -ExpectedHelperSha256 $candidate.Helper -Upgrade -ExpectedCurrentSha256 $previous.Helper 2>&1 } | Out-String
