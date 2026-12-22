@@ -66,6 +66,8 @@ The opt-in `[windows-upgrade]` check on the preview branch exercises an upgrade 
 
 Before replacing the desktop executable, run `Get-ExecutionPolicy` and `Get-ExecutionPolicy -List` in the same elevated Windows PowerShell session that will run setup. Keep the policy unchanged. If that policy does not permit the reviewed setup package (for example, `Restricted` refuses script files), stop before installing Preview and obtain a supported, administrator-approved deployment route. A script signature alone does not allow execution under `Restricted`.
 
+The shipped deployment entry point must not depend on a permissive script host. The native helper owns verification, upgrade and recovery with the setup guarantees mirrored one for one: `--svc-verify` (default verify), `--svc-verify --precheck` (upgrade-support pre-check), `--svc-upgrade` and `--svc-start`. Every command refuses with a stable token and a nonzero exit code before any mutation, runs only elevated under the original user, holds one upgrade at a time through the same setup lock, keeps the binding file byte-identical and never accepts an unexplained service target. The silent installer runs the pre-check automatically when the installed generation declares the native entry (the `PaySwap-Native-Deployment-Entry` marker in the installed `PaySwap-Setup.ps1`); a refused pre-check stops the installer before any file is replaced, and an old-generation install without the marker is skipped, not blocked, because the old generation cannot self-attest. The already-mixed state — candidate desktop with the previous-version stopped service — is a supported recovery input for `--svc-upgrade`, never a reason to reinstall or remove state.
+
 1. For an upgrade, keep the previous verified installer and helper digest for recovery. Under the original Windows account, record About and the installed path. Quit Preview through the tray. Check the old bundled helper against its trusted manifest and the protected service digest. Stop on a mismatch, unknown provenance or an unresolved payment. Keep the profile, keys and original binding in place. Install the verified candidate in the **same directory**. Quit any automatically launched Preview before continuing.
 2. Use an elevated PowerShell under that same account. Verify the setup script with the digest shown in the successful run. Keep the execution policy unchanged.
 
@@ -76,11 +78,17 @@ $scriptHash = Read-Host 'Reviewed setupSha256'
 $helperHash = Read-Host 'Reviewed helperSha256'
 if ((Get-FileHash -LiteralPath $setup -Algorithm SHA256).Hash -ne $scriptHash) { throw 'Wrong setup script' }
 $previousHash = Read-Host 'Verified previous service SHA-256 recorded before upgrade'
-& $setup -ExpectedHelperSha256 $helperHash -Upgrade -ExpectedCurrentSha256 $previousHash
-& $setup -ExpectedHelperSha256 $helperHash
+$helper = Join-Path $root 'resources\payswap-broker-peer\payswap-broker-peer-helper.exe'
+# Restricted hosts refuse script files before any upgrade code runs. The native
+# entry is policy-independent and is the shipped route on those hosts:
+& $helper --svc-upgrade --expected-helper-sha256 $helperHash --expected-current-sha256 $previousHash
+& $helper --svc-verify --expected-helper-sha256 $helperHash
+# Policy-permitted hosts may use the equivalent script route instead:
+# & $setup -ExpectedHelperSha256 $helperHash -Upgrade -ExpectedCurrentSha256 $previousHash
+# & $setup -ExpectedHelperSha256 $helperHash
 ```
 
-3. Use `-Install` only on an empty machine with no service or state. Default mode verifies. After reboot use `-Start` for a matching stopped service. Never run `--svc-uninstall` to repair an upgrade. It may delete credentials.
+3. Use `-Install` only on an empty machine with no service or state. Default mode verifies. After reboot use `-Start` for a matching stopped service; on restricted hosts use `--svc-start --expected-helper-sha256 <helperSha256>` instead. Never run `--svc-uninstall` to repair an upgrade. It may delete credentials. Record refusal tokens (`svc-maint-*`, `svc-verify-*`, `svc-upgrade-*`) and exit codes (0 pass, 2 refusal with no state change, 3 failed and rolled back, 4 rollback incomplete — recovery files preserved) as deployment evidence.
    - Setup owns the service image transition. It must refuse another account, path, command, untrusted service files, an unexpected previous digest, a transitional service or an active Preview before stopping anything. The binding file must remain byte-identical. Both running and stopped services are valid starting states.
    - Stage and verify a private copy before switching. Hold one upgrade at a time. Verify the installed digest, original binding, running service and refreshed endpoint. Reapplying a matching build with its current digest must avoid a needless restart. A failed switch or startup must restore the previous image and original service state and report the failure. If rollback fails, preserve the recovery files and stop. Never remove custody data. The service rollback does not revert the desktop installer. Restore the previous verified desktop build in place before resuming on the previous helper.
 4. Relaunch Preview normally. Verify About, sign in using the regular app UI, opt in and connect the dedicated Stripe **test** merchant. Require the masked account, balance and activity. If the operator cannot sign in, record this checkpoint without requesting secrets in chat.
