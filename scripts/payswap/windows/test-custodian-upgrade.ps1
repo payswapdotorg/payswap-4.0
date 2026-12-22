@@ -124,11 +124,15 @@ if ($restricted -eq $last) { throw 'Restricted regression requires distinct real
 
 # (1) The old deployment entry must be refused under Restricted (the observed
 # real-PC shape) and the refusal must not change any state.
+# Capture the pid immediately before the refused call: the battery's earlier
+# rollback arms and upgrades legitimately restart the service, so the
+# battery-start pid is a stale baseline (CI run 51036096132 threw on it).
+$pidBeforeRefusal = (Get-CimInstance Win32_Service -Filter "Name='$name'").ProcessId
 $refusedOutput = Invoke-ExpectingStderr { & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Restricted -File $setup -ExpectedHelperSha256 $restricted -Upgrade -ExpectedCurrentSha256 $last 2>&1 } | Out-String
 if ($LASTEXITCODE -eq 0) { throw 'Restricted policy unexpectedly allowed the setup script' }
 if ($refusedOutput -notmatch 'running scripts is disabled|not digitally signed|cannot be loaded') { throw "Unexpected refusal output: $refusedOutput" }
 Assert-ServiceState $last 'Running'
-if ((Get-CimInstance Win32_Service -Filter "Name='$name'").ProcessId -ne $originalPid) { throw 'Script refusal must not touch the service' }
+if ((Get-CimInstance Win32_Service -Filter "Name='$name'").ProcessId -ne $pidBeforeRefusal) { throw 'Script refusal must not touch the service' }
 $policyAfter = (& powershell.exe -NoProfile -NonInteractive -Command 'Get-ExecutionPolicy') -join ','
 if ($policyAfter -ne $policyBefore) { throw 'Effective execution policy changed during the deployment regression' }
 Write-Host 'Setup script refused under Restricted policy; service and policy untouched.'
