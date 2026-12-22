@@ -26,6 +26,8 @@ Use the window-specific host bridge for approval and the initiating principal an
 
 For Checkout, require matching Session, PaymentIntent and Charge IDs and object kinds, explicit mode on each, operation metadata, consistent currency, amount received, amount captured and reverse link. Missing identity or a broken chain keeps the request unresolved. No automatic retry.
 
+At startup and before Open or Copy, verify the stored action against the owned plan and recorded dispatch. Reject multiple actions for a key, mismatched action IDs, foreign operation references, missing dispatch and a Stripe URL that explicitly names another Session, even on the allowed host. A query or fragment cannot establish the Session identity. If the original payment is already verified, show its link-free receipt independently. For pending requests, reconcile the same attempt without a new write. The offline paid comparison must also reject an explicit conflicting Session in the saved path.
+
 ### Preview 2 follow-up checks
 
 - Pin the sandbox return to the public, immutable [payer instructions](../checkout-return.md). No Session ID, query, fragment, app launch or payment claim. Verify signed-out HTTPS access on the payer device. This preview page is for test mode only.

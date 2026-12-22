@@ -167,6 +167,9 @@ test("paid comparison refuses ambiguous dispatch, scope loss, contradictory or o
     (events) => { events.splice(1, 0, { ...events[1] }); },
     (_, plan) => { delete plan.workspaceId; },
     (_, plan) => { delete plan.principalId; },
+    (_, plan, action) => { action.url = "https://checkout.stripe.com/c/pay/cs_test_other"; },
+    (_, plan, action) => { action.url = "https://checkout.stripe.com/c/pay/%63s_live_other"; },
+    (_, plan, action) => { action.url = "https://checkout.stripe.com/c/pay/cs_test_other?session=" + id; },
     (_, plan, action) => { action.url = "https://untrusted.invalid/"; },
   ]) {
     const refusal = runPaid({ edit });

@@ -75,7 +75,15 @@ function inspectLocal(db, selection) {
     check(["connectedAccountId", "principalId", "workspaceId", "providerAccountId"].every((field) =>
       typeof plan[field] === "string" && plan[field].trim().length > 0), "owner_scope_missing");
     let url;
-    try { url = new URL(action.url); } catch { throw new InspectionError("wrong_action"); }
+    let path;
+    try {
+      url = new URL(action.url);
+      path = decodeURIComponent(url.pathname);
+    } catch {
+      throw new InspectionError("wrong_action");
+    }
+    // 与桌面一致，允许表不能替代已派发 Session，查询参数也不能消除路径中的冲突。
+    check(!path.split("/").some((part) => /^cs_(test|live)_/.test(part) && part !== id), "wrong_action");
     check(action.origin === "provider_response" && action.instruction === "open_and_authorize" &&
       url.protocol === "https:" && url.host === "checkout.stripe.com" && !url.username && !url.password &&
       action.destination?.scheme === "https" && action.destination.host === url.host, "wrong_action");

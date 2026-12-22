@@ -2355,6 +2355,7 @@ app.whenReady().then(async () => {
         const plan = state.plannedOperations.lookup(key);
         return plan && owners.target(key, plan) === sender.id ? plan : null;
       },
+      lookupDispatch: (key) => state.plannedOperations.dispatch(key)?.providerRef ?? null,
       listActions: (key) => state.customerActions.list(key),
       buildPayload: buildPayswapCustomerActionCardPayload,
       buildReceiptPayload: buildPayswapCustomerActionReceiptPayload,

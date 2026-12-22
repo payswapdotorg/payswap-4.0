@@ -228,6 +228,8 @@ recipient 证据恒自 durable resolveRecipientRecord —— 进程内注册表�
 
 The saved plan owns the approved amount and currency. Stripe's authenticated create and open Session reads must match both before the desktop may offer checkout. Persist the original Session reference even when no link can be offered. Never promote a conflict to a new request. The host authorizes each check before joining and before returning. Coalesce only the provider read for the original operation. A revoked caller receives no status. The renderer owns transient progress and localized failure feedback. Only durable reconciliation determines the payment result.
 
+The host binds the one stored checkout action to the owned plan and its acknowledged dispatch again on startup, list, Open and Copy. The action row ID, operation key, operation and leg, provider and environment must agree. Reuse the shared action validator. For Stripe Checkout, require a recorded collection Session. If the hosted URL exposes a test or live Session ID in its path, it must agree with that dispatch and environment. Never infer an identity from an opaque link or URL fragment. Missing, ambiguous or conflicting action evidence cannot offer a payer link. Preserve the original attempt for read-back. An independently settled payment still projects its stable receipt without the rejected action. No new write, URL rewriting, secret export or change to the reconciliation verdict is permitted.
+
 ```mermaid
 sequenceDiagram
     participant Card

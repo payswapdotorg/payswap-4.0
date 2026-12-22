@@ -18,7 +18,9 @@ const VALID_ACTION = {
   environment: "sandbox",
   url: "https://checkout.stripe.com/c/pay/cs_test_123",
   destination: { scheme: "https", host: "checkout.stripe.com" },
-  operationRef: { idempotencyKey: "idem_test_key_0000000000000001" },
+  operationRef: { idempotencyKey: "idem_test_key_0000000000000001", operationId: "op-1", legId: "L" },
+  origin: "provider_response",
+  instruction: "open_and_authorize",
   actionId: "123e4567-e89b-42d3-a456-426614174000",
   createdAt: "2026-12-18T00:00:00.000Z",
 } as const;
@@ -161,16 +163,19 @@ describe("receipt-only paid payload (handoff 2026-12-21 §2B — paid without a 
 
 describe("startup customer-action projection (Fix E UI half)", () => {
   const RECEIPT_ID = "923e4567-e89b-42d3-a456-426614174999";
-  function projection(records: Array<Record<string, unknown>>, actions: Array<Record<string, unknown>>) {
+  function projection(records: Array<Record<string, unknown>>, actions: Array<Record<string, unknown>>,
+    session: string | null = "cs_test_123") {
     return projectPayswapCustomerActionStartupBanners({
       evidenceRecords: records as never,
       lookupPlan: (key) =>
         key === "idem_test_key_0000000000000001"
-          ? { provider: "stripe", environment: "sandbox", amount: AMOUNT, route: { intentId: "intent-1" } }
+          ? { provider: "stripe", environment: "sandbox", amount: AMOUNT, route: { intentId: "intent-1" },
+              idempotencyKey: key, operationId: "op-1", legId: "L" }
           : null,
+      lookupDispatch: () => session === null ? null : { canonicalKind: "collection", providerObjectId: session },
       listActions: () =>
         actions.map((action) => ({
-          actionId: (action as { actionId: string }).actionId,
+          actionId: VALID_ACTION.actionId,
           createdAt: (action as { createdAt: string }).createdAt,
           action,
         })) as never,
@@ -180,6 +185,40 @@ describe("startup customer-action projection (Fix E UI half)", () => {
         key === "idem_test_key_0000000000000001" ? RECEIPT_ID : "b23e4567-e89b-42d3-a456-426614174000",
     });
   }
+
+  it("refuses a saved checkout for a different Session, action row, plan or environment", () => {
+    const submitted = [{ kind: "leg-submitted", idempotencyKey: VALID_ACTION.operationRef.idempotencyKey }];
+    const ref = VALID_ACTION.operationRef;
+    for (const other of [
+      { url: "https://checkout.stripe.com/c/pay/cs_test_different#cs_test_123" },
+      { url: "https://checkout.stripe.com/c/pay/%63s_live_123" },
+      { url: "https://user@checkout.stripe.com/c/pay/cs_test_123" },
+      { environment: "live" },
+      { operationRef: { ...ref, operationId: "other" } },
+      { operationRef: { ...ref, legId: "other" } },
+      { operationRef: { ...ref, idempotencyKey: "idem_test_key_0000000000000002" } },
+      { actionId: "123e4567-e89b-42d3-a456-426614174001" },
+    ]) {
+      expect(projection(submitted, [{ ...VALID_ACTION, ...other }])).toEqual([]);
+    }
+    expect(projection(submitted, [VALID_ACTION], null)).toEqual([]);
+    expect(projection(submitted, [VALID_ACTION, VALID_ACTION])).toEqual([]);
+    expect(projection(submitted, [{ ...VALID_ACTION, url: VALID_ACTION.url + "#opaque" }])).toHaveLength(1);
+  });
+
+  it("keeps the independent receipt when a stored checkout belongs to another Session", () => {
+    const idempotencyKey = VALID_ACTION.operationRef.idempotencyKey;
+    const cards = projection([
+      { kind: "leg-submitted", idempotencyKey },
+      { kind: "read-back", seq: 2, idempotencyKey, outcome: "settled",
+        settledAt: "2026-12-18T02:00:00.000Z", settledAmount: AMOUNT },
+      { kind: "reconciliation-verdict", readBackEventId: 2, idempotencyKey, verdict: "settled", contradiction: false },
+    ], [{ ...VALID_ACTION, url: "https://checkout.stripe.com/c/pay/cs_test_foreign" }]);
+    expect(cards).toHaveLength(1);
+    expect(cards[0]?.actionId).toBe(RECEIPT_ID);
+    expect(cards[0]?.status).toBe("paid");
+    expect(cards[0]?.openUrl).toBeUndefined();
+  });
 
   it("law 4: an open submitted leg with an action projects exactly one awaiting_payment banner", () => {
     const banners = projection(
