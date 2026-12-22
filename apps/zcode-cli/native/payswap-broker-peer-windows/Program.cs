@@ -1749,8 +1749,14 @@ namespace PayswapBrokerPeerHelper
 
         /** 受保护存储 ACL 审计（setup Assert-ProtectedPath 逐条镜像）：重解析点
             拒绝；Allow ACE 只容 LocalSystem/Administrators；状态根目录额外容忍
-            继承-only 或不含破坏性权利的旧版条目（与脚本同款例外）。 */
-        private static void AssertProtectedPath(string path, bool isStateRoot)
+            继承-only 或不含破坏性权利的旧版条目（与脚本同款例外）。
+            isFreshStage 仅适用于升级流程自建的 stage（其父目录与描述符来源都
+            已先过本审计）：CI runner 在 SetAccessControl 写入后会给 stage 注入
+            本进程登录会话的显式只读 ACE（CI run 51050562219：S-1-5-5-0-*，
+            ReadAndExecute,Synchronize）。只读条目无法改写或替换受保护子项，
+            镜像的是脚本实际达成的保证（stage 不被非受信方改写），故显式只读
+            条目予以容忍；四条绑定路径不适用此例外。 */
+        private static void AssertProtectedPath(string path, bool isStateRoot, bool isFreshStage)
         {
             if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
                 throw new InvalidOperationException("svc-maint-reparse-point");
@@ -1761,6 +1767,14 @@ namespace PayswapBrokerPeerHelper
                 FileSystemRights.DeleteSubdirectoriesAndFiles |
                 FileSystemRights.ChangePermissions |
                 FileSystemRights.TakeOwnership;
+            // 改写类权利（写/追加/属性写）与破坏性权利同罪：能改内容即能投毒
+            // stage，必须拒绝；纯读（含 Synchronize）不构成威胁。
+            FileSystemRights mutating = destructive |
+                FileSystemRights.Write |
+                FileSystemRights.WriteData |
+                FileSystemRights.AppendData |
+                FileSystemRights.WriteAttributes |
+                FileSystemRights.WriteExtendedAttributes;
             foreach (FileSystemAccessRule rule in security.GetAccessRules(true, true, typeof(SecurityIdentifier)))
             {
                 if (rule.AccessControlType != AccessControlType.Allow) continue;
@@ -1769,6 +1783,8 @@ namespace PayswapBrokerPeerHelper
                 if (isStateRoot &&
                     ((rule.PropagationFlags & PropagationFlags.InheritOnly) != 0 ||
                      (rule.FileSystemRights & destructive) == 0)) continue;
+                if (isFreshStage && !rule.IsInherited &&
+                    (rule.FileSystemRights & mutating) == 0) continue;
                 // 拒绝必须可行动：单行证据（SID/继承/传播/权利/路径）随稳定 token
                 // 一起上 stderr（本地无法复现 CI 的 ProgramData 继承环境 —— CI run
                 // 51044750445 在 stage 审计上拒绝而同一批路径在 AssertBinding 通过；
@@ -1796,10 +1812,10 @@ namespace PayswapBrokerPeerHelper
             string imagePath = registration.ImagePath == null ? null : registration.ImagePath.Trim();
             if (!string.Equals(imagePath, layout.ExpectedCommand, StringComparison.OrdinalIgnoreCase))
                 throw new InvalidOperationException("svc-maint-binding-command");
-            AssertProtectedPath(CustodianProgramDataDir, true);
-            AssertProtectedPath(CustodianServiceBinDir, false);
-            AssertProtectedPath(CustodianServiceImage, false);
-            AssertProtectedPath(CustodianConfigFile, false);
+            AssertProtectedPath(CustodianProgramDataDir, true, false);
+            AssertProtectedPath(CustodianServiceBinDir, false, false);
+            AssertProtectedPath(CustodianServiceImage, false, false);
+            AssertProtectedPath(CustodianConfigFile, false, false);
             string configRaw = File.ReadAllText(CustodianConfigFile);
             string configImage = ExtractJsonString(configRaw, "\"image\":\"");
             string configClientHelper = ExtractJsonString(configRaw, "\"clientHelper\":\"");
@@ -2076,7 +2092,7 @@ namespace PayswapBrokerPeerHelper
                         {
                             File.Copy(layout.SelfImage, stage, false);
                             new FileInfo(stage).SetAccessControl(File.GetAccessControl(CustodianServiceImage));
-                            AssertProtectedPath(stage, false);
+                            AssertProtectedPath(stage, false, true);
                             if (!HexEquals(ComputeFileSha256(stage), layout.SelfDigest))
                                 throw new InvalidOperationException("svc-upgrade-staged-digest-mismatch");
                         }
