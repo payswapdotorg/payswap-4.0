@@ -1,6 +1,7 @@
 ﻿# Disposable Windows runner only. No merchant credentials or provider calls.
 [CmdletBinding()]
 param(
+    [Parameter(Mandatory=$true)][string]$ServiceDirectory,
     [Parameter(Mandatory=$true)][string]$PreviousDirectory,
     [Parameter(Mandatory=$true)][string]$CandidateDirectory
 )
@@ -29,6 +30,13 @@ function Confirm-Release($Release) {
         $info.file -ne 'ZCode Preview-3.17.2-win-x64.exe') { throw 'Wrong preview artifact.' }
     Assert-Digest (Join-Path $Release.Directory $info.file) $Release.Installer
 }
+$baseline = @{
+    Directory = $ServiceDirectory
+    Commit = '4e9690111a4a1f580f9b03986f63ae1dbc0e6161'
+    Installer = '0ABC579B62FE744B80FE664D7EF126DEE12B079DA772FF9F82301A9A7DB1C225'
+    Helper = 'F07D0031AC999CB79EA642631C50BBCEFF5E4C644317A6BD381B17A2C5753A91'
+    Setup = '34CC8648CA6748E56AD7CFED4C4AF6512979F1F91AE3739484DD158AA7961EEC'
+}
 $previous = @{
     Directory = $PreviousDirectory
     Commit = '79a8dfc3891dcf4deefacd3447197bd2a19e9957'
@@ -38,15 +46,18 @@ $previous = @{
 }
 $candidate = @{
     Directory = $CandidateDirectory
-    Commit = '239688cdf1bd93b3001dccddc11f84b24cc1fbfa'
-    Installer = '661635B2BE5810E17004F2C15AD3D47937B373F95906EE45AD9052BEC5DABE0F'
-    Helper = '61F94ED0725570F999B972FC80234A54A3AAD39F24ED02A6CD9153C9071B2EBD'
+    Commit = '7de7ed76d30e8bae66a3934ac996608fa4f0be47'
+    Installer = '463B23C088410BFFDF4DC092CAE3859C36A9DA8223160C2BC69251468E069712'
+    Helper = 'FE3EDF37EF0C62300D038B22F35A1B5D58C4A430BA9F83BD53DABF379B944867'
     Setup = '000CA03A8D12D35E0522138529717713BE13D4AE4073C0F39B5E7D211FEF3A6A'
 }
+Confirm-Release $baseline
 Confirm-Release $previous
 Confirm-Release $candidate
-if ($previous.Helper -eq $candidate.Helper) { throw 'Need two different helper versions.' }
-Write-Host 'Both retained installers match the reviewed builds.'
+if (@(@($baseline.Helper,$previous.Helper,$candidate.Helper) | Select-Object -Unique).Count -ne 3) {
+    throw 'Need three distinct helper versions.'
+}
+Write-Host 'All three retained installers match the reviewed builds.'
 
 $setup = Join-Path $root 'resources\PaySwap-Setup.ps1'
 $peer = Join-Path $root 'resources\payswap-broker-peer\payswap-broker-peer-helper.exe'
@@ -59,32 +70,25 @@ function Install-Preview($Release) {
     Assert-Digest $setup $Release.Setup
     Assert-Digest $peer $Release.Helper
 }
-Install-Preview $previous
-& $setup -ExpectedHelperSha256 $previous.Helper -Install
-Assert-Digest $binary $previous.Helper
+Install-Preview $baseline
+& $setup -ExpectedHelperSha256 $baseline.Helper -Install
+Assert-Digest $binary $baseline.Helper
 $configHash = (Get-FileHash -LiteralPath $config).Hash
 New-Item -ItemType Directory -Path $profilePath -Force | Out-Null
 $marker = Join-Path $profilePath 'payswap-upgrade-test.txt'
 [IO.File]::WriteAllText($marker, [Guid]::NewGuid().ToString('N'))
 $markerHash = (Get-FileHash -LiteralPath $marker).Hash
 
-# 同一安装目录原位更新。先核实 NSIS 未改动旧服务和用户数据，再执行受保护的服务升级。
-Install-Preview $candidate
-Assert-Digest $binary $previous.Helper
-Assert-Digest $config $configHash
-Assert-Digest $marker $markerHash
-# 2026-12-22 deployment-gap regression: in the mixed state (candidate desktop
-# + previous service) under a Restricted effective policy, the old deployment
-# entry is refused before any upgrade code runs and the refusal does not touch
-# the protected service -- matching the 2026-12-21 real-PC observation. The
-# policy demonstration is identical before and after. The protected upgrade
-# then proceeds as before.
-# PS 5.1 pitfall (custodian-upgrade CI run 51034495267): with $ErrorActionPreference=Stop
-# and the Actions host redirecting stderr, a native child's stderr lines are wrapped into
-# NativeCommandError terminating records and thrown before the exit-code assertions run.
-# The regression's native calls are SUPPOSED to produce stderr tokens / refusal
-# text. This wrapper drops to Continue only for the call; exit-code and text
-# assertions are unaffected and everything outside keeps Stop.
+# 现场是三代混合状态。先保留原服务及绑定，仅更新桌面，再复现脚本被拒。
+Stop-Service -Name $service -ErrorAction Stop
+function Assert-OriginalState {
+    if ((Get-Service -Name $service).Status -ne 'Stopped') { throw 'Expected previous service to stay stopped' }
+    Assert-Digest $binary $baseline.Helper
+    Assert-Digest $config $configHash
+    Assert-Digest $marker $markerHash
+}
+Install-Preview $previous
+Assert-OriginalState
 function Invoke-ExpectingStderr([scriptblock]$Native) {
     # 局部变量不得叫 $previous：scriptblock 在本函数作用域内调用，PowerShell
     # 动态作用域会让 $previous 遮蔽脚本作用域的发布版 pin（CI run 51058802275
@@ -94,20 +98,50 @@ function Invoke-ExpectingStderr([scriptblock]$Native) {
     try { & $Native } finally { $ErrorActionPreference = $savedPreference }
 }
 $policyBefore = (& powershell.exe -NoProfile -NonInteractive -Command 'Get-ExecutionPolicy') -join ','
-$refusedOutput = Invoke-ExpectingStderr { & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Restricted -File $setup -ExpectedHelperSha256 $candidate.Helper -Upgrade -ExpectedCurrentSha256 $previous.Helper 2>&1 } | Out-String
+$refusedOutput = Invoke-ExpectingStderr { & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Restricted -File $setup -ExpectedHelperSha256 $previous.Helper -Upgrade -ExpectedCurrentSha256 $baseline.Helper 2>&1 } | Out-String
 if ($LASTEXITCODE -eq 0) { throw 'Restricted policy unexpectedly allowed the setup script' }
-if ($refusedOutput -notmatch 'running scripts is disabled|not digitally signed|cannot be loaded') { throw "Unexpected refusal output: $refusedOutput" }
-Assert-Digest $binary $previous.Helper
-Assert-Digest $config $configHash
-Assert-Digest $marker $markerHash
-$policyAfter = (& powershell.exe -NoProfile -NonInteractive -Command 'Get-ExecutionPolicy') -join ','
-if ($policyAfter -ne $policyBefore) { throw 'Effective execution policy changed' }
-& $setup -ExpectedHelperSha256 $candidate.Helper -Upgrade -ExpectedCurrentSha256 $previous.Helper
-& $setup -ExpectedHelperSha256 $candidate.Helper
+if ($refusedOutput -notmatch 'running scripts is disabled|not digitally signed|cannot be loaded') { throw 'Unexpected script refusal' }
+Assert-OriginalState
+Write-Host 'Restricted refused the intermediate setup. Original stopped service, binding and profile preserved.'
+
+# 老桌面没有预检标记。并发部署仍必须在旧桌面清理之前被新版安装器拒绝。
+$lock = Join-Path $state 'svc-bin\setup.lock'
+$held = [IO.File]::Open($lock, 'CreateNew', 'ReadWrite', 'None')
+try {
+    $file = Join-Path $candidate.Directory 'ZCode Preview-3.17.2-win-x64.exe'
+    $denied = Start-Process -FilePath $file -ArgumentList "/S /D=$root" -PassThru -Wait
+    if ($denied.ExitCode -ne 3) { throw 'Expected installer refusal on concurrent maintenance' }
+    Assert-Digest $peer $previous.Helper
+    Assert-Digest $setup $previous.Setup
+    Assert-OriginalState
+} finally { $held.Dispose(); Remove-Item -LiteralPath $lock }
+Write-Host 'Incoming installer rejected contention before replacing the older desktop.'
+Install-Preview $candidate
+Assert-OriginalState
+
+# 子进程实际用 Restricted 执行原生恢复。不要退回 Actions 宿主下的脚本路径。
+$env:PREVIEW_TEST_PEER = $peer
+$env:PREVIEW_TEST_NEW = $candidate.Helper
+$env:PREVIEW_TEST_OLD = $baseline.Helper
+$commands = @'
+$ErrorActionPreference = 'Stop'
+if ((Get-ExecutionPolicy) -ne 'Restricted') { throw 'Wrong effective policy' }
+& $env:PREVIEW_TEST_PEER --svc-upgrade --expected-helper-sha256 $env:PREVIEW_TEST_NEW --expected-current-sha256 $env:PREVIEW_TEST_OLD
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+& $env:PREVIEW_TEST_PEER --svc-verify --expected-helper-sha256 $env:PREVIEW_TEST_NEW
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+if ((Get-ExecutionPolicy) -ne 'Restricted') { throw 'Child policy changed' }
+exit 0
+'@
+& powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Restricted -Command $commands
+if ($LASTEXITCODE -ne 0) { throw "Restricted native recovery failed with exit $LASTEXITCODE" }
+if ((Get-Service -Name $service).Status -ne 'Running') { throw 'Service failed to start' }
 Assert-Digest $binary $candidate.Helper
 Assert-Digest $config $configHash
 Assert-Digest $marker $markerHash
-Write-Host 'In-place desktop and service upgrades preserved binding and profile marker.'
+$policyAfter = (& powershell.exe -NoProfile -NonInteractive -Command 'Get-ExecutionPolicy') -join ','
+if ($policyAfter -ne $policyBefore) { throw 'Parent execution policy changed' }
+Write-Host 'Native recovery and verification passed under Restricted. Binding and profile marker preserved.'
 
 # 只接受本次启动后新增且属于该进程的注册记录，禁止复用旧日志。
 $log = Join-Path $state 'custodian-diag.log'

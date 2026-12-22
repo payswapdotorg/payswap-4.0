@@ -19,20 +19,26 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
+          name: payswap-windows-preview-4e9690111a4a1f580f9b03986f63ae1dbc0e6161
+          run-id: 50673848643
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/service-preview
+      - uses: actions/download-artifact@v4
+        with:
           name: payswap-windows-preview-79a8dfc3891dcf4deefacd3447197bd2a19e9957
           run-id: 50851247853
           github-token: ${{ github.token }}
           path: ${{ runner.temp }}/previous-preview
       - uses: actions/download-artifact@v4
         with:
-          name: payswap-windows-preview-239688cdf1bd93b3001dccddc11f84b24cc1fbfa
-          run-id: 51052929744
+          name: payswap-windows-preview-7de7ed76d30e8bae66a3934ac996608fa4f0be47
+          run-id: 51079615158
           github-token: ${{ github.token }}
           path: ${{ runner.temp }}/candidate-preview
       - name: Upgrade the installed application and service together and verify new registration
         shell: pwsh
         run: |
-          ./scripts/payswap/windows/test-installed-upgrade.ps1 -PreviousDirectory "$env:RUNNER_TEMP\previous-preview" -CandidateDirectory "$env:RUNNER_TEMP\candidate-preview"
+          ./scripts/payswap/windows/test-installed-upgrade.ps1 -ServiceDirectory "$env:RUNNER_TEMP\service-preview" -PreviousDirectory "$env:RUNNER_TEMP\previous-preview" -CandidateDirectory "$env:RUNNER_TEMP\candidate-preview"
   custodian-upgrade:
     if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[windows-preview]')
     runs-on: windows-latest
