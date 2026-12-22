@@ -36,7 +36,7 @@ jobs:
   custodian-upgrade:
     if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[windows-preview]')
     runs-on: windows-latest
-    timeout-minutes: 8
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
         with:
@@ -124,6 +124,19 @@ jobs:
             throw 'Same-version upgrade restarted the service'
           }
           & $setup -ExpectedHelperSha256 $expected
+          # Native deployment surface (2026-12-22): native strict verification
+          # plus a same-version no-restart upgrade on the real installed app,
+          # and the installer upgrade-support pre-check (customInit hook)
+          # passing automatically with the real service present.
+          & $helper --svc-verify --expected-helper-sha256 $expected
+          & $helper --svc-upgrade --expected-helper-sha256 $expected --expected-current-sha256 $expected
+          if ((Get-CimInstance Win32_Service -Filter "Name='PayswapCustodianSvc'").ProcessId -ne $originalPid) {
+            throw 'Native same-version upgrade restarted the service'
+          }
+          $reinstall = Start-Process -FilePath $file.FullName -ArgumentList "/S /D=$installRoot" -Wait -PassThru
+          if ($reinstall.ExitCode -ne 0) { throw 'NSIS reinstall with custodian precheck failed' }
+          if ((Get-FileHash $helper).Hash -ne $expected) { throw 'Reinstall changed the helper' }
+          & $helper --svc-verify --expected-helper-sha256 $expected
           $result = [ordered]@{
             commit = $env:GITHUB_SHA
             file = $file.Name

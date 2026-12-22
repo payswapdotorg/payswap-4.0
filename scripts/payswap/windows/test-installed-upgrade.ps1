@@ -73,6 +73,21 @@ Install-Preview $candidate
 Assert-Digest $binary $previous.Helper
 Assert-Digest $config $configHash
 Assert-Digest $marker $markerHash
+# 2026-12-22 deployment-gap regression: in the mixed state (candidate desktop
+# + previous service) under a Restricted effective policy, the old deployment
+# entry is refused before any upgrade code runs and the refusal does not touch
+# the protected service -- matching the 2026-12-21 real-PC observation. The
+# policy demonstration is identical before and after. The protected upgrade
+# then proceeds as before.
+$policyBefore = (& powershell.exe -NoProfile -NonInteractive -Command 'Get-ExecutionPolicy') -join ','
+$refusedOutput = & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Restricted -File $setup -ExpectedHelperSha256 $candidate.Helper -Upgrade -ExpectedCurrentSha256 $previous.Helper 2>&1 | Out-String
+if ($LASTEXITCODE -eq 0) { throw 'Restricted policy unexpectedly allowed the setup script' }
+if ($refusedOutput -notmatch 'running scripts is disabled|not digitally signed|cannot be loaded') { throw "Unexpected refusal output: $refusedOutput" }
+Assert-Digest $binary $previous.Helper
+Assert-Digest $config $configHash
+Assert-Digest $marker $markerHash
+$policyAfter = (& powershell.exe -NoProfile -NonInteractive -Command 'Get-ExecutionPolicy') -join ','
+if ($policyAfter -ne $policyBefore) { throw 'Effective execution policy changed' }
 & $setup -ExpectedHelperSha256 $candidate.Helper -Upgrade -ExpectedCurrentSha256 $previous.Helper
 & $setup -ExpectedHelperSha256 $candidate.Helper
 Assert-Digest $binary $candidate.Helper

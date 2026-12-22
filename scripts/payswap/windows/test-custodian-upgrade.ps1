@@ -96,3 +96,74 @@ if ($last -eq $next) { throw 'Running test requires distinct real builds' }
 Assert-ServiceState $last 'Running'
 & $setup -ExpectedHelperSha256 $last
 Write-Host 'Running service upgraded and verified. Original config preserved.'
+
+# ---------------------------------------------------------------------------
+# 2026-12-22 native deployment-surface regression: the real-PC failure shape
+# (Restricted effective policy refuses to load script files) plus the native
+# entry completing verify/upgrade/recovery under that same restricted policy.
+# CI hosts permit scripts by default -- here the effective policy is reproduced
+# explicitly with -ExecutionPolicy Restricted (five scopes Undefined ->
+# Restricted): first prove the old entry is refused without touching state,
+# then prove the native commands do not depend on the script host. The policy
+# demonstration is identical before and after.
+# ---------------------------------------------------------------------------
+$policyBefore = (& powershell.exe -NoProfile -NonInteractive -Command 'Get-ExecutionPolicy') -join ','
+$restricted = New-HelperBuild
+if ($restricted -eq $last) { throw 'Restricted regression requires distinct real builds' }
+
+# (1) The old deployment entry must be refused under Restricted (the observed
+# real-PC shape) and the refusal must not change any state.
+$refusedOutput = & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Restricted -File $setup -ExpectedHelperSha256 $restricted -Upgrade -ExpectedCurrentSha256 $last 2>&1 | Out-String
+if ($LASTEXITCODE -eq 0) { throw 'Restricted policy unexpectedly allowed the setup script' }
+if ($refusedOutput -notmatch 'running scripts is disabled|not digitally signed|cannot be loaded') { throw "Unexpected refusal output: $refusedOutput" }
+Assert-ServiceState $last 'Running'
+if ((Get-CimInstance Win32_Service -Filter "Name='$name'").ProcessId -ne $originalPid) { throw 'Script refusal must not touch the service' }
+$policyAfter = (& powershell.exe -NoProfile -NonInteractive -Command 'Get-ExecutionPolicy') -join ','
+if ($policyAfter -ne $policyBefore) { throw 'Effective execution policy changed during the deployment regression' }
+Write-Host 'Setup script refused under Restricted policy; service and policy untouched.'
+
+# (2) The native entry works inside the same Restricted-policy PowerShell
+# session (the script host no longer enters the deployment path). The mixed
+# state (resources already $restricted, service still $last) is exactly the
+# --svc-upgrade recovery input.
+$helperExe = Join-Path $peer 'payswap-broker-peer-helper.exe'
+& powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Restricted -Command "& '$helperExe' --svc-verify --precheck; exit `$LASTEXITCODE"
+if ($LASTEXITCODE -ne 0) { throw 'Native precheck refused the mixed state' }
+& $helperExe --svc-upgrade --expected-helper-sha256 $restricted --expected-current-sha256 $last
+if ($LASTEXITCODE -ne 0) { throw 'Native upgrade failed' }
+Assert-ServiceState $restricted 'Running'
+& $helperExe --svc-verify --expected-helper-sha256 $restricted
+if ($LASTEXITCODE -ne 0) { throw 'Native verify failed after native upgrade' }
+Write-Host 'Native entry recovered the mixed state under a Restricted-policy host and verified.'
+
+# (3) Native refusal surface: a wrong previous digest must be refused without
+# touching the service (same guarantee as the script route).
+$helperDigestNow = (Get-FileHash -LiteralPath $helperExe).Hash
+& $helperExe --svc-upgrade --expected-helper-sha256 $helperDigestNow --expected-current-sha256 ('0' * 64)
+if ($LASTEXITCODE -eq 0) { throw 'Native upgrade accepted a wrong previous digest' }
+Assert-ServiceState $restricted 'Running'
+Write-Host 'Native upgrade refused a wrong previous digest without touching the service.'
+
+# (4) Stopped-state native upgrade (same semantics as the script -Upgrade
+# stopped arm: swap, then start and verify).
+$fifth = New-HelperBuild
+if ($fifth -eq $restricted) { throw 'Stopped native upgrade requires distinct real builds' }
+Stop-Service -Name $name
+& $helperExe --svc-upgrade --expected-helper-sha256 $fifth --expected-current-sha256 $restricted
+if ($LASTEXITCODE -ne 0) { throw 'Native stopped upgrade failed' }
+Assert-ServiceState $fifth 'Running'
+Write-Host 'Native upgrade started and verified a stopped service.'
+
+# (5) Stopped-state --svc-start (setup -Start mirror).
+Stop-Service -Name $name
+& $helperExe --svc-start --expected-helper-sha256 $fifth
+if ($LASTEXITCODE -ne 0) { throw 'Native start failed' }
+Assert-ServiceState $fifth 'Running'
+Write-Host 'Native start verified a stopped service.'
+
+# (6) A helper from a foreign install directory must be refused by the precheck
+# (config clientHelper does not match its own image).
+& "$alternate\resources\payswap-broker-peer\payswap-broker-peer-helper.exe" --svc-verify --precheck
+if ($LASTEXITCODE -eq 0) { throw 'Native precheck accepted a foreign install directory' }
+Assert-ServiceState $fifth 'Running'
+Write-Host 'Native precheck refused the alternate install directory. Original config preserved.'

@@ -1,6 +1,13 @@
 ﻿# Run from installed resources, elevated as the same Windows user as Preview.
 # Verify by default. -Install is for an empty PC. -Upgrade changes only the
 # protected service image and requires both trusted digests. Never remove keys.
+# PaySwap-Native-Deployment-Entry: resources\payswap-broker-peer\payswap-broker-peer-helper.exe --svc-verify --precheck
+# 2026-12-22 deployment gap: on client hosts whose effective execution policy is
+# Restricted (all scopes Undefined), Windows refuses to load this script before any
+# upgrade code runs. The marker above lets the installer run the installed helper's
+# --svc-verify --precheck before replacing Preview; --svc-upgrade / --svc-verify /
+# --svc-start are the policy-independent deployment route for such hosts (same
+# guarantees; see windows-payment-journeys.md#fresh-windows-x64-setup).
 [CmdletBinding(DefaultParameterSetName='Verify')]
 param(
     [Parameter(Mandatory=$true)][ValidatePattern('^[a-fA-F0-9]{64}$')][string]$ExpectedHelperSha256,
