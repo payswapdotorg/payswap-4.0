@@ -1769,7 +1769,17 @@ namespace PayswapBrokerPeerHelper
                 if (isStateRoot &&
                     ((rule.PropagationFlags & PropagationFlags.InheritOnly) != 0 ||
                      (rule.FileSystemRights & destructive) == 0)) continue;
-                throw new InvalidOperationException("svc-maint-unprotected-path");
+                // 拒绝必须可行动：单行证据（SID/继承/传播/权利/路径）随稳定 token
+                // 一起上 stderr（本地无法复现 CI 的 ProgramData 继承环境 —— CI run
+                // 51044750445 在 stage 审计上拒绝而同一批路径在 AssertBinding 通过；
+                // 证据用于把镜像修到与脚本逐条一致）。路径为固定常量、SID 为标准
+                // 标识，无敏感内容。
+                throw new InvalidOperationException("svc-maint-unprotected-path sid=" + identity +
+                    " inherited=" + rule.IsInherited +
+                    " propagation=" + rule.PropagationFlags +
+                    " rights=" + rule.FileSystemRights +
+                    " protected=" + security.AreAccessRulesProtected +
+                    " path=" + path);
             }
         }
 
