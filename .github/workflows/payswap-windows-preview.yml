@@ -19,14 +19,14 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
-          name: payswap-windows-preview-d46600cfde5fb91d9c37ae8c97c477759d7e1c41
-          run-id: 50805044759
+          name: payswap-windows-preview-79a8dfc3891dcf4deefacd3447197bd2a19e9957
+          run-id: 50851247853
           github-token: ${{ github.token }}
           path: ${{ runner.temp }}/previous-preview
       - uses: actions/download-artifact@v4
         with:
-          name: payswap-windows-preview-79a8dfc3891dcf4deefacd3447197bd2a19e9957
-          run-id: 50851247853
+          name: payswap-windows-preview-239688cdf1bd93b3001dccddc11f84b24cc1fbfa
+          run-id: 51052929744
           github-token: ${{ github.token }}
           path: ${{ runner.temp }}/candidate-preview
       - name: Upgrade the installed application and service together and verify new registration
