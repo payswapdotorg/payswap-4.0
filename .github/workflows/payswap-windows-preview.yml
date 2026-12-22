@@ -124,19 +124,28 @@ jobs:
             throw 'Same-version upgrade restarted the service'
           }
           & $setup -ExpectedHelperSha256 $expected
-          # Native deployment surface (2026-12-22): native strict verification
-          # plus a same-version no-restart upgrade on the real installed app,
-          # and the installer upgrade-support pre-check (customInit hook)
-          # passing automatically with the real service present.
-          & $helper --svc-verify --expected-helper-sha256 $expected
+          # 原门禁只检查 PID，原生命令失败也能假绿。每一步都要核验退出码。
+          $proof = & $helper --svc-verify --expected-helper-sha256 $expected
+          if ($LASTEXITCODE -ne 0 -or $proof -notmatch 'pluginVersion=\S+$') { throw 'Native verification failed' }
           & $helper --svc-upgrade --expected-helper-sha256 $expected --expected-current-sha256 $expected
+          if ($LASTEXITCODE -ne 0) { throw 'Native same-version upgrade failed' }
           if ((Get-CimInstance Win32_Service -Filter "Name='PayswapCustodianSvc'").ProcessId -ne $originalPid) {
             throw 'Native same-version upgrade restarted the service'
           }
+          # 真实静默安装必须在旧文件清理前因锁冲突而退出，不能靠重装成功推断预检运行过。
+          $lock = 'C:\ProgramData\payswap\svc-bin\setup.lock'
+          $held = [IO.File]::Open($lock, 'CreateNew', 'ReadWrite', 'None')
+          try {
+            $blocked = Start-Process -FilePath $file.FullName -ArgumentList "/S /D=$installRoot" -Wait -PassThru
+            if ($blocked.ExitCode -ne 3) { throw "Installer missed setup lock, exit $($blocked.ExitCode)" }
+            if ((Get-FileHash $helper).Hash -ne $expected) { throw 'Refusal changed the helper' }
+          } finally { $held.Dispose(); Remove-Item -LiteralPath $lock }
+          Write-Host 'Silent installer refused concurrent maintenance before cleanup.'
           $reinstall = Start-Process -FilePath $file.FullName -ArgumentList "/S /D=$installRoot" -Wait -PassThru
           if ($reinstall.ExitCode -ne 0) { throw 'NSIS reinstall with custodian precheck failed' }
           if ((Get-FileHash $helper).Hash -ne $expected) { throw 'Reinstall changed the helper' }
           & $helper --svc-verify --expected-helper-sha256 $expected
+          if ($LASTEXITCODE -ne 0) { throw 'Native verification after reinstall failed' }
           $result = [ordered]@{
             commit = $env:GITHUB_SHA
             file = $file.Name

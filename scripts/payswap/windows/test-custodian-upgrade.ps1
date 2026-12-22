@@ -22,7 +22,7 @@ Copy-Item -LiteralPath 'packages/desktop/build/PaySwap-Setup.ps1' -Destination $
 Set-Content -LiteralPath "$root\ZCode Preview.exe" -Value 'path fixture'
 Set-Content -LiteralPath "$resources\glm\zcode.cjs" -Value 'path fixture'
 Set-Content -LiteralPath "$plugin\dist\server.mjs" -Value 'path fixture'
-Set-Content -LiteralPath "$plugin\.zcode-plugin\plugin.json" -Value '{"version":"fixture"}'
+Set-Content -LiteralPath "$plugin\.zcode-plugin\plugin.json" -Value '{"version": "0.2.0"}'
 function New-HelperBuild {
     node apps/zcode-cli/packages/cli/scripts/prepare-payswap-broker-peer-helper.mjs --target win-x64 | Out-Host
     if ($LASTEXITCODE -ne 0) { throw 'Helper build failed' }
@@ -144,11 +144,37 @@ Write-Host 'Setup script refused under Restricted policy; service and policy unt
 $helperExe = Join-Path $peer 'payswap-broker-peer-helper.exe'
 Invoke-ExpectingStderr { & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Restricted -Command "& '$helperExe' --svc-verify --precheck; exit `$LASTEXITCODE" }
 if ($LASTEXITCODE -ne 0) { throw 'Native precheck refused the mixed state' }
+# 修复回归：缺少插件、错误清单或并发部署必须在停服务之前拒绝。
+$info = Join-Path $plugin '.zcode-plugin\plugin.json'
+$manifest = Join-Path $peer 'manifest.json'
+$lock = Join-Path $state 'svc-bin\setup.lock'
+foreach ($case in @('missing-plugin','invalid-version','busy')) {
+    $original = [IO.File]::ReadAllBytes($manifest)
+    try {
+        if ($case -eq 'missing-plugin') { Move-Item -LiteralPath $info -Destination "$info.saved" }
+        if ($case -eq 'invalid-version') {
+            $bad = [IO.File]::ReadAllText($manifest).Replace('"version": 1', '"version": 1.5')
+            [IO.File]::WriteAllText($manifest, $bad)
+        }
+        if ($case -eq 'busy') { $held = [IO.File]::Open($lock, 'CreateNew', 'ReadWrite', 'None') }
+        Invoke-ExpectingStderr { & $helperExe --svc-upgrade --expected-helper-sha256 $restricted --expected-current-sha256 $last }
+        if ($LASTEXITCODE -ne 2) { throw "Did not refuse before service mutation ($case)" }
+    } finally {
+        if ($case -eq 'missing-plugin') { Move-Item -LiteralPath "$info.saved" -Destination $info }
+        if ($case -eq 'invalid-version') { [IO.File]::WriteAllBytes($manifest, $original) }
+        if ($case -eq 'busy') { $held.Dispose(); Remove-Item -LiteralPath $lock }
+    }
+    Assert-ServiceState $last 'Running'
+    if ((Get-CimInstance Win32_Service -Filter "Name='$name'").ProcessId -ne $pidBeforeRefusal) {
+        throw "Native refusal restarted the service ($case)"
+    }
+}
+Write-Host 'Missing plugin, invalid manifest and setup lock refused without a restart.'
 & $helperExe --svc-upgrade --expected-helper-sha256 $restricted --expected-current-sha256 $last
 if ($LASTEXITCODE -ne 0) { throw 'Native upgrade failed' }
 Assert-ServiceState $restricted 'Running'
-& $helperExe --svc-verify --expected-helper-sha256 $restricted
-if ($LASTEXITCODE -ne 0) { throw 'Native verify failed after native upgrade' }
+$proof = & $helperExe --svc-verify --expected-helper-sha256 $restricted
+if ($LASTEXITCODE -ne 0 -or $proof -notmatch 'pluginVersion=0\.2\.0$') { throw 'Native verify failed after native upgrade' }
 Write-Host 'Native entry recovered the mixed state under a Restricted-policy host and verified.'
 
 # (3) Native refusal surface: a wrong previous digest must be refused without
@@ -164,6 +190,17 @@ Write-Host 'Native upgrade refused a wrong previous digest without touching the 
 $fifth = New-HelperBuild
 if ($fifth -eq $restricted) { throw 'Stopped native upgrade requires distinct real builds' }
 Stop-Service -Name $name
+# 让服务能写入新端点，但短暂阻止维护进程读取它，以真实换版后的就绪失败验证回滚。
+$guard = [IO.File]::Open((Join-Path $state 'custodian-endpoint.json'), 'Open', 'Read', 'Write')
+try {
+    $result = Invoke-ExpectingStderr { & $helperExe --svc-upgrade --expected-helper-sha256 $fifth --expected-current-sha256 $restricted 2>&1 } | Out-String
+    if ($LASTEXITCODE -ne 3 -or $result -notmatch 'svc-upgrade:rolled-back reason=svc-maint-service-not-ready') {
+        throw "Expected post-swap readiness rollback, got exit $LASTEXITCODE ($result)"
+    }
+} finally { $guard.Dispose() }
+Assert-ServiceState $restricted 'Stopped'
+if (Get-ChildItem -LiteralPath (Split-Path $svcFile) -Filter '*.stage') { throw 'Stage left behind after rollback' }
+Write-Host 'Native post-swap readiness failure restored the previous stopped image and configuration.'
 Invoke-ExpectingStderr { & $helperExe --svc-upgrade --expected-helper-sha256 $fifth --expected-current-sha256 $restricted }
 if ($LASTEXITCODE -ne 0) { throw 'Native stopped upgrade failed' }
 Assert-ServiceState $fifth 'Running'

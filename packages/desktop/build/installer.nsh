@@ -14,14 +14,13 @@
   !define ZCODE_INSTALLER_IS_ELEVATED_INNER `${UAC_IsInnerInstance}`
 !endif
 
-; PaySwap custodian pre-check elevation predicate (same abstraction as
-; ZCODE_INSTALLER_IS_ELEVATED_INNER: fixtures may substitute it; the real build
-; uses the UAC plugin predicate -- only the real build includes UAC.nsh).
-!ifndef ZCODE_PAYSWAP_PRECHECK_ELEVATED
-  !ifdef ZCODE_INSTALLER_IS_ELEVATED_INNER
-    !define ZCODE_PAYSWAP_PRECHECK_ELEVATED `${ZCODE_INSTALLER_IS_ELEVATED_INNER}`
-  !else
-    !define ZCODE_PAYSWAP_PRECHECK_ELEVATED `${UAC_IsAdmin}`
+; 修复原因：旧安装目录及其中的脚本标记不能决定是否执行特权检查。
+; 仅 x64 Preview 从本次构建嵌入成对的 helper 和 manifest，缺少任一文件则构建失败。
+!ifdef PRODUCT_NAME
+  !if "${PRODUCT_NAME}" == "ZCode Preview"
+    !ifdef APP_64
+      !define ZCODE_PAYSWAP_CHECK_SOURCE "${__FILEDIR__}\..\bundled-tools\win32-x64\payswap-broker-peer"
+    !endif
   !endif
 !endif
 
@@ -251,12 +250,15 @@
     zcodeInstallerInitInteractive:
       !insertmacro ZCodeReportInstallerStage "installer-initialized mode=interactive"
     zcodeInstallerInitDone:
-      Call ZCodePaySwapCustodianPrecheck
   !macroend
 
   ; 这些宏由打包时的 electron-builder installSection.nsh 补丁按安装顺序调用。
   ; 只有阶段 marker 写入详情和日志，解压文件明细由 NSIS 的 File 命令在 listonly 模式输出。
   !macro customInstallSectionStarted
+    ; customInit 早于目录页，必须对最终路径进行预检且先于卸载旧版本。
+    !ifdef ZCODE_PAYSWAP_CHECK_SOURCE
+      Call ZCodePaySwapCustodianPrecheck
+    !endif
     !insertmacro ZCodeReportInstallerStage "install-started"
   !macroend
 
@@ -360,52 +362,39 @@
       Pop $R0
     FunctionEnd
 
-    ; PaySwap custodian upgrade-support pre-check (2026-12-22 deployment gap):
-    ; before replacing Preview desktop files, use the installed generation's own
-    ; helper to verify the protected service structure (LocalSystem + exact
-    ; registered command + protected ACLs + same-user config binding + stable
-    ; service state). Only runs when the installed PaySwap-Setup.ps1 declares the
-    ; native deployment entry (PaySwap-Native-Deployment-Entry marker -- only the
-    ; same generation's helper supports --svc-verify; an old helper's unknown
-    ; arguments would fall into the relay branch and must never be invoked).
-    ; A refused pre-check = unexplained binding/ACL/state, installation stops
-    ; before any file is replaced (fail-closed). Upgrade digests belong to the
-    ; deployment/upgrade surface and are intentionally not compared here: the
-    ; mixed state (new desktop + previous service) is exactly the --svc-upgrade
-    ; recovery input and must pass the pre-check.
-    Function ZCodePaySwapCustodianPrecheck
-      ${If} ${ZCODE_PAYSWAP_PRECHECK_ELEVATED}
-        StrCpy $R9 "0"
-        IfFileExists "$INSTDIR\resources\PaySwap-Setup.ps1" 0 zcodePayswapPrecheckDone
-        IfFileExists "$INSTDIR\resources\payswap-broker-peer\payswap-broker-peer-helper.exe" 0 zcodePayswapPrecheckDone
+    !ifdef ZCODE_PAYSWAP_CHECK_SOURCE
+      Function ZCodePaySwapCustodianPrecheck
+        Push $R0
+        Push $R1
+        Push $R2
+        StrCpy $R2 "$OUTDIR"
+        StrCpy $R0 "extract"
+        !insertmacro ZCodeReportInstallerStage "payswap-custodian-precheck-started"
         ClearErrors
-        FileOpen $R0 "$INSTDIR\resources\PaySwap-Setup.ps1" r
-        IfErrors zcodePayswapPrecheckDone
-        zcodePayswapPrecheckScan:
-          ClearErrors
-          FileRead $R0 $R1
-          IfErrors zcodePayswapPrecheckClose
-          ${StrContains} $R2 "PaySwap-Native-Deployment-Entry" $R1
-          StrCmp $R2 "" zcodePayswapPrecheckScan
-          StrCpy $R9 "1"
-          Goto zcodePayswapPrecheckClose
-        zcodePayswapPrecheckClose:
-          FileClose $R0
-          StrCmp $R9 "1" 0 zcodePayswapPrecheckDone
-          !insertmacro ZCodeReportInstallerStage "payswap-custodian-precheck-started"
-          nsExec::ExecToStack '"$INSTDIR\resources\payswap-broker-peer\payswap-broker-peer-helper.exe" --svc-verify --precheck'
-          Pop $R0
-          Pop $R1
-          IntCmp $R0 0 zcodePayswapPrecheckOk
+        InitPluginsDir
+        SetOutPath "$PLUGINSDIR\payswap-check\resources\payswap-broker-peer"
+        IfErrors zcodePayswapPrecheckRefused
+        File "${ZCODE_PAYSWAP_CHECK_SOURCE}\payswap-broker-peer-helper.exe"
+        File "${ZCODE_PAYSWAP_CHECK_SOURCE}\manifest.json"
+        IfErrors zcodePayswapPrecheckRefused
+        nsExec::ExecToStack /TIMEOUT=30000 '"$PLUGINSDIR\payswap-check\resources\payswap-broker-peer\payswap-broker-peer-helper.exe" --svc-verify --precheck --install-root "$INSTDIR\."'
+        Pop $R0
+        Pop $R1
+        ; nsExec 也可能返回 error 或 timeout，不能用整数转换把它们当成零。
+        StrCmp $R0 "0" zcodePayswapPrecheckOk
+        zcodePayswapPrecheckRefused:
           !insertmacro ZCodeReportInstallerStage "payswap-custodian-precheck-refused exit=$R0"
-          MessageBox MB_OK|MB_ICONSTOP "PaySwap custodian upgrade-support pre-check refused (exit $R0). The protected service binding or permissions are unexplained. Installation stopped before any file was replaced." /SD IDOK
+          MessageBox MB_OK|MB_ICONSTOP "PaySwap could not verify the existing service. Check the installation directory, account and service state. Setup stopped before cleanup." /SD IDOK
           SetErrorLevel 3
           Quit
         zcodePayswapPrecheckOk:
+          SetOutPath "$R2"
           !insertmacro ZCodeReportInstallerStage "payswap-custodian-precheck-ok"
-        zcodePayswapPrecheckDone:
-      ${EndIf}
-    FunctionEnd
+          Pop $R2
+          Pop $R1
+          Pop $R0
+      FunctionEnd
+    !endif
 
     ; 修复原因：electron-builder 的 common.nsh 先设置 ShowInstDetails nevershow；
     ; hide 在该模板组合下仍可能留下空白列表且没有可展开入口，因此直接常显阶段详情。

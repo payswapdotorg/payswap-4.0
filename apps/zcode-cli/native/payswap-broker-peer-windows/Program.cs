@@ -1575,6 +1575,7 @@ namespace PayswapBrokerPeerHelper
         {
             public string SelfImage;
             public string SelfDigest;
+            public string ClientHelper;
             public string Root;
             public string PreviewImage;
             public string CliEntry;
@@ -1620,7 +1621,7 @@ namespace PayswapBrokerPeerHelper
 
         /** 维护面布局（与 setup 脚本同一相对关系）：helper 固定居于
             <root>\resources\payswap-broker-peer\。越界布局拒绝（fail-closed）。 */
-        private static MaintenanceLayout LoadMaintenanceLayout()
+        private static MaintenanceLayout LoadMaintenanceLayout(string checkRoot = null)
         {
             string selfImage = Path.GetFullPath(System.Reflection.Assembly.GetExecutingAssembly().Location);
             string helperDir = Path.GetDirectoryName(selfImage);
@@ -1629,11 +1630,22 @@ namespace PayswapBrokerPeerHelper
                 throw new InvalidOperationException("svc-maint-unexpected-layout");
             string resources = Path.GetDirectoryName(helperDir);
             string root = Path.GetDirectoryName(resources);
-            if (string.IsNullOrEmpty(resources) || string.IsNullOrEmpty(root))
+            if (string.IsNullOrEmpty(resources) || string.IsNullOrEmpty(root) ||
+                !string.Equals(Path.GetFileName(resources), "resources", StringComparison.OrdinalIgnoreCase))
                 throw new InvalidOperationException("svc-maint-unexpected-layout");
             var layout = new MaintenanceLayout();
             layout.SelfImage = selfImage;
             layout.SelfDigest = ComputeFileSha256(selfImage);
+            // 修复原因：预检必须执行安装器自带副本，绑定却必须对应最终选择的安装目录。
+            // 只读预检可另给目录；启动及升级不接收目标路径。
+            if (checkRoot != null)
+            {
+                if (string.IsNullOrWhiteSpace(checkRoot) || !Path.IsPathRooted(checkRoot))
+                    throw new InvalidOperationException("svc-verify-invalid-install-root");
+                root = Path.GetFullPath(checkRoot);
+                resources = Path.Combine(root, "resources");
+            }
+            layout.ClientHelper = Path.Combine(resources, "payswap-broker-peer\\payswap-broker-peer-helper.exe");
             layout.Root = root;
             layout.PreviewImage = Path.Combine(root, "ZCode Preview.exe");
             layout.CliEntry = Path.Combine(resources, "glm\\zcode.cjs");
@@ -1651,71 +1663,35 @@ namespace PayswapBrokerPeerHelper
         {
             string manifestPath = Path.Combine(Path.GetDirectoryName(layout.SelfImage), "manifest.json");
             if (!File.Exists(manifestPath)) throw new InvalidOperationException("svc-maint-manifest-missing");
+            // 构建脚本按固定顺序生成 v1。逐项搜索会接受小数版本、伪嵌套或重复键。
+            // 仅放行生成器的完整结构（含真实长度），允许紧凑和缩进两种空白。
             string manifest = File.ReadAllText(manifestPath);
-            int version;
-            if (!TryParseJsonInt(manifest, "\"version\":", out version) || version != 1)
-                throw new InvalidOperationException("svc-maint-manifest-version");
-            string manifestTarget;
-            if (!TryParseJsonString(manifest, "\"target\"", out manifestTarget) ||
-                !string.Equals(manifestTarget, "win-x64", StringComparison.Ordinal))
-                throw new InvalidOperationException("svc-maint-manifest-target");
-            string binaryName;
-            if (!TryParseJsonString(manifest, "\"binaryName\"", out binaryName))
-                binaryName = null;
-            if (string.IsNullOrEmpty(binaryName) ||
-                !string.Equals(binaryName, Path.GetFileName(layout.SelfImage), StringComparison.OrdinalIgnoreCase))
-                throw new InvalidOperationException("svc-maint-manifest-binary");
-            string manifestDigest;
-            if (!TryParseJsonString(manifest, "\"sha256\"", out manifestDigest))
-                manifestDigest = null;
-            if (!IsSha256Hex(manifestDigest) || !HexEquals(manifestDigest, layout.SelfDigest))
-                throw new InvalidOperationException("svc-maint-manifest-digest");
+            string shape =
+                @"\A\s*\{\s*""helper""\s*:\s*\{\s*""binaryName""\s*:\s*""payswap-broker-peer-helper\.exe""\s*," +
+                @"\s*""sha256""\s*:\s*""" + layout.SelfDigest + @"""\s*,\s*""size""\s*:\s*" +
+                new FileInfo(layout.SelfImage).Length.ToString(System.Globalization.CultureInfo.InvariantCulture) +
+                @"\s*\}\s*,\s*""target""\s*:\s*""win-x64""\s*,\s*""version""\s*:\s*1\s*\}\s*\z";
+            if (manifest.Length > 4096 || !System.Text.RegularExpressions.Regex.IsMatch(manifest, shape) ||
+                !string.Equals(Path.GetFileName(layout.SelfImage), "payswap-broker-peer-helper.exe", StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("svc-maint-manifest-invalid");
             if (expectedHelperSha256 != null &&
                 (!IsSha256Hex(expectedHelperSha256) || !HexEquals(expectedHelperSha256, layout.SelfDigest)))
                 throw new InvalidOperationException("svc-maint-helper-digest-mismatch");
         }
 
-        /** pretty JSON 整数读取（": " 后带空白 —— ExtractJsonInt 的紧凑假设不适用）。 */
-        private static bool TryParseJsonInt(string text, string key, out int value)
+        // 旧路径仅在 verify 校验入口，导致残缺包也能替换服务。先核验再进入变更。
+        private static string AssertInstalledBundle(MaintenanceLayout layout)
         {
-            value = 0;
-            try
+            foreach (string path in new[] { layout.PreviewImage, layout.CliEntry, layout.PluginEntry, layout.PluginInfo })
             {
-                int start = text.IndexOf(key, StringComparison.Ordinal);
-                if (start < 0) return false;
-                int cursor = start + key.Length;
-                while (cursor < text.Length && char.IsWhiteSpace(text[cursor])) cursor++;
-                int end = cursor;
-                while (end < text.Length && text[end] >= '0' && text[end] <= '9') end++;
-                if (end == cursor) return false;
-                return int.TryParse(text.Substring(cursor, end - cursor), out value);
+                if (!File.Exists(path) || new FileInfo(path).Length == 0 ||
+                    (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
+                    throw new InvalidOperationException("svc-verify-incomplete-install");
             }
-            catch { return false; }
-        }
-
-        /** pretty JSON 字符串字段读取（"key" 后允许空白 —— 真实 manifest 由
-            JSON.stringify(manifest, null, 2) 产出，键后带空格；紧凑假设不适用，
-            与 TryParseJsonInt 同一处理方式。值内不处理转义（契约字段为
-            [A-Za-z0-9.-] 或十六进制摘要，均无转义字符）。 */
-        private static bool TryParseJsonString(string text, string key, out string value)
-        {
-            value = null;
-            try
-            {
-                int start = text.IndexOf(key, StringComparison.Ordinal);
-                if (start < 0) return false;
-                int cursor = start + key.Length;
-                while (cursor < text.Length && char.IsWhiteSpace(text[cursor])) cursor++;
-                if (cursor >= text.Length || text[cursor] != ':') return false;
-                cursor++;
-                while (cursor < text.Length && char.IsWhiteSpace(text[cursor])) cursor++;
-                if (cursor >= text.Length || text[cursor] != '"') return false;
-                int end = text.IndexOf('"', cursor + 1);
-                if (end < 0) return false;
-                value = text.Substring(cursor + 1, end - cursor - 1);
-                return true;
-            }
-            catch { return false; }
+            var versions = System.Text.RegularExpressions.Regex.Matches(File.ReadAllText(layout.PluginInfo),
+                @"""version""\s*:\s*""([0-9A-Za-z.+-]{1,64})""");
+            if (versions.Count != 1) throw new InvalidOperationException("svc-verify-invalid-plugin-version");
+            return versions[0].Groups[1].Value;
         }
 
         /** 服务注册事实（registry = SCM 配置源）：ObjectName（账户）、ImagePath
@@ -1735,7 +1711,7 @@ namespace PayswapBrokerPeerHelper
 
         private static bool IsLocalSystemAccount(string objectName)
         {
-            if (string.IsNullOrEmpty(objectName)) return true;   // 缺省账户 = LocalSystem
+            if (string.IsNullOrEmpty(objectName)) return false;
             return string.Equals(objectName, "LocalSystem", StringComparison.OrdinalIgnoreCase) ||
                 string.Equals(objectName, "NT AUTHORITY\\System", StringComparison.OrdinalIgnoreCase) ||
                 string.Equals(objectName, "S-1-5-18", StringComparison.OrdinalIgnoreCase);
@@ -1750,13 +1726,8 @@ namespace PayswapBrokerPeerHelper
         /** 受保护存储 ACL 审计（setup Assert-ProtectedPath 逐条镜像）：重解析点
             拒绝；Allow ACE 只容 LocalSystem/Administrators；状态根目录额外容忍
             继承-only 或不含破坏性权利的旧版条目（与脚本同款例外）。
-            isFreshStage 仅适用于升级流程自建的 stage（其父目录与描述符来源都
-            已先过本审计）：CI runner 在 SetAccessControl 写入后会给 stage 注入
-            本进程登录会话的显式只读 ACE（CI run 51050562219：S-1-5-5-0-*，
-            ReadAndExecute,Synchronize）。只读条目无法改写或替换受保护子项，
-            镜像的是脚本实际达成的保证（stage 不被非受信方改写），故显式只读
-            条目予以容忍；四条绑定路径不适用此例外。 */
-        private static void AssertProtectedPath(string path, bool isStateRoot, bool isFreshStage)
+            暂存文件显式重建受保护 DACL，执行同样的审计。 */
+        private static void AssertProtectedPath(string path, bool isStateRoot)
         {
             if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
                 throw new InvalidOperationException("svc-maint-reparse-point");
@@ -1769,12 +1740,6 @@ namespace PayswapBrokerPeerHelper
                 FileSystemRights.TakeOwnership;
             // 改写类权利（写/追加/属性写）与破坏性权利同罪：能改内容即能投毒
             // stage，必须拒绝；纯读（含 Synchronize）不构成威胁。
-            FileSystemRights mutating = destructive |
-                FileSystemRights.Write |
-                FileSystemRights.WriteData |
-                FileSystemRights.AppendData |
-                FileSystemRights.WriteAttributes |
-                FileSystemRights.WriteExtendedAttributes;
             foreach (FileSystemAccessRule rule in security.GetAccessRules(true, true, typeof(SecurityIdentifier)))
             {
                 if (rule.AccessControlType != AccessControlType.Allow) continue;
@@ -1783,19 +1748,7 @@ namespace PayswapBrokerPeerHelper
                 if (isStateRoot &&
                     ((rule.PropagationFlags & PropagationFlags.InheritOnly) != 0 ||
                      (rule.FileSystemRights & destructive) == 0)) continue;
-                if (isFreshStage && !rule.IsInherited &&
-                    (rule.FileSystemRights & mutating) == 0) continue;
-                // 拒绝必须可行动：单行证据（SID/继承/传播/权利/路径）随稳定 token
-                // 一起上 stderr（本地无法复现 CI 的 ProgramData 继承环境 —— CI run
-                // 51044750445 在 stage 审计上拒绝而同一批路径在 AssertBinding 通过；
-                // 证据用于把镜像修到与脚本逐条一致）。路径为固定常量、SID 为标准
-                // 标识，无敏感内容。
-                throw new InvalidOperationException("svc-maint-unprotected-path sid=" + identity +
-                    " inherited=" + rule.IsInherited +
-                    " propagation=" + rule.PropagationFlags +
-                    " rights=" + rule.FileSystemRights +
-                    " protected=" + security.AreAccessRulesProtected +
-                    " path=" + path);
+                throw new InvalidOperationException("svc-maint-unprotected-path");
             }
         }
 
@@ -1812,10 +1765,10 @@ namespace PayswapBrokerPeerHelper
             string imagePath = registration.ImagePath == null ? null : registration.ImagePath.Trim();
             if (!string.Equals(imagePath, layout.ExpectedCommand, StringComparison.OrdinalIgnoreCase))
                 throw new InvalidOperationException("svc-maint-binding-command");
-            AssertProtectedPath(CustodianProgramDataDir, true, false);
-            AssertProtectedPath(CustodianServiceBinDir, false, false);
-            AssertProtectedPath(CustodianServiceImage, false, false);
-            AssertProtectedPath(CustodianConfigFile, false, false);
+            AssertProtectedPath(CustodianProgramDataDir, true);
+            AssertProtectedPath(CustodianServiceBinDir, false);
+            AssertProtectedPath(CustodianServiceImage, false);
+            AssertProtectedPath(CustodianConfigFile, false);
             string configRaw = File.ReadAllText(CustodianConfigFile);
             string configImage = ExtractJsonString(configRaw, "\"image\":\"");
             string configClientHelper = ExtractJsonString(configRaw, "\"clientHelper\":\"");
@@ -1825,7 +1778,7 @@ namespace PayswapBrokerPeerHelper
             if (configImage == null || configClientHelper == null || configUserSid == null || configServiceImage == null)
                 throw new InvalidOperationException("svc-maint-binding-config-shape");
             if (!string.Equals(configImage, layout.PreviewImage, StringComparison.OrdinalIgnoreCase) ||
-                !string.Equals(configClientHelper, layout.SelfImage, StringComparison.OrdinalIgnoreCase) ||
+                !string.Equals(configClientHelper, layout.ClientHelper, StringComparison.OrdinalIgnoreCase) ||
                 string.CompareOrdinal(configUserSid, currentSid) != 0 ||
                 !string.Equals(configServiceImage, CustodianServiceImage, StringComparison.OrdinalIgnoreCase))
                 throw new InvalidOperationException("svc-maint-binding-config-mismatch");
@@ -1855,10 +1808,22 @@ namespace PayswapBrokerPeerHelper
             return File.GetLastWriteTimeUtc(endpointFile).Ticks;
         }
 
-        private static int CustodianServicePid()
+        // 同名进程不代表受信服务。直接向 SCM 查询 SERVICE_STATUS_PROCESS 的进程号。
+        [DllImport("advapi32.dll", SetLastError = true)]
+        private static extern bool QueryServiceStatusEx(SafeHandle service, int level,
+            [Out] uint[] status, int bytes, out int needed);
+
+        private static int CustodianServicePid(ServiceController controller)
         {
-            Process[] processes = Process.GetProcessesByName("payswap-custodian-svc");
-            return processes.Length == 1 ? processes[0].Id : -1;
+            var status = new uint[9];
+            int needed;
+            using (SafeHandle handle = controller.ServiceHandle)
+            {
+                if (!QueryServiceStatusEx(handle, 0, status, status.Length * sizeof(uint), out needed) ||
+                    status[1] != (uint)ServiceControllerStatus.Running || status[7] == 0)
+                    throw new InvalidOperationException("svc-maint-service-changed");
+                return checked((int)status[7]);
+            }
         }
 
         private static void StopCustodianService(ServiceController controller, string serviceImage)
@@ -1916,12 +1881,11 @@ namespace PayswapBrokerPeerHelper
                     long stamp = GetEndpointStamp(CustodianEndpointFile);
                     if (stamp != 0 && stamp != beforeStamp)
                     {
-                        int pidDuring = CustodianServicePid();
-                        if (pidDuring < 0) throw new InvalidOperationException("svc-maint-service-changed");
+                        int pidDuring = CustodianServicePid(controller);
                         AssertBinding(layout, controller);
                         controller.Refresh();
                         if (controller.Status != ServiceControllerStatus.Running ||
-                            CustodianServicePid() != pidDuring ||
+                            CustodianServicePid(controller) != pidDuring ||
                             !HexEquals(ComputeFileSha256(CustodianServiceImage), expectedDigest))
                             throw new InvalidOperationException("svc-maint-service-changed");
                         return;
@@ -1935,20 +1899,29 @@ namespace PayswapBrokerPeerHelper
         private static string DescribeFailure(Exception failure)
         {
             InvalidOperationException refusal = failure as InvalidOperationException;
-            return refusal != null ? refusal.Message : failure.GetType().Name;
+            return refusal != null && System.Text.RegularExpressions.Regex.IsMatch(refusal.Message, @"\Asvc-[a-z-]+\z")
+                ? refusal.Message : failure.GetType().Name;
         }
 
-        /** 维护命令统一拒绝面：稳定 token（stderr）+ 退出码 2。意外异常继续向上
-            （Main 的稳定退出码纪律不变）。 */
+        private static void AssertMaintenanceAdmin()
+        {
+            using (WindowsIdentity identity = WindowsIdentity.GetCurrent())
+            {
+                if (!new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator))
+                    throw new InvalidOperationException("svc-maint-requires-admin");
+            }
+        }
+
+        // 仅允许内部拒绝标记或异常类型，避免 Windows 异常带出 SID 和路径。
         private static int RunMaintenanceCommand(string token, Func<int> body)
         {
             try
             {
                 return body();
             }
-            catch (InvalidOperationException refusal)
+            catch (Exception refusal)
             {
-                Console.Error.WriteLine(token + "-refused:" + refusal.Message);
+                Console.Error.WriteLine(token + "-refused:" + DescribeFailure(refusal));
                 return 2;
             }
         }
@@ -1969,27 +1942,29 @@ namespace PayswapBrokerPeerHelper
         }
 
         /// --svc-verify：部署验证（镜像 setup 默认模式）或安装器升级支持预检
-        /// （--precheck，installer.nsh customInit 调用 —— 仅结构核验；未部署 =
+        /// （--precheck，installer.nsh 安装段调用 —— 仅结构核验；未部署 =
         /// 首次安装放行，半部署 = 未解释状态拒绝，已部署 = 绑定/ACL/稳态全过）。
         private static int SvcVerify(string[] args)
         {
-            Dictionary<string, string> parsed = ParseArguments(args);
-            bool precheck = HasArgument(args, "--precheck");
-            string expectedHelper;
-            parsed.TryGetValue("--expected-helper-sha256", out expectedHelper);
-            if (!precheck && string.IsNullOrWhiteSpace(expectedHelper))
-                throw new InvalidOperationException("svc-verify-missing-expected-digest");
-            if (!precheck && !IsSha256Hex(expectedHelper))
-                throw new InvalidOperationException("svc-verify-invalid-expected-digest");
             return RunMaintenanceCommand("svc-verify", delegate
             {
-                MaintenanceLayout layout = LoadMaintenanceLayout();
+                Dictionary<string, string> parsed = ParseArguments(args);
+                bool precheck = HasArgument(args, "--precheck");
+                string expectedHelper;
+                parsed.TryGetValue("--expected-helper-sha256", out expectedHelper);
+                if (!precheck && string.IsNullOrWhiteSpace(expectedHelper))
+                    throw new InvalidOperationException("svc-verify-missing-expected-digest");
+                if (!precheck && !IsSha256Hex(expectedHelper))
+                    throw new InvalidOperationException("svc-verify-invalid-expected-digest");
+                string checkRoot;
+                if (parsed.TryGetValue("--install-root", out checkRoot) && !precheck)
+                    throw new InvalidOperationException("svc-verify-unexpected-install-root");
+                MaintenanceLayout layout = LoadMaintenanceLayout(checkRoot);
                 AssertSelfManifest(layout, string.IsNullOrWhiteSpace(expectedHelper) ? null : expectedHelper);
                 if (precheck) return SvcPrecheck(layout);
                 // 严格验证（setup 默认模式镜像）：不完整安装大声拒绝。
-                if (!File.Exists(layout.PreviewImage) || !File.Exists(layout.CliEntry) ||
-                    !File.Exists(layout.PluginEntry))
-                    throw new InvalidOperationException("svc-verify-incomplete-install");
+                AssertMaintenanceAdmin();
+                string pluginVersion = AssertInstalledBundle(layout);
                 using (ServiceController controller = new ServiceController(CustodianServiceName))
                 {
                     ConfirmCustodianService(layout, controller, layout.SelfDigest, false);
@@ -1997,7 +1972,7 @@ namespace PayswapBrokerPeerHelper
                 Console.Out.WriteLine("svc-verify:ok previewSha=" + ComputeFileSha256(layout.PreviewImage) +
                     " cliSha=" + ComputeFileSha256(layout.CliEntry) +
                     " pluginSha=" + ComputeFileSha256(layout.PluginEntry) +
-                    " pluginVersion=" + ExtractJsonString(File.ReadAllText(layout.PluginInfo), "\"version\":\""));
+                    " pluginVersion=" + pluginVersion);
                 return 0;
             });
         }
@@ -2008,17 +1983,21 @@ namespace PayswapBrokerPeerHelper
         private static int SvcPrecheck(MaintenanceLayout layout)
         {
             ServiceRegistration registration = ReadServiceRegistration();
-            bool stateExists = Directory.Exists(CustodianProgramDataDir);
+            bool stateExists = Directory.Exists(CustodianProgramDataDir) || File.Exists(CustodianProgramDataDir);
             if (registration == null && !stateExists)
             {
                 Console.Out.WriteLine("svc-verify:precheck-absent");
                 return 0;
             }
-            if (registration == null || !stateExists)
+            AssertMaintenanceAdmin();
+            if (registration == null || !Directory.Exists(CustodianProgramDataDir))
                 throw new InvalidOperationException("svc-verify-precheck-partial");
             using (ServiceController controller = new ServiceController(CustodianServiceName))
             {
                 ServiceControllerStatus status = AssertBinding(layout, controller);
+                string lockPath = Path.Combine(layout.ServiceBinDir, "setup.lock");
+                if (File.Exists(lockPath) || Directory.Exists(lockPath))
+                    throw new InvalidOperationException("svc-maint-upgrade-lock-held");
                 if (status != ServiceControllerStatus.Running && status != ServiceControllerStatus.Stopped)
                     throw new InvalidOperationException("svc-verify-precheck-transitional");
             }
@@ -2030,18 +2009,21 @@ namespace PayswapBrokerPeerHelper
         /// setup.lock 序列化）。
         private static int SvcStart(string[] args)
         {
-            Dictionary<string, string> parsed = ParseArguments(args);
-            string expectedHelper = RequireArgument(parsed, "--expected-helper-sha256");
-            if (!IsSha256Hex(expectedHelper))
-                throw new InvalidOperationException("svc-start-invalid-expected-digest");
             return RunMaintenanceCommand("svc-start", delegate
             {
+                Dictionary<string, string> parsed = ParseArguments(args);
+                string expectedHelper = RequireArgument(parsed, "--expected-helper-sha256");
+                if (!IsSha256Hex(expectedHelper))
+                    throw new InvalidOperationException("svc-start-invalid-expected-digest");
+                AssertMaintenanceAdmin();
+                if (parsed.ContainsKey("--install-root") || parsed.ContainsKey("--precheck"))
+                    throw new InvalidOperationException("svc-maint-unexpected-option");
                 MaintenanceLayout layout = LoadMaintenanceLayout();
                 AssertSelfManifest(layout, expectedHelper);
+                AssertInstalledBundle(layout);
                 using (ServiceController controller = new ServiceController(CustodianServiceName))
                 {
-                    if (ReadServiceRegistration() == null)
-                        throw new InvalidOperationException("svc-maint-service-missing");
+                    AssertBinding(layout, controller);
                     using (FileStream setupLock = OpenSetupLock(layout))
                     {
                         ConfirmCustodianService(layout, controller, layout.SelfDigest, true);
@@ -2057,46 +2039,56 @@ namespace PayswapBrokerPeerHelper
         /// （恢复先前服务状态）；4 回滚不完整（恢复文件保留 —— 绝不删除恢复材料）。
         private static int SvcUpgrade(string[] args)
         {
-            Dictionary<string, string> parsed = ParseArguments(args);
-            string expectedHelper = RequireArgument(parsed, "--expected-helper-sha256");
-            string expectedCurrent = RequireArgument(parsed, "--expected-current-sha256");
-            if (!IsSha256Hex(expectedHelper) || !IsSha256Hex(expectedCurrent))
-                throw new InvalidOperationException("svc-upgrade-invalid-digest-argument");
             return RunMaintenanceCommand("svc-upgrade", delegate
             {
+                Dictionary<string, string> parsed = ParseArguments(args);
+                string expectedHelper = RequireArgument(parsed, "--expected-helper-sha256");
+                string expectedCurrent = RequireArgument(parsed, "--expected-current-sha256");
+                if (!IsSha256Hex(expectedHelper) || !IsSha256Hex(expectedCurrent))
+                    throw new InvalidOperationException("svc-upgrade-invalid-digest-argument");
+                AssertMaintenanceAdmin();
+                if (parsed.ContainsKey("--install-root") || parsed.ContainsKey("--precheck"))
+                    throw new InvalidOperationException("svc-maint-unexpected-option");
                 MaintenanceLayout layout = LoadMaintenanceLayout();
                 AssertSelfManifest(layout, expectedHelper);
+                AssertInstalledBundle(layout);
                 using (ServiceController controller = new ServiceController(CustodianServiceName))
                 {
-                    if (ReadServiceRegistration() == null)
-                        throw new InvalidOperationException("svc-maint-service-missing");
-                    controller.Refresh();
-                    ServiceControllerStatus initialStatus = controller.Status;
-                    if (initialStatus != ServiceControllerStatus.Running && initialStatus != ServiceControllerStatus.Stopped)
-                        throw new InvalidOperationException("svc-upgrade-transitional");
                     AssertBinding(layout, controller);
-                    if (!File.Exists(CustodianServiceImage) ||
-                        !HexEquals(ComputeFileSha256(CustodianServiceImage), expectedCurrent))
-                        throw new InvalidOperationException("svc-upgrade-previous-digest-mismatch");
-                    string originalConfigHash = ComputeFileSha256(CustodianConfigFile);
-                    bool wasRunning = initialStatus == ServiceControllerStatus.Running;
                     using (FileStream setupLock = OpenSetupLock(layout))
                     {
-                        // 停止、替换、重启与最终核验属于同一次升级；任一步失败恢复
-                        // 先前服务状态（setup 回滚臂逐条镜像；回滚不完整保留恢复文件）。
+                        // 加锁后才记录实际初态和摘要，不能沿用另一次维护前的回滚基线。
+                        ServiceControllerStatus initialStatus = AssertBinding(layout, controller);
+                        if (initialStatus != ServiceControllerStatus.Running && initialStatus != ServiceControllerStatus.Stopped)
+                            throw new InvalidOperationException("svc-upgrade-transitional");
+                        if (!HexEquals(ComputeFileSha256(CustodianServiceImage), expectedCurrent))
+                            throw new InvalidOperationException("svc-upgrade-previous-digest-mismatch");
+                        string originalConfigHash = ComputeFileSha256(CustodianConfigFile);
+                        bool wasRunning = initialStatus == ServiceControllerStatus.Running;
                         bool swap = !HexEquals(layout.SelfDigest, expectedCurrent);
                         string stage = Path.Combine(layout.ServiceBinDir, Guid.NewGuid().ToString("N") + ".stage");
                         string backup = stage + ".previous";
-                        AssertPreviewClosed();
-                        if (swap)
+                        try
                         {
-                            File.Copy(layout.SelfImage, stage, false);
-                            new FileInfo(stage).SetAccessControl(File.GetAccessControl(CustodianServiceImage));
-                            AssertProtectedPath(stage, false, true);
-                            if (!HexEquals(ComputeFileSha256(stage), layout.SelfDigest))
-                                throw new InvalidOperationException("svc-upgrade-staged-digest-mismatch");
+                            AssertPreviewClosed();
+                            if (swap)
+                            {
+                                File.Copy(layout.SelfImage, stage, false);
+                                HardenFileSystemAdminsOnly(stage);
+                                AssertProtectedPath(stage, false);
+                                if (!HexEquals(ComputeFileSha256(stage), layout.SelfDigest))
+                                    throw new InvalidOperationException("svc-upgrade-staged-digest-mismatch");
+                            }
+                            AssertPreviewClosed();
+                            if (AssertBinding(layout, controller) != initialStatus ||
+                                !HexEquals(ComputeFileSha256(CustodianConfigFile), originalConfigHash))
+                                throw new InvalidOperationException("svc-upgrade-state-changed");
                         }
-                        AssertPreviewClosed();
+                        catch
+                        {
+                            if (File.Exists(stage)) File.Delete(stage);
+                            throw;
+                        }
                         try
                         {
                             if (swap)
