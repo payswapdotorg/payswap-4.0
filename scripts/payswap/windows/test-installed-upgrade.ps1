@@ -79,8 +79,19 @@ Assert-Digest $marker $markerHash
 # the protected service -- matching the 2026-12-21 real-PC observation. The
 # policy demonstration is identical before and after. The protected upgrade
 # then proceeds as before.
+# PS 5.1 pitfall (custodian-upgrade CI run 51034495267): with $ErrorActionPreference=Stop
+# and the Actions host redirecting stderr, a native child's stderr lines are wrapped into
+# NativeCommandError terminating records and thrown before the exit-code assertions run.
+# The regression's native calls are SUPPOSED to produce stderr tokens / refusal
+# text. This wrapper drops to Continue only for the call; exit-code and text
+# assertions are unaffected and everything outside keeps Stop.
+function Invoke-ExpectingStderr([scriptblock]$Native) {
+    $previous = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try { & $Native } finally { $ErrorActionPreference = $previous }
+}
 $policyBefore = (& powershell.exe -NoProfile -NonInteractive -Command 'Get-ExecutionPolicy') -join ','
-$refusedOutput = & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Restricted -File $setup -ExpectedHelperSha256 $candidate.Helper -Upgrade -ExpectedCurrentSha256 $previous.Helper 2>&1 | Out-String
+$refusedOutput = Invoke-ExpectingStderr { & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Restricted -File $setup -ExpectedHelperSha256 $candidate.Helper -Upgrade -ExpectedCurrentSha256 $previous.Helper 2>&1 } | Out-String
 if ($LASTEXITCODE -eq 0) { throw 'Restricted policy unexpectedly allowed the setup script' }
 if ($refusedOutput -notmatch 'running scripts is disabled|not digitally signed|cannot be loaded') { throw "Unexpected refusal output: $refusedOutput" }
 Assert-Digest $binary $previous.Helper
