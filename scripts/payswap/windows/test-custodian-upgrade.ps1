@@ -182,3 +182,7 @@ Invoke-ExpectingStderr { & "$alternate\resources\payswap-broker-peer\payswap-bro
 if ($LASTEXITCODE -eq 0) { throw 'Native precheck accepted a foreign install directory' }
 Assert-ServiceState $fifth 'Running'
 Write-Host 'Native precheck refused the alternate install directory. Original config preserved.'
+# PS 5.1 -File maps \$? to the host exit code: the battery's last pipeline is case (6)'s
+# EXPECTED refusal (exit 2), so without an explicit exit the run reports failure after
+# every assertion passed (CI run 51052082213). End the battery deliberately.
+exit 0
