@@ -1,8 +1,9 @@
 ﻿# Disposable Windows runner only. No merchant credentials or provider calls.
-[CmdletBinding()]
+[CmdletBinding(DefaultParameterSetName='Upgrade')]
 param(
-    [Parameter(Mandatory=$true)][string]$ServiceDirectory,
-    [Parameter(Mandatory=$true)][string]$PreviousDirectory,
+    [Parameter(Mandatory=$true,ParameterSetName='Fresh')][switch]$Fresh,
+    [Parameter(Mandatory=$true,ParameterSetName='Upgrade')][string]$ServiceDirectory,
+    [Parameter(Mandatory=$true,ParameterSetName='Upgrade')][string]$PreviousDirectory,
     [Parameter(Mandatory=$true)][string]$CandidateDirectory
 )
 Set-StrictMode -Version Latest
@@ -51,14 +52,7 @@ $candidate = @{
     Helper = 'FE3EDF37EF0C62300D038B22F35A1B5D58C4A430BA9F83BD53DABF379B944867'
     Setup = '000CA03A8D12D35E0522138529717713BE13D4AE4073C0F39B5E7D211FEF3A6A'
 }
-Confirm-Release $baseline
-Confirm-Release $previous
 Confirm-Release $candidate
-if (@(@($baseline.Helper,$previous.Helper,$candidate.Helper) | Select-Object -Unique).Count -ne 3) {
-    throw 'Need three distinct helper versions.'
-}
-Write-Host 'All three retained installers match the reviewed builds.'
-
 $setup = Join-Path $root 'resources\PaySwap-Setup.ps1'
 $peer = Join-Path $root 'resources\payswap-broker-peer\payswap-broker-peer-helper.exe'
 $binary = Join-Path $state 'svc-bin\payswap-custodian-svc.exe'
@@ -70,6 +64,81 @@ function Install-Preview($Release) {
     Assert-Digest $setup $Release.Setup
     Assert-Digest $peer $Release.Helper
 }
+function Confirm-NewRegistration {
+    # 只接受本次启动后新增且属于该进程的注册记录，禁止复用旧日志。
+    $log = Join-Path $state 'custodian-diag.log'
+    $oldLines = @(Get-Content -LiteralPath $log -ErrorAction SilentlyContinue).Count
+    $app = Start-Process -FilePath (Join-Path $root 'ZCode Preview.exe') -PassThru
+    $pattern = 'custodian:register-ok parent=' + $app.Id + '\b'
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        if ($app.HasExited) { throw 'Preview exited before registration.' }
+        $recent = Get-Content -LiteralPath $log -ErrorAction SilentlyContinue | Select-Object -Skip $oldLines
+        if ($recent -match $pattern) {
+            Assert-Digest $config $configHash
+            if (-not $Fresh) { Assert-Digest $marker $markerHash }
+            Write-Host 'New Preview process registered with the verified service. No signed-in payment attempted.'
+            return
+        }
+        Start-Sleep -Seconds 2
+    } while ($timer.Elapsed.TotalMinutes -lt 2)
+    throw 'No new registration for the launched Preview process.'
+}
+
+# 原检查在允许脚本的宿主中首次安装。单独的空白 runner 验证实际受限策略下的原生入口。
+if ($Fresh) {
+    Install-Preview $candidate
+    $policyBefore = (& powershell.exe -NoProfile -NonInteractive -Command 'Get-ExecutionPolicy') -join ','
+    $env:PREVIEW_TEST_PEER = $peer
+    $env:PREVIEW_TEST_IMAGE = Join-Path $root 'ZCode Preview.exe'
+    $env:PREVIEW_TEST_NEW = $candidate.Helper
+    $provision = @'
+$ErrorActionPreference = 'Stop'
+if ((Get-ExecutionPolicy) -ne 'Restricted') { throw 'Wrong effective policy' }
+& $env:PREVIEW_TEST_PEER --svc-install --image $env:PREVIEW_TEST_IMAGE
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+& $env:PREVIEW_TEST_PEER --svc-verify --expected-helper-sha256 $env:PREVIEW_TEST_NEW
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+if ((Get-ExecutionPolicy) -ne 'Restricted') { throw 'Child policy changed' }
+exit 0
+'@
+    & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Restricted -Command $provision
+    if ($LASTEXITCODE -ne 0) { throw "Native first-time setup failed with exit $LASTEXITCODE" }
+    Assert-Digest $binary $candidate.Helper
+    $configHash = (Get-FileHash -LiteralPath $config).Hash
+    if ((Get-Service -Name $service).Status -ne 'Running') { throw 'First start failed' }
+    Write-Host 'Native first-time provisioning and verification passed under Restricted.'
+    Stop-Service -Name $service -ErrorAction Stop
+    if ((Get-Service -Name $service).Status -ne 'Stopped') { throw 'Expected a stopped service' }
+    $resume = @'
+$ErrorActionPreference = 'Stop'
+if ((Get-ExecutionPolicy) -ne 'Restricted') { throw 'Wrong effective policy' }
+& $env:PREVIEW_TEST_PEER --svc-start --expected-helper-sha256 $env:PREVIEW_TEST_NEW
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+& $env:PREVIEW_TEST_PEER --svc-verify --expected-helper-sha256 $env:PREVIEW_TEST_NEW
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+if ((Get-ExecutionPolicy) -ne 'Restricted') { throw 'Child policy changed' }
+exit 0
+'@
+    & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Restricted -Command $resume
+    if ($LASTEXITCODE -ne 0) { throw "Native restart failed with exit $LASTEXITCODE" }
+    Assert-Digest $binary $candidate.Helper
+    Assert-Digest $config $configHash
+    if ((Get-Service -Name $service).Status -ne 'Running') { throw 'Service did not restart' }
+    $policyAfter = (& powershell.exe -NoProfile -NonInteractive -Command 'Get-ExecutionPolicy') -join ','
+    if ($policyAfter -ne $policyBefore) { throw 'Parent execution policy changed' }
+    Write-Host 'Native restart and verification passed under Restricted. Original binding preserved.'
+    Confirm-NewRegistration
+    return
+}
+
+Confirm-Release $baseline
+Confirm-Release $previous
+if (@(@($baseline.Helper,$previous.Helper,$candidate.Helper) | Select-Object -Unique).Count -ne 3) {
+    throw 'Need three distinct helper versions.'
+}
+Write-Host 'All three retained installers match the reviewed builds.'
+
 Install-Preview $baseline
 & $setup -ExpectedHelperSha256 $baseline.Helper -Install
 Assert-Digest $binary $baseline.Helper
@@ -143,21 +212,4 @@ $policyAfter = (& powershell.exe -NoProfile -NonInteractive -Command 'Get-Execut
 if ($policyAfter -ne $policyBefore) { throw 'Parent execution policy changed' }
 Write-Host 'Native recovery and verification passed under Restricted. Binding and profile marker preserved.'
 
-# 只接受本次启动后新增且属于该进程的注册记录，禁止复用旧日志。
-$log = Join-Path $state 'custodian-diag.log'
-$oldLines = @(Get-Content -LiteralPath $log -ErrorAction SilentlyContinue).Count
-$app = Start-Process -FilePath (Join-Path $root 'ZCode Preview.exe') -PassThru
-$pattern = 'custodian:register-ok parent=' + $app.Id + '\b'
-$timer = [Diagnostics.Stopwatch]::StartNew()
-do {
-    if ($app.HasExited) { throw 'Upgraded Preview exited before registration.' }
-    $recent = Get-Content -LiteralPath $log -ErrorAction SilentlyContinue | Select-Object -Skip $oldLines
-    if ($recent -match $pattern) {
-        Assert-Digest $config $configHash
-        Assert-Digest $marker $markerHash
-        Write-Host 'New Preview process registered with the upgraded service. No signed-in payment attempted.'
-        return
-    }
-    Start-Sleep -Seconds 2
-} while ($timer.Elapsed.TotalMinutes -lt 2)
-throw 'No new registration for the upgraded Preview process.'
+Confirm-NewRegistration

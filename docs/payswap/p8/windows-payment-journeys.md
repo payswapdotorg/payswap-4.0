@@ -56,11 +56,39 @@ node scripts/payswap/inspect-checkout.mjs "$db" 79 "$open" "$paid"
 
 Exit 0 means the supplied objects match the selected plan. Exit 1 indicates invalid inputs or inconsistent local evidence. Exit 2 indicates missing or mismatched Session evidence. If only a current authenticated Session response is available, supply it alone and label it current. Matching a later snapshot does not establish what was returned earlier. A filtered export or unavailable history leaves that part unverified. No second payment, retroactive mutation or retry is permitted for this investigation.
 
+### Compare a new USD 25 sandbox collection offline
+
+Keep the historical command above for the original metadata investigation. For a newly authorised run, use the same read-only tool with `--paid` **after** the app has recorded the final verdict. Close Preview through the tray. Use Node 24 in the reviewed repository. Keep the database and the private evidence file local and outside source control. Do not paste their contents into a prompt, issue or log.
+
+```powershell
+$db = Read-Host 'Local SQLite database path'
+$proof = Read-Host 'Private comparison JSON path'
+node scripts/payswap/inspect-checkout.mjs --paid "$db" "$proof"
+if ($LASTEXITCODE -ne 0) { throw 'Stop and reconcile the original attempt. Do not submit again.' }
+```
+
+In a single private JSON object, use the following four keys. Obtain the snapshots from the authorised test account independently. Keep the named fields only. Omit credentials, checkout URLs, customer data and card information.
+
+| Key | Required evidence |
+| --- | --- |
+| `accountId` | The test merchant's provider account ID, independently verified against the selected account |
+| `session` | Paid Checkout Session with `id`, `object`, `livemode`, `mode`, `currency`, `amount_total`, `status`, `payment_status`, `payment_intent` (ID) and `metadata` containing `operation_id`, `leg_id`, `authorization_id` and `idempotency_key` |
+| `paymentIntent` | `id`, `object`, `livemode`, `currency`, `status`, `amount_received` and `latest_charge` (ID) |
+| `charge` | `id`, `object`, `livemode`, `currency`, `status`, `amount`, `amount_captured`, `paid`, `captured` and `payment_intent` (ID) |
+
+The Session must select exactly one local dispatch and one submission. Never guess a sequence from the most recent row or reuse sequence 79 for a new payment. Require stored principal, workspace and connection fields. Match the plan, merchant, action reference and Session metadata. Confirm the actual signed-in owner separately in the app. Allow one or more consistently paired pending reads before exactly one final settled pair. Require each verdict to reference its own read, in order and without contradiction. Reject orphaned events, duplicate outcomes, mismatched references, reversed links and different amounts or modes. The historical metadata comparison retains its original event count and does not attest to capture.
+
+Exit 0 means the supplied facts agree, 1 means invalid input or inconsistent local records, and 2 means missing or inconsistent provider evidence. Report only redacted counts and results. This tool cannot authenticate snapshots, authorise a payment, certify the release, prove a restart or count external writes. Check those independently. Do not change state or retry a write on failure.
+
 ### Fresh Windows x64 setup
 
 Use the [P8 register](../p0/10-roadmap.md#live-delivery-status--single-authoritative-register) to select the successful **PaySwap Windows preview** run at the reviewed code revision. Check the artifact digest, commit, installer size, SHA-256 and signing status against the job output and `windows-preview.json`. This is an unsigned sandbox candidate. Public Preview 2 predates the fixes.
 
-Collect two separate results on the same build. The disposable Windows runner covers clean provisioning, repeat-install refusal and app registration. Use the **deployed Windows PC** under the original account for the signed-in upgrade and payment. A PC with only the separate ZCode application cannot supply this evidence. No local VM or reset is required. A first-time signed-in replay remains a separate observation. Never remove state to manufacture it.
+Record clean installation, signed-in first use and signed-in upgrade as separate observations on the same build. The disposable Windows runner covers clean provisioning, repeat-install refusal and app registration. Use the **deployed Windows PC** under the original account for the signed-in upgrade and payment. A PC with only the separate ZCode application cannot supply this evidence. No local VM or reset is required. A first-time signed-in replay remains a separate observation. Never remove state to manufacture it.
+
+**Already registered on the engineering PC.** Verify About and the existing service under the original account. If both match the candidate, skip the installation and service replacement steps. Resume at step 4 for a separately authorised first-time signed-in run. If the service is stopped, verify the installed helper and service hashes before using `--svc-start`. Stop on unexplained differences. Preserve the older PC for a separate in-place recovery check. Do not repeat a payment to reconstruct missing evidence.
+
+The `installed-fresh` job exercises the retained candidate on an empty Windows runner. Require native provisioning and verification under Restricted, a restart of the matching stopped service under the same policy, unchanged binding and registration by the newly launched Preview process. It must use the reviewed installer, helper and script hashes without invoking the setup script. These checks do not cover app sign-in.
 
 The opt-in `[windows-upgrade]` check uses three retained installers to reproduce the reported PC state. Verify every installer against its pinned release first. On a fresh hosted runner, provision the first service, stop it, install the intermediate desktop in place and confirm the old script refuses to run under Restricted. Check that the incoming installer refuses a concurrent operation before replacing the intermediate desktop. After releasing the test lock, install the candidate into the same directory. Require actual native upgrade and verification under Restricted with an unchanged configuration and profile marker, then a new registration from the launched process. No credentials or payments are involved. Keep the workflow artifact sources and digest pins together. If a historical build expires, report the missing evidence and distinguish any substitute scenario.
 

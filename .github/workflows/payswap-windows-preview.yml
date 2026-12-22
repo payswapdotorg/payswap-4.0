@@ -7,6 +7,11 @@ permissions:
   contents: read
 jobs:
   installed-upgrade:
+    name: ${{ matrix.scenario }}
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: [installed-upgrade, installed-fresh]
     if: github.event_name == 'push' && contains(github.event.head_commit.message, '[windows-upgrade]')
     runs-on: windows-latest
     timeout-minutes: 12
@@ -18,12 +23,14 @@ jobs:
         with:
           persist-credentials: false
       - uses: actions/download-artifact@v4
+        if: matrix.scenario == 'installed-upgrade'
         with:
           name: payswap-windows-preview-4e9690111a4a1f580f9b03986f63ae1dbc0e6161
           run-id: 50673848643
           github-token: ${{ github.token }}
           path: ${{ runner.temp }}/service-preview
       - uses: actions/download-artifact@v4
+        if: matrix.scenario == 'installed-upgrade'
         with:
           name: payswap-windows-preview-79a8dfc3891dcf4deefacd3447197bd2a19e9957
           run-id: 50851247853
@@ -35,7 +42,13 @@ jobs:
           run-id: 51079615158
           github-token: ${{ github.token }}
           path: ${{ runner.temp }}/candidate-preview
+      - name: Provision, restart and verify Preview under Restricted on a clean runner
+        if: matrix.scenario == 'installed-fresh'
+        shell: pwsh
+        run: |
+          ./scripts/payswap/windows/test-installed-upgrade.ps1 -Fresh -CandidateDirectory "$env:RUNNER_TEMP\candidate-preview"
       - name: Upgrade the installed application and service together and verify new registration
+        if: matrix.scenario == 'installed-upgrade'
         shell: pwsh
         run: |
           ./scripts/payswap/windows/test-installed-upgrade.ps1 -ServiceDirectory "$env:RUNNER_TEMP\service-preview" -PreviousDirectory "$env:RUNNER_TEMP\previous-preview" -CandidateDirectory "$env:RUNNER_TEMP\candidate-preview"
