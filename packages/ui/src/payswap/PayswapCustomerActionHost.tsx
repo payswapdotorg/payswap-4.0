@@ -7,9 +7,13 @@
  * - 变更通知触发全量替换。异常或无权限时清空卡片，不能恢复旧的支付入口。
  * - 只有 awaiting_payment 可以打开/复制。paid 与 under_review 都由对账裁决产生。
  * - 仅桌面平台有桥（platform.onPayswapCustomerAction）；无桥/无平台 → 不渲染。
+ * - handoff 2026-12-23 §2（商家防错）：卡面的取舍全部在
+ *   `customerActionBannerPresentation` 的纯函数内 —— Open/Copy 的结果回传卡面（仅 typed ok
+ *   记「已复制」，失败提示商家勿粘贴旧链接）；链接过期即改口并保留 Check payment；
+ *   每张卡带稳定引用 + 请求时间 +（paid）支付时间，等额请求可区分。
  */
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 // 浏览器安全路径：与授权卡同纪律 —— 从精确子路径导入，绝不经 payswap 桶入口。
 import {
   payswapCustomerActionCardPayloadSchema,
@@ -18,6 +22,18 @@ import {
 import { Button } from "@/components/ui/button.js";
 import { useOptionalPlatform } from "@/hooks/usePlatform.js";
 import { useZCodeIntl } from "@/i18n/IntlProvider.js";
+import {
+  payswapCustomerActionLinkSucceeded,
+  presentPayswapCustomerActionBanner,
+  presentPayswapCustomerActionLinkNotice,
+  type PayswapCustomerActionLinkFeedback,
+} from "./customerActionBannerPresentation.js";
+
+/** 提示语气 → 横幅视觉（与连接分区的 notice 同词汇域）。 */
+const LINK_NOTICE_TONE_CLASS: Record<"positive" | "danger", string> = {
+  positive: "border-green-500/40 bg-green-500/5 text-foreground",
+  danger: "border-red-500/40 bg-red-500/5 text-foreground",
+};
 
 export function PayswapCustomerActionHost(): React.ReactNode {
   const platform = useOptionalPlatform();
@@ -60,23 +76,27 @@ export function PayswapCustomerActionHost(): React.ReactNode {
     return () => window.clearInterval(timer);
   }, []);
 
+  // handoff §2 法则 1：结果回传卡面。缺桥时 desktopPlatform 回落 `{ok:false}`、main 的拒绝
+  // 也以 `{ok:false}` 解析（不抛出）—— 统一经 typed-ok 裁决，绝不再静默。
   const open = useCallback(
-    async (actionId: string) => {
+    async (actionId: string): Promise<boolean> => {
       try {
-        await platform?.payswapOpenCheckoutLink?.(actionId);
+        return payswapCustomerActionLinkSucceeded(await platform?.payswapOpenCheckoutLink?.(actionId));
       } catch {
-        // 打开失败静默 —— 复制面仍可用。
+        // 打开失败 = 未打开（卡面提示；复制面仍可用）。
+        return false;
       }
     },
     [platform],
   );
 
   const copy = useCallback(
-    async (actionId: string) => {
+    async (actionId: string): Promise<boolean> => {
       try {
-        await platform?.payswapCopyCheckoutLink?.(actionId);
+        return payswapCustomerActionLinkSucceeded(await platform?.payswapCopyCheckoutLink?.(actionId));
       } catch {
-        // 剪贴板不可用时保持链接私密，用户仍可直接打开。
+        // 剪贴板不可用 = 未复制（保持链接私密；卡面提示商家勿粘贴旧内容）。
+        return false;
       }
     },
     [platform],
@@ -108,6 +128,7 @@ export function PayswapCustomerActionHost(): React.ReactNode {
           onOpen={open}
           onCopy={copy}
           onCheckPayment={checkPayment}
+          onClockSync={() => setNowMs(Date.now())}
           onDismiss={() => {
             setBanners((prev) => {
               if (!prev.has(payload.actionId)) return prev;
@@ -128,58 +149,74 @@ function PayswapCustomerActionBanner({
   onOpen,
   onCopy,
   onCheckPayment,
+  onClockSync,
   onDismiss,
 }: {
   payload: PayswapCustomerActionCardPayload;
   nowMs: number;
-  onOpen: (actionId: string) => void;
-  onCopy: (actionId: string) => void;
+  onOpen: (actionId: string) => Promise<boolean>;
+  onCopy: (actionId: string) => Promise<boolean>;
   onCheckPayment: (actionId: string) => Promise<boolean>;
+  onClockSync: () => void;
   onDismiss: () => void;
 }): React.ReactNode {
   const { intl } = useZCodeIntl();
   const [checkState, setCheckState] = useState<"idle" | "checking" | "failed">("idle");
-  const paid = payload.status === "paid";
+  const [linkFeedback, setLinkFeedback] = useState<PayswapCustomerActionLinkFeedback | "idle">("idle");
   // J-MVP-15：settled + contradiction = under_review —— 收据扣发，操作员复核；
   // 卡面金额 = 观察到的结算金额（provider 权威面），永不展示请求值。
-  const underReview = payload.status === "under_review";
-  // §2C：Session 过期 = Open/Copy 禁用（呈现半 —— main 在点击时刻仍会复核）。
-  const expired = payload.status === "awaiting_payment" &&
-    payload.expiresAt !== undefined &&
-    nowMs >= Date.parse(payload.expiresAt);
+  const view = useMemo(() => presentPayswapCustomerActionBanner(payload, nowMs), [payload, nowMs]);
+  const linkNotice = presentPayswapCustomerActionLinkNotice(linkFeedback, view);
+  // Open/Copy 应答后立刻对齐「现在」：main 的点击时刻复核可能已判定过期，
+  // 不等下一个 30 秒节拍才改口。feedback 为 null = 成功，不动既有提示
+  //（浏览器打开本身就是确认；此前的「已复制」仍然为真）。
+  const settleLink = (feedback: PayswapCustomerActionLinkFeedback | null) => {
+    onClockSync();
+    if (feedback) setLinkFeedback(feedback);
+  };
+  const meta = [
+    ...(view.requestedAt !== undefined
+      ? [intl.formatMessage({ id: "payswap.customerAction.requestedAt" }, { time: view.requestedAt })]
+      : []),
+    ...(view.paidAt !== undefined
+      ? [intl.formatMessage({ id: "payswap.customerAction.paidAt" }, { time: view.paidAt })]
+      : []),
+    ...(view.expiry ? [intl.formatMessage({ id: view.expiry.key }, { time: view.expiry.value })] : []),
+  ];
   return (
     <section
       data-testid="payswap-customer-action-banner"
       className="pointer-events-auto rounded-xl border border-border bg-surface p-4 shadow-lg"
       aria-live="polite"
-      aria-label={
-        paid
-          ? intl.formatMessage({ id: "payswap.customerAction.paidTitle" })
-          : underReview
-            ? intl.formatMessage({ id: "payswap.customerAction.underReviewTitle" })
-            : intl.formatMessage({ id: "payswap.customerAction.awaitingTitle" })
-      }
+      aria-label={intl.formatMessage({ id: view.titleKey })}
     >
       <h2 className="text-ui-base font-semibold text-foreground">
-        {paid
-          ? intl.formatMessage({ id: "payswap.customerAction.paidTitle" })
-          : underReview
-            ? intl.formatMessage({ id: "payswap.customerAction.underReviewTitle" })
-            : intl.formatMessage({ id: "payswap.customerAction.awaitingTitle" })}
+        {intl.formatMessage({ id: view.titleKey })}
       </h2>
       <p data-testid="payswap-customer-action-status" className="mt-1 text-ui-sm text-foreground">
-        {paid
-          ? intl.formatMessage({ id: "payswap.customerAction.paidBody" })
-          : underReview
-            ? intl.formatMessage({ id: "payswap.customerAction.underReviewBody" })
-            : intl.formatMessage({ id: "payswap.customerAction.awaitingBody" })}
+        {intl.formatMessage({ id: view.bodyKey })}
       </p>
       <p className="mt-2 text-ui-sm font-semibold text-foreground">
         {payload.amount.value} {payload.amount.currency}
       </p>
+      {/* handoff §2 法则 3：引用 + 时间 —— 两笔等额请求必须能分辨。 */}
+      <p data-testid="payswap-customer-action-identity" className="mt-1 text-ui-xs text-foreground-subtle">
+        {intl.formatMessage({ id: "payswap.customerAction.reference" }, { reference: view.reference })}
+        {meta.length > 0 && ` · ${meta.join(" · ")}`}
+      </p>
       {payload.status === "awaiting_payment" && checkState === "failed" && (
         <p role="alert" className="mt-2 text-ui-sm text-foreground" data-testid="payswap-check-error">
           {intl.formatMessage({ id: "payswap.customerAction.checkFailed" })}
+        </p>
+      )}
+      {linkNotice && (
+        <p
+          role={linkNotice.tone === "danger" ? "alert" : "status"}
+          data-testid="payswap-customer-action-link-notice"
+          data-notice-tone={linkNotice.tone}
+          className={`mt-2 rounded-lg border px-3 py-2 text-ui-sm ${LINK_NOTICE_TONE_CLASS[linkNotice.tone]}`}
+        >
+          {intl.formatMessage({ id: linkNotice.i18nKey })}
         </p>
       )}
       {payload.status === "awaiting_payment" && (
@@ -203,9 +240,9 @@ function PayswapCustomerActionBanner({
             type="button"
             variant="outline"
             data-testid="payswap-customer-action-copy"
-            disabled={expired}
+            disabled={!view.controls.copy}
             onClick={() => {
-              void onCopy(payload.actionId);
+              void onCopy(payload.actionId).then((ok) => settleLink(ok ? "copied" : "copy_failed"));
             }}
           >
             {intl.formatMessage({ id: "payswap.customerAction.copyLink" })}
@@ -214,16 +251,16 @@ function PayswapCustomerActionBanner({
             type="button"
             variant="default"
             data-testid="payswap-customer-action-open"
-            disabled={expired}
+            disabled={!view.controls.open}
             onClick={() => {
-              void onOpen(payload.actionId);
+              void onOpen(payload.actionId).then((ok) => settleLink(ok ? null : "open_failed"));
             }}
           >
             {intl.formatMessage({ id: "payswap.customerAction.openCheckout" })}
           </Button>
         </div>
       )}
-      {(paid || underReview) && (
+      {(payload.status === "paid" || payload.status === "under_review") && (
         <div className="mt-3 flex justify-end">
           <Button
             type="button"

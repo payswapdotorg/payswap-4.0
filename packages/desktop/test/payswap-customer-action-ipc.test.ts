@@ -32,7 +32,7 @@ function fakeIpcMain() {
 const EVENT = { sender: { id: 9 }, senderFrame: {} };
 
 describe("customer action IPC — click-time expiry recheck (trusted host law)", () => {
-  it("an expired Session refuses open and copy with customer_action_expired even though the URL itself is allowlisted", () => {
+  it("an expired Session refuses open and copy with customer_action_expired even though the URL itself is allowlisted", async () => {
     const ipc = fakeIpcMain();
     let opened = 0;
     let copied = 0;
@@ -45,13 +45,13 @@ describe("customer action IPC — click-time expiry recheck (trusted host law)",
     });
     const open = ipc.handlers.get(PAYSWAP_DESKTOP_CUSTOMER_ACTION_OPEN_CHANNEL)!;
     const copy = ipc.handlers.get(PAYSWAP_DESKTOP_CUSTOMER_ACTION_COPY_CHANNEL)!;
-    expect(open(EVENT, "action-1")).toEqual({ ok: false, code: "customer_action_expired" });
+    expect(await open(EVENT, "action-1")).toEqual({ ok: false, code: "customer_action_expired" });
     expect(copy(EVENT, "action-1")).toEqual({ ok: false, code: "customer_action_expired" });
     expect(opened).toBe(0);
     expect(copied).toBe(0);
   });
 
-  it("an unexpired Session opens and copies as before (expiry is an additive gate, not a replacement)", () => {
+  it("an unexpired Session opens and copies as before (expiry is an additive gate, not a replacement)", async () => {
     const ipc = fakeIpcMain();
     let openedWith: string | null = null;
     let copiedWith: string | null = null;
@@ -64,13 +64,26 @@ describe("customer action IPC — click-time expiry recheck (trusted host law)",
     });
     const open = ipc.handlers.get(PAYSWAP_DESKTOP_CUSTOMER_ACTION_OPEN_CHANNEL)!;
     const copy = ipc.handlers.get(PAYSWAP_DESKTOP_CUSTOMER_ACTION_COPY_CHANNEL)!;
-    expect(open(EVENT, "action-1")).toEqual({ ok: true });
+    expect(await open(EVENT, "action-1")).toEqual({ ok: true });
     expect(openedWith).toBe(ALLOWED_URL);
     expect(copy(EVENT, "action-1")).toEqual({ ok: true });
     expect(copiedWith).toBe(ALLOWED_URL);
   });
 
-  it("a host-resolved refusal passes through typed (owner/permission decisions stay in the resolver)", () => {
+  // P8 Windows TL handoff 2026-12-23 §2：系统浏览器打不开时不得先应答成功再吞掉失败。
+  it("a browser that fails to launch answers typed customer_action_open_failed without leaking the shell error", async () => {
+    const ipc = fakeIpcMain();
+    installPayswapCustomerActionIpc({
+      ipcMain: ipc,
+      resolveUrl: () => ({ ok: true as const, url: ALLOWED_URL }),
+      openExternal: async () => { throw new Error("shell internals: no handler for https"); },
+      writeClipboard: () => {},
+    });
+    const open = ipc.handlers.get(PAYSWAP_DESKTOP_CUSTOMER_ACTION_OPEN_CHANNEL)!;
+    expect(await open(EVENT, "action-1")).toEqual({ ok: false, code: "customer_action_open_failed" });
+  });
+
+  it("a host-resolved refusal passes through typed (owner/permission decisions stay in the resolver)", async () => {
     const ipc = fakeIpcMain();
     installPayswapCustomerActionIpc({
       ipcMain: ipc,
@@ -79,7 +92,7 @@ describe("customer action IPC — click-time expiry recheck (trusted host law)",
       writeClipboard: () => {},
     });
     const open = ipc.handlers.get(PAYSWAP_DESKTOP_CUSTOMER_ACTION_OPEN_CHANNEL)!;
-    expect(open(EVENT, "action-1")).toEqual({ ok: false, code: "customer_action_owner_unresolved" });
+    expect(await open(EVENT, "action-1")).toEqual({ ok: false, code: "customer_action_owner_unresolved" });
   });
 });
 

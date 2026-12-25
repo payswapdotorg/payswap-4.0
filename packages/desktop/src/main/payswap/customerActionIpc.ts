@@ -79,14 +79,20 @@ export function installPayswapCustomerActionIpc(
   };
   options.ipcMain.handle(
     PAYSWAP_DESKTOP_CUSTOMER_ACTION_OPEN_CHANNEL,
-    (event, actionId: unknown): { ok: boolean; code?: string } => {
+    // P8 Windows TL handoff 2026-12-23 §2：打开失败不再静默。此前 `openExternal` 的拒绝被
+    // 吞掉且已先应答 `{ok:true}` —— 卡面无从得知浏览器根本没有打开。现在等待系统浏览器的
+    // 启动结果：失败以 typed `customer_action_open_failed` 应答（卡面提示商家改用复制面）。
+    // 原始 shell 错误照旧不进 renderer。
+    async (event, actionId: unknown): Promise<{ ok: boolean; code?: string }> => {
       const verdict = adjudicate(
         typeof actionId === "string" ? options.resolveUrl(event, actionId) : { ok: false, code: "customer_action_url_not_allowed" },
       );
       if (!verdict.ok) return { ok: false, code: verdict.code };
-      void options.openExternal(verdict.url).catch(() => {
-        // 打开失败静默 —— 客户仍可用复制面（不把 shell 错误投影进 UI）。
-      });
+      try {
+        await options.openExternal(verdict.url);
+      } catch {
+        return { ok: false, code: "customer_action_open_failed" };
+      }
       return { ok: true };
     },
   );

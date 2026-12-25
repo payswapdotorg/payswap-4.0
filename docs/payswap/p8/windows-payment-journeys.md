@@ -35,6 +35,14 @@ At startup and before Open or Copy, verify the stored action against the owned p
 - For automatic Stripe collection require the original Checkout Session. Reject a substituted PaymentIntent even if it succeeded. Check all four top-level Session fields against the durable plan on pending and paid reads. Missing, empty, changed, or unverified evidence cannot unlock a receipt. A status or repeat submission must never create another Session.
 - Compare the original Session with the original plan privately, using retained request history for historical claims. Never patch the object. An automated reproduction or a later GET cannot prove what Stripe returned earlier. Keep installation, two-window isolation and the independent payment separate in the evidence.
 
+### Merchant-mistake safeguards on the request banner
+
+The [23 December review](../../p0/10-roadmap.md#first-windows-mvp) reproduced three ways the request banner on `e24461df` let a merchant act on a wrong belief. Status, amounts and links stay owned by main; these rules govern only what the card says. The presentation laws are tested in `packages/ui/test/payswap-customer-action-banner-presentation.test.ts` and the click verdicts in `packages/desktop/test/payswap-customer-action-ipc.test.ts`.
+
+- **Report the link outcome.** Only a typed `ok` from the trusted host confirms that the link is on the clipboard. A refusal, an absent bridge or a failed call shows a warning that the link was not copied, so an older clipboard link is never mistaken for this request. Opening the checkout reports a failure the same way and never claims a send.
+- **Say when the link expires.** A pending request shows its expiry time. Once it passes, the card states that the customer can no longer pay with the link, disables **Open** and **Copy**, and keeps **Check payment** available for a payment made before expiry. The host verdict at click time updates the card at once.
+- **Tell equal requests apart.** Every request and receipt shows a short reference derived from its stable action id, the time the request was created and, once paid, the time payment was verified. Two requests for the same amount must not render identically. The reference carries no provider id, URL or credential. A receipt that never recorded its link omits the request time rather than inventing one.
+
 ### Review the original Preview 2 payment
 
 The [20 December correction](https://github.com/payswapdotorg/payswap-4.0/pull/201#issuecomment-7894288288) records a successful local comparison of the creation response and a separate paid Session snapshot. The steps below are for reproducing that audit if needed. Resume normal acceptance at [Fresh Windows x64 setup](#fresh-windows-x64-setup). Do not recreate the prior payment.
