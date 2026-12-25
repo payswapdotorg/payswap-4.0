@@ -45,8 +45,8 @@ jobs:
           path: ${{ runner.temp }}/current-preview
       - uses: actions/download-artifact@v4
         with:
-          name: payswap-windows-preview-e24461dfa1c86be6e45311f0e3ce014d03b08d45
-          run-id: 51124159184
+          name: payswap-windows-preview-acd72b43826851fdcdee567e0669445c8877f13f
+          run-id: 51809059470
           github-token: ${{ github.token }}
           path: ${{ runner.temp }}/candidate-preview
       - name: Upgrade the engineering build and running custodian
