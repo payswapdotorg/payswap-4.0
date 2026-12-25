@@ -18,6 +18,132 @@ Procedures for [the P8 decision](../p0/10-roadmap.md#p8--unified-psp-operations-
 
 Use the existing reconciler and append-only ledger. Give `contradiction_needs_operator` precedence over raw provider success. All readers must use the same reconciled meaning. A new observation cannot erase a conflict by replay. Only an authorised resolution with evidence may clear it. Recovery may append a newly verified verdict but must not invent one from a submitted leg. On any append failure retain reservations, expose a recovery requirement and prevent resubmission.
 
+### Preview 2 regression contract
+
+The durable ledger owns the result. Join a verdict to its actual read-back by sequence and operation key. A recorded contradiction wins over later retries. An orphaned read-back cannot prove payment. Only an open checkout permits open/copy. Apply the same rules to the card, execution status, recovery and duplicate request. The append-only history preserves the original provider observation.
+
+Use the window-specific host bridge for approval and the initiating principal and workspace for the checkout action. Closing or navigating the window invalidates its authority. Never redirect an orphaned card. Reloading the renderer revokes its previous approvals. After the trusted session syncs again, a fresh approval must work even when the host process survives the reload. After restart recover only for a uniquely identifiable owner. The desktop checks the requesting main frame, current consent, durable action and payment state on every list, open and copy.
+
+For Checkout, require matching Session, PaymentIntent and Charge IDs and object kinds, explicit mode on each, operation metadata, consistent currency, amount received, amount captured and reverse link. Missing identity or a broken chain keeps the request unresolved. No automatic retry.
+
+At startup and before Open or Copy, verify the stored action against the owned plan and recorded dispatch. Reject multiple actions for a key, mismatched action IDs, foreign operation references, missing dispatch and a Stripe URL that explicitly names another Session, even on the allowed host. A query or fragment cannot establish the Session identity. If the original payment is already verified, show its link-free receipt independently. For pending requests, reconcile the same attempt without a new write. The offline paid comparison must also reject an explicit conflicting Session in the saved path.
+
+### Preview 2 follow-up checks
+
+- Pin the sandbox return to the public, immutable [payer instructions](../checkout-return.md). No Session ID, query, fragment, app launch or payment claim. Verify signed-out HTTPS access on the payer device. This preview page is for test mode only.
+- Derive the approval from the registered test merchant and approved collection. Show the masked merchant, incoming total, capture, payer action and approval deadline. Scope zero to the PaySwap fee on the supported no-fee path. Keep Stripe processing costs unknown. Recheck those terms before dispatch.
+- For automatic Stripe collection require the original Checkout Session. Reject a substituted PaymentIntent even if it succeeded. Check all four top-level Session fields against the durable plan on pending and paid reads. Missing, empty, changed, or unverified evidence cannot unlock a receipt. A status or repeat submission must never create another Session.
+- Compare the original Session with the original plan privately, using retained request history for historical claims. Never patch the object. An automated reproduction or a later GET cannot prove what Stripe returned earlier. Keep installation, two-window isolation and the independent payment separate in the evidence.
+
+### Merchant-mistake safeguards on the request banner
+
+The [23 December review](../../p0/10-roadmap.md#first-windows-mvp) reproduced three ways the request banner on `e24461df` let a merchant act on a wrong belief. Status, amounts and links stay owned by main; these rules govern only what the card says. The presentation laws are tested in `packages/ui/test/payswap-customer-action-banner-presentation.test.ts` and the click verdicts in `packages/desktop/test/payswap-customer-action-ipc.test.ts`.
+
+- **Report the link outcome.** Only a typed `ok` from the trusted host confirms that the link is on the clipboard. A refusal, an absent bridge or a failed call shows a warning that the link was not copied, so an older clipboard link is never mistaken for this request. Opening the checkout reports a failure the same way and never claims a send.
+- **Say when the link expires.** A pending request shows its expiry time. Once it passes, the card states that the customer can no longer pay with the link, disables **Open** and **Copy**, and keeps **Check payment** available for a payment made before expiry. The host verdict at click time updates the card at once.
+- **Tell equal requests apart.** Every request and receipt shows a short reference derived from its stable action id, the time the request was created and, once paid, the time payment was verified. Two requests for the same amount must not render identically. The reference carries no provider id, URL or credential. A receipt that never recorded its link omits the request time rather than inventing one.
+
+### Review the original Preview 2 payment
+
+The [20 December correction](https://github.com/payswapdotorg/payswap-4.0/pull/201#issuecomment-7894288288) records a successful local comparison of the creation response and a separate paid Session snapshot. The steps below are for reproducing that audit if needed. Resume normal acceptance at [Fresh Windows x64 setup](#fresh-windows-x64-setup). Do not recreate the prior payment.
+
+With Preview fully closed, inspect the original authorised profile locally. The database is under the app data root at `payswap/payswap-state.sqlite`. Use Node 24 with the repository open. Keep the original files and any private snapshots outside the repository. Never put a credential, card, checkout URL or provider ID on the command line.
+
+```powershell
+$db = Read-Host 'Full local path to payswap-state.sqlite'
+node scripts/payswap/inspect-checkout.mjs "$db" 79
+```
+
+This read-only diagnostic is specific to the reported USD 25.00 case. It checks the evidence chain, plan digest, one submission, one dispatch, one customer action, the exact Session reference and the linked pending and settled verdicts. Compare the resulting sequences with 79/80, 85/86 and 91/92. Keep sequence 57 separate. It does not query Stripe, modify the database or decide settlement.
+
+Use the original test merchant’s authenticated Stripe request history to compare the two historical Session responses and the creation request. If available, use private local copies of the two Session response objects, preserving only `object`, `id`, `mode`, `livemode`, `amount_total`, `currency` and the four top-level metadata fields. Do not supply a request log envelope, PaymentIntent or Charge. Record source and time separately. Never upload the snapshots.
+
+```powershell
+$open = Read-Host 'Local path to the historical open Session JSON'
+$paid = Read-Host 'Local path to the historical paid Session JSON'
+node scripts/payswap/inspect-checkout.mjs "$db" 79 "$open" "$paid"
+```
+
+Exit 0 means the supplied objects match the selected plan. Exit 1 indicates invalid inputs or inconsistent local evidence. Exit 2 indicates missing or mismatched Session evidence. If only a current authenticated Session response is available, supply it alone and label it current. Matching a later snapshot does not establish what was returned earlier. A filtered export or unavailable history leaves that part unverified. No second payment, retroactive mutation or retry is permitted for this investigation.
+
+### Compare a new USD 25 sandbox collection offline
+
+Keep the historical command above for the original metadata investigation. For a newly authorised run, use the same read-only tool with `--paid` **after** the app has recorded the final verdict. Close Preview through the tray. Use Node 24 in the reviewed repository. Keep the database and the private evidence file local and outside source control. Do not paste their contents into a prompt, issue or log.
+
+```powershell
+$db = Read-Host 'Local SQLite database path'
+$proof = Read-Host 'Private comparison JSON path'
+node scripts/payswap/inspect-checkout.mjs --paid "$db" "$proof"
+if ($LASTEXITCODE -ne 0) { throw 'Stop and reconcile the original attempt. Do not submit again.' }
+```
+
+In a single private JSON object, use the following four keys. Obtain the snapshots from the authorised test account independently. Keep the named fields only. Omit credentials, checkout URLs, customer data and card information.
+
+| Key | Required evidence |
+| --- | --- |
+| `accountId` | The test merchant's provider account ID, independently verified against the selected account |
+| `session` | Paid Checkout Session with `id`, `object`, `livemode`, `mode`, `currency`, `amount_total`, `status`, `payment_status`, `payment_intent` (ID) and `metadata` containing `operation_id`, `leg_id`, `authorization_id` and `idempotency_key` |
+| `paymentIntent` | `id`, `object`, `livemode`, `currency`, `status`, `amount_received` and `latest_charge` (ID) |
+| `charge` | `id`, `object`, `livemode`, `currency`, `status`, `amount`, `amount_captured`, `paid`, `captured` and `payment_intent` (ID) |
+
+The Session must select exactly one local dispatch and one submission. Never guess a sequence from the most recent row or reuse sequence 79 for a new payment. Require stored principal, workspace and connection fields. Match the plan, merchant, action reference and Session metadata. Confirm the actual signed-in owner separately in the app. Allow one or more consistently paired pending reads before exactly one final settled pair. Require each verdict to reference its own read, in order and without contradiction. Reject orphaned events, duplicate outcomes, mismatched references, reversed links and different amounts or modes. The historical metadata comparison retains its original event count and does not attest to capture.
+
+Exit 0 means the supplied facts agree, 1 means invalid input or inconsistent local records, and 2 means missing or inconsistent provider evidence. Report only redacted counts and results. This tool cannot authenticate snapshots, authorise a payment, certify the release, prove a restart or count external writes. Check those independently. Do not change state or retry a write on failure.
+
+### Fresh Windows x64 setup
+
+Use the [P8 register](../p0/10-roadmap.md#live-delivery-status--single-authoritative-register) to select the successful **PaySwap Windows preview** run at the reviewed code revision. Check the artifact digest, commit, installer size, SHA-256 and signing status against the job output and `windows-preview.json`. This is an unsigned sandbox candidate. Public Preview 2 predates the fixes.
+
+**Payment already demonstrated.** The [original Windows run](https://github.com/payswapdotorg/payswap-4.0/pull/201#issuecomment-7892925869) on `962310ae` reached a single USD 25 test collection, verified capture and a durable receipt across two restarts. The [correction](https://github.com/payswapdotorg/payswap-4.0/pull/201#issuecomment-7894288288) confirms a same-PC browser profile and manual shutdown. Keep that case closed. Never resubmit it. The remaining check is the signed-in journey on the **release candidate** with tray Quit, an independent payer device and no duplicate writes.
+
+Record clean provisioning, signed-in first use and signed-in upgrade separately. Use the current Windows PC with Preview already installed. Leave the separate ZCode application in place. If the candidate is already installed, verify the matching service and resume at step 4. If the registered engineering PC still runs [`7de7ed76`](https://github.com/payswapdotorg/payswap-4.0/actions/runs/51079615158), use steps 1–3 to upgrade it in place, then resume at step 4. The old helper and service hashes on that machine must both be `FE3EDF37EF0C62300D038B22F35A1B5D58C4A430BA9F83BD53DABF379B944867`. If the prior profile was never signed in, state that explicitly. Report survival of the original PC’s payment history only after checking that PC directly. Never manufacture a clean state or repeat the old charge.
+
+The `installed-current` job upgrades the build and running service used on the engineering PC on a disposable Windows runner. Require the original service to keep running through desktop installation, an unchanged binding and profile marker, native service replacement under Restricted and a fresh process registration. No merchant credentials are used.
+
+The `installed-fresh` job exercises the retained candidate on an empty Windows runner. Require native provisioning and verification under Restricted, a restart of the matching stopped service under the same policy, unchanged binding and registration by the newly launched Preview process. It must use the reviewed installer, helper and script hashes without invoking the setup script. These checks do not cover app sign-in.
+
+The `installed-upgrade` job uses three retained installers to reproduce the reported PC state. Verify every installer against its pinned release first. On a fresh hosted runner, provision the first service, stop it, install the intermediate desktop in place and confirm the old script refuses to run under Restricted. Check that the incoming installer refuses a concurrent operation before replacing the intermediate desktop. After releasing the test lock, install the candidate into the same directory. Require actual native upgrade and verification under Restricted with an unchanged configuration and profile marker, then a new registration from the launched process. No credentials or payments are involved. Keep the workflow artifact sources and digest pins together. If a historical build expires, report the missing evidence and distinguish any substitute scenario.
+
+For the 21 December incident, the two earlier builds serve different purposes. Check these hashes **before** replacing the desktop. A different known installation requires its own reviewed evidence.
+
+| Component on the deployed PC | Source build | Expected SHA-256 |
+| --- | --- | --- |
+| Protected service executable | [4e969011](https://github.com/payswapdotorg/payswap-4.0/actions/runs/50673848643) | `F07D0031AC999CB79EA642631C50BBCEFF5E4C644317A6BD381B17A2C5753A91` |
+| Desktop helper before recovery | [79a8dfc3](https://github.com/payswapdotorg/payswap-4.0/actions/runs/50851247853) | `F5B04687B7076C99574CFA2F04D1494225509382489B5D8E7FD9FA5E08F32FEC` |
+
+The original payment PC is this known installation, not `7de7ed76`. On 25 December its desktop helper, setup script and embedded build commit all read `79a8dfc3`, and its ledger reproduced the original payment audit at exit 0. The `installed-upgrade` scenario reproduces this state, so verify both digests above on that PC and pass the `4e969011` service digest as the previous service digest in step 2.
+
+On that PC the candidate installer refused with exit 3 before cleanup. Its bundled precheck rejected the state root (`svc-maint-unprotected-path`). The root has no explicit entry at all: an earlier provisioning left it inheriting everything from `C:\ProgramData`, including FullControl for the installing user, who owns the folder. The audit tolerates inherited entries on the state root only when they are inherit-only or hold no destructive right. The native install provisions a protected root with SYSTEM and Administrators full control plus the user ReadAndExecute on that folder only, and no maintenance command re-asserts it. The `installed-repair` scenario reproduces this state with no explicit entry and an inherited FullControl for the installing user. Require the candidate installer to refuse with the original state intact, then apply the reviewed repair in `scripts/payswap/windows/repair-state-root-acl.ps1`. Its report mode applies the native audit and changes nothing. Apply refuses unless every offending entry is an Allow for the installing user and no Deny entry exists, then rebuilds the root to the supported shape without changing the owner. Run the report first and read the counts before applying. Binding, key slots, service image and ledger stay untouched.
+
+Keep the effective PowerShell policy unchanged. Use a reviewed Windows x64 Preview build with native maintenance. The installer must run its **own bundled** read-only precheck after directory selection, before cleanup, including on silent upgrades from an older build. Never execute an installed helper or read a script marker to decide whether to check. A genuinely empty machine may proceed. Refuse partial state, another account, a different destination, a busy setup lock, an unsafe binding or any precheck failure. Test refusal against a real installer with the original files still present. Preserve the original configuration and payment profile.
+
+1. On the selected Preview PC, close Preview via the tray and confirm there are no unresolved submissions. Use the original account, elevated for maintenance. Record the install directory, About, effective policy and service state. Verify the archive, installer, existing desktop helper and existing service image against their respective trusted build records. Retain the previous installers. A known mixed state (newer desktop, older stopped service) is recoverable only when both generations are independently accounted for. Stop on unknown provenance. Never substitute a digest freshly read from an unexplained binary. Leave the separate ZCode installation alone.
+2. Install the verified candidate into that same directory. Quit any automatically launched Preview. Under the same account in elevated Windows PowerShell, use the candidate helper digest from the reviewed packaging run and the previously verified **service** digest. Do not launch an old helper that lacks these commands. Run the following interactively for an existing service only.
+
+```powershell
+$ErrorActionPreference = 'Stop'
+$root = Read-Host 'Installed ZCode Preview directory'
+$helper = Join-Path $root 'resources\payswap-broker-peer\payswap-broker-peer-helper.exe'
+$service = 'C:\ProgramData\payswap\svc-bin\payswap-custodian-svc.exe'
+$helperHash = Read-Host 'Reviewed candidate helper SHA-256'
+$previousHash = Read-Host 'Verified previous service SHA-256 recorded before upgrade'
+if (Get-Process 'ZCode Preview' -ErrorAction SilentlyContinue) { throw 'Quit Preview first' }
+if ((Get-FileHash -LiteralPath $helper -Algorithm SHA256).Hash -ne $helperHash) { throw 'Wrong helper' }
+if ((Get-FileHash -LiteralPath $service -Algorithm SHA256).Hash -ne $previousHash) { throw 'Unexpected service' }
+& $helper --svc-upgrade --expected-helper-sha256 $helperHash --expected-current-sha256 $previousHash
+if ($LASTEXITCODE -ne 0) { throw "Upgrade stopped, code $LASTEXITCODE" }
+& $helper --svc-verify --expected-helper-sha256 $helperHash
+if ($LASTEXITCODE -ne 0) { throw "Verification failed, code $LASTEXITCODE" }
+if ((Get-FileHash -LiteralPath $service -Algorithm SHA256).Hash -ne $helperHash) { throw 'Service mismatch' }
+```
+
+3. Use `--svc-start` with the verified matching helper digest after a reboot. For a genuinely empty installation only, use the independently verified candidate helper with `--svc-install --image "<installed Preview exe>"`, check its exit code and then run `--svc-verify --expected-helper-sha256 <helperSha256>`. Never uninstall or remove custody data to repair an upgrade. Record only the status token and exit code. Code 2 means refused, 3 means rolled back, 4 means rollback incomplete. Stop on every nonzero result. Preserve recovery files.
+   - Native maintenance owns the service image transition. It must refuse another account, path, command, untrusted service files, an unexpected previous digest, a transitional service or an active Preview before stopping anything. The binding file must remain byte-identical. Both running and stopped services are valid starting states.
+   - Stage and verify a private copy before switching. Hold one upgrade at a time. Verify the installed digest, original binding, running service and refreshed endpoint. Reapplying a matching build with its current digest must avoid a needless restart. A failed switch or startup must restore the previous image and original service state and report the failure. If rollback fails, preserve the recovery files and stop. Never remove custody data. The service rollback does not revert the desktop installer. Restore the previous verified desktop build in place before resuming on the previous helper.
+4. Relaunch Preview normally. Verify About, sign in using the regular app UI, opt in and connect the dedicated Stripe **test** merchant. Require the masked account, balance and activity. If the operator cannot sign in, record this checkpoint without requesting secrets in chat.
+5. Run the controls and ST01–ST08 below once for a separately authorised fresh case. Use the same proposal for duplicate testing while the session exists. Verify one Session create and zero additional writes after two status reads, a duplicate continuation, denial, opt-out and two restarts. A typed refusal for an expired proposal must never turn into a new intent. Exit Preview using **Quit** in the Windows tray and confirm the app processes exit normally. Leave the custodian running. Pay that same link on a separate device with no PaySwap installation and check the signed-out return page before reopening Preview. A second browser profile or manually stopping processes must be reported separately. Verify the original Session, PaymentIntent and captured Charge, one receipt for that operation and survival across both restarts. Record amounts and counts only.
+6. Leave the current machine, custodian and payment history intact. Capture the redacted evidence and restore the operator’s prior opt-in setting. Record any unavailable login, second device or sandbox authorisation explicitly.
+
 ### Code map
 
 Paths are relative to the repository root on the research head. Confirm them after fetching. Extend existing owners.
@@ -76,8 +202,14 @@ sequenceDiagram
 - Choose a single merchant context. A merchant key uses its own account. Connect direct charges require the same verified `Stripe-Account` throughout create, retrieve, verify and refund. Reject a cross-account association at every step.
 - Authorise one `POST /v1/checkout/sessions`, payment mode, one card line, quantity 1, currency USD, unit amount 2500, automatic capture, non-secret operation correlation and approved HTTPS return page. Keep the manual PaymentIntent route separate. The returned open `cs_` is a request. Do not require a PaymentIntent at creation.
 - Persist the reference before calling any optional action sink. Interrupt delivery immediately after acceptance. Reopen and recover the same active Session via `GET /v1/checkout/sessions/{id}`. Show **Awaiting payment**, expiry, **Open checkout** and **Copy payment link** on trusted UI after validating the HTTPS host. If the response was lost before persistence, use saved attempt identity and authenticated evidence or keep under review. Never open a replacement while the old one might complete.
+- **Dispatch record before link storage or notification.** The leg port commits the acknowledged Session reference into the durable planned-operation store before the checkout action is stored or any window is notified. A failing action insert, a throwing notification or a process death after that commit never unroots the acknowledged attempt: the outcome stays `submitted` (never degraded to `unknown`), and a restart retrieves that same Session with an authenticated GET located by the durable dispatch record. Count one create in total across the fault and the recovery. A catch wrapped around the notification alone is not a fix — the durable binding must precede the delivery.
+- **Recover links and receipts independently.** A create answer without a URL keeps the Session; the next authenticated open-Session GET restores one protected action for the same verified Session (validate owner, merchant, environment, amount, currency, correlation metadata, expiry and HTTPS host) and repeated reads deduplicate. A paid verdict renders exactly one paid receipt from the owned plan and the verified durable verdict even if no checkout action was ever stored; that receipt carries no checkout link. A redirect alone proves nothing.
+- **Verify terms before presenting a payment link.** On both create and authenticated retrieval, match the open unpaid Session's positive integer total in minor units and currency to the approved plan. Require a valid future Session expiry for link delivery. Missing or mismatched terms withhold the action. Preserve the original reference, keep the case under review and never issue another POST. A conflicting pending read disables any previously saved link. Keep the full independent capture and contradiction checks for paid Sessions.
+- **Scope each payment check.** The desktop host authorizes each caller before joining an in-flight read and again before returning a result. Deny foreign windows, stale frames and revoked access even during a check. The renderer shows progress and a localized failure message without exposing credentials or checkout details. A failed check cannot initiate a payment.
+- **Crash proof.** Terminate a separate writer process immediately after recording the dispatch and before action delivery. Recover from the same on-disk database in another process, require the exact original Session via GET and count one create across both processes.
+- **Expiry and explicit check.** The Session expiry travels through the card builder. Open and Copy are disabled once the Session is expired, and the trusted host rechecks expiry at click time — never trusting the renderer. The approval expiry stays separate. An explicit **Check payment** while the desktop stays open retrieves the owned Session through the existing reconciliation path scoped to that one operation; concurrent checks converge on the same verdict with zero provider writes and preserve ordinary status reads, window isolation and revocation.
 - Close the merchant desktop. Pay this exact Session using Stripe test data on a second device with no PaySwap client. Verify a neutral return page works even if the buyer never returns. On startup and explicit refresh retrieve the Session, check exact type, ID, test flag, account, operation metadata, paid status, amount and currency. Expand or fetch the linked `pi_` at `GET /v1/payment_intents/{id}`, then its `latest_charge` at `GET /v1/charges/{id}`. Verify the reverse link, successful capture, amount and merchant. Persist the typed relationship. Show one paid receipt after restart.
-- Fix `payswap-stripe-write-live-conformance.test.ts` where the automatic flow expects a `pi_` and moves on to a different manual payment. Keep manual coverage distinct. The direct-decision harness also bypassed the actual button and read grants by hand. Neither approach proves this journey.
+- The opt-in `payswap-stripe-write-live-conformance.test.ts` checks the automatic `cs_` Session in its pending state. Its separate manual PaymentIntent cannot prove a paid Checkout. Keep manual coverage distinct. The direct-decision harness also bypassed the actual button and read grants by hand. Neither approach proves this journey.
 
 **Full P8 follow-up after the first build**
 

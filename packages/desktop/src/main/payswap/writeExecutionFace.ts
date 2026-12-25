@@ -1,3 +1,5 @@
+import type { PayswapWindowChannel } from "./paymentWindows.js";
+import { recordedPayswapOutcomes } from "./recordedOutcome.js";
 /**
  * PaySwap P8 §6（handoff TL 设计）—— New Task 写管线的桌面 host 链（`submitProviderWrite`）。
  *
@@ -33,46 +35,60 @@
  */
 
 import type {
-  PayswapApprovalVerdict,
-  PayswapFinalStatus,
   PayswapGrantLedger,
   PayswapOperationRequest,
   PayswapOpportunityCandidate,
   PayswapProviderAdapterRegistry,
-  PayswapProviderSubmitOutcome,
   PayswapProposalRecord,
-  PayswapReadBackOutcome,
   PayswapResolvedBeneficiary,
   PayswapResolvedTransaction,
-  PayswapWriteLegProjection,
+  PayswapSubmitProviderWriteParams,
   PayswapWriteOutcomeWire,
 } from "@zcode/shared/payswap";
 import {
   PAYSWAP_LOCAL_DESKTOP_PRINCIPAL_ID,
-  comparePayswapAmount,
+  PAYSWAP_PSP_PROVIDERS,
+  PAYSWAP_WRITE_OPERATIONS,
+
   decidePayswapRecovery,
-  derivePayswapFinalStatus,
-  payswapFinalStatusViewOf,
+
+  evaluatePayswapOperationCapability,
+  isPayswapProposalContinuationRequest,
   payswapLegIdempotencyKey,
   payswapTupleDigest,
   planPayswapWrite,
 } from "@zcode/shared/payswap";
+import type { PayswapOperationId, PayswapPspProvider } from "@zcode/shared/payswap";
 import { resolveTransactionForReversal } from "./transactionBinding.js";
+import {
+  intentBindingOf,
+  matchesCheckoutApproval,
+  resolveProposalContinuation,
+  expandContinuationRequest,
+} from "./writeExecutionContinuation.js";
+import {
+  approvalVerdictFromProposals,
+  assemblePayswapWriteHostContext,
+  deriveExecutedFinalStatus,
+  haltedVerdictOutcome,
+  latestReadBackEvents,
+  narrowPayswapSettlementVerdict,
+  projectLeg,
+  refusal,
+  replayOutcome,
+} from "./writeFaceOutcomeHelpers.js";
 import {
   createPayswapExecutionAuthority,
   createPayswapProviderLegPort,
   createPayswapProviderReadBackPort,
   planDigestOf,
-  payswapRouteEvaluationSchema,
   verifyPayswapDecisionBinding,
   buildPayswapExecutionAttemptInput,
   type PayswapCapabilityRecord,
   type PayswapDurableStateProduction,
-  type PayswapExecutedLegRecord,
   type PayswapExecutionBindingRefs,
   type PayswapExecutionEvidenceInput,
   type PayswapIntentRuntime,
-  type PayswapRouteVerdict,
 } from "@zcode/services/node";
 
 /** 宿主权威的连接事实（环境/能力记录 —— 永不从请求采纳）。 */
@@ -100,6 +116,14 @@ export interface PayswapDesktopWriteExecutionDependencies {
   readonly approvalProposals: () => readonly PayswapProposalRecord[];
   /** 写 adapter 注册表（Stripe 写 adapter 已注册；resolveCredential/resolveAccount 接线）。 */
   readonly resolveAdapterRegistry: () => PayswapProviderAdapterRegistry;
+  /**
+   * P8 Windows TL handoff 2026-12-21 §2A —— 客户动作投递半（可选；生产 = durable
+   * 动作表 put + 受信窗口刷新，与 adapter 读回恢复半同一 sink）。腿端口保证只在
+   * 派发事实 durable 入册之后调用；投递故障由腿端口容器接住（不追改结局）。
+   */
+  readonly deliverCustomerAction?: (
+    action: import("@zcode/shared/payswap").PayswapCustomerNextAction,
+  ) => void | Promise<void>;
   /** 连接权威事实（账户服务连接记录 + 能力记录推导 —— host 环境派生的输入）。 */
   readonly resolveConnectionFacts: (
     connectionId: string,
@@ -131,94 +155,27 @@ export interface PayswapWriteFaceContext {
 }
 
 export type PayswapProviderWriteFace = (
-  request: PayswapOperationRequest,
+  request: PayswapSubmitProviderWriteParams,
   context: PayswapWriteFaceContext,
 ) => Promise<PayswapWriteOutcomeWire>;
 
-/** P7 saga 腿记录 → wire 腿投影（no-secrets 字段面逐字对应）。 */
-function projectLeg(leg: PayswapExecutedLegRecord): PayswapWriteLegProjection {
-  return {
-    legId: leg.legId,
-    idempotencyKey: leg.idempotencyKey,
-    authorizationId: leg.authorizationId,
-    payerPrincipalId: leg.payerPrincipalId,
-    outcome: leg.outcome,
-    ...(leg.providerRef !== undefined ? { providerRef: leg.providerRef } : {}),
-    ...(leg.reason !== undefined ? { reason: leg.reason } : {}),
-    ...(leg.note !== undefined ? { note: leg.note } : {}),
-  };
-}
+// ---------------------------------------------------------------------------
+// J-MVP-1（提案引用续接）：agent 只交 proposalId；grant/tuple/digest 属 host 内存
+// 事实，任何工具应答都不携带 —— host 自己展开（受信 host 续接已批准提案，Windows
+// 支付旅程 §3）。切片住 writeExecutionContinuation.ts（法则全文在其文件头）。
+// ---------------------------------------------------------------------------
 
-function refusal(code: string, message: string, stage?: string): PayswapWriteOutcomeWire {
-  return { kind: "refused", refusal: { code, ...(stage !== undefined ? { stage } : {}), message } };
-}
-
-/** 重放/恢复臂的诚实结局：已入册终局 + 在册历史腿投影（永不触 provider）。 */
-function replayOutcome(
-  status: PayswapFinalStatus,
-  payerPrincipalId: string,
-  durableState: PayswapDurableStateProduction,
-  idempotencyKey: string,
-): PayswapWriteOutcomeWire {
-  return {
-    kind: "executed",
-    legs: priorLegProjections(durableState, idempotencyKey, payerPrincipalId),
-    finalStatus: payswapFinalStatusViewOf(status),
-  };
-}
-
-/** 操作 → 其**结果对象**的 canonical 类别（execution/p8ReadBackPort.ts 法则的本地镜像
- * —— 该闭集推导是 host 侧确定性函数；镜像注释指回单一事实源，改动必须同步）。 */
-function resultKindOf(
-  submission: { readonly operation: string; readonly object: { readonly canonicalKind: string } | null },
-): "collection" | "charge" | "refund" | "transfer" | "payout" {
-  switch (submission.operation) {
-    case "collections.create":
-      return "collection";
-    case "collections.confirm":
-    case "collections.capture":
-      return (submission.object?.canonicalKind ?? "collection") as "collection" | "charge";
-    case "refunds.create":
-      return "refund";
-    case "transfers.create":
-      return "transfer";
-    default:
-      return "payout";
-  }
-}
-
-/**
- * 决策记录自带的结算路由裁决 → P7 执行权威 stage 5 的输入（「逐腿重导绿」）。
- *
- * 缺省修复（P8 §6 首次真实走通 host 链时暴露）：写宿主链从不给执行权威携带裁决，
- * 权威恒答 `execution_leg_ineligible / verdict_missing` —— P7 无 provider-write 通路，
- * 此前只有手工构造裁决的电池能满足该 stage。裁决的权威来源 = 决策记录自身的
- * `settlementVerdict`：它与记录**同批**由 P5 `evaluatePayswapRoutes` 导出（逐腿真实
- * eligibility 答案），故与记录自洽 —— 绝不另造裁决、绝不用候选 state 代替。
- * wire 面是松类型记录（shared `z.record(z.string(), z.unknown())`）—— 以 evaluator 自己
- * 的 zod 形状收窄；形状不合法或 routeId 与记录的结算路由不符 = 不带裁决进入引擎
- * （引擎自答 typed `execution_leg_ineligible / verdict_missing` —— fail-closed，永不以
- * 残缺或异路由的裁决放行）。纯函数：无 IO、无时钟。
- */
-export function narrowPayswapSettlementVerdict(
-  decisionRecord: PayswapOpportunityCandidate,
-): PayswapRouteVerdict | undefined {
-  const route = decisionRecord.settlementRoute;
-  if (route === null) return undefined;
-  const parsed = payswapRouteEvaluationSchema.shape.verdicts.element.safeParse(
-    decisionRecord.settlementVerdict,
-  );
-  return parsed.success && parsed.data.routeId === route.routeId ? parsed.data : undefined;
-}
+// 续接半（resolve/expand/intentBindingOf）住 writeExecutionContinuation.ts（≤ 800 行切片）。
 
 export function createPayswapProviderWriteFace(deps: {
   readonly writeExecution: PayswapDesktopWriteExecutionDependencies;
   readonly intentRuntime: PayswapIntentRuntime | null;
   readonly durableState: () => PayswapDurableStateProduction;
+  readonly windowChannel?: PayswapWindowChannel;
 }): PayswapProviderWriteFace {
   const now = deps.writeExecution.now ?? (() => new Date().toISOString());
 
-  return async function submitProviderWrite(request, context): Promise<PayswapWriteOutcomeWire> {
+  return async function submitProviderWrite(incoming, context): Promise<PayswapWriteOutcomeWire> {
     // ---- scope 属主门（accountRuntimeWiring 法则 8 同款）：非属主在任何 store 触达之前抛出 ----
     if (context.principalId !== PAYSWAP_LOCAL_DESKTOP_PRINCIPAL_ID) {
       throw new Error(
@@ -229,6 +186,26 @@ export function createPayswapProviderWriteFace(deps: {
     const nowIso = now();
     const nowMs = Date.parse(nowIso);
 
+    // ---- (a0) J-MVP-1 续接解析（阶段一 —— 发现之前；只认 host 在册事实）----
+    const continuation = isPayswapProposalContinuationRequest(incoming)
+      ? resolveProposalContinuation({
+          request: incoming,
+          proposals: deps.writeExecution.approvalProposals(),
+          grantLedger: deps.writeExecution.grantLedger(),
+          nowMs,
+        })
+      : null;
+    if (continuation !== null && continuation.kind === "refused") {
+      return refusal(continuation.code, continuation.message);
+    }
+    if (continuation !== null && continuation.kind === "approval_required") {
+      return { kind: "approval_required", message: continuation.message };
+    }
+    const continuationResolved = continuation !== null && continuation.kind === "resolved"
+      ? continuation.continuation
+      : null;
+    const intentBinding = intentBindingOf(incoming, continuationResolved);
+
     // ---- (a) 权威决策记录：既有机会/发现管线（reader 同一条）----
     if (deps.intentRuntime === null) {
       throw new Error(
@@ -236,7 +213,7 @@ export function createPayswapProviderWriteFace(deps: {
       );
     }
     const discovery = await deps.intentRuntime.discoverOpportunities(
-      request.intent.intentId,
+      intentBinding.intentId,
       context.sessionId,
       { principalId: context.principalId, workspaceKey: context.workspaceKey },
     );
@@ -244,17 +221,32 @@ export function createPayswapProviderWriteFace(deps: {
       return refusal(discovery.refusal.code, discovery.refusal.message);
     }
     // 恰一决策记录：obligations 覆盖该 intent 修订 + settlementRoute 携带该腿。
-    const covering = discovery.opportunities.filter(
-      (candidate) =>
-        candidate.settlementMode === "route_legs" &&
-        candidate.settlementRoute !== null &&
-        candidate.settlementRoute.legs.some((leg) => leg.legId === request.intent.legId) &&
-        candidate.obligations.some(
-          (o) =>
-            o.intentId === request.intent.intentId &&
-            o.intentRevision === request.intent.intentRevision,
-        ),
-    );
+    const coveringFilter = (candidate: PayswapOpportunityCandidate): boolean =>
+      candidate.settlementMode === "route_legs" &&
+      candidate.settlementRoute !== null &&
+      candidate.settlementRoute.legs.some((leg) => leg.legId === intentBinding.legId) &&
+      candidate.obligations.some(
+        (o) =>
+          o.intentId === intentBinding.intentId &&
+          o.intentRevision === intentBinding.intentRevision,
+      );
+    let covering = discovery.opportunities.filter(coveringFilter);
+    if (covering.length === 0 && discovery.opportunities.length === 0) {
+      // J-FIX-15（handoff 2026-12-15 §4 —— **A 类：直连 PSP 操作决策**）：机会发现
+      // 只覆盖 send 意图且需要 ≥2 意图 —— 普通 PSP 操作（直连收款/退款等）不参与。
+      // 空机会（诚实枚举的确定性信号 —— 不是 reader_error）→ 回退直连决策面：
+      // 编译好的 intent 在其发送方连接上直接建立**同一机会候选形状**的可信决策
+      //（同一 binding/grant/P7 权威栈；绝不第二执行系统、绝不制造第二义务）。
+      const direct = await deps.intentRuntime.directOperationDecision(
+        intentBinding.intentId,
+        context.sessionId,
+        { principalId: context.principalId, workspaceKey: context.workspaceKey },
+      );
+      if (direct.kind === "refused") {
+        return refusal(direct.refusal.code, direct.refusal.message);
+      }
+      covering = direct.opportunities.filter(coveringFilter);
+    }
     if (covering.length === 0) {
       return refusal(
         "binding_decision_missing",
@@ -274,25 +266,80 @@ export function createPayswapProviderWriteFace(deps: {
     }
 
     // ---- (b) 绑定验证（§2D —— 引用对权威逐项复核）----
-    const refs: PayswapExecutionBindingRefs = {
-      intentId: request.intent.intentId,
-      intentRevision: request.intent.intentRevision,
-      routeId: request.intent.routeId,
-      legId: request.intent.legId,
-      factsDigest: request.intent.factsDigest,
-      provider: request.provider,
-      operation: request.operation,
-      principalId: request.principal.principalId,
-      subjectMoney: request.subject.money ?? null,
-      beneficiaryId:
-        request.subject.kind === "outbound" ? request.subject.beneficiary.beneficiaryId : null,
-      authorizationId: request.authorization.authorizationId,
-      capabilityRevision: request.account.capabilityRevision,
-      idempotencyKey: request.idempotency.key,
-    };
+    // J-MVP-1：续接路径的引用全部来自 host 在册事实（proposal tuple / 决策腿 /
+    // grant）—— 绑定仍逐项复核（引用 ≠ 权威；不一致 = typed 绑定拒绝），但引用的
+    // **来源**从请求字段换成权威 tuple。全量请求路径原样（引用来自请求 —— 复核
+    // 面即权威裁决面）。
+    const fullRequest: PayswapOperationRequest | null = isPayswapProposalContinuationRequest(incoming)
+      ? null
+      : incoming;
+    const decisionLeg =
+      route.legs.find((candidate) => candidate.legId === intentBinding.legId) ?? null;
+    // J-MVP-1：续接路径的 provider 必须在 PSP 闭集内（tuple 的 wire provider 是宽
+    // 字符串 —— 授权面只对已注册 PSP 发卡；闭集外 = typed 拒绝，绝不流入绑定面）。
+    const continuationTupleLeg = continuationResolved?.tuple.route.legs[0] ?? null;
+    const continuationProvider =
+      continuationTupleLeg !== null &&
+      (PAYSWAP_PSP_PROVIDERS as readonly string[]).includes(continuationTupleLeg.provider)
+        ? (continuationTupleLeg.provider as PayswapPspProvider)
+        : null;
+    if (continuationResolved !== null && continuationProvider === null) {
+      return refusal(
+        "continuation_provider_unknown",
+        "the referenced proposal's provider is not a registered PSP",
+      );
+    }
+    const continuationOperation =
+      decisionLeg !== null &&
+      (PAYSWAP_WRITE_OPERATIONS as readonly string[]).includes(decisionLeg.providerOperation)
+        ? (decisionLeg.providerOperation as PayswapOperationId)
+        : null;
+    if (continuationResolved !== null && continuationOperation === null) {
+      return refusal(
+        "continuation_operation_unsupported",
+        "the authoritative decision leg's operation is not an executable write operation",
+      );
+    }
+    const refs: PayswapExecutionBindingRefs = continuationResolved !== null
+      ? {
+          intentId: intentBinding.intentId,
+          intentRevision: continuationResolved.tuple.intent?.intentRevision ?? 0,
+          routeId: route.routeId,
+          legId: intentBinding.legId,
+          factsDigest: continuationResolved.tuple.intent?.factsDigest ?? "",
+          provider: continuationProvider!,
+          operation: continuationOperation!,
+          principalId: continuationResolved.grant.principal,
+          subjectMoney: continuationResolved.tuple.amount,
+          beneficiaryId: null,
+          authorizationId: continuationResolved.grant.authorizationId,
+          capabilityRevision:
+            decisionLeg !== null && decisionLeg.payer.kind === "connected-account"
+              ? decisionLeg.payer.capabilityRevision
+              : 0,
+          idempotencyKey: continuationResolved.tuple.route.legs[0]?.idempotencyKey ?? "",
+        }
+      : {
+          intentId: fullRequest!.intent.intentId,
+          intentRevision: fullRequest!.intent.intentRevision,
+          routeId: fullRequest!.intent.routeId,
+          legId: fullRequest!.intent.legId,
+          factsDigest: fullRequest!.intent.factsDigest,
+          provider: fullRequest!.provider,
+          operation: fullRequest!.operation,
+          principalId: fullRequest!.principal.principalId,
+          subjectMoney: fullRequest!.subject.money ?? null,
+          beneficiaryId:
+            fullRequest!.subject.kind === "outbound"
+              ? fullRequest!.subject.beneficiary.beneficiaryId
+              : null,
+          authorizationId: fullRequest!.authorization.authorizationId,
+          capabilityRevision: fullRequest!.account.capabilityRevision,
+          idempotencyKey: fullRequest!.idempotency.key,
+        };
     // 重问（§6 恰一次）：该幂等键已在 durable 规划表登记 —— 绑定不要求 green grant
     //（首次执行已原子消费）；绑定的用途 = 为恢复决策复算同一指纹。
-    const storedPlan = durableState.plannedOperations.lookup(request.idempotency.key);
+    const storedPlan = durableState.plannedOperations.lookup(refs.idempotencyKey);
     const binding = verifyPayswapDecisionBinding({
       decisionRecord,
       refs,
@@ -307,11 +354,15 @@ export function createPayswapProviderWriteFace(deps: {
       //（结局不是错误；永不执行；零 durable 触达）。其余绑定拒绝 = 引用本身不权威，
       // typed 拒绝优先 —— 陈旧引用不得被改述成「等待批准」。
       if (binding.code === "binding_grant_missing") {
-        const approval = approvalVerdictFromProposals({
-          proposals: deps.writeExecution.approvalProposals(),
-          request,
-          nowMs,
-        });
+        // J-MVP-1：续接路径的 grant 在阶段一已证明在册 —— 该臂构造上不可达；
+        // fail-closed 走「missing」= approval_required（诚实：不执行）。
+        const approval = fullRequest === null
+          ? ({ kind: "missing" } as const)
+          : approvalVerdictFromProposals({
+              proposals: deps.writeExecution.approvalProposals(),
+              request: fullRequest,
+              nowMs,
+            });
         if (approval.kind === "missing") {
           return {
             kind: "approval_required",
@@ -350,57 +401,47 @@ export function createPayswapProviderWriteFace(deps: {
       return refusal("account_mismatch", "the payer connection record is absent from the host store");
     }
     const environment = connectionFacts.mode === "test" ? ("sandbox" as const) : ("live" as const);
-    const beneficiary =
-      request.subject.kind === "outbound"
-        ? await deps.writeExecution.resolveBeneficiary({
-            workspaceId: grant.workspaceId,
-            recipientId: request.subject.beneficiary.beneficiaryId,
-            revision: request.subject.beneficiary.revision,
-          })
-        : null;
-    const priorSubmissions = durableState.evidence
-      .records()
-      .filter(
-        (record) =>
-          record.kind === "leg-submitted" && record.idempotencyKey === request.idempotency.key,
-      );
-    // J-FIX-2（TL handoff 2026-12-13 §4）：reversal 类（refunds.create）的事务级
-    // 权威解析（抽取模块 transactionBinding.ts —— 只解析不裁决；门答三新码）。
-    const transaction = await resolveTransactionForReversal({
-      request,
-      payerConnectionId: payer.connectionId,
-      mode: connectionFacts.mode,
-      resolveTransaction: deps.writeExecution.resolveTransaction,
-    });
-    const hostContext = {
-      principal: { principalId: payer.principalId, workspaceId: grant.workspaceId },
-      account: {
-        connectionId: payer.connectionId,
-        providerAccountId: grant.tuple.source.accountId,
-        capabilityRevision: payer.capabilityRevision,
-      },
+    // ---- (c0)+(c1) 续接展开 + host 上下文物化 —— 切片装配（法则全文住本文件头；
+    // 裁决仍住绑定/规划门，切片只解析）。
+    const expansion = expandContinuationRequest({
+      continuation: continuationResolved,
+      fullRequest: fullRequest ?? undefined,
+      routeId: route.routeId,
+      legProviderOperation: leg.providerOperation,
+      legCapabilityRevision: leg.payer.capabilityRevision,
+      legProviderId: leg.payer.providerId,
       environment,
+      requestedAt: nowIso,
+    });
+    if (expansion.kind === "refused") {
+      return refusal(expansion.code, expansion.message);
+    }
+    const request = expansion.request;
+    const routeVerdict = narrowPayswapSettlementVerdict(decisionRecord);
+    if (!matchesCheckoutApproval(grant.tuple, request, connectionFacts, routeVerdict?.cost?.feeCeilingTotal)) {
+      return refusal("checkout_terms_mismatch", "The collection no longer matches the approved merchant, mode, capture, amount or PaySwap fee.");
+    }
+    const assembled = await assemblePayswapWriteHostContext({
+      payerPrincipalId: payer.principalId,
+      payerConnectionId: payer.connectionId,
+      payerCapabilityRevision: payer.capabilityRevision,
+      grantWorkspaceId: grant.workspaceId,
+      grantProviderAccountId: grant.tuple.source.accountId,
       capability: connectionFacts.capability,
-      // 目的码（契约 3.0.0 / I24）：权威意图的 purpose —— 取自绑定腿的资格查询（与
-      // 资格引擎逐类裁决的同一批约束）。请求没有 purpose 字段；缺省修复（§6 首次端到端
-      // 走通时暴露）：不供给则记录带 purpose 限制时能力门答 capability_purpose_unknown。
-      ...(leg.eligibilityQuery.constraints.purpose === undefined
-        ? {}
-        : { purpose: leg.eligibilityQuery.constraints.purpose }),
-      beneficiary,
-      ...(transaction !== null ? { transaction } : {}),
-      fee: null,
-      approval: approvalVerdictFromProposals({
-        proposals: deps.writeExecution.approvalProposals(),
-        request,
-        nowMs,
-      }),
-      // attempt（缺陷修复）：规划在册时取在册规划的 attempt —— 重问呈递的是同一操作
-      // 身份，指纹（planDigestOf 覆盖全部提交字段）必须与在册一致；按证据行数递增会让
-      // 合法重问的指纹漂移，被恢复法则误判为 replay_detected。
-      attempt: storedPlan?.attempt ?? priorSubmissions.length + 1,
-    };
-
+      connectionMode: connectionFacts.mode,
+      environment,
+      request,
+      legPurpose: leg.eligibilityQuery.constraints.purpose,
+      nowIso,
+      nowMs,
+      storedPlanAttempt: storedPlan?.attempt,
+      resolveBeneficiary: deps.writeExecution.resolveBeneficiary,
+      resolveTransaction: deps.writeExecution.resolveTransaction,
+      approvalProposals: deps.writeExecution.approvalProposals,
+      evidenceRecords: () => durableState.evidence.records(),
+    });
+    const hostContext = assembled.hostContext;
+    const transaction = assembled.transaction;
     // ---- (d) 规划（纯函数 —— 全部门在此复核）----
     const plan = planPayswapWrite({
       request,
@@ -430,21 +471,8 @@ export function createPayswapProviderWriteFace(deps: {
     // ---- (e) 恢复决策（§2C 指纹空间 = durable 规划表自身的 planDigestOf）----
     const presentedFingerprint = planDigestOf(submission);
     const priorSubmission = durableState.plannedOperations.lookup(submission.idempotencyKey);
-    const closingStatusByVerdict: Partial<Record<string, PayswapFinalStatus>> = {
-      settled: "settled",
-      failed: "failed_not_settled",
-      "no-provider-record": "contradiction_needs_operator",
-    };
-    let storedOutcomeStatus: PayswapFinalStatus | undefined;
-    for (const record of durableState.evidence.records()) {
-      if (
-        record.kind === "reconciliation-verdict" &&
-        record.idempotencyKey === submission.idempotencyKey
-      ) {
-        const mapped = closingStatusByVerdict[record.verdict];
-        if (mapped !== undefined) storedOutcomeStatus = mapped;
-      }
-    }
+    const stored = recordedPayswapOutcomes(durableState.evidence.records()).get(submission.idempotencyKey);
+    const storedOutcomeStatus = stored?.closed ? stored.status : undefined;
     const recovery = decidePayswapRecovery({
       presentedFingerprint,
       prior: {
@@ -475,37 +503,137 @@ export function createPayswapProviderWriteFace(deps: {
         "another attempt holds the reservation for this idempotency key",
       );
     }
-    try {
-      if (recovery.action === "read_back_before_submit") {
-        // 恢复法则：指纹在、结局不在 —— 先按同一身份读回，绝不重新提交。
-        const outcome = await createPayswapProviderReadBackPort({
-          adapters: deps.writeExecution.resolveAdapterRegistry(),
-          plans: durableState.plannedOperations,
-          evidence: durableState.evidence,
-        }).readBackLeg({ idempotencyKey: submission.idempotencyKey });
-        if (outcome.kind === "settled") {
-          return replayOutcome("settled", payer.principalId, durableState, submission.idempotencyKey);
-        }
-        if (outcome.kind === "failed") {
-          return replayOutcome(
-            "failed_not_settled",
-            leg.payer.principalId,
-            durableState,
-            submission.idempotencyKey,
+    // J-FIX-7（TL handoff 2026-12-14 §4）：**charge 级**退款预留 —— 两个不同幂等键
+    // 的退款可以为同一笔已授权支付竞争同一份剩余可退额度；幂等互斥不足。reversal
+    // 类派发前按「原支付 + 连接」的 scope 键串行化（同一 durable 预留设施 —— 绝不
+    // 第二账本）：held = 同支付上的另一退款在飞 → typed 拒绝。终态（含恢复路径的
+    // 每个出口）随幂等租约一起释放 —— 下一笔重读证据（外部退款经 amount_refunded
+    // 下轮观察即见）。
+    const refundScopeKey =
+      request.operation === "refunds.create" && transaction !== null
+        ? `payswap:refund-scope:${payer.connectionId}:${transaction.providerObjectId}`
+        : null;
+    // J-FIX-14（handoff 2026-12-15 §7）：**恢复重问不重取 scope 预留** —— 同一
+    // 幂等键先前派发的未决效应已把 scope 持有为保护（J-FIX-12 裁决 3 的保留法则
+    // + 新的指纹感知 claim 法则：同指纹恢复重问 reclaim）。恢复重问在此直接继承
+    // 保护状态：未闭合 → 保持 held（竞争键封死）；闭合 → 释放（见 finally）。
+    // 先前派发的判据 = durable 证据史（跨进程 —— 重启不减保护）。
+    const priorDispatchedForThisKey = durableState.evidence
+      .records()
+      .some(
+        (record) =>
+          record.kind === "leg-submitted" && record.idempotencyKey === submission.idempotencyKey,
+      );
+    const refundScopeRecovery = refundScopeKey !== null && priorDispatchedForThisKey;
+    if (refundScopeKey !== null && !refundScopeRecovery) {
+      const scopeClaim = durableState.reservations.claim({
+        idempotencyKey: refundScopeKey,
+        fingerprint: presentedFingerprint,
+        at: nowMs,
+      });
+      if (scopeClaim.status === "held") {
+        // J-FIX-12（#192 裁决 2）：scope held 的早退发生在 try/finally 之前 ——
+        // 不先释放本请求已持有的操作级租约 = 同键永久 operation_in_flight。
+        // 先释放租约，再诚实拒绝（同键恢复重问可 reclaim，绝不滞留）。
+        durableState.reservations.release(submission.idempotencyKey);
+        return refusal(
+          "transaction_refund_in_flight",
+          "another refund against this same payment is currently in flight; re-ask after it settles or fails",
+        );
+      }
+      // J-FIX-12（#192 裁决 1）：证据在预留**之前**读 —— 竞争退款可在两次读之间
+      // 完成，第二笔会用旧证据执行。预留获取之后、派发之前，按**新读**重跑剩余
+      // 可退门（旧证据永不直接派发；证据缺席 = typed 拒绝，双租约全释放）。
+      const freshTransaction = await resolveTransactionForReversal({
+        request,
+        payerConnectionId: payer.connectionId,
+        mode: connectionFacts.mode,
+        resolveTransaction: deps.writeExecution.resolveTransaction,
+      });
+      // J-FIX-18（handoff §3）：**canonical charge 一致性** —— 锁定的 scope 键锚定
+      // 第一次读的 charge；预留获取后的新读若解析到**另一** canonical charge（竞争
+      // 关联/漂移），本操作的释放权不属于这个 scope —— 双租约全释放 + typed 拒绝
+      //（只有 owning operation 能释放自己的 charge 预留 —— 漂移即绝不代他释放）。
+      if (
+        refundScopeKey !== null &&
+        transaction !== null &&
+        freshTransaction !== null &&
+        freshTransaction.providerObjectId !== transaction.providerObjectId
+      ) {
+        durableState.reservations.release(submission.idempotencyKey);
+        durableState.reservations.release(refundScopeKey);
+        return refusal(
+          "transaction_binding_invalid",
+          "the refreshed canonical charge drifted from the locked charge inside the reservation; nothing was dispatched, this operation's own claim was released, and no other charge's reservation was touched",
+        );
+      }
+      const reversalGate = evaluatePayswapOperationCapability({
+        environment,
+        operation: request.operation,
+        record: connectionFacts.capability,
+        expectedConnectionId: payer.connectionId,
+        expectedProviderId: request.provider,
+        expectedRevision: request.account.capabilityRevision,
+        ...(request.subject.money !== undefined && request.subject.money !== null
+          ? { money: request.subject.money }
+          : {}),
+        purpose: leg.eligibilityQuery.constraints.purpose ?? "business_payment",
+        beneficiaryRequired: false,
+        beneficiary: null,
+        transactionRequired: true,
+        transaction: freshTransaction,
+      });
+      if (freshTransaction === null || reversalGate.kind === "refused") {
+        durableState.reservations.release(submission.idempotencyKey);
+        durableState.reservations.release(refundScopeKey);
+        if (freshTransaction === null) {
+          return refusal(
+            "transaction_binding_missing",
+            "the refund target could not be re-resolved inside the charge-level reservation; nothing was dispatched",
           );
         }
-        // pending / unknown / no-record → 提交侧不可证明未生效 —— 如实答 awaiting
-        // read-back（绝不重提交；no-record 交对账重问 —— 永不据此重提交）。
-        return {
-          kind: "executed",
-          legs: priorLegProjections(durableState, submission.idempotencyKey, payer.principalId),
-          finalStatus: payswapFinalStatusViewOf(
-            outcome.kind === "pending" ? "pending_at_provider" : "unknown_do_not_resubmit",
-          ),
-        };
+        return refusal(
+          reversalGate.kind === "refused" ? reversalGate.code : "transaction_binding_missing",
+          "the refund gate failed revalidation inside the charge-level reservation (a competing refund may have settled between the two evidence reads); nothing was dispatched",
+        );
+      }
+    }
+    // J-FIX-12（#192 裁决 3）+ J-FIX-14 + J-FIX-18（handoff 2026-12-16 §3）：scope
+    // 预留的释放法则 ——
+    // - 本次恢复重问（继承保护）：闭合 → 释放；未闭合 → 保持 held。
+    // - 首次尝试：闭合 → 释放；**未派发（durable 证据史无本键的 leg-submitted ——
+    //   规划入册旗在 saga 之前置位，决非派发证明；引擎的 pre-dispatch typed 拒绝
+    //   = 可证明零 provider 触达 → 必须释放自身预留，绝不滞留保护）** → 释放；
+    //   派发后未决 → 保持 held。
+    // 释放判据在 finally **现派** durable 证据史（派发与否由证据回答，绝不留给
+    // 调用局部的旗）+ 本轮权威结局（outcomeClosed）。
+    let outcomeClosed = false;
+    try {
+      if (recovery.action === "read_back_before_submit") {
+        // 裸读回不能绕过金额对账或持久化。只恢复原操作，写入失败保持未决和预留。
+        const key = submission.idempotencyKey;
+        const reconciliation = await durableState.reconcileExecution({
+          readBack: createPayswapProviderReadBackPort({
+            adapters: deps.writeExecution.resolveAdapterRegistry(),
+            plans: durableState.plannedOperations,
+            evidence: durableState.evidence,
+          }),
+          now: nowIso,
+          onlyKey: key,
+        });
+        if (reconciliation.kind === "refused") {
+          return refusal(reconciliation.code, "Reconciliation unavailable. Do not resubmit.");
+        }
+        const result = recordedPayswapOutcomes(durableState.evidence.records()).get(key);
+        outcomeClosed = result?.status === "settled" || result?.status === "failed_not_settled";
+        return replayOutcome(result?.status ?? "unknown_do_not_resubmit", payer.principalId, durableState, key);
       }
 
       // ---- (g) 规划入册（durable —— 同键异指纹 = plan_replayed typed 拒绝）----
+      // 审批后窗口可能已关闭、导航或切换会话。派发前重新核对原始通道。
+      if (deps.windowChannel && !deps.windowChannel.owns(context, submission.idempotencyKey)) {
+        return refusal("card_target_unresolved", "The original approval window is no longer active.");
+      }
       durableState.plannedOperations.put(submission);
 
       // ---- (h)+(i) saga（P7 协调执行引擎 —— 唯一执行路径）----
@@ -525,6 +653,27 @@ export function createPayswapProviderWriteFace(deps: {
           });
         }
       }
+      // J-FIX-15（§4 直连路径）：direct 决策的 self-leg（payer = payee = 同一
+      // connected-account）没有外部承诺 —— 权威证据 = **连接商户自身的已验证身份**
+      //（J-FIX-3 同源：读回 providerAccountId；declaredAt + eligibility staleness
+      // 上界 = 与资格引擎同一新鲜度法则）。无此证据 = 权威 stage 1 fail-closed。
+      if (
+        evidenceInputs.length === 0 &&
+        connectionFacts.capability !== null &&
+        route.legs.every(
+          (routeLeg) =>
+            routeLeg.payer.kind === "connected-account" &&
+            routeLeg.payee.kind === "connected-account" &&
+            routeLeg.payer.connectionId === routeLeg.payee.connectionId,
+        ) &&
+        route.legs.length > 0
+      ) {
+        evidenceInputs.push({
+          evidenceRef: `provider-read-back:${connectionFacts.capability.evidence?.providerAccountId ?? "unknown"}`,
+          verifiedAt: connectionFacts.capability.declaredAt,
+          freshnessBoundMs: 24 * 60 * 60 * 1000,
+        });
+      }
       const authority = createPayswapExecutionAuthority({ ledger: deps.writeExecution.grantLedger() });
       const saga = durableState.createExecutionSaga({
         authority,
@@ -532,11 +681,14 @@ export function createPayswapProviderWriteFace(deps: {
         port: createPayswapProviderLegPort({
           adapter,
           plans: durableState.plannedOperations,
+          // §2A：派发事实先入册（腿端口法则），动作投递在其后 —— 投递故障不追改结局。
+          ...(deps.writeExecution.deliverCustomerAction === undefined
+            ? {}
+            : { deliverCustomerAction: deps.writeExecution.deliverCustomerAction }),
         }),
       });
       // stage 5「逐腿重导绿」：裁决取决策记录自带的同批 settlementVerdict；收窄失败 =
       // 不带裁决 → 引擎自答 typed execution_leg_ineligible / verdict_missing（fail-closed）。
-      const routeVerdict = narrowPayswapSettlementVerdict(decisionRecord);
       const verdict = await saga.executeRoute(
         buildPayswapExecutionAttemptInput({
           decisionRecord,
@@ -560,42 +712,20 @@ export function createPayswapProviderWriteFace(deps: {
       });
 
       if (verdict.kind === "refused") {
+        // 派发后的引擎拒绝 = 腿状态未闭合 —— scope 预留保持 held（裁决 3）。
         return refusal(verdict.code, "the coordinated execution engine refused the attempt", verdict.stage);
       }
       if (verdict.kind === "halted") {
-        return {
-          kind: "halted",
-          legs: [...verdict.completed, ...verdict.failed, ...verdict.unknown].map(projectLeg),
-          notAttempted: [...verdict.notAttempted],
-          ...(verdict.grantRefusal !== undefined
-            ? {
-                grantRefusal: {
-                  payerPartyKey: verdict.grantRefusal.payerPartyKey,
-                  reason: verdict.grantRefusal.reason,
-                },
-              }
-            : {}),
-          ...(verdict.evidenceFailure !== undefined
-            ? {
-                evidenceFailure: {
-                  stage: verdict.evidenceFailure.stage,
-                  code: verdict.evidenceFailure.code,
-                  operationId: verdict.evidenceFailure.operationId,
-                  ...(verdict.evidenceFailure.legId !== undefined
-                    ? { legId: verdict.evidenceFailure.legId }
-                    : {}),
-                  authorizationId: verdict.evidenceFailure.authorizationId,
-                  payerPartyKey: verdict.evidenceFailure.payerPartyKey,
-                },
-              }
-            : {}),
-        };
+        // halted：只要存在 unknown 腿 = 未闭合 → scope 保持 held；全腿已决 = 闭合。
+        if (verdict.unknown.length === 0) outcomeClosed = true;
+        return haltedVerdictOutcome(verdict);
       }
 
       // ---- (k) typed 结局：finalStatus 经 derivePayswapFinalStatus（工作区显示面）----
       if (reconciled.kind === "refused") {
         // 对账缺席/篡改 = 诚实 typed 拒绝（提交结局仍以在册证据为准 —— 绝不伪造结算，
         // 也绝不把对账基础设施失败说成资金失败；调用方读回重问，绝不重提交）。
+        // 对账未跑成 = 结局未闭合 → scope 保持 held（裁决 3）。
         return refusal(
           reconciled.code,
           "the execution recorded its outcome, but the authoritative reconciliation could not run; do not resubmit",
@@ -621,11 +751,38 @@ export function createPayswapProviderWriteFace(deps: {
             candidate.verdict === "no-provider-record",
         );
       if (allClosed && !ownReconciledLegs.some((candidate) => candidate.contradiction)) {
+        outcomeClosed = true;
         return { kind: "reconciled", legs, reconciledLegs: ownReconciledLegs, finalStatus };
       }
+      // executed（对账未全闭合 / 有矛盾）= 未决 → scope 保持 held（裁决 3）。
       return { kind: "executed", legs, finalStatus };
     } finally {
       durableState.reservations.release(submission.idempotencyKey);
+      // J-FIX-7 + J-FIX-12 + J-FIX-14：charge 级预留的释放法则 ——
+      // - 恢复重问（先前派发的未决效应在保护中）：**只有本轮权威闭合才释放**；
+      //   未闭合保持 held（局部 dispatch 旗绝不释放先前效应）。
+      // - 首次尝试：闭合 → 释放；零派发（无网络触达，也无先前派发）→ 释放；
+      //   派发后未决 → 保持 held。
+      // 判据 = outcomeClosed（本轮权威结局）+ durable 史（priorDispatchedForThisKey
+      // —— 跨进程），绝不用调用局部的 dispatch 旗释放先前派发的未决效应。
+      if (refundScopeKey !== null) {
+        if (refundScopeRecovery) {
+          if (outcomeClosed) durableState.reservations.release(refundScopeKey);
+        } else {
+          // J-FIX-18：派发判据 = durable 证据史**现派**（本键的 leg-submitted 在场 =
+          // provider 触达已发生；缺席 = pre-dispatch typed 拒绝/零触达 —— 释放自身
+          // 预留，保护不泄漏、也不滞留）。本轮未闭合且已派发 = 保持 held。
+          const dispatchedForThisKey = durableState.evidence
+            .records()
+            .some(
+              (record) =>
+                record.kind === "leg-submitted" && record.idempotencyKey === submission.idempotencyKey,
+            );
+          if (outcomeClosed || !dispatchedForThisKey) {
+            durableState.reservations.release(refundScopeKey);
+          }
+        }
+      }
     }
   };
 }
@@ -635,163 +792,3 @@ export function createPayswapProviderWriteFace(deps: {
  * identity（intent 绑定 + 腿幂等键 + payer + 金额）逐项一致且 status = approved 的
  * proposal 在场 = approved；否则按最高诚实态回答 missing / denied / expired。
  */
-function approvalVerdictFromProposals(input: {
-  readonly proposals: readonly PayswapProposalRecord[];
-  readonly request: PayswapOperationRequest;
-  readonly nowMs: number;
-}): PayswapApprovalVerdict {
-  let sawDenied = false;
-  let sawExpired = false;
-  for (const proposal of input.proposals) {
-    const tuple = proposal.tuple;
-    const intentMatches =
-      tuple.intent !== undefined &&
-      tuple.intent.intentId === input.request.intent.intentId &&
-      tuple.intent.intentRevision === input.request.intent.intentRevision &&
-      tuple.intent.factsDigest === input.request.intent.factsDigest;
-    if (!intentMatches) continue;
-    const tupleLeg = tuple.route.legs.find(
-      (candidate) => candidate.legId === input.request.intent.legId,
-    );
-    if (tupleLeg === undefined || tupleLeg.idempotencyKey !== input.request.idempotency.key) continue;
-    if (tuple.principal !== input.request.principal.principalId) continue;
-    const money = input.request.subject.money;
-    if (
-      money !== undefined &&
-      (tupleLeg.currency !== money.currency ||
-        comparePayswapAmount(tupleLeg.amount, money.value) !== 0)
-    ) {
-      continue;
-    }
-    if (proposal.status === "approved") {
-      return { kind: "approved" };
-    }
-    if (proposal.status === "denied") sawDenied = true;
-    if (proposal.expiresAt <= input.nowMs) sawExpired = true;
-  }
-  if (sawDenied) return { kind: "denied" };
-  if (sawExpired) return { kind: "expired" };
-  return { kind: "missing" };
-}
-
-/** 该幂等键的最新 read-back 事件（对账裁决的 provider 证据面）。 */
-function latestReadBackEvents(
-  durableState: PayswapDurableStateProduction,
-  idempotencyKey: string,
-): ReadonlyArray<Extract<ReturnType<PayswapDurableStateProduction["evidence"]["records"]>[number], { kind: "read-back" }>> {
-  const byKey = new Map<
-    string,
-    Extract<ReturnType<PayswapDurableStateProduction["evidence"]["records"]>[number], { kind: "read-back" }>
-  >();
-  for (const record of durableState.evidence.records()) {
-    if (record.kind === "read-back" && record.idempotencyKey === idempotencyKey) {
-      byKey.set(record.legId, record);
-    }
-  }
-  return [...byKey.values()];
-}
-
-/**
- * executed verdict（全部腿 submitted）+ 对账腿裁决 → finalStatus 视图
- * （derivePayswapFinalStatus 的判定次序原样：contradiction > settled > pending >
- * indeterminate > 提交侧）。
- */
-function deriveExecutedFinalStatus(input: {
-  readonly legs: readonly PayswapExecutedLegRecord[];
-  readonly reconciledLegs: ReadonlyArray<{ readonly verdict: string; readonly contradiction: boolean }>;
-  readonly readBackEvents: ReadonlyArray<{ readonly outcome: string; readonly settledAmount?: { readonly value: string; readonly currency: string }; readonly settledAt?: string; readonly providerRef?: string }>;
-  readonly submission: { readonly operation: string; readonly object: { readonly canonicalKind: string } | null };
-  readonly nowIso: string;
-}) {
-  const submittedOutcome = (leg: PayswapExecutedLegRecord): PayswapProviderSubmitOutcome => ({
-    kind: "submitted",
-    providerRef: {
-      canonicalKind: resultKindOf(input.submission),
-      providerObjectId: leg.providerRef ?? leg.idempotencyKey,
-    },
-    providerStatus: "submitted",
-    acknowledgedAt: input.nowIso,
-  });
-  const firstLeg = input.legs[0];
-  const contradiction = input.reconciledLegs.some((candidate) => candidate.contradiction);
-  if (contradiction) {
-    return derivePayswapFinalStatus({
-      submission: firstLeg === undefined ? { kind: "unknown" } : submittedOutcome(firstLeg),
-      contradiction: true,
-    });
-  }
-  if (input.reconciledLegs.length === 0) {
-    // 无本键对账腿（对账面尚未覆盖 —— 例如读回桥诚实 unknown 后未追加裁决）：
-    // 按提交侧如实呈现（provider 承认 ≠ 结算）。
-    return firstLeg === undefined
-      ? derivePayswapFinalStatus({ submission: { kind: "unknown" } })
-      : derivePayswapFinalStatus({ submission: submittedOutcome(firstLeg) });
-  }
-  const settledReadBack = (): PayswapReadBackOutcome | undefined => {
-    const settled = input.readBackEvents.find((event) => event.outcome === "settled");
-    if (settled === undefined || settled.settledAmount === undefined || settled.settledAt === undefined) {
-      return undefined;
-    }
-    const firstLeg = input.legs[0];
-    return {
-      kind: "settled",
-      providerRef: {
-        canonicalKind: resultKindOf(input.submission),
-        providerObjectId: settled.providerRef ?? firstLeg?.providerRef ?? "provider-record",
-      },
-      providerStatus: "settled",
-      settledAt: settled.settledAt,
-      settledAmount: settled.settledAmount,
-    };
-  };
-  if (
-    input.reconciledLegs.every((candidate) => candidate.verdict === "settled") &&
-    settledReadBack() !== undefined
-  ) {
-    return derivePayswapFinalStatus({
-      submission: firstLeg === undefined ? { kind: "unknown" } : submittedOutcome(firstLeg),
-      verdict: "settled",
-      readBack: settledReadBack(),
-    });
-  }
-  if (input.reconciledLegs.every((candidate) => candidate.verdict === "failed")) {
-    return derivePayswapFinalStatus({
-      submission: { kind: "failed", code: firstLeg?.reason ?? "reconciliation_failed" },
-      verdict: "failed",
-    });
-  }
-  if (input.reconciledLegs.some((candidate) => candidate.verdict === "open-pending")) {
-    return derivePayswapFinalStatus({
-      submission: firstLeg === undefined ? { kind: "unknown" } : submittedOutcome(firstLeg),
-      verdict: "open-pending",
-    });
-  }
-  return derivePayswapFinalStatus({
-    submission: firstLeg === undefined ? { kind: "unknown" } : submittedOutcome(firstLeg),
-    verdict: "indeterminate",
-  });
-}
-
-/** 证据账本中该键的历史腿结局 → wire 腿投影（重放臂的诚实投影面）。 */
-function priorLegProjections(
-  durableState: PayswapDurableStateProduction,
-  idempotencyKey: string,
-  payerPrincipalId: string,
-): PayswapWriteLegProjection[] {
-  const projections: PayswapWriteLegProjection[] = [];
-  for (const record of durableState.evidence.records()) {
-    if (record.kind === "leg-outcome" && record.idempotencyKey === idempotencyKey) {
-      projections.push({
-        legId: record.legId,
-        idempotencyKey: record.idempotencyKey,
-        authorizationId: record.authorizationId,
-        payerPrincipalId,
-        outcome: record.outcome,
-        ...(record.providerRef !== undefined ? { providerRef: record.providerRef } : {}),
-        ...(record.reason !== undefined ? { reason: record.reason } : {}),
-        ...(record.note !== undefined ? { note: record.note } : {}),
-      });
-    }
-  }
-  return projections;
-}

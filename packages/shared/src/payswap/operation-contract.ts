@@ -260,6 +260,46 @@ export const payswapOperationRequestSchema = z
 export type PayswapOperationRequest = z.infer<typeof payswapOperationRequestSchema>;
 
 /**
+ * J-MVP-1（First Windows MVP · **提案引用续接**）。缺陷原因：全量请求形状（上）要求
+ * 调用方自供 grant 的 `authorizationId` / `grantId` / `grantSequence` / 批准 tuple
+ * digest / 属主工作区键 —— 这些事实只在**人批准卡片之后**由 host 铸造，New Task 的
+ * agent 在任何工具应答里都观察不到，真实客户旅程因此永远停在批准之后（既有电池由
+ * 测试替身直接读 host 内存充当 agent，掩盖了这一点）。修复依据 = Windows 支付旅程
+ * §3「受信 host 续接已批准的提案：host 解析其存储的决策、路由、腿、金额、账户、
+ * 费用、环境、修订、过期与操作键」。
+ *
+ * 续接请求只携带 agent 自己经 `payswap_request_authorization` 取得的 **proposal 引用**；
+ * 展开成全量请求的是 host（在册 proposal + 其铸造的 grant + 权威决策记录），展开后仍
+ * 走**同一条**绑定 / 规划 / 恢复 / 租约 / saga 链 —— 引用逐项对权威复核，聊天侧没有
+ * 任何权威输入；猜测的 proposalId 不能授权任何操作（unknown → typed 拒绝）。
+ */
+export const payswapProposalContinuationRequestSchema = z
+  .object({
+    contractVersion: z.literal(PAYSWAP_OPERATION_CONTRACT_VERSION),
+    /** `payswap_request_authorization` 应答的 proposalId（agent 可观察的唯一引用）。 */
+    proposalId: z.string().min(1).max(128),
+  })
+  .strict();
+export type PayswapProposalContinuationRequest = z.infer<
+  typeof payswapProposalContinuationRequestSchema
+>;
+
+/** `submit_provider_write` 的工具面参数：提案引用续接，或既有的全量请求契约。 */
+export const payswapSubmitProviderWriteParamsSchema = z.union([
+  payswapProposalContinuationRequestSchema,
+  payswapOperationRequestSchema,
+]);
+export type PayswapSubmitProviderWriteParams = z.infer<
+  typeof payswapSubmitProviderWriteParamsSchema
+>;
+
+export function isPayswapProposalContinuationRequest(
+  value: PayswapSubmitProviderWriteParams,
+): value is PayswapProposalContinuationRequest {
+  return typeof (value as { proposalId?: unknown }).proposalId === "string";
+}
+
+/**
  * adapter 收到的提交命令 —— 由 authority 从 request **派生**，不是客户端可构造的面。
  * 与 P7 `PayswapExecutionLegSubmission` 的对应：`operationId` 同义、`legId` 同义、
  * `authorizationId` 同义、`amount.value` ↔ `amount.amountMinor`（同为十进制字符串）。
@@ -274,6 +314,15 @@ export interface PayswapProviderSubmission {
   readonly connectedAccountId: string;
   readonly providerAccountId: string;
   readonly principalId: string;
+  /**
+   * J-FIX-20（handoff 2026-12-17 §2）：属主工作区 —— durable 属主证据。权威派生半 =
+   * buildSubmission 的 `host.principal.workspaceId`（批准 grant 的工作区 —— 请求无权
+   * 选择）；durable 规划门（validateSubmission）**要求**在场 —— 自本修复起落库的规划
+   * 必须带属主工作区（缺席 = 拒绝）。执行状态投影只对属主工作区可见（两工作区互不
+   * 可见；重启后属主证据仍在 —— durable 半）。类型可选 = 既有构造面（adapter 电池）
+   * 不破；生产唯一构造点已恒供。
+   */
+  readonly workspaceId?: string;
   readonly legId: string;
   readonly operationId: string;
   readonly authorizationId: string;

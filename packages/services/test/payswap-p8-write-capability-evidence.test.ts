@@ -508,32 +508,43 @@ describe("one record satisfies both laws (I23/I24) — the write half rides the 
     expect(record.evidence.hasCapabilityEvidence).toBe(true);
   });
 
-  it("without write evidence the record carries no write entry — writes stay unknown in both engines", () => {
+  it("without structured write evidence the card_payments flag opens only the read mappings — every write op stays unknown in both engines (J-MVP-12)", () => {
     const record = recordOf(null);
     if (record === null) throw new Error("record missing");
+    // J-MVP-12（GAP-1 × J-MVP-7 调和）：读回旗对写操作的映射只在写证据在场时应用
+    // —— key 类权威住 custodian 写证据半（J-FIX-1），restricted key 的账户照样
+    // 读回 card_payments active。写证据缺席 → collections.create 不产条目
+    // （unknown）；读映射（collections.read / payment_objects.read）原样。
+    // live 路径不变：生产装配的写证据 reader 在场（wiring 钉），写半由
+    // captureStripeWriteOperationEvidence（charges_enabled 面）开 collections.create。
     expect(writeEntries(record)).toEqual([]);
+    expect(entryOf(record, "collections.create")).toBeUndefined();
     expect(entryOf(record, "collections.read")?.status).toBe("enabled");
-    // 编译面：提名写操作 = typed 拒绝（记录无该操作证据 —— 用户提名永不压过证据）。
+    // 编译面：提名 transfers 写操作 = typed 拒绝（transfers 词汇仍只映射读 ——
+    // 用户提名永不压过证据）。
     expect(compileLeg(record)).toMatchObject({ kind: "refused", refused: { code: "intent_operation_unsupported" } });
     // 引擎/写门：按编译器对已证据操作产出的同一腿查询形状（§D 首行已证三维度）
-    // 直接求值 —— 无条目 = unknown。
-    const query = {
-      operation: "transfers.create",
-      connectionId: "conn-1",
-      constraints: { currency: "USD", purpose: PURPOSE, recipientKind: "verified-recipient" },
-    };
-    expect(evaluatePayswapEligibility({ query, record, now: NOW })).toMatchObject({ kind: "answer", eligible: false });
-    const verdict = evaluatePayswapOperationCapability({
-      environment: "sandbox",
-      operation: "transfers.create",
-      record,
-      expectedConnectionId: "conn-1",
-      expectedProviderId: "stripe",
-      money: { value: "100.00", currency: "USD" },
-      beneficiaryRequired: false,
-      beneficiary: null,
-    });
-    expect(verdict).toEqual({ kind: "refused", code: "capability_operation_unknown" });
+    // 直接求值 —— 无条目 = unknown。写操作一律 unknown（collections.create 与
+    // transfers.create 同门 —— 这是与 J-MVP-7 原钉的分歧点，调和后的法则）。
+    for (const operation of ["collections.create", "transfers.create"] as const) {
+      const query = {
+        operation,
+        connectionId: "conn-1",
+        constraints: { currency: "USD", purpose: PURPOSE, recipientKind: "verified-recipient" },
+      };
+      expect(evaluatePayswapEligibility({ query, record, now: NOW })).toMatchObject({ kind: "answer", eligible: false });
+      const verdict = evaluatePayswapOperationCapability({
+        environment: "sandbox",
+        operation,
+        record,
+        expectedConnectionId: "conn-1",
+        expectedProviderId: "stripe",
+        money: { value: "100.00", currency: "USD" },
+        beneficiaryRequired: false,
+        beneficiary: null,
+      });
+      expect(verdict).toEqual({ kind: "refused", code: "capability_operation_unknown" });
+    }
   });
 
   it("a typed capability-gap connection never gains write entries even if write evidence is supplied (the gap wins)", async () => {
@@ -551,7 +562,9 @@ describe("one record satisfies both laws (I23/I24) — the write half rides the 
       now: NOW,
     });
     if (record === null) throw new Error("record missing");
-    expect(writeEntries(record)).toEqual([]);
+    // J-MVP-7：typed 缺口连接的全部词汇表操作都 unavailable —— 条目在场（gap wins）
+    // 但无一可执行（写条目同样 unavailable —— 缺口永不被提升）。
+    expect(writeEntries(record).map((op) => op.operation)).toEqual(["collections.create"]);
     for (const op of record.operations) expect(op.status).toBe("unavailable");
   });
 });

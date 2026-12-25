@@ -216,6 +216,27 @@ Start Plan 的模型目录仍由 `billing/balance` 与 `client/configs.builtinMo
 窗口字段。远端刷新仍可更新模型清单及上下文之外的 metadata；若模型已不在 entitlement
 权威清单中，应照常移除，不得因为本地修改过上下文而继续保留。
 
+### 模型 ID 的官方名单登记
+
+`billing/balance` 的 `balances[].capabilities` 以 `model:<id>` 下发套餐可执行的模型，客户端在官方名单
+边界（`packages/shared/src/official-glm-model-id.ts`）把已知官方 GLM 型号归一为规范大小写；按
+[Todo112 §2.2](working-memory/provider-refactor/steps/todo-112-official-glm-model-id-normalization.md)，
+名单外的型号原样保留，不猜测拼写。因此名单必须包含套餐当前可授予的每一个官方 GLM 型号：新型号上线而
+名单未同步时，Start Plan 会按服务端原样拼写建立模型目录并发起请求。
+
+2026-12-25 登记 `GLM-5.4`。触发场景：服务端对 Start Plan 余额下发 `show_name: GLM-5.4` 与
+`capabilities: ["model:glm-5.4"]`，客户端优先取 `capabilities`；名单当时止于 `GLM-5.3`，`glm-5.4`
+原样进入模型目录与请求。实测同一账号、同一端点（`/api/v1/zcode-plan/anthropic`）：`model=glm-5.4`
+返回 HTTP 200，但流内只有 `start`、`finish-step`、`finish`，没有文本、工具调用或业务错误码；界面提示
+“模型未返回内容（常见于令牌过期或套餐问题）”，而重新登录后余额校验始终返回成功，形成反复登录。规范
+大小写 `GLM-5.4` 由名单已含该型号的客户端正常使用。
+
+验收场景（可重复运行时场景，按现行范围不新增业务单测）：登录 Start Plan 账号后，模型选择器显示
+`GLM-5.4`；发送任意 New Task，Agent 日志 `model.request.started` 的 `modelId` 为 `GLM-5.4`，
+`ttft.model.response_headers` 为 200 且本轮有文本增量，不再出现“模型未返回内容”。名单未同步期间
+已持久化的小写 `glm-5.4` 选择不在冻结迁移表内（Todo112 §4），不会被改写；选择按精确且区分大小写
+匹配，解析为 `model-not-found`。
+
 ## Signed-out Preview
 
 When a user opens either Start Plan entry before logging in, the settings panel

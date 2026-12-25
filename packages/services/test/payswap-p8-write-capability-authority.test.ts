@@ -46,7 +46,6 @@ import { createPayswapWriteCapabilityEvidenceReader } from "@zcode/services/node
 
 const NOW = "2026-12-13T12:00:00.000Z";
 const NOW_MS = Date.parse(NOW);
-const FRESHNESS_MS = 24 * 60 * 60 * 1000;
 const ACCOUNT_ID = "acct_1J1CustodianAuthority";
 const CONNECTION_ID = "conn-custodian-1";
 const STORAGE_KEY = `payswap:psp:stripe:${CONNECTION_ID}:api-key`;
@@ -152,7 +151,6 @@ function readerFor(
     },
     ...(authorityOutcome === null ? {} : { credentialAuthority: authority(authorityOutcome) }),
     now: () => NOW,
-    authorityFreshnessMs: FRESHNESS_MS,
   });
 }
 
@@ -244,23 +242,40 @@ describe("custodian-owned credential authority — reader consumption laws (J-FI
     expect(await read(CONNECTION_ID)).toBeNull();
   });
 
-  it("arm 4: stale authority metadata is refused; a rotation re-push (fresh recordedAt, higher revision) re-establishes authority", async () => {
-    const stale = readerFor(
-      described({ credentialClass: "secret", mode: "test", revision: 1, recordedAt: new Date(NOW_MS - FRESHNESS_MS - 1).toISOString() }),
+  it("arm 4 (J-FIX-8): a connection stays authorized after 24 hours AND 7 days — describe's live custody is the attestation, recordedAt is provenance; future-dated or invalid timestamps are refused", async () => {
+    // J-FIX-8（P0 修订）：describe 的 found:true = 活体保管证明（托管此刻持有该
+    // 槽、分类现行）—— recordedAt 是入库 provenance 不是过期时间。24h/7d 后照常
+    // 可用（不得以每日重连为难用户；撤销/轮换经 describe 反射，非裸删检查）。
+    const dayOld = readerFor(
+      described({ credentialClass: "secret", mode: "test", revision: 1, recordedAt: new Date(NOW_MS - 24 * 3600_000 - 1).toISOString() }),
     );
-    const staleEvidence = await stale(CONNECTION_ID);
-    if (staleEvidence === null) throw new Error("evidence missing");
-    expect(credentialOf(staleEvidence)).toMatchObject({ class: "restricted", writeAccess: "unevidenced" });
-    if (credentialOf(staleEvidence).class !== "restricted") return;
-    expect(credentialOf(staleEvidence).note).toContain("freshness");
-    // 轮换（同槽重推）：revision 递增 + recordedAt 刷新 → 权威重新成立。
-    const rotated = readerFor(
-      described({ credentialClass: "secret", mode: "test", revision: 2, recordedAt: NOW }),
+    const dayOldEvidence = await dayOld(CONNECTION_ID);
+    if (dayOldEvidence === null) throw new Error("evidence missing");
+    expect(credentialOf(dayOldEvidence)).toEqual({ class: "unrestricted" });
+    const weekOld = readerFor(
+      described({ credentialClass: "secret", mode: "test", revision: 1, recordedAt: new Date(NOW_MS - 7 * 24 * 3600_000).toISOString() }),
     );
-    const rotatedEvidence = await rotated(CONNECTION_ID);
-    if (rotatedEvidence === null) throw new Error("evidence missing");
-    expect(credentialOf(rotatedEvidence)).toEqual({ class: "unrestricted" });
-    expect(credentialOf(staleEvidence).class).toBe("restricted");
+    const weekOldEvidence = await weekOld(CONNECTION_ID);
+    if (weekOldEvidence === null) throw new Error("evidence missing");
+    expect(credentialOf(weekOldEvidence)).toEqual({ class: "unrestricted" });
+    // 未来时间戳（> 5 分钟容差）= 伪造/漂移时钟 → 拒绝。
+    const future = readerFor(
+      described({ credentialClass: "secret", mode: "test", revision: 2, recordedAt: new Date(NOW_MS + 6 * 60_000).toISOString() }),
+    );
+    const futureEvidence = await future(CONNECTION_ID);
+    if (futureEvidence === null) throw new Error("evidence missing");
+    expect(credentialOf(futureEvidence)).toMatchObject({ class: "restricted", writeAccess: "unevidenced" });
+    if (credentialOf(futureEvidence).class !== "restricted") return;
+    expect(credentialOf(futureEvidence).note).toContain("future-dated");
+    // 无效时间戳 → 拒绝。
+    const invalid = readerFor(
+      described({ credentialClass: "secret", mode: "test", revision: 2, recordedAt: "not-a-timestamp" }),
+    );
+    const invalidEvidence = await invalid(CONNECTION_ID);
+    if (invalidEvidence === null) throw new Error("evidence missing");
+    expect(credentialOf(invalidEvidence)).toMatchObject({ class: "restricted", writeAccess: "unevidenced" });
+    if (credentialOf(invalidEvidence).class !== "restricted") return;
+    expect(credentialOf(invalidEvidence).note).toContain("invalid timestamp");
   });
 
   it("arm 5: metadata whose slot does not match the requested storage key is refused (forged or misrouted)", async () => {

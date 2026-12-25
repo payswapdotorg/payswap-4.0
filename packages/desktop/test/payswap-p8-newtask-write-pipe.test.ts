@@ -198,7 +198,7 @@ interface WritePipeFixture {
 function validWriteRequest(): PayswapOperationRequest {
   const intent = { intentId: PRIMARY_INTENT_ID, intentRevision: 1, routeId: "rt-standalone", legId: "leg-standalone", factsDigest: "facts-standalone" };
   return {
-    contractVersion: "5.1.0",
+    contractVersion: "5.2.0",
     operation: "transfers.create",
     provider: "stripe",
     environment: "sandbox",
@@ -218,7 +218,7 @@ function validWriteRequest(): PayswapOperationRequest {
   };
 }
 
-function assembleWritePipe(options: { readonly withWriteFace: boolean }): WritePipeFixture {
+function assembleWritePipe(options: { readonly withWriteFace: boolean; readonly mismatch?: boolean }): WritePipeFixture {
   const dir = mkdtempSync(join(tmpdir(), "payswap-p8-newtask-"));
   createdDirs.push(dir);
   setDataBaseDir(dir);
@@ -265,7 +265,7 @@ function assembleWritePipe(options: { readonly withWriteFace: boolean }): WriteP
                 providerRef: { canonicalKind: "transfer", providerObjectId: "tr_w1" },
                 providerStatus: "paid",
                 settledAt: NOW,
-                settledAmount: { value: last.amount.value, currency: last.amount.currency },
+                settledAmount: { value: options.mismatch ? "0.01" : last.amount.value, currency: last.amount.currency },
               };
             },
           });
@@ -503,7 +503,7 @@ function buildRequest(facts: RouteFacts, tuple: PayswapAuthorizationTuple, grant
   const tupleLeg = tuple.route.legs.find((row) => row.legId === facts.legId);
   if (tupleLeg === undefined) throw new Error("tuple does not carry the route leg");
   return {
-    contractVersion: "5.1.0",
+    contractVersion: "5.2.0",
     operation: "transfers.create",
     provider: "stripe",
     environment: "sandbox",
@@ -862,8 +862,8 @@ describe("P8 §6 — New Task write pipe through the desktop bridge (end-to-end 
     fixture.runtime.durableState.reservations.release(idempotencyKey);
   });
 
-  it("is exactly-once: a re-ask replays the stored outcome and never touches the provider again", async () => {
-    const fixture = assembleWritePipe({ withWriteFace: true });
+  it.each([false, true])("exactly once across status and replay (amount mismatch %s)", async (mismatch) => {
+    const fixture = assembleWritePipe({ withWriteFace: true, mismatch });
     const facts = await discoverResidualLeg(fixture.client);
     const idempotencyKey = payswapLegIdempotencyKey(
       { intentId: facts.intentId, intentRevision: 1 },
@@ -897,14 +897,17 @@ describe("P8 §6 — New Task write pipe through the desktop bridge (end-to-end 
     const request = buildRequest(facts, tuple, approved.grant);
 
     const first = await fixture.client.submitProviderWrite(request, "sess-w", SCOPE);
-    expect(first.kind).toBe("reconciled");
+    const expected = mismatch ? "contradiction_needs_operator" : "settled";
+    expect(first).toMatchObject({ finalStatus: { status: expected, requiresOperator: mismatch } });
+    expect(await fixture.client.getExecutionStatus({ intentId: facts.intentId }, "sess-w", SCOPE))
+      .toMatchObject({ kind: "execution_status", items: [{ status: expected }] });
     const second = await fixture.client.submitProviderWrite(request, "sess-w", SCOPE);
 
     // 恰一次提交：重问零 provider 触达；结局 = 在册终局（settled）+ 在册腿投影。
     expect(fixture.submitted).toHaveLength(1);
     expect(second.kind).toBe("executed");
     if (second.kind !== "executed") return;
-    expect(second.finalStatus.status).toBe("settled");
+    expect(second.finalStatus.status).toBe(expected);
     expect(second.legs).toHaveLength(1);
     expect(second.legs[0]).toMatchObject({ legId: facts.legId, outcome: "submitted" });
   });

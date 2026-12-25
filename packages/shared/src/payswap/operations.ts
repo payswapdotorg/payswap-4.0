@@ -32,7 +32,7 @@ import type { PayswapAccountOverviewDetail } from "./account-data.js";
 import type { PayswapBrokerOp } from "./envelope.js";
 import { PAYSWAP_BROKER_OPS } from "./envelope.js";
 import { PAYSWAP_RETIRED_SEQS_MAX } from "./replay.js";
-import { payswapOperationRequestSchema } from "./operation-contract.js";
+import { payswapSubmitProviderWriteParamsSchema } from "./operation-contract.js";
 import { payswapControlSurfaceParamsSchema } from "./control-surface.js";
 import {
   payswapIsoDateTimeSchema,
@@ -151,7 +151,8 @@ export const PAYSWAP_OPERATION_PARAMS_SCHEMAS: Readonly<Record<PayswapBrokerOp, 
   get_account_overview: payswapAccountOverviewParamsSchema,
   /** P8 §6 —— 写路径唯一准入/派发 op：wire 形状 = P8 请求契约本体（closed
    *  strict schema；模型可带的面 = 契约面，无 raw endpoint 参数）。 */
-  submit_provider_write: payswapOperationRequestSchema,
+  // J-MVP-1：工具面参数 = 提案引用续接 ∪ 全量请求契约（host 侧展开续接）。
+  submit_provider_write: payswapSubmitProviderWriteParamsSchema,
   /** P8 wave I-b —— 版本化闭契约读操作（统一资金移动控制面投影；params 单一事实源
    *  = shared control-surface.ts；read-only 恰一法则：零写入、零 provider 触达、
    *  零授权副作用）。 */
@@ -327,7 +328,9 @@ export interface PayswapIntentCompiledSummary {
   readonly amount: { readonly value: string; readonly currency: string };
   readonly purpose: string;
   readonly operation: string;
-  readonly recipientId: string;
+  /** 无对手方的 collect（J-FIX-3 同源，contract 5.2.0）：自收款的对手方 = 发送方
+   *  记录自身 —— 摘要投影携带 null 而非编造 id。 */
+  readonly recipientId: string | null;
   readonly sender: { readonly providerId: string; readonly connectionId: string };
   readonly rail?: string;
   readonly deadline?: string;

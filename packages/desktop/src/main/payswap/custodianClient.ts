@@ -32,6 +32,16 @@ import {
 } from "@zcode/services/node";
 import { PAYSWAP_BROKER_HELPER_PATH_ENV_KEY } from "@zcode/shared/payswap";
 import { resolvePayswapBrokerPeerHelperSupply } from "./brokerPeerHelperSupply.js";
+import { app } from "electron";
+
+/** J-MVP-11 架构行修复：isPackaged 内联（bare electron import —— 模块法则允许；
+ * desktop-payswap 未声明依赖 desktop 模块文件 desktopElectronApp.js）。语义与
+ * desktopElectronApp.isElectronAppPackaged 逐字同源。 */
+function isElectronAppPackaged(): boolean {
+  return (
+    (app as unknown as { isPackaged?: boolean } | undefined)?.isPackaged === true
+  );
+}
 
 /** 服务的端点文件（服务启动即写；SYSTEM + 当前用户 RW —— 与管道 DACL 同面）。 */
 const CUSTODIAN_ENDPOINT_FILE = "C:\\ProgramData\\payswap\\custodian-endpoint.json";
@@ -44,7 +54,13 @@ const EXIT_GATE_REFUSED = 70;
 const EXIT_SERVICE_UNREACHABLE = 71;
 
 function resolveHelperPath(): string | null {
-  const supply = resolvePayswapBrokerPeerHelperSupply();
+  // J-MVP-5（installed-app 修复）：打包态必须解析 resourcesPath/payswap-broker-peer
+  //（缺陷根因 = 本面从未传 isPackaged —— 打包应用只搜 dev bundled-tools 候选，
+  // 托管装配恒 inactive，真实安装应用上托管凭据永不生效）。dev 行为逐字不变。
+  const supply = resolvePayswapBrokerPeerHelperSupply({
+    isPackaged: isElectronAppPackaged(),
+    resourcesPath: process.resourcesPath,
+  });
   const helperPath = supply[PAYSWAP_BROKER_HELPER_PATH_ENV_KEY];
   return helperPath !== undefined && existsSync(helperPath) ? helperPath : null;
 }
@@ -84,6 +100,14 @@ function slotArgs(slot?: string): string[] {
 
 function hostArgs(host?: string): string[] {
   return host !== undefined && host.length > 0 ? ["--host", host] : [];
+}
+
+/** J-MVP-2（Fix B）：Stripe-Account 头的 argv 面（`acct_…` —— 非秘密读回身份；
+ *  形状校验在服务端强制，本面只透传合法形状的值）。 */
+function accountArgs(account?: string | null): string[] {
+  return account !== undefined && account !== null && account.length > 0
+    ? ["--account", account]
+    : [];
 }
 
 type ClientReply = { ok?: boolean; registered?: number; status?: number; body?: string };
@@ -263,17 +287,48 @@ export function provisionDesktopCustodianBridge(
         );
       }
     },
-    async get(path: string, slot?: string, host?: string): Promise<{ status: number; body: string }> {
+    async get(path: string, slot?: string, host?: string, account?: string): Promise<{ status: number; body: string }> {
       const attempt = executeDataOp(helperPath, clientArgs, run, [
         "--custodian-get",
         "--path",
         path,
         ...slotArgs(slot),
         ...hostArgs(host),
+        // J-MVP-2（Fix B）：可选 Stripe-Account（服务端形状校验 → 只进该头）。
+        ...accountArgs(account),
       ]);
       if (attempt.exitCode !== 0) {
         // 传输面失败 → status 0（runtime 映射 502 → adapter typed unavailable），
         // 不上抛：读面语义 = unavailable，不是崩溃。
+        return { status: 0, body: "custodian-unavailable" };
+      }
+      const reply = parseReply(attempt.stdout);
+      return { status: reply.status ?? 0, body: reply.body ?? "" };
+    },
+    /** J-MVP-2（Fix B）：Stripe 写面托管 POST（Checkout Session create —— 服务端
+     *  URL 闭集恰一枚 /v1/checkout/sessions；Bearer 从槽现读，明文绝不经桌面；
+     *  Idempotency-Key/Stripe-Account 形状校验后只进对应头）。有应答的 4xx/5xx 以
+     *  status 透传（适配器按结局映射）；传输面失败/门拒 → status 0 语义（unknown
+     *  ≠ failed —— 可能已生效的 POST 绝不报失败）。 */
+    async stripePost(input: {
+      readonly path: string;
+      readonly slot: string;
+      readonly account: string | null;
+      readonly idempotencyKey: string;
+      readonly body: string;
+    }): Promise<{ status: number; body: string }> {
+      const attempt = executeDataOp(helperPath, clientArgs, run, [
+        "--custodian-stripe-post",
+        "--path",
+        input.path,
+        ...slotArgs(input.slot),
+        ...accountArgs(input.account),
+        "--idempotency-key",
+        input.idempotencyKey,
+        "--body",
+        input.body,
+      ]);
+      if (attempt.exitCode !== 0) {
         return { status: 0, body: "custodian-unavailable" };
       }
       const reply = parseReply(attempt.stdout);

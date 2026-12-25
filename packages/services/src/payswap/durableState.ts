@@ -66,6 +66,11 @@ import {
   createPayswapDurablePlannedOperationFaces,
   type PayswapDurablePlannedOperationFaces,
 } from "./durableStatePlannedOperations.js";
+// J-FIX-19/§2：customer 动作的 durable 持久化半（0007 迁移 —— 幂等键锚定，重启可恢复）。
+import {
+  createPayswapDurableCustomerActionFaces,
+  type PayswapDurableCustomerActionFaces,
+} from "./durableStateCustomerActions.js";
 
 /** 连接忙等上限（毫秒）：WAL 多连接（含电池的第二裸连接）互不即败。 */
 const PAYSWAP_DURABLE_STATE_BUSY_TIMEOUT_MS = 10_000;
@@ -132,6 +137,13 @@ export interface PayswapDurableStateStore {
   readonly releaseOperationReservation: ReturnType<typeof createPayswapDurableOperationReservations>["release"];
   readonly listOperationReservationHoldings: ReturnType<typeof createPayswapDurableOperationReservations>["holdings"];
   readonly recordsEvidence: () => PayswapDurableEvidenceRecordsResult;
+  /**
+   * J-FIX-19/§2 —— customer 动作的 durable 持久化半（0007 迁移）：provider 产生的
+   * checkout 动作按幂等键锚定入表（INSERT-only；wire 只携带 host 铸造的 actionId）。
+   */
+  readonly putCustomerAction: PayswapDurableCustomerActionFaces["putCustomerAction"];
+  readonly listCustomerActions: PayswapDurableCustomerActionFaces["listCustomerActions"];
+  readonly lookupCustomerAction: PayswapDurableCustomerActionFaces["lookupCustomerAction"];
 }
 
 interface EvidenceRow {
@@ -280,6 +292,7 @@ export function createPayswapDurableStateStore(options: { databasePath: string }
   const recipientFaces = createPayswapDurableRecipientFaces({ db, transaction, assertOpen });
   const protectedDataFaces = createPayswapDurableProtectedDataFaces({ db, transaction, assertOpen });
   const plannedOperationFaces = createPayswapDurablePlannedOperationFaces({ db, transaction, assertOpen });
+  const customerActionFaces = createPayswapDurableCustomerActionFaces({ db, transaction, assertOpen });
   const operationReservations = createPayswapDurableOperationReservations({
     db,
     transaction,
@@ -297,6 +310,7 @@ export function createPayswapDurableStateStore(options: { databasePath: string }
       resolveRecipientRecord: recipientFaces.resolveRecipientRecord,
     }),
     ...plannedOperationFaces,
+    ...customerActionFaces,
     claimOperationReservation: operationReservations.claim,
     releaseOperationReservation: operationReservations.release,
     listOperationReservationHoldings: operationReservations.holdings,

@@ -1,5 +1,7 @@
 # desktop-payswap
 
+Payment approvals use the originating window’s reader port. Main validates the current frame, principal, workspace, session and consent before issuing a card or dispatching an approved request. Customer-action notifications carry no checkout data. The renderer requests an owner-filtered snapshot and submits an action ID for open/copy. Main resolves the URL from durable state and validates it again. Open/copy additionally recheck the Session expiry inside main at click time (the renderer's disabled button is never the authority); an expired Session answers typed `customer_action_expired`. An explicit check request resolves the action ID through the same owner-filtered snapshot and runs the existing reconciliation scoped to that operation's idempotency key; concurrent checks converge on one in-flight read-back with zero provider writes. Full navigation cancels the old approvals and clears the session. A retained host can accept fresh requests when the trusted renderer syncs again. Window destruction detaches the channel. See [customer journey acceptance](../../../../../docs/payswap/p8/windows-payment-journeys.md#preview-2-regression-contract).
+
 PaySwap 桌面 main 进程 payswap 装配（ADR-12 D12.7 批准通道「the real IPC mapping,
 the production trusted-origin value」+ ADR-15 D15.4 broker-peer helper 桌面供给）。
 法则（三检/映射/host/challenge 存储、helper 供给键常量）住 shared-payswap；本模块
@@ -221,3 +223,24 @@ P8 wave I-b-1（control surface 桥 op + desktop 生产接线，2026-12-07）：
 recipient 证据恒自 durable resolveRecipientRecord —— 进程内注册表自生产路径退役；execution
 /journey 快照经注入读取面，缺席 = 诚实空，永不伪造 authorized）；身份违规抛出 reader_error，
 权威裁决（门拒绝 / 输入无效）= typed 值原值上网；face 时钟 = 运行时时钟。
+
+### Windows checkout recovery · 2026-12-21
+
+The saved plan owns the approved amount and currency. Stripe's authenticated create and open Session reads must match both before the desktop may offer checkout. Persist the original Session reference even when no link can be offered. Never promote a conflict to a new request. The host authorizes each check before joining and before returning. Coalesce only the provider read for the original operation. A revoked caller receives no status. The renderer owns transient progress and localized failure feedback. Only durable reconciliation determines the payment result.
+
+The host binds the one stored checkout action to the owned plan and its acknowledged dispatch again on startup, list, Open and Copy. The action row ID, operation key, operation and leg, provider and environment must agree. Reuse the shared action validator. For Stripe Checkout, require a recorded collection Session. If the hosted URL exposes a test or live Session ID in its path, it must agree with that dispatch and environment. Never infer an identity from an opaque link or URL fragment. Missing, ambiguous or conflicting action evidence cannot offer a payer link. Preserve the original attempt for read-back. An independently settled payment still projects its stable receipt without the rejected action. No new write, URL rewriting, secret export or change to the reconciliation verdict is permitted.
+
+```mermaid
+sequenceDiagram
+    participant Card
+    participant Host
+    participant Ledger
+    participant Stripe
+    Card->>Host: Check payment
+    Host->>Ledger: Verify owner, consent and operation
+    Host->>Stripe: Join or start original Session GET
+    Stripe-->>Host: Provider observation
+    Host->>Ledger: Verify terms and record verdict
+    Host->>Ledger: Recheck current caller access
+    Host-->>Card: Authorized update or refusal
+```

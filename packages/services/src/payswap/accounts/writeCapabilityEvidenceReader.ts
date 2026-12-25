@@ -17,13 +17,19 @@
  * 4. **装配错误响亮**：provider 端口的装配防线抛出（providerId/secretKind 错配）
  *    原样上抛 —— 由调用方（resolver）降级并可见上报，不静默吞成「无写能力」。
  * 5. **IO 全注入**：连接 store / 凭据端口 / provider 端口表全部注入；时钟仅随
- *    权威面注入（法则 6 的新鲜度复核）。
+ *    权威面注入（法则 6 的未来时间戳拒绝基准）。
  * 6. **J-FIX-1 托管权威（TL handoff 2026-12-13 §4）**：权威读取半在位时，读取半
- *    对托管元数据做**槽回显 / 环境 / 新鲜度**三重复核后产出权威裁决随端口输入
+ *    对托管元数据做**槽回显 / 环境 / 时间戳 / 类别**复核后产出权威裁决随端口输入
  *    下行 —— 唯「托管记录的全权限键且复核全过」允许 unrestricted；其余一切结局
- *    （受限键 / unknown 类别 / 槽不匹配 / 环境矛盾 / 超新鲜度界 / 缺席 / 不可用）
+ *    （受限键 / unknown 类别 / 槽不匹配 / 环境矛盾 / 时间戳不可信 / 缺席 / 不可用）
  *    一律 restricted + 诚实理由 note。合成占位符永不建立权威（无权威面 = 既有
  *    保守分类逐字不变；note 绝不带凭据材料 —— 槽名非秘密）。
+ * 7. **J-FIX-8 活体保管证明（TL handoff 2026-12-14）**：describe 的 found:true =
+ *    托管**此刻**持有该槽且分类现行（push 时重分类、rotation 递增 revision）——
+ *    recordedAt 是入库 provenance，不是过期时间；合法连接在任意时龄后照常可用
+ *    （不得以每日重连为难用户）。替代的防伪机制：未来时间戳（> 5 分钟时钟偏移
+ *    容差）与不可解析时间戳一律拒绝；撤销/轮换经 describe 反射（absent/reclass），
+ *    绝不裸删时间校验。
  */
 
 import { payswapPspSecretCredentialKey } from "@zcode/shared/payswap";
@@ -34,9 +40,6 @@ import type {
   PayswapCredentialAuthorityVerdict,
   PayswapWriteCapabilityEvidencePort,
 } from "../providers/writeCapabilityEvidencePort.js";
-
-/** 托管权威元数据的新鲜度上界（缺省 24h —— 与能力记录 staleness 法则同族）。 */
-const DEFAULT_AUTHORITY_FRESHNESS_MS = 24 * 60 * 60 * 1000;
 
 export interface PayswapWriteCapabilityEvidenceReaderDependencies {
   readonly connectionStore: Pick<PayswapConnectionRecordStore, "find">;
@@ -49,10 +52,8 @@ export interface PayswapWriteCapabilityEvidenceReaderDependencies {
    * 自分类（legacy 拓扑逐字不变）。
    */
   readonly credentialAuthority?: (storageKey: string) => Promise<PayswapCustodianAuthorityOutcome>;
-  /** 时钟（权威新鲜度复核；缺省 = 真实时钟）。 */
+  /** 时钟（未来时间戳拒绝的现在基准；缺省 = 真实时钟）。 */
   readonly now?: () => string;
-  /** 权威新鲜度上界（缺省 24h）。 */
-  readonly authorityFreshnessMs?: number;
 }
 
 /**
@@ -64,7 +65,6 @@ export function createPayswapWriteCapabilityEvidenceReader(
 ): (connectionId: string) => Promise<PayswapWriteCapabilityEvidence | null> {
   const { connectionStore, credentialPort, byProvider, credentialAuthority } = dependencies;
   const now = dependencies.now ?? (() => new Date().toISOString());
-  const freshnessMs = dependencies.authorityFreshnessMs ?? DEFAULT_AUTHORITY_FRESHNESS_MS;
   return async (connectionId) => {
     const record = await connectionStore.find(connectionId);
     if (record === null || record.status === "revoked") return null;
@@ -75,8 +75,8 @@ export function createPayswapWriteCapabilityEvidenceReader(
     const storageKey = payswapPspSecretCredentialKey(record.providerId, record.connectionId, secretKind);
     const secret = await credentialPort.load(storageKey);
     if (secret === null) return null;
-    // 法则 6：托管权威复核（槽回显逐字比对 → 环境 → 新鲜度 → 类别）。任何不过 =
-    // restricted + 诚实理由。
+    // 法则 6：托管权威复核（槽回显逐字比对 → 环境 → 时间戳可信度 → 类别）。任何
+    // 不过 = restricted + 诚实理由（法则 7：时龄不复核 —— describe 即活体证明）。
     let credentialAuthorityVerdict: PayswapCredentialAuthorityVerdict | undefined;
     if (credentialAuthority !== undefined) {
       const authority = await credentialAuthority(storageKey);
@@ -104,12 +104,23 @@ export function createPayswapWriteCapabilityEvidenceReader(
             kind: "restricted",
             reason: `custodian-recorded environment '${metadata.mode}' does not match the connection mode '${record.mode}'`,
           };
-        } else if (Date.parse(now()) - Date.parse(metadata.recordedAt) > freshnessMs) {
+        } else if (!Number.isFinite(Date.parse(metadata.recordedAt))) {
           credentialAuthorityVerdict = {
             kind: "restricted",
-            reason: `custodian authority metadata recorded at ${metadata.recordedAt} (revision ${metadata.revision}) exceeds the freshness bound; re-connect or re-push to refresh`,
+            reason: `custodian authority metadata carries an invalid timestamp ('${metadata.recordedAt}'); the classification cannot be trusted`,
+          };
+        } else if (Date.parse(metadata.recordedAt) > Date.parse(now()) + 5 * 60 * 1000) {
+          // J-FIX-8：未来时间戳（容差 5 分钟时钟偏移）= 伪造/漂移时钟的元数据 → 拒绝。
+          credentialAuthorityVerdict = {
+            kind: "restricted",
+            reason: `custodian authority metadata is future-dated (recordedAt ${metadata.recordedAt}); forged or clock-drifted metadata is refused`,
           };
         } else if (metadata.credentialClass === "secret") {
+          // J-FIX-8（P0）：**describe 的 found:true = 活体保管证明** —— 托管此刻
+          // 持有该槽且分类现行（push 时重分类、rotation 递增 revision）。recordedAt
+          // 是入库 provenance，不是过期时间：合法连接在 24 小时/7 天后照常可用
+          // （handoff：不得以每日重连为难用户；也绝不裸删新鲜度检查 —— 活体证明
+          // + 未来时间戳拒绝 + 撤销/轮换经 describe 反射是替代的完整机制）。
           credentialAuthorityVerdict = { kind: "custodian-unrestricted" };
         } else if (metadata.credentialClass === "restricted") {
           credentialAuthorityVerdict = {

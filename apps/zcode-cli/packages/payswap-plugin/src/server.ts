@@ -7,7 +7,7 @@ import {
   payswapAccountOverviewParamsSchema,
   payswapControlSurfaceParamsSchema,
   payswapIntentCompileParamsSchema,
-  payswapOperationRequestSchema,
+  payswapSubmitProviderWriteParamsSchema,
 } from "@zcode/shared/payswap";
 import {
   PANEL_MIME_TYPE,
@@ -243,20 +243,25 @@ export function createPayswapServer(options: PayswapServerOptions = {}): McpServ
       title: "Submit a provider write operation",
       description:
         "Submit an approved PaySwap provider write operation (the New Task write path) to the " +
-        "host execution authority. The input is the versioned operation request contract " +
-        "(closed schema): every field must reference host-issued facts — intent/route/leg " +
-        "binding, authorization and approval references, and the idempotency key derived from " +
-        "the authorization tuple. Never fabricate any field; never pass credentials, raw " +
-        "provider endpoints or unverified beneficiary claims. The typed answer reports the " +
-        "outcome (refused / approval_required / halted / executed / reconciled) with an honest " +
-        "final status: provider acknowledgement is never settlement, an unknown outcome is " +
-        "never a failure, and a contradiction always needs operator review. " +
+        "host execution authority. Two accepted forms. (1) Preferred after an approved card: " +
+        '{"contractVersion", "proposalId"} — pass the proposalId returned by ' +
+        "payswap_request_authorization once the customer has approved the authorization card; " +
+        "the host itself derives every binding fact (route, leg, account, amount, grant, " +
+        "idempotency key) from the approved proposal — never fabricate any other field. " +
+        "(2) The versioned operation request contract (closed schema): every field must " +
+        "reference host-issued facts — intent/route/leg binding, authorization and approval " +
+        "references, and the idempotency key derived from the authorization tuple. Never " +
+        "fabricate any field; never pass credentials, raw provider endpoints or unverified " +
+        "beneficiary claims. The typed answer reports the outcome (refused / " +
+        "approval_required / halted / executed / reconciled) with an honest final status: " +
+        "provider acknowledgement is never settlement, an unknown outcome is never a " +
+        "failure, and a contradiction always needs operator review. " +
         "This tool can move money within the authorized scope — it is never read-only. " +
         REFUSAL_NOTE,
-      // P8 §6：inputSchema = shared 操作请求契约**本体**（§7.1 1:1 结构映射 —— 不是手写
-      // 复本）：closed strict + 需求表 superRefine 的输入法则在工具面即生效（模型可带的
-      // 面 = 契约面；无 raw endpoint 参数、无凭据键）。
-      inputSchema: payswapOperationRequestSchema,
+      // P8 §6 + J-MVP-1：inputSchema = 续接 ∪ 全量契约（§7.1 1:1 结构映射 —— 不是手写
+      // 复本）：closed strict 的输入法则在工具面即生效（模型可带的面 = 契约面；无 raw
+      // endpoint 参数、无凭据键）。
+      inputSchema: payswapSubmitProviderWriteParamsSchema,
     },
     toolHandler(TOOL_NAMES[7]) as never,
   );

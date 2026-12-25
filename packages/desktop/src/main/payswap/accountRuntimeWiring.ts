@@ -1,3 +1,5 @@
+import type { PayswapWindowChannel } from "./paymentWindows.js";
+import { recordedPayswapOutcomes } from "./recordedOutcome.js";
 /**
  * PaySwap P2.2 —— desktop main 账户运行时装配 + reader 桥服务端（ADR-P2-2
  * Decision 1/2/3 的模块半；入口接线〔main 入口装配 + spawn 时的端口转移〕随
@@ -71,6 +73,7 @@ import {
 import type {
   PayswapControlSurfaceAssembleResultWire,
   PayswapProtocolTrustContext,
+  PayswapResolvedIntentScope,
   PayswapVerifiedRecipientEvidence,
 } from "@zcode/shared/payswap";
 import type {
@@ -100,6 +103,10 @@ import {
   createPayswapProviderWriteFace,
   type PayswapDesktopWriteExecutionDependencies,
 } from "./writeExecutionFace.js";
+// J-FIX-19（handoff §1）：request_authorization 的 host face —— host 在呈卡前派生
+// 全部绑定事实（direct 决策/route/leg/账户/material terms/digest/稳定操作键）。
+import { createPayswapRequestAuthorizationFace } from "./authorizationRequestFace.js";
+import type { PayswapDesktopApprovalHost } from "@zcode/shared/payswap";
 
 /** host 从已解析会话解析出的意图作用域（D4 —— 永不来自模型输入）。 */
 export interface PayswapDesktopIntentScopeResolution {
@@ -203,6 +210,18 @@ export interface PayswapDesktopAccountRuntimeOptions {
    */
   controlSurfaceOptions?: PayswapDesktopControlSurfaceOptions;
   /**
+   * J-MVP-8（Fix B —— protected-data opt-in 落账）：金融工作区 opt-in 的**live 读**
+   * （desktop financialMode reader —— S2 配置旗现读）。在位且 active 时，控制面
+   * 首次受读若 durable 门仍为 never-opted-in，则记录 "opted-in" 迁移（用户在
+   * Settings 里显式开启的旗 = protected-data opt-in 的 host 权威事实；缺席 =
+   * 不记录 —— 门保持 fail-closed）。
+   */
+  financialWorkspaceActive?: () => boolean;
+  /**
+   * J-MVP-9 诊断缝：typed 拒绝码落 main 日志（零凭据材料）。缺席 = 不记录。
+   */
+  onInternalError?: (error: unknown) => void;
+  /**
    * P6 wave V2 —— 协议宿主信任上下文（操作员显式 provision：x402 网络 allowlist /
    * AP2 签发者锚 / MPP 通道锚）。缺省 = 不传 → 生产缺省 fail-closed 空集（全部
    * 验证答 unable-to-verify 直到显式 provision）。
@@ -215,6 +234,23 @@ export interface PayswapDesktopAccountRuntimeOptions {
    * 缺席 → 写面不接线（桥的诚实 reader_error —— 配置事实，桥法则 4）。
    */
   writeExecution?: PayswapDesktopWriteExecutionDependencies;
+  /**
+   * J-FIX-19（handoff 2026-12-16 §1）：request_authorization 的**发卡半** —— 既有
+   * approval host 的 issueProposal（D12.6 生产发卡路径：proposal 铸造 + 卡推送住
+   * host）。face 的其余派生（direct 决策/route/leg/账户/material terms/digest/操作键）
+   * 住本装配（intentRuntime 同源）；连接事实读取半复用 writeExecution 的权威 resolver。
+   * 缺席 = 桥的 `requestAuthorization` face 不接线（诚实 reader_error —— 配置事实）。
+   */
+  requestAuthorizationIssuer?: Pick<PayswapDesktopApprovalHost, "issueProposal">;
+  /**
+   * J-FIX-20（handoff 2026-12-17 §2）：受信卡目标解析 —— request_authorization 发卡半
+   * 的 webContentsId 权威源（桌面启动按 workspace/session 解析受信窗口）。缺席或
+   * null = 不可解析 → 不发卡（typed card_target_unresolved —— 固定窗口 id 永不回到
+   * 发卡半）。
+   */
+  resolveCardTarget?: (
+    input: { sessionId: string; workspaceKey: string },
+  ) => number | null | Promise<number | null>;
 }
 
 export interface PayswapDesktopAccountRuntime {
@@ -228,7 +264,7 @@ export interface PayswapDesktopAccountRuntime {
   /** app-ready 预热（现读组装，结果不缓存 —— accountWarmup 法则 1）。 */
   warmup(): Promise<PayswapPspWarmupResult>;
   /** reader 桥服务端（shared 法则；请求串行内嵌 warmup + 按需重建 —— 法则 1/4）。 */
-  serve(port: PayswapReaderBridgePort): PayswapReaderBridgeServer;
+  serve(port: PayswapReaderBridgePort, owner?: PayswapWindowChannel): PayswapReaderBridgeServer;
   /**
    * 协议运行时（P3-D，法则 6）：恰装配一次 —— 只含 `protocolHost` 面（无证据
    * 签发能力）；不随账户运行时重建而重建。
@@ -381,7 +417,7 @@ export function createPayswapDesktopAccountRuntime(
             keyStore: options.keyStore,
             onWarmupError: options.onWarmupError,
           }),
-    serve(port) {
+    serve(port, owner) {
       return servePayswapReaderBridge({
         port,
         accountOverviewReader: async () => {
@@ -416,6 +452,31 @@ export function createPayswapDesktopAccountRuntime(
             throw new Error(
               "payswap control surface: the resolved principal does not own the desktop connection store",
             );
+          }
+          // J-MVP-8（Fix B）：protected-data opt-in 落账 —— 用户的金融工作区旗
+          //（S2，现读 active）= protected-data opt-in 的权威事实。首次控制面受读
+          // 时若门仍 never-opted-in → 记录 "opted-in" 迁移（INSERT-only 审计链；
+          // 重复受读不重写）。旗缺席/未开启 = 不记录（门保持 fail-closed 锁定）。
+          const durable = getDurableState();
+          const gate = durable.store.resolveProtectedDataState({
+            workspaceId: context.resolvedScope.workspaceKey,
+            principalId: context.resolvedScope.principalId,
+          });
+          if (
+            gate.status === "ok" &&
+            gate.record.state === "never-opted-in" &&
+            options.financialWorkspaceActive?.() === true
+          ) {
+            const recorded = durable.store.recordProtectedDataTransition({
+              workspaceId: context.resolvedScope.workspaceKey,
+              principalId: context.resolvedScope.principalId,
+              transition: "opted-in",
+              at: intentNowSource(),
+              reason: "financial workspace opt-in (config flag live at first protected read)",
+            });
+            if (recorded.status !== "recorded") {
+              throw new Error("payswap control surface: protected-data opt-in transition was refused");
+            }
           }
           const assembly = createPayswapControlSurfaceAssembly({
             store: getDurableState().store,
@@ -473,26 +534,126 @@ export function createPayswapDesktopAccountRuntime(
               submitProviderWrite: (request, context) =>
                 createPayswapProviderWriteFace({
                   writeExecution: options.writeExecution!,
+                  ...(owner ? { windowChannel: owner } : {}),
                   intentRuntime,
                   durableState: () => getDurableState(),
                 })(request, {
                   sessionId: context.sessionId,
                   principalId: context.resolvedScope.principalId,
                   workspaceKey: context.resolvedScope.workspaceKey,
-                }),
+                }).finally(() => owner?.refresh()),
+              // J-FIX-19（handoff 2026-12-16 §1）：request_authorization face —— host
+              // 派生 direct 决策并经既有 approval host 发卡（D12.6 生产发卡路径）；face
+              // 内属主门先于一切（与写 face 同门）。缺席 = 诚实 reader_error（配置事实）。
+              ...(options.requestAuthorizationIssuer === undefined
+                ? {}
+                : {
+                    requestAuthorization: (
+                      intentId: string,
+                      context: { sessionId: string; resolvedScope: PayswapResolvedIntentScope },
+                    ) =>
+                      createPayswapRequestAuthorizationFace({
+                        intentRuntime: intentRuntime!,
+                        issueProposal: options.requestAuthorizationIssuer!.issueProposal,
+                        resolveConnectionFacts:
+                          options.writeExecution?.resolveConnectionFacts ?? null,
+                        resolveCardTarget: owner?.resolve ?? options.resolveCardTarget ?? null,
+                        ...(owner ? { windowChannel: owner } : {}),
+                      })(intentId, {
+                        sessionId: context.sessionId,
+                        principalId: context.resolvedScope.principalId,
+                        workspaceKey: context.resolvedScope.workspaceKey,
+                      }),
+                  }),
             }),
+        // J-FIX-20：get_execution_status face —— durable 证据史/规划表的执行状态投影
+        //（read-only 恰一：零写入、零 provider 触达、零授权副作用）；属主门原样。
+        // J-FIX-20（handoff 2026-12-17 §2）：**属主圈定先于过滤与限量** —— 每条候选
+        // 记录先在 durable 规划表证明属主（规划提交的 workspaceId = 批准 grant 的
+        // 工作区，请求无权选择），再进 intentId/executionId 过滤与 64 行限量。属主
+        // 证据缺席（外来源/旧规划）或工作区不符 = 不可见（诚实 fail-closed —— 不泄露
+        // 存在性；两工作区互不可见；重启后属主证据仍在 —— durable 半）。
+        executionStatusReader: async (
+          params: { executionId?: string; intentId?: string },
+          context: { sessionId: string; resolvedScope: PayswapResolvedIntentScope },
+        ) => {
+          if (context.resolvedScope.principalId !== PAYSWAP_LOCAL_DESKTOP_PRINCIPAL_ID) {
+            throw new Error(
+              "payswap execution status: the resolved principal does not own the desktop connection store",
+            );
+          }
+          const durable = getDurableState();
+          const records = durable.evidence.records();
+          const outcomes = recordedPayswapOutcomes(records);
+          const submitted = records.filter(
+            (record): record is Extract<typeof record, { kind: "leg-submitted" }> =>
+              record.kind === "leg-submitted",
+          );
+          const owned: typeof submitted = [];
+          for (const record of submitted) {
+            const plan = durable.plannedOperations.lookup(record.idempotencyKey);
+            if (plan === null || plan.workspaceId !== context.resolvedScope.workspaceKey) {
+              continue;
+            }
+            owned.push(record);
+          }
+          const items: Array<{
+            idempotencyKey: string;
+            operationId: string;
+            legId: string;
+            status: string;
+          }> = [];
+          for (const record of owned) {
+            if (items.length >= 64) break;
+            const plan = durable.plannedOperations.lookup(record.idempotencyKey);
+            const planIntentId = plan?.route?.intentId ?? null;
+            if (params.intentId !== undefined && planIntentId !== params.intentId) continue;
+            if (params.executionId !== undefined && record.operationId !== params.executionId) {
+              continue;
+            }
+            items.push({
+              idempotencyKey: record.idempotencyKey,
+              operationId: record.operationId,
+              legId: record.legId,
+              status: outcomes.get(record.idempotencyKey)?.status ?? "submitted",
+            });
+          }
+          return { kind: "execution_status" as const, items };
+        },
         ...(intentRuntime === null
           ? {}
           : {
               // P5 wave W：桥 face context 的 resolvedScope（agent host 侧 §8.1 解析
               // 结果跨桥 —— wave F 法则 A）直读为 intent 运行时的 principal 来源；
               // sessionId hint 仅透传（fallback 臂 —— 生产桥请求恒携 resolvedScope）。
+              // J-MVP-9 诊断：typed 拒绝码落 main 日志（零凭据材料 —— 码与 intentId
+              // 而已），否则 collapsed 工具面把死因藏进模型转述里不可诊断。
               intentCompiler: (draft, context) =>
-                intentRuntime.compile(draft, context.sessionId, context.resolvedScope),
+                intentRuntime.compile(draft, context.sessionId, context.resolvedScope).then(
+                  (result) => {
+                    if (result.kind === "refused") {
+                      options.onInternalError?.(
+                        new Error(
+                          `payswap compile_intent refused: ${result.refusal.code} (description=${String(draft.description ?? "").slice(0, 60)})`,
+                        ),
+                      );
+                    }
+                    return result;
+                  },
+                ),
               intentEligibilityReader: (intentId, context) =>
                 intentRuntime.checkEligibility(intentId, context.sessionId, context.resolvedScope),
               routeDiscovery: (intentId, context) =>
-                intentRuntime.discoverRoutes(intentId, context.sessionId, context.resolvedScope),
+                intentRuntime.discoverRoutes(intentId, context.sessionId, context.resolvedScope).then(
+                  (result) => {
+                    if (result.kind === "refused") {
+                      options.onInternalError?.(
+                        new Error(`payswap discover_routes refused: ${result.refusal.code} (intentId=${intentId})`),
+                      );
+                    }
+                    return result;
+                  },
+                ),
               // P6 wave O/O2：multi-intent 机会发现 face（同一 intent 运行时 ——
               // 单注册表；机会恒 executable:false）。
               intentOpportunityReader: (intentId, context) =>

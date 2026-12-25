@@ -42,6 +42,9 @@ export const PAYSWAP_PLANNED_OPERATION_TABLES = [
   "payswap_operation_closeout",
   "payswap_operation_reservations",
 ] as const;
+
+/** J-FIX-19/§2 —— customer 动作持久半的一表（0007 迁移的 touchedTables）。 */
+export const PAYSWAP_CUSTOMER_ACTION_TABLES = ["payswap_customer_actions"] as const;
 export const PAYSWAP_DURABLE_STATE_TABLES = [
   "payswap_intents",
   "payswap_verification_consumption",
@@ -258,6 +261,27 @@ export const PAYSWAP_DURABLE_STATE_MIGRATIONS: readonly PayswapDurableStateMigra
       );
       CREATE INDEX IF NOT EXISTS payswap_operation_reservations_key_idx
         ON payswap_operation_reservations (idempotency_key, seq);
+    `,
+  },
+  {
+    // J-FIX-19/§2（handoff 2026-12-16）：**customer 动作的 durable 持久化半** ——
+    // provider 产生的客户 checkout 动作（payswap-checkout URL 三面），按
+    // `operationRef.idempotencyKey` 锚定（契约法则原样 —— 重启可恢复；wire 只携带
+    // host 铸造的 actionId）。INSERT-only（无 UPDATE/DELETE 面）—— 重问派生新行，
+    // 旧行永不改写；payload JSON 为 validate 过的 closed record（零凭据）。
+    id: "0007_payswap_customer_actions",
+    appVersion: PAYSWAP_DURABLE_STATE_APP_VERSION,
+    touchedTables: PAYSWAP_CUSTOMER_ACTION_TABLES,
+    sql: `
+      CREATE TABLE IF NOT EXISTS payswap_customer_actions (
+        idempotency_key TEXT NOT NULL,
+        action_id       TEXT NOT NULL,
+        action_json     TEXT NOT NULL,
+        created_at      TEXT NOT NULL,
+        PRIMARY KEY (idempotency_key, action_id)
+      );
+      CREATE INDEX IF NOT EXISTS payswap_customer_actions_created_idx
+        ON payswap_customer_actions (idempotency_key, created_at);
     `,
   },
 ];

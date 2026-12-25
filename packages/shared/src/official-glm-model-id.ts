@@ -1,5 +1,9 @@
 // 只供官方模型名单、telemetry 模型白名单与单向迁移入口使用；不能用于 Registry 比较或通用请求改写。
+// 2026-12-25 登记 GLM-5.4：Start Plan 余额以小写 `model:glm-5.4` 下发能力，名单缺这一项时
+// normalizeOfficialGlmModelId 按 todo-112 §2.2 原样保留小写，计划端点对 `glm-5.4` 返回 200 空完成，
+// 界面误报为令牌过期或套餐问题并引发反复登录。官方新型号上线时必须同步此名单。
 const canonicalIds = [
+  "GLM-5.4",
   "GLM-5.3",
   "GLM-5.3-Flash",
   "GLM-5V-Turbo",

@@ -1,0 +1,212 @@
+name: PaySwap Windows preview
+on:
+  workflow_dispatch:
+  push:
+    branches: ['fix/p8-first-payment']
+permissions:
+  contents: read
+jobs:
+  installed-upgrade:
+    name: ${{ matrix.scenario }}
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: [installed-upgrade, installed-fresh, installed-current, installed-repair]
+    if: github.event_name == 'push' && contains(github.event.head_commit.message, '[windows-upgrade]')
+    runs-on: windows-latest
+    timeout-minutes: 12
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        if: matrix.scenario == 'installed-upgrade' || matrix.scenario == 'installed-repair'
+        with:
+          name: payswap-windows-preview-4e9690111a4a1f580f9b03986f63ae1dbc0e6161
+          run-id: 50673848643
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/service-preview
+      - uses: actions/download-artifact@v4
+        if: matrix.scenario == 'installed-upgrade' || matrix.scenario == 'installed-repair'
+        with:
+          name: payswap-windows-preview-79a8dfc3891dcf4deefacd3447197bd2a19e9957
+          run-id: 50851247853
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/previous-preview
+      - uses: actions/download-artifact@v4
+        if: matrix.scenario == 'installed-current'
+        with:
+          name: payswap-windows-preview-7de7ed76d30e8bae66a3934ac996608fa4f0be47
+          run-id: 51079615158
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/current-preview
+      - uses: actions/download-artifact@v4
+        with:
+          name: payswap-windows-preview-62494a593d9e9b6217773c8ef1fdf4186d71eab8
+          run-id: 51831945985
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/candidate-preview
+      - name: Upgrade the engineering build and running custodian
+        if: matrix.scenario == 'installed-current'
+        shell: pwsh
+        run: |
+          ./scripts/payswap/windows/test-installed-upgrade.ps1 -CurrentDirectory "$env:RUNNER_TEMP\current-preview" -CandidateDirectory "$env:RUNNER_TEMP\candidate-preview"
+      - name: Provision, restart and verify Preview under Restricted on a clean runner
+        if: matrix.scenario == 'installed-fresh'
+        shell: pwsh
+        run: |
+          ./scripts/payswap/windows/test-installed-upgrade.ps1 -Fresh -CandidateDirectory "$env:RUNNER_TEMP\candidate-preview"
+      - name: Upgrade the installed application and service together and verify new registration
+        if: matrix.scenario == 'installed-upgrade'
+        shell: pwsh
+        run: |
+          ./scripts/payswap/windows/test-installed-upgrade.ps1 -ServiceDirectory "$env:RUNNER_TEMP\service-preview" -PreviousDirectory "$env:RUNNER_TEMP\previous-preview" -CandidateDirectory "$env:RUNNER_TEMP\candidate-preview"
+      - name: Reproduce the original PC's legacy state-root permission, prove the refusal and the reviewed repair
+        if: matrix.scenario == 'installed-repair'
+        shell: pwsh
+        run: |
+          ./scripts/payswap/windows/test-installed-upgrade.ps1 -LegacyStateRootAcl -ServiceDirectory "$env:RUNNER_TEMP\service-preview" -PreviousDirectory "$env:RUNNER_TEMP\previous-preview" -CandidateDirectory "$env:RUNNER_TEMP\candidate-preview"
+  custodian-upgrade:
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[windows-preview]')
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.14.0
+      - name: Exercise real service upgrades and rollback on an empty Windows runner
+        shell: powershell
+        run: ./scripts/payswap/windows/test-custodian-upgrade.ps1
+  packaged-preview:
+    needs: custodian-upgrade
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[windows-preview]')
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      ZCODE_ENV: production
+      ZCODE_PREVIEW_IDENTITY: "1"
+      ZCODE_SKIP_BUILD: "0"
+      ZCODE_SKIP_PREPARE: "0"
+      ZCODE_DESKTOP_DIST_DIR: dist
+      CSC_IDENTITY_AUTO_DISCOVERY: "false"
+      NODE_OPTIONS: --max-old-space-size=6144
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.14.0
+          cache: pnpm
+      - name: Confirm the payer can load neutral HTTPS instructions signed out
+        shell: bash
+        run: |
+          node --input-type=module <<'NODE'
+          import { buildPayswapCheckoutReturnSuccessUrl } from "./packages/shared/src/payswap/checkout-return.ts";
+          const url = new URL(buildPayswapCheckoutReturnSuccessUrl());
+          if (url.origin !== "https://github.com" || url.search || url.hash) throw new Error("Unexpected payer origin");
+          const response = await fetch(url, { redirect: "error", signal: AbortSignal.timeout(30000) });
+          if (!response.ok || !(await response.text()).includes("Thanks for using PaySwap Checkout")) {
+            throw new Error("Cannot load the public payer instructions");
+          }
+          NODE
+      - run: pnpm install --frozen-lockfile
+      # Exclude the root recursive build as well as the desktop. The bundle step builds the desktop.
+      - run: pnpm -r --workspace-concurrency=2 --filter '!zcode' --filter '!@zcode/desktop' run build
+      - name: Build the Windows x64 installer without provider or signing credentials
+        # The archive extractor spawns Windows PowerShell 5.1. Do not leak
+        # PowerShell 7's incompatible Archive module into that child process.
+        shell: powershell
+        run: |
+          $env:PSModulePath = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\Modules"
+          pnpm.cmd bundle:desktop -- --os win --arch x64
+      - name: Check the commit and install the exact candidate on this disposable Windows runner
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $meta = Get-Content -Raw 'packages/desktop/out/metadata/build-meta.json' | ConvertFrom-Json
+          if ($meta.buildCommitId -ne $env:GITHUB_SHA.Substring(0,8)) { throw 'Unexpected build commit' }
+          $file = Get-Item "packages/desktop/dist/ZCode Preview-$($meta.appVersion)-win-x64.exe"
+          $installRoot = Join-Path $env:RUNNER_TEMP 'PaySwap Acceptance\ZCode Preview'
+          $installer = Start-Process -FilePath $file.FullName -ArgumentList "/S /D=$installRoot" -Wait -PassThru
+          if ($installer.ExitCode -ne 0) { throw 'NSIS install failed' }
+          $resources = Join-Path $installRoot 'resources'
+          $setup = Join-Path $resources 'PaySwap-Setup.ps1'
+          $helper = Join-Path $resources 'payswap-broker-peer\payswap-broker-peer-helper.exe'
+          $expected = (Get-FileHash -LiteralPath 'packages/desktop/bundled-tools/win32-x64/payswap-broker-peer/payswap-broker-peer-helper.exe').Hash
+          if ((Get-FileHash $helper).Hash -ne $expected) { throw 'Bundled helper differs from build' }
+          if ((Get-FileHash $setup).Hash -ne (Get-FileHash 'packages/desktop/build/PaySwap-Setup.ps1').Hash) { throw 'Unexpected setup script' }
+          $wrongHashRefused = $false
+          try { & $setup -ExpectedHelperSha256 ('0' * 64) -Install } catch {
+            if ($_.Exception.Message -match 'Unexpected helper') { $wrongHashRefused = $true } else { throw }
+          }
+          if (-not $wrongHashRefused) { throw 'Wrong digest accepted' }
+          & $setup -ExpectedHelperSha256 $expected -Install
+          $alreadyInstalledRefused = $false
+          try { & $setup -ExpectedHelperSha256 $expected -Install } catch {
+            if ($_.Exception.Message -match 'Refusing to overwrite') { $alreadyInstalledRefused = $true } else { throw }
+          }
+          if (-not $alreadyInstalledRefused) { throw 'Second setup not refused' }
+          $originalPid = (Get-CimInstance Win32_Service -Filter "Name='PayswapCustodianSvc'").ProcessId
+          & $setup -ExpectedHelperSha256 $expected -Upgrade -ExpectedCurrentSha256 $expected
+          if ((Get-CimInstance Win32_Service -Filter "Name='PayswapCustodianSvc'").ProcessId -ne $originalPid) {
+            throw 'Same-version upgrade restarted the service'
+          }
+          & $setup -ExpectedHelperSha256 $expected
+          # 原门禁只检查 PID，原生命令失败也能假绿。每一步都要核验退出码。
+          $proof = & $helper --svc-verify --expected-helper-sha256 $expected
+          if ($LASTEXITCODE -ne 0 -or $proof -notmatch 'pluginVersion=\S+$') { throw 'Native verification failed' }
+          & $helper --svc-upgrade --expected-helper-sha256 $expected --expected-current-sha256 $expected
+          if ($LASTEXITCODE -ne 0) { throw 'Native same-version upgrade failed' }
+          if ((Get-CimInstance Win32_Service -Filter "Name='PayswapCustodianSvc'").ProcessId -ne $originalPid) {
+            throw 'Native same-version upgrade restarted the service'
+          }
+          # 真实静默安装必须在旧文件清理前因锁冲突而退出，不能靠重装成功推断预检运行过。
+          $lock = 'C:\ProgramData\payswap\svc-bin\setup.lock'
+          $held = [IO.File]::Open($lock, 'CreateNew', 'ReadWrite', 'None')
+          try {
+            $blocked = Start-Process -FilePath $file.FullName -ArgumentList "/S /D=$installRoot" -Wait -PassThru
+            if ($blocked.ExitCode -ne 3) { throw "Installer missed setup lock, exit $($blocked.ExitCode)" }
+            if ((Get-FileHash $helper).Hash -ne $expected) { throw 'Refusal changed the helper' }
+          } finally { $held.Dispose(); Remove-Item -LiteralPath $lock }
+          Write-Host 'Silent installer refused concurrent maintenance before cleanup.'
+          $reinstall = Start-Process -FilePath $file.FullName -ArgumentList "/S /D=$installRoot" -Wait -PassThru
+          if ($reinstall.ExitCode -ne 0) { throw 'NSIS reinstall with custodian precheck failed' }
+          if ((Get-FileHash $helper).Hash -ne $expected) { throw 'Reinstall changed the helper' }
+          & $helper --svc-verify --expected-helper-sha256 $expected
+          if ($LASTEXITCODE -ne 0) { throw 'Native verification after reinstall failed' }
+          $result = [ordered]@{
+            commit = $env:GITHUB_SHA
+            file = $file.Name
+            bytes = $file.Length
+            installerSha256 = (Get-FileHash $file.FullName).Hash
+            helperSha256 = $expected
+            setupSha256 = (Get-FileHash $setup).Hash
+            signature = (Get-AuthenticodeSignature $file.FullName).Status.ToString()
+          }
+          $result | ConvertTo-Json | Tee-Object -FilePath 'packages/desktop/dist/windows-preview.json'
+          Start-Process -FilePath (Join-Path $installRoot 'ZCode Preview.exe') | Out-Null
+          $deadline = [DateTime]::UtcNow.AddMinutes(2)
+          do {
+            $registered = Select-String -Quiet -LiteralPath 'C:\ProgramData\payswap\custodian-diag.log' -Pattern 'custodian:register-ok' -ErrorAction SilentlyContinue
+            if ($registered) { Write-Host 'Installed Preview registered with the protected service.'; break }
+            Start-Sleep -Seconds 2
+          } while ([DateTime]::UtcNow -lt $deadline)
+          if (-not $registered) { throw 'No installed-app registration observed' }
+      - name: Retain only the tested installer and its public digests
+        uses: actions/upload-artifact@v4
+        with:
+          name: payswap-windows-preview-${{ github.sha }}
+          path: |
+            packages/desktop/dist/ZCode Preview-*-win-x64.exe
+            packages/desktop/dist/windows-preview.json
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14

@@ -14,6 +14,16 @@
   !define ZCODE_INSTALLER_IS_ELEVATED_INNER `${UAC_IsInnerInstance}`
 !endif
 
+; 修复原因：旧安装目录及其中的脚本标记不能决定是否执行特权检查。
+; 仅 x64 Preview 从本次构建嵌入成对的 helper 和 manifest，缺少任一文件则构建失败。
+!ifdef PRODUCT_NAME
+  !if "${PRODUCT_NAME}" == "ZCode Preview"
+    !ifdef APP_64
+      !define ZCODE_PAYSWAP_CHECK_SOURCE "${__FILEDIR__}\..\bundled-tools\win32-x64\payswap-broker-peer"
+    !endif
+  !endif
+!endif
+
 !ifndef ZCODE_INSTALL_MANIFEST_NAME
   !define ZCODE_INSTALL_MANIFEST_NAME ".zcode-install-manifest"
 !endif
@@ -245,6 +255,10 @@
   ; 这些宏由打包时的 electron-builder installSection.nsh 补丁按安装顺序调用。
   ; 只有阶段 marker 写入详情和日志，解压文件明细由 NSIS 的 File 命令在 listonly 模式输出。
   !macro customInstallSectionStarted
+    ; customInit 早于目录页，必须对最终路径进行预检且先于卸载旧版本。
+    !ifdef ZCODE_PAYSWAP_CHECK_SOURCE
+      Call ZCodePaySwapCustodianPrecheck
+    !endif
     !insertmacro ZCodeReportInstallerStage "install-started"
   !macroend
 
@@ -347,6 +361,40 @@
       Pop $R1
       Pop $R0
     FunctionEnd
+
+    !ifdef ZCODE_PAYSWAP_CHECK_SOURCE
+      Function ZCodePaySwapCustodianPrecheck
+        Push $R0
+        Push $R1
+        Push $R2
+        StrCpy $R2 "$OUTDIR"
+        StrCpy $R0 "extract"
+        !insertmacro ZCodeReportInstallerStage "payswap-custodian-precheck-started"
+        ClearErrors
+        InitPluginsDir
+        SetOutPath "$PLUGINSDIR\payswap-check\resources\payswap-broker-peer"
+        IfErrors zcodePayswapPrecheckRefused
+        File "${ZCODE_PAYSWAP_CHECK_SOURCE}\payswap-broker-peer-helper.exe"
+        File "${ZCODE_PAYSWAP_CHECK_SOURCE}\manifest.json"
+        IfErrors zcodePayswapPrecheckRefused
+        nsExec::ExecToStack /TIMEOUT=30000 '"$PLUGINSDIR\payswap-check\resources\payswap-broker-peer\payswap-broker-peer-helper.exe" --svc-verify --precheck --install-root "$INSTDIR\."'
+        Pop $R0
+        Pop $R1
+        ; nsExec 也可能返回 error 或 timeout，不能用整数转换把它们当成零。
+        StrCmp $R0 "0" zcodePayswapPrecheckOk
+        zcodePayswapPrecheckRefused:
+          !insertmacro ZCodeReportInstallerStage "payswap-custodian-precheck-refused exit=$R0"
+          MessageBox MB_OK|MB_ICONSTOP "PaySwap could not verify the existing service. Check the installation directory, account and service state. Setup stopped before cleanup." /SD IDOK
+          SetErrorLevel 3
+          Quit
+        zcodePayswapPrecheckOk:
+          SetOutPath "$R2"
+          !insertmacro ZCodeReportInstallerStage "payswap-custodian-precheck-ok"
+          Pop $R2
+          Pop $R1
+          Pop $R0
+      FunctionEnd
+    !endif
 
     ; 修复原因：electron-builder 的 common.nsh 先设置 ShowInstDetails nevershow；
     ; hide 在该模板组合下仍可能留下空白列表且没有可展开入口，因此直接常显阶段详情。

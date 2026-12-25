@@ -115,6 +115,9 @@ function validateSubmission(value: unknown): PayswapProviderSubmission | null {
     "connectedAccountId",
     "providerAccountId",
     "principalId",
+    // J-FIX-20（handoff 2026-12-17 §2）：durable 属主证据必填 —— 缺 workspaceId 的规划
+    // 自本修复起不再落库（执行状态投影据此圈定属主；缺席 = 不可见）。
+    "workspaceId",
     "legId",
     "operationId",
     "authorizationId",
@@ -387,13 +390,20 @@ export function createPayswapDurableOperationReservations(
       }
       return transaction(() => {
         const last = selectLast.get(idempotencyKey) as
-          | { action: string; at_ms: number }
+          | { action: string; at_ms: number; fingerprint: string }
           | undefined;
         if (last !== undefined && last.action !== "release") {
           if (at - last.at_ms < ttlMs) {
             return { status: "held", since: last.at_ms } as const;
           }
-          // 陈旧租约 = 持有者崩溃（或超时未释放）；同键可重新占用。
+          if (last.fingerprint !== fingerprint) {
+            // J-FIX-14（handoff 2026-12-15 §7）：**租约过期本身不授权不同效应的
+            // 竞争占用** —— 陈旧租约的持有者崩溃了，但未决的金融效应仍受保护；
+            // 同指纹（同一计划效应）的恢复重问才可重新占用（下一分支）。
+            return { status: "held", since: last.at_ms } as const;
+          }
+          // 陈旧租约 = 持有者崩溃（或超时未释放）；同指纹（同一计划效应）恢复重问
+          // 重新占用。
           insertRow.run(idempotencyKey, "durable", fingerprint, "reclaim", at);
           return { status: "reclaimed_stale", previousSince: last.at_ms } as const;
         }

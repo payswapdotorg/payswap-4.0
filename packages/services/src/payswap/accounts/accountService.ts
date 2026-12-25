@@ -84,14 +84,31 @@ export interface PayswapAccountCredentialPort {
 export interface PayswapCustodianBridge {
   push(key: string, slot?: string): Promise<void>;
   /** v1.2：host 可选（缺省 api.stripe.com —— 旧 wire 逐字不变）；per-host 路径
-   *  闭集在服务端强制（PayStack = /balance|/transaction|/customer|/dispute）。 */
-  get(path: string, slot?: string, host?: string): Promise<{ status: number; body: string }>;
+   *  闭集在服务端强制（PayStack = /balance|/transaction|/customer|/dispute）。
+   *  J-MVP-2（Fix B）：account 可选（`acct_…` —— Stripe-Account 头；服务端校验
+   *  形状后只进该头，绝不落日志/blob）。 */
+  get(path: string, slot?: string, host?: string, account?: string): Promise<{ status: number; body: string }>;
   /** v1.2 PayPal token 交换代理：URL 闭集在服务端强制（恰两枚官方 token URL）；
    *  Basic 凭据从两个命名槽现读 —— 明文绝不经桌面。应答 {status, body}。
    *  body = 非秘密 form 体（grant_type=client_credentials —— 有界透传）。 */
   post(url: string, userSlot: string, passSlot: string, body: string): Promise<{ status: number; body: string }>;
   /** v1.3 token+data 代理：token 交换 + 数据 GET 服务端完成（access_token 瞬态）。 */
   tokenGet(tokenUrl: string, userSlot: string, passSlot: string, dataUrl: string): Promise<{ status: number; body: string }>;
+  /**
+   * J-MVP-2（Fix B）：Stripe 写面托管 POST —— 恰一枚 URL（服务端闭集：
+   * https://api.stripe.com/v1/checkout/sessions）；Bearer 从命名槽现读（明文
+   * 绝不经桌面）；Idempotency-Key / Stripe-Account 经服务端形状校验后只进对应头。
+   * body = 非秘密 form 体（金额/币种/落地面 —— 有界透传，绝不携带凭据材料）。
+   * 缺席（可选方法）= 该桥版本不提供 Stripe 写面（桌面写 transport 装配时诚实
+   * 拒绝，绝不借道 PayPal post 面）。
+   */
+  stripePost?(input: {
+    readonly path: string;
+    readonly slot: string;
+    readonly account: string | null;
+    readonly idempotencyKey: string;
+    readonly body: string;
+  }): Promise<{ status: number; body: string }>;
   drop(slot?: string): Promise<void>;
   /**
    * v1.4（J-FIX-1，TL handoff 2026-12-13 §4）—— 托管自有凭据权威元数据：push 时

@@ -26,6 +26,9 @@
  * - **派发事实入册**：submit 返回 provider 对象引用时，腿端口把**完整**引用
  *   （canonicalKind + providerObjectId）登记进规划存储 —— P8 读回桥据此定位对象；
  *   崩溃窗口由证据账本兜底（ObjectId 在册）。
+ * - **派发先于动作投递**（handoff 2026-12-21 §2A）：可选的客户动作投递只在派发
+ *   事实入册之后发生；投递故障被容器接住，绝不降级已收悉结局（unknown 会锁死
+ *   读回并诱发第二次资金效果），也绝不丢派发事实。
  * - **adapter 抛出 = unknown**：抛异常前请求可能已送达 provider；绝不当作可重试的
  *   `failed`（那会诱发第二次资金效果）。
  * - 登记表是**进程内参考实现**；生产实现是 durable 规划存储（durableState 专表，
@@ -118,6 +121,15 @@ export function createPayswapPlannedOperationStore(): PayswapPlannedOperationSto
 export interface PayswapProviderLegPortDeps {
   readonly adapter: PayswapProviderAdapter;
   readonly plans: PayswapPlannedOperationStore;
+  /**
+   * P8 Windows TL handoff 2026-12-21 §2A —— 客户动作的**投递半**（可选；生产装配
+   * 传 durable 动作表 put + 受信窗口刷新）。调用时序是法则：仅在派发事实入册
+   * **之后**调用；投递故障（插入失败/通知抛错）被容器接住 —— 绝不追改已收悉结局，
+   * 也绝不丢派发事实（读回恢复半可再提取动作）。
+   */
+  readonly deliverCustomerAction?: (
+    action: import("@zcode/shared/payswap").PayswapCustomerNextAction,
+  ) => void | Promise<void>;
 }
 
 export function createPayswapProviderLegPort(
@@ -153,6 +165,15 @@ export function createPayswapProviderLegPort(
           providerStatus: outcome.providerStatus,
           acknowledgedAt: outcome.acknowledgedAt,
         });
+        // §2A 顺序法则：durable 绑定已成立，才允许可选的动作投递。投递故障被容器
+        // 接住 —— 动作未持久化 ≠ 提交未收悉；结局原样返回，读回半可再恢复动作。
+        if (outcome.customerAction !== undefined && deps.deliverCustomerAction !== undefined) {
+          try {
+            await deps.deliverCustomerAction(outcome.customerAction);
+          } catch {
+            // 动作投递失败不入账本、不改写结局；重启投影/读回恢复可再提取。
+          }
+        }
       }
       return toPayswapExecutionLegOutcome(outcome);
     },

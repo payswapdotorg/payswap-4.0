@@ -30,7 +30,7 @@ const NOW = "2026-12-08T12:00:00.000Z";
 
 function plan(overrides: Partial<PayswapProviderSubmission> = {}): PayswapProviderSubmission {
   return {
-    contractVersion: "5.1.0",
+    contractVersion: "5.2.0",
     operation: "transfers.create",
     provider: "stripe",
     environment: "sandbox",
@@ -149,6 +149,24 @@ describe("P8 §2A — P7 read-back bridge over P8 adapters", () => {
       kind: "unknown",
       note: `${PAYSWAP_READ_BACK_BRIDGE_NOTE_PREFIX}adapter_missing:stripe`,
     });
+  });
+
+  it("keeps an automatic Stripe collection unresolved if dispatch and submission disagree", async () => {
+    const { adapter, readBackCalls } = probeAdapter({ kind: "unknown", note: "unexpected call" });
+    for (const providerObjectId of ["pi_substitution", "cs_other"]) {
+      const evidence = createPayswapExecutionEvidenceLedger();
+      const plans = createPayswapPlannedOperationStore();
+      plans.put(plan({ operation: "collections.create", captureMethod: "automatic" }));
+      seedSubmittedEvidence(evidence, { providerRef: "cs_original" });
+      plans.recordDispatch(KEY, {
+        providerRef: { canonicalKind: "collection", providerObjectId }, providerStatus: "open", acknowledgedAt: NOW,
+      });
+      const bridge = createPayswapProviderReadBackPort({ adapters: registryWith(adapter), plans, evidence });
+      expect(await bridge.readBackLeg({ idempotencyKey: KEY })).toMatchObject({
+        kind: "unknown", note: "p8_readback:checkout_reference_conflict",
+      });
+      expect(readBackCalls).toHaveLength(0);
+    }
   });
 
   it("reads back with the full dispatch ref recorded by the leg port", async () => {
