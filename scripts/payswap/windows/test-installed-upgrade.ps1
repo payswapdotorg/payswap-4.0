@@ -4,6 +4,9 @@ param(
     [Parameter(Mandatory=$true,ParameterSetName='Fresh')][switch]$Fresh,
     [Parameter(Mandatory=$true,ParameterSetName='Upgrade')][string]$ServiceDirectory,
     [Parameter(Mandatory=$true,ParameterSetName='Upgrade')][string]$PreviousDirectory,
+    # 25 December：复现原始收款机状态根目录的旧版权限（安装用户 FullControl + 继承 ProgramData 条目），
+    # 证明安装器预检在清理前拒绝，再证明经审阅的一次性修复放行后续升级。
+    [Parameter(ParameterSetName='Upgrade')][switch]$LegacyStateRootAcl,
     [Parameter(Mandatory=$true,ParameterSetName='Current')][string]$CurrentDirectory,
     [Parameter(Mandatory=$true)][string]$CandidateDirectory
 )
@@ -201,6 +204,33 @@ if (-not $runningUpgrade) {
     Write-Host 'Restricted refused the intermediate setup. Original stopped service, binding and profile preserved.'
 }
 
+# 25 December：原始收款机的状态根目录由更早一代供给 —— 安装用户显式 FullControl 且未阻断继承，
+# 托管复现从未带有它。安装器的自带预检必须在清理前拒绝；经审阅的一次性修复只把这一条降为
+# ReadAndExecute（原生 --svc-install 的受支持形态），其后升级照常进行。
+if ($LegacyStateRootAcl) {
+    $legacy = Get-Acl -LiteralPath $state
+    $legacy.SetAccessRuleProtection($false, $true)
+    $legacy.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new(
+        [Security.Principal.WindowsIdentity]::GetCurrent().User,
+        [Security.AccessControl.FileSystemRights]::FullControl,
+        [Security.AccessControl.AccessControlType]::Allow))
+    Set-Acl -LiteralPath $state -AclObject $legacy
+    $candidateInstaller = Join-Path $candidate.Directory 'ZCode Preview-3.17.2-win-x64.exe'
+    $refused = Start-Process -FilePath $candidateInstaller -ArgumentList "/S /D=$root" -PassThru -Wait
+    if ($refused.ExitCode -ne 3) { throw "Expected the precheck to refuse the unprotected state root, exit $($refused.ExitCode)" }
+    Assert-Digest $peer $previous.Helper
+    Assert-OriginalState
+    Write-Host 'Precheck refused the legacy state-root permission before cleanup.'
+    $repairScript = Join-Path $PSScriptRoot 'repair-state-root-acl.ps1'
+    $repairReport = (& $repairScript -State $state | Out-String).Trim()
+    if ($repairReport -ne 'state-root-acl:nonconform count=1') { throw "Unexpected repair report: $repairReport" }
+    Assert-OriginalState
+    $repairResult = (& $repairScript -State $state -Apply | Out-String).Trim()
+    if ($repairResult -ne 'state-root-acl:repaired') { throw "Unexpected repair result: $repairResult" }
+    Assert-OriginalState
+    Write-Host 'Reviewed repair reduced the installing user to ReadAndExecute. Original service, binding and profile preserved.'
+}
+
 # 不依赖旧桌面是否有预检标记。并发部署必须在旧桌面清理之前被新版安装器拒绝。
 $lock = Join-Path $state 'svc-bin\setup.lock'
 $held = [IO.File]::Open($lock, 'CreateNew', 'ReadWrite', 'None')
@@ -239,5 +269,10 @@ Assert-Digest $marker $markerHash
 $policyAfter = (& powershell.exe -NoProfile -NonInteractive -Command 'Get-ExecutionPolicy') -join ','
 if ($policyAfter -ne $policyBefore) { throw 'Parent execution policy changed' }
 Write-Host 'Native recovery and verification passed under Restricted. Binding and profile marker preserved.'
+if ($LegacyStateRootAcl) {
+    $conform = (& (Join-Path $PSScriptRoot 'repair-state-root-acl.ps1') -State $state | Out-String).Trim()
+    if ($conform -ne 'state-root-acl:conform') { throw "State-root permission regressed after the upgrade: $conform" }
+    Write-Host 'State-root permission conforms after the upgrade.'
+}
 
 Confirm-NewRegistration

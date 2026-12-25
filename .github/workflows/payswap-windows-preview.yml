@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scenario: [installed-upgrade, installed-fresh, installed-current]
+        scenario: [installed-upgrade, installed-fresh, installed-current, installed-repair]
     if: github.event_name == 'push' && contains(github.event.head_commit.message, '[windows-upgrade]')
     runs-on: windows-latest
     timeout-minutes: 12
@@ -23,14 +23,14 @@ jobs:
         with:
           persist-credentials: false
       - uses: actions/download-artifact@v4
-        if: matrix.scenario == 'installed-upgrade'
+        if: matrix.scenario == 'installed-upgrade' || matrix.scenario == 'installed-repair'
         with:
           name: payswap-windows-preview-4e9690111a4a1f580f9b03986f63ae1dbc0e6161
           run-id: 50673848643
           github-token: ${{ github.token }}
           path: ${{ runner.temp }}/service-preview
       - uses: actions/download-artifact@v4
-        if: matrix.scenario == 'installed-upgrade'
+        if: matrix.scenario == 'installed-upgrade' || matrix.scenario == 'installed-repair'
         with:
           name: payswap-windows-preview-79a8dfc3891dcf4deefacd3447197bd2a19e9957
           run-id: 50851247853
@@ -64,6 +64,11 @@ jobs:
         shell: pwsh
         run: |
           ./scripts/payswap/windows/test-installed-upgrade.ps1 -ServiceDirectory "$env:RUNNER_TEMP\service-preview" -PreviousDirectory "$env:RUNNER_TEMP\previous-preview" -CandidateDirectory "$env:RUNNER_TEMP\candidate-preview"
+      - name: Reproduce the original PC's legacy state-root permission, prove the refusal and the reviewed repair
+        if: matrix.scenario == 'installed-repair'
+        shell: pwsh
+        run: |
+          ./scripts/payswap/windows/test-installed-upgrade.ps1 -LegacyStateRootAcl -ServiceDirectory "$env:RUNNER_TEMP\service-preview" -PreviousDirectory "$env:RUNNER_TEMP\previous-preview" -CandidateDirectory "$env:RUNNER_TEMP\candidate-preview"
   custodian-upgrade:
     if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[windows-preview]')
     runs-on: windows-latest
