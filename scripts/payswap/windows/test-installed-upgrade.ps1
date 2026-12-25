@@ -204,17 +204,30 @@ if (-not $runningUpgrade) {
     Write-Host 'Restricted refused the intermediate setup. Original stopped service, binding and profile preserved.'
 }
 
-# 25 December：原始收款机的状态根目录由更早一代供给 —— 安装用户显式 FullControl 且未阻断继承，
-# 托管复现从未带有它。安装器的自带预检必须在清理前拒绝；经审阅的一次性修复只把这一条降为
-# ReadAndExecute（原生 --svc-install 的受支持形态），其后升级照常进行。
+# 25 December：原始收款机的状态根目录没有任何显式条目 —— 全部继承自 C:\ProgramData，其中含安装用户
+# 的 FullControl（它是文件夹所有者）。托管复现从未带有它。安装器的自带预检必须在清理前拒绝；经审阅的
+# 一次性修复把它重建为原生 --svc-install 的受支持形态（阻断继承；SYSTEM/Administrators 完全控制；
+# 安装用户仅此文件夹 ReadAndExecute），其后升级照常进行。
 if ($LegacyStateRootAcl) {
+    $installingUser = [Security.Principal.WindowsIdentity]::GetCurrent().User
+    $sidType = [Security.Principal.SecurityIdentifier]
+    $stateParent = Split-Path $state -Parent
+    # 清空显式条目并恢复继承，再把一条可继承的安装用户 FullControl 放到父目录：
+    # 状态根目录得到的因此是**继承**条目（显式条目数为 0），与原始收款机一致。
     $legacy = Get-Acl -LiteralPath $state
-    $legacy.SetAccessRuleProtection($false, $true)
-    $legacy.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new(
-        [Security.Principal.WindowsIdentity]::GetCurrent().User,
-        [Security.AccessControl.FileSystemRights]::FullControl,
-        [Security.AccessControl.AccessControlType]::Allow))
+    foreach ($group in @($legacy.GetAccessRules($true, $false, $sidType) | Group-Object { $_.IdentityReference.Value })) {
+        $legacy.PurgeAccessRules([Security.Principal.SecurityIdentifier]::new($group.Name))
+    }
+    $legacy.SetAccessRuleProtection($false, $false)
     Set-Acl -LiteralPath $state -AclObject $legacy
+    $parentAcl = Get-Acl -LiteralPath $stateParent
+    $parentAcl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new(
+        $installingUser,
+        [Security.AccessControl.FileSystemRights]::FullControl,
+        [Security.AccessControl.InheritanceFlags]::ContainerInherit -bor [Security.AccessControl.InheritanceFlags]::ObjectInherit,
+        [Security.AccessControl.PropagationFlags]::None,
+        [Security.AccessControl.AccessControlType]::Allow))
+    Set-Acl -LiteralPath $stateParent -AclObject $parentAcl
     $candidateInstaller = Join-Path $candidate.Directory 'ZCode Preview-3.17.2-win-x64.exe'
     $refused = Start-Process -FilePath $candidateInstaller -ArgumentList "/S /D=$root" -PassThru -Wait
     if ($refused.ExitCode -ne 3) { throw "Expected the precheck to refuse the unprotected state root, exit $($refused.ExitCode)" }
@@ -223,12 +236,12 @@ if ($LegacyStateRootAcl) {
     Write-Host 'Precheck refused the legacy state-root permission before cleanup.'
     $repairScript = Join-Path $PSScriptRoot 'repair-state-root-acl.ps1'
     $repairReport = (& $repairScript -State $state | Out-String).Trim()
-    if ($repairReport -ne 'state-root-acl:nonconform count=1') { throw "Unexpected repair report: $repairReport" }
+    if ($repairReport -notmatch '^state-root-acl:nonconform count=[1-9]\d* foreign=0 deny=0 explicit=0 protected=False$') { throw "Unexpected repair report: $repairReport" }
     Assert-OriginalState
     $repairResult = (& $repairScript -State $state -Apply | Out-String).Trim()
-    if ($repairResult -ne 'state-root-acl:repaired') { throw "Unexpected repair result: $repairResult" }
+    if ($repairResult -notmatch '^state-root-acl:repaired count=[1-9]\d* foreign=0 deny=0 explicit=0 protected=False$') { throw "Unexpected repair result: $repairResult" }
     Assert-OriginalState
-    Write-Host 'Reviewed repair reduced the installing user to ReadAndExecute. Original service, binding and profile preserved.'
+    Write-Host ('Reviewed repair restored the supported state-root permission (' + $repairResult + '). Original service, binding and profile preserved.')
 }
 
 # 不依赖旧桌面是否有预检标记。并发部署必须在旧桌面清理之前被新版安装器拒绝。
