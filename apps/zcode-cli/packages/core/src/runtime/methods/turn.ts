@@ -67,6 +67,7 @@ import {
 import type { RegularTurnLoopState } from "./turn-loop-state.js";
 import { finishOutputTokenRecovery } from "./turn-output-token-continuation.js";
 import { recordTurnUsageFact } from "./usage-observability.js";
+import { emitModelStreamingEvent } from "./model-streaming-event.js";
 import { persistStableForkCompletionBoundary } from "./stable-fork-boundary.js";
 import {
   closeGoalStateChangeReminderDeferral,
@@ -627,6 +628,21 @@ export async function executeTurnCommand(
               },
               turnTraceContext,
             );
+            // The conversation view is built from events, not from the message table. Deliver the
+            // guidance as the same three text events a model reply produces, carrying its message.
+            for (const kind of ["text_start", "text_delta", "text_end"] as const) {
+              await emitModelStreamingEvent.call(
+                this,
+                {
+                  kind,
+                  delta: kind === "text_delta" ? payswapGuidance : "",
+                  done: false,
+                  assistantMessageId: guidanceMessageId,
+                },
+                turnTraceContext,
+                events,
+              );
+            }
           }
           if (activeTurn) activeTurn.steerable = false;
           turnMachine = new TurnMachineImpl(turnMachine.complete(response, "success"));

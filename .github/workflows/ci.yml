@@ -64,6 +64,9 @@ jobs:
       - name: Verify New Task payment tool admission
         run: pnpm --filter @zcode/core exec vitest run tests/payswap-payment-tools.test.ts
 
+      - name: Verify the PaySwap-off guidance reaches the conversation view
+        run: pnpm --filter @zcode/bootstrap exec vitest run tests/payswap-off-guidance-projection.test.ts
+
       - name: Payswap plugin package tests
         run: pnpm --filter @zcode/payswap-plugin run test
 

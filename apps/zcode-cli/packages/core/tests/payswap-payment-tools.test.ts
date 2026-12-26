@@ -111,5 +111,16 @@ describe("New Task financial tools", () => {
         .join("");
     expect(text("user")).toContain("Create a $25 payment request");
     expect(text("assistant")).toContain("Financial workspace");
+
+    // The conversation view is built from events, not from the message table. The guidance must
+    // arrive as the same three text events a model reply produces, carrying its assistant message.
+    const stream = result.events
+      .filter((event) => event.type === "model_streaming")
+      .map((event) => event.payload as { kind?: string; delta: string; assistantMessageId?: string })
+      .filter((payload) => payload.kind === "text_start" || payload.kind === "text_delta" || payload.kind === "text_end");
+    expect(stream.map((payload) => payload.kind)).toEqual(["text_start", "text_delta", "text_end"]);
+    expect(stream[1].delta).toContain("Financial workspace");
+    const guidanceMessage = store.savedMessages.find((message) => message.role === "assistant");
+    for (const payload of stream) expect(payload.assistantMessageId).toBe(guidanceMessage?.id);
   });
 });
