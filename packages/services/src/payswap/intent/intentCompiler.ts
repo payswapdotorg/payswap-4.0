@@ -361,11 +361,24 @@ export function compilePayswapIntent(input: PayswapIntentCompileInput): PayswapI
   }
   const operationEvidence = record.operations.find((op) => op.operation === effectiveOperation);
   if (operationEvidence === undefined) {
+    // First Windows MVP (2026-12-26): a refused nomination names the operations the
+    // sender's record does evidence — operation ids only, never credential material. On
+    // the installed build the refusal named none, so the model dropped the nomination
+    // and compiled a read-half intent that cannot execute (§4 mapping v1).
+    const evidenced = record.operations
+      .filter((op) => op.status !== "unavailable")
+      .map((op) => op.operation)
+      .sort();
+    const evidencedNote =
+      evidenced.length > 0
+        ? ` Operations evidenced by this connection's capability record: ${evidenced.join(", ")}.`
+        : "";
     return refused(
       "intent_operation_unsupported",
-      nominated !== undefined
+      (nominated !== undefined
         ? `Nominated operation '${effectiveOperation}' is not evidenced by the sender capability record for connection '${record.connectionId}' (unknown = unsupported; user nominations never override provider evidence).`
-        : `kind '${draft.kind}' maps to operation '${effectiveOperation}' (mapping v1), which is not evidenced by the sender capability record for connection '${record.connectionId}' (unknown = unsupported).`,
+        : `kind '${draft.kind}' maps to operation '${effectiveOperation}' (mapping v1), which is not evidenced by the sender capability record for connection '${record.connectionId}' (unknown = unsupported).`) +
+        evidencedNote,
     );
   }
 

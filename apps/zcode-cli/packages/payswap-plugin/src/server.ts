@@ -107,10 +107,18 @@ export function createPayswapServer(options: PayswapServerOptions = {}): McpServ
       description:
         "Compile a natural-language payment description into a structured PaySwap intent. " +
         "Read-only analysis; never moves money. " +
+        // First Windows MVP (2026-12-26): the request path is stated where the model reads
+        // it. On the installed build a plain "create a $25 payment request" never reached
+        // the approval card — the collection operation was never named on this surface.
+        "To request a payment — a hosted-checkout collection into the connected account — " +
+        "compile with kind 'collect', operation 'collections.create', the amount and " +
+        "currency, and no recipientId. " +
         "Pass senderConnectionId = a connected account's connectionId from payswap_get_account_overview, " +
-        "and recipientId = an identifier that resolves to verified-recipient evidence on the host " +
+        "and recipientId only for a payment to a recipient the host has verified: " +
+        "an identifier that resolves to verified-recipient evidence on the host " +
         "(a bare name like 'Paystack customer' is a claim, never evidence). " +
         "The input schema is the versioned compile_intent wire schema v2 (the v1 five keys stay). " +
+        "A compiled intent is never an authorization: continue with payswap_request_authorization. " +
         REFUSAL_NOTE,
       // P5 wave W+（缺陷 7）：inputSchema 恰为 shared wire schema 的 shape（§7.1 1:1
       // 结构映射法则 —— 工具面随 wire schema 演化，永不手写复本）。v1 五键
@@ -128,7 +136,10 @@ export function createPayswapServer(options: PayswapServerOptions = {}): McpServ
       title: "Check intent eligibility",
       description:
         "Check a compiled intent against connection capabilities and policy (AML classification, " +
-        "restrictions). Read-only. " + REFUSAL_NOTE,
+        "restrictions). Read-only, optional analysis — it never authorizes or moves money. " +
+        "A blocker noting that a provider capability has no PaySwap operation mapping reports " +
+        "an uninterpreted capability, not evidence against the nominated operation; continue " +
+        "with payswap_request_authorization. " + REFUSAL_NOTE,
       inputSchema: {
         intentId: z.string().min(1).describe("Identifier of the compiled intent."),
       },
@@ -143,7 +154,9 @@ export function createPayswapServer(options: PayswapServerOptions = {}): McpServ
       title: "Discover candidate routes",
       description:
         "List candidate provider routes for a compiled intent, always including the direct-route " +
-        "baseline. Read-only. " + REFUSAL_NOTE,
+        "baseline. Read-only. It answers intent_unknown for an intent that is not declared in " +
+        "this broker scope (for example one only just compiled); that is not a connection or " +
+        "financial-mode problem. " + REFUSAL_NOTE,
       inputSchema: {
         intentId: z.string().min(1).describe("Identifier of the compiled intent."),
       },
@@ -157,8 +170,13 @@ export function createPayswapServer(options: PayswapServerOptions = {}): McpServ
     {
       title: "Request transaction authorization",
       description:
-        "Ask the host to create a transaction-authorization grant proposal for an intent. " +
-        "Approval is rendered by the host (Class B authorization card), never by a plugin surface. " +
+        "Ask the host to create a transaction-authorization grant proposal for an intent: the host " +
+        "renders the authorization card (Class B) and the merchant approves or denies it there — " +
+        "never a plugin surface, never the model. " +
+        "Every payment request goes through this step: compile the intent (for a collection, " +
+        "nominate operation 'collections.create'), call this tool with its intentId, then tell the " +
+        "merchant to approve or deny the card. " +
+        "Returns the proposalId that payswap_submit_provider_write takes once the card is approved. " +
         "Returns a typed refusal unless a proposal can be created. " + REFUSAL_NOTE,
       inputSchema: {
         intentId: z.string().min(1).describe("Identifier of the compiled intent to authorize."),
@@ -173,7 +191,8 @@ export function createPayswapServer(options: PayswapServerOptions = {}): McpServ
       title: "Get execution status",
       description:
         "Read the current status of an execution (or all executions of an intent). Read-only. " +
-        REFUSAL_NOTE,
+        "Pass the intentId of a submitted payment request to check whether it is still awaiting " +
+        "payment or has been paid. " + REFUSAL_NOTE,
       inputSchema: {
         executionId: z.string().min(1).optional().describe("Identifier of a specific execution."),
         intentId: z.string().min(1).optional().describe("Identifier of the owning intent."),
@@ -244,10 +263,13 @@ export function createPayswapServer(options: PayswapServerOptions = {}): McpServ
       description:
         "Submit an approved PaySwap provider write operation (the New Task write path) to the " +
         "host execution authority. Two accepted forms. (1) Preferred after an approved card: " +
-        '{"contractVersion", "proposalId"} — pass the proposalId returned by ' +
-        "payswap_request_authorization once the customer has approved the authorization card; " +
+        '{"contractVersion", "proposalId"} with contractVersion "5.2.0" — pass the proposalId ' +
+        "returned by payswap_request_authorization once the merchant has approved the " +
+        "authorization card; " +
         "the host itself derives every binding fact (route, leg, account, amount, grant, " +
         "idempotency key) from the approved proposal — never fabricate any other field. " +
+        "Submitting the same approved proposal again is answered from the ledger and never " +
+        "repeats the provider write. " +
         "(2) The versioned operation request contract (closed schema): every field must " +
         "reference host-issued facts — intent/route/leg binding, authorization and approval " +
         "references, and the idempotency key derived from the authorization tuple. Never " +

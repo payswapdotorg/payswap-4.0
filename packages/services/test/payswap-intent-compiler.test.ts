@@ -420,6 +420,10 @@ describe("payswap intent compiler (P4 wave 4) — the draft-vs-evidence law", ()
     if (unmappedSend.kind === "refused") {
       expect(unmappedSend.refused.code).toBe("intent_operation_unsupported");
       expect(unmappedSend.refused.message).toMatch(/mapping v1/i);
+      // First Windows MVP (2026-12-26): both refusal arms name the evidenced operations.
+      for (const entry of payoutsOnly.operations.filter((op) => op.status !== "unavailable")) {
+        expect(unmappedSend.refused.message).toContain(entry.operation);
+      }
     }
   });
 

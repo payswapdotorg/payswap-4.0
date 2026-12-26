@@ -489,6 +489,13 @@ eligibilityQuery}` | `{kind:"clarification", requests[]}` | typed 拒绝。
   rail 不在 sender 能力记录的证据内 —— **用户 rail 偏好永不压过 provider 证据**，
   P4 验收逐字）、`intent_operation_unsupported`（draft 显式提名的 operation 不在
   sender 能力记录的证据内）。拒绝消息零凭据材料。
+- **可发现性（First Windows MVP，2026-12-26）**：compile wire schema v2 的每个字段
+  带 description（kind 闭集；托管收款提名 `collections.create`；自收款不带
+  recipientId），且 `intent_operation_unsupported` 的两条拒绝臂都列出 sender 能力
+  记录已证据的 operation id（仅操作名 —— 零凭据材料）。安装应用实测（`62494a59`）：
+  裸字段名 + 不列证据操作的拒绝，使模型的提名被弃、intent 落到 read-half 操作
+  （`directOperationDecision` 的腿逐字携带 `intent.operation`）而永不触达授权卡。
+  法则 3/4 不变 —— 提名仍须有证据，映射 v1 不动；拒绝只是如实说出证据里有谁。
 - **intent 形状**：doc 06 §2.1 `FinancialIntent` 的 P4 子集 —— intentId 由 host
   分配（UUIDv7；编译器不产 id 就不产 intent）；principal 来自 broker 已解析的
   会话（模型陈述永不是 principal）；sender 只携带 connected-account 引用 +

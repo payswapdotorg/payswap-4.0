@@ -489,6 +489,49 @@ describe("one record satisfies both laws (I23/I24) — the write half rides the 
     expect(gate(record)).toEqual({ kind: "permitted" });
   });
 
+  it("first Windows MVP (2026-12-26) — a refused nomination names the evidenced operations, and the named collection compiles: a merchant's payment request reaches collections.create without an engineered draft", async () => {
+    // Installed build `62494a59`, GLM-5.3-Flash, plain "Create a $25 payment request":
+    // the model nominated `create_payment_request`, the refusal named no operation, the
+    // nomination was dropped and the intent compiled to the read-half operation — which
+    // cannot execute. No approval card was ever raised.
+    const record = recordOf(await evidenced());
+    if (record === null) throw new Error("record missing");
+    const request = (operation: string) =>
+      compilePayswapIntent({
+        draft: {
+          description: "Create a $25 payment request using my Stripe account.",
+          kind: "collect",
+          amount: "25.00",
+          currency: "USD",
+          senderConnectionId: "conn-1",
+          operation,
+          purpose: { code: PURPOSE },
+        },
+        intentId: INTENT_ID,
+        principalId: "principal-1",
+        senderCapabilityRecord: record,
+        recipientEvidence: null,
+        now: NOW,
+      });
+    const guess = request("create_payment_request");
+    expect(guess.kind).toBe("refused");
+    if (guess.kind !== "refused") return;
+    expect(guess.refused.code).toBe("intent_operation_unsupported");
+    const evidencedOperations = record.operations
+      .filter((op) => op.status !== "unavailable")
+      .map((op) => op.operation);
+    expect(evidencedOperations).toContain("collections.create");
+    // The refusal is where the model learns which operations this account can run.
+    for (const operation of evidencedOperations) expect(guess.refused.message).toContain(operation);
+    // Operation ids only — the provider account never reaches a refusal message.
+    expect(guess.refused.message).not.toContain("acct_1");
+
+    // The operation the refusal names is the draft that executes.
+    const corrected = request("collections.create");
+    expect(corrected.kind).toBe("intent");
+    if (corrected.kind === "intent") expect(corrected.intent.operation).toBe("collections.create");
+  });
+
   it("the read half is unchanged — the same record still carries the read operations from capability flags", async () => {
     const record = recordOf(await evidenced());
     if (record === null) throw new Error("record missing");
