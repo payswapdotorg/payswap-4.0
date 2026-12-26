@@ -19,6 +19,7 @@ import {
   payswapCustomerActionCardPayloadSchema,
   type PayswapCustomerActionCardPayload,
 } from "@zcode/shared/payswap-customer-action-desktop";
+import { setPaymentHistorySession } from "./paymentHistoryAccess.js";
 import { Button } from "@/components/ui/button.js";
 import { useOptionalPlatform } from "@/hooks/usePlatform.js";
 import { useZCodeIntl } from "@/i18n/IntlProvider.js";
@@ -50,6 +51,7 @@ export function PayswapCustomerActionHost(): React.ReactNode {
     // 只接受最新一轮主框架裁决；窗口切换或撤销时旧响应不得恢复支付入口。
     const refresh = async () => {
       const current = ++generation;
+      setPaymentHistorySession(null);
       setBanners(new Map());
       try {
         const result = await platform.payswapListCustomerActions?.();
@@ -61,6 +63,9 @@ export function PayswapCustomerActionHost(): React.ReactNode {
           const parsed = payswapCustomerActionCardPayloadSchema.safeParse(raw);
           if (parsed.success) next.set(parsed.data.actionId, parsed.data);
         }
+        if ("ok" in result && result.ok === true && "financialSessionId" in result) {
+          setPaymentHistorySession(result.financialSessionId);
+        }
         setBanners(next);
       } catch {
         // 主进程不可用时保持清空。
@@ -68,7 +73,7 @@ export function PayswapCustomerActionHost(): React.ReactNode {
     };
     const unsubscribe = platform.onPayswapCustomerAction?.(() => { void refresh(); });
     void refresh();
-    return () => { generation++; unsubscribe?.(); };
+    return () => { generation++; setPaymentHistorySession(null); unsubscribe?.(); };
   }, [platform]);
 
   useEffect(() => {
@@ -119,8 +124,10 @@ export function PayswapCustomerActionHost(): React.ReactNode {
 
   if (banners.size === 0) return null;
   return (
-    <div className="pointer-events-none fixed bottom-4 right-4 z-40 flex w-[380px] flex-col gap-2">
-      {[...banners.values()].map((payload) => (
+    <div className="flex shrink-0 flex-col gap-2">
+      {[...banners.values()].sort((a, b) =>
+        Number(b.status === "awaiting_payment") - Number(a.status === "awaiting_payment"),
+      ).map((payload) => (
         <PayswapCustomerActionBanner
           key={payload.actionId}
           payload={payload}

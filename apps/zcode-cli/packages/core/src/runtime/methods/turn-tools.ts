@@ -1,3 +1,4 @@
+import { getTurnTools } from "./turn-tool-visibility.js";
 import type { ToolSearchExecutionContext } from "@zcode/contracts";
 import { createPartId, TurnMachineImpl } from "../deps.js";
 import type {
@@ -49,6 +50,14 @@ export async function executeToolCallsForModelStep(
   const model = state.model;
   if (!model) {
     throw new Error("Model-backed tool execution requires the loop Model");
+  }
+  // 先校验整个批次，拒绝模型自行构造或混入的普通工具调用。
+  if (state.paymentTurn || options.toolCalls.some((call) => call.name.startsWith("mcp__plugin_payswap_gateway__"))) {
+    state.paymentTurn = true;
+    const allowed = new Set(getTurnTools(this, state).map((tool) => tool.name));
+    if (options.toolCalls.some((call) => !allowed.has(call.name))) {
+      throw new Error("PaySwap can only use its verified payment tools. Reply in chat to clarify the request.");
+    }
   }
   const coreToolCalls: ToolCall[] = options.toolCalls.map((tc) => ({
     id: tc.id as ToolCallId,

@@ -1556,7 +1556,8 @@ const enUS: Record<string, string> = {
   "payswap.card.stripeFee": "Stripe processing fee",
   "payswap.card.unquoted": "Not quoted",
   "payswap.card.expires": "Approval expires",
-  "payswap.card.nextStep": "Share the single-use Stripe Checkout link with the payer. The payer enters their test card on Stripe’s page. Stripe captures the payment automatically.",
+  "payswap.card.nextStep":
+    "Approve only one new request. If asked to continue, submit the approved request in this task. Use Copy payment link on the request card. For a retry, check the existing payment first.",
   "payswap.card.fees": "Max fees",
   "payswap.customerAction.awaitingTitle": "Payment request created",
   "payswap.customerAction.awaitingBody": "Awaiting payment — the customer can pay now via the hosted checkout. PaySwap confirms the payment by reading the provider directly; this banner updates only after verified settlement.",
@@ -1582,7 +1583,7 @@ const enUS: Record<string, string> = {
   "payswap.customerAction.linkOpenFailed": "Could not open the checkout. Nothing was sent to the customer.",
   "settings.payswap.title": "Payment connections",
   "payswap.connections.description":
-    "Connect payment provider accounts for financial workspaces. Secrets are wrapped by the OS keychain and never leave this device's main process.",
+    "Enable PaySwap under Settings → Plugins → PaySwap → Advanced details → Configuration. Turn on Financial workspace and save. Connect a Stripe test account here. Keep keys out of chat.",
   "payswap.connections.unavailable": "Payment connections are available in the desktop app.",
   "payswap.connections.providerLabel": "Provider",
   "payswap.connections.provider.stripe": "Stripe",

@@ -158,6 +158,7 @@ export class AgentRuntime {
   private sessionId: SessionId;
   private turnNumber: number;
   private config: AgentRuntimeConfig;
+  readonly readPayswapActive: AgentRuntimeDeps["readPayswapActive"];
   private appVersion: string;
   private permissionService: PermissionService;
   private permissionBroker: PermissionBrokerPort;
@@ -317,6 +318,7 @@ export class AgentRuntime {
     this.eventStore = deps.eventStore;
     this.sessionStore = deps.sessionStore;
     this.rootTraceContext = deps.traceContext ?? createRootTraceContext({ sessionId });
+    this.readPayswapActive = deps.readPayswapActive;
     this.appVersion = deps.appVersion ?? "0.0.0";
     this.logger = deps.logger?.child({
       ...traceContextToLogContext(this.rootTraceContext),

@@ -8,6 +8,7 @@ import {
   createNodeToolArtifactStore,
 } from "@zcode/adapters/storage";
 import { createNodeLoggerFactory } from "@zcode/adapters/logging";
+import { isPayswapFinancialModeActive } from "@zcode/shared/payswap";
 import { createConfig, resolvePath } from "@zcode/adapters/config";
 import {
   createNodeExecutionAdapter,
@@ -925,6 +926,10 @@ export async function createZCodeApp(options: ZCodeAppOptions): Promise<ZCodeApp
       currentSelection: () => getRuntime().getSessionModelSelection(),
     });
     runtime = new AgentRuntime(sessionId, runtimeConfig, {
+      readPayswapActive: () => {
+        const { config } = createConfig({ env: options.env, workingDirectory });
+        return isPayswapFinancialModeActive(config.plugins ?? {});
+      },
       ...(options.readSubagentRuntimeConfig
         ? {
             loadAgentDefinitions: async (input) => {

@@ -1,3 +1,4 @@
+import { isPayswapGatewayTool, requireFinancialAccess } from "@zcode/shared/payswap-customer-action-desktop";
 import type { AgentRuntimeInternal } from "../internal.js";
 import {
   AUTOMATION_MUTATION_TOOL_NAMES,
@@ -12,7 +13,17 @@ export function getTurnTools(runtime: AgentRuntimeInternal, state: RegularTurnLo
   const disallowed = buildTurnDisallowedTools(state);
   if (state.automationCreateLimitReached) return [];
   const tools = runtime.getTools(state.model);
-  return disallowed ? tools.filter((tool) => !disallowed.has(tool.name)) : tools;
+  const allowed = disallowed ? tools.filter((tool) => !disallowed.has(tool.name)) : tools;
+  if (!state.paymentTurn) return allowed;
+  requireFinancialAccess(runtime.readPayswapActive);
+  // 没有通用搜索、文件、Shell、浏览器或带倒计时的问答工具。只暴露实际网关。
+  const gateway = allowed.filter((tool) =>
+    isPayswapGatewayTool(tool.name, runtime.registry.getMetadata(tool.name)?.mcpPresentation),
+  );
+  if (!gateway.length) {
+    throw new Error("PaySwap gateway unavailable. Check Payment connections, quit other Preview instances and reopen this task. No payment was submitted by this step.");
+  }
+  return gateway;
 }
 
 function buildTurnDisallowedTools(state: RegularTurnLoopState): Set<string> | null {

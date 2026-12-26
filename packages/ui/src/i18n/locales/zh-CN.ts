@@ -1441,11 +1441,12 @@ const zhCN: Record<string, string> = {
   "payswap.card.stripeFee": "Stripe 处理费",
   "payswap.card.unquoted": "尚未报价",
   "payswap.card.expires": "授权到期时间",
-  "payswap.card.nextStep": "将一次性 Stripe Checkout 链接发给付款人。付款人在 Stripe 托管页面输入测试卡信息后，Stripe 将自动扣款。",
+  "payswap.card.nextStep":
+    "仅批准一笔新请求。如需继续，请在本任务中提交已批准的请求。使用请求卡片上的复制付款链接。重试前请先检查原付款状态。",
   "payswap.card.fees": "费用上限",
   "settings.payswap.title": "支付连接",
   "payswap.connections.description":
-    "为金融工作区连接支付服务商账户。密钥由系统钥匙串保护，永不离开本机主进程。",
+    "前往设置 → 插件 → PaySwap → 高级详情 → 配置，启用 PaySwap 和金融工作区并保存。在此连接 Stripe 测试账户。不要在对话中输入密钥。",
   "payswap.connections.unavailable": "支付连接仅在桌面应用中可用。",
   "payswap.connections.providerLabel": "服务商",
   "payswap.connections.provider.stripe": "Stripe",

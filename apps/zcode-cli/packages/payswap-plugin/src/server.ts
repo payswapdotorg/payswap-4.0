@@ -46,6 +46,9 @@ import { renderPanelHtml } from "./panels.ts";
  */
 
 const REFUSAL_NOTE =
+  "Use only PaySwap for payments. For missing details ask in plain text and wait for the user. " +
+  "Never print or construct URLs, keys or provider identifiers. Direct the merchant to Copy payment link on the PaySwap card. " +
+  "After the merchant approves, submit only the same approved proposal. Never create another proposal to retry. " +
   "Answers come from the authenticated host broker when the financial workspace is armed; otherwise a typed refusal is returned.";
 
 export interface PayswapServerOptions {

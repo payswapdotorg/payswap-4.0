@@ -93,7 +93,7 @@ export function PayswapAuthorizationCardHost(): React.ReactNode {
 
   if (cards.size === 0) return null;
   return (
-    <div className="pointer-events-none fixed bottom-4 right-4 z-50 flex max-h-[90vh] w-[380px] max-w-[95vw] flex-col gap-2 overflow-y-auto">
+    <div className="flex shrink-0 flex-col gap-2">
       {[...cards.values()].map(({ payload }) => (
         <PayswapAuthorizationCard key={payload.proposalId} payload={payload} onResolve={resolve} />
       ))}

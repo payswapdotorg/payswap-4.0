@@ -1,5 +1,28 @@
 # New Task payment journeys on Windows
 
+### After Preview 3 — safe merchant walkthrough
+
+Keep GLM-5.4 frozen. Start with the shipped model picker and the merchant's authorised
+GLM-5.3-Flash plan. Use a single Preview and never reopen a settled payment for testing.
+
+1. Turn the plugin off, then try “Create a $25 payment request using my Stripe account.”
+   Repeat with the plugin enabled and Financial workspace off. Expect setup directions
+   before dispatch. No credential search, file, shell, browser or payment tool may run.
+   Check a regular non-financial New Task still works.
+2. With consent, payment tasks use only the PaySwap gateway. Clarifications must wait for
+   an explicit response. No timed default, model reply or setting can approve a payment.
+   The host must still verify the original card, principal, plan, expiry and replay controls.
+3. Exercise a streamed answer, a reopened task and a reloaded window. An assistant-written
+   payment link must never be usable. Only the verified banner can copy or open a link.
+   Mask provider references. On revocation hide prior payment answers and tool details in
+   the conversation without modifying the ledger. Restore only with fresh consent.
+4. At narrow and normal window heights check that the approval and receipt controls are
+   reachable, scroll when needed and leave the composer usable. Follow the opt-in directions
+   from Payment connections. Check denied, expired, failed-copy and two equal-value cases.
+5. Use one separately authorised new sandbox request for the phone check below. Verify a
+   normal tray exit, the signed-out return page and one receipt after both restarts. Run
+   through first-use setup on a genuinely clean profile separately. Never wipe a profile.
+
 > **First build.** Use the [first Windows MVP decision](../p0/10-roadmap.md#first-windows-mvp) and the [blocker procedure](00-takeover.md#when-progress-stops). Choose one eligible path. Prove the shared safeguards and that path through payment, reconciliation and restart. Refunds, payouts, additional providers and combined scenarios below guide full P8 work after delivery.
 
 Procedures for [the P8 decision](../p0/10-roadmap.md#p8--unified-psp-operations-workspace-and-money-movement-control-surface). See [takeover](00-takeover.md) for setup and evidence, [provider matrix](provider-matrix.md) for endpoint constraints and [examples](../customer-journeys.md) for customer roles. This file translates the 18 December 2026 Stripe investigation and provider research into reproducible engineering tasks.

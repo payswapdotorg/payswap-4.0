@@ -1,3 +1,5 @@
+import { modelMessageContentToText } from "@zcode/contracts";
+import { isPaymentRequest, isPaymentContinuation, requireFinancialAccess } from "@zcode/shared/payswap-customer-action-desktop";
 import { beginLocalTurnPreparation, type LocalTtftDetail } from "@zcode/contracts";
 import { runtimeInputMetadata } from "../../agent/runtime-input-presentation.js";
 import { refreshWorkspaceTrustAdmission } from "./mcp.js";
@@ -166,6 +168,19 @@ export async function executeTurnCommand(
   const turnId = startReservation?.turnId ?? createTurnId();
   const queryId = options?.queryId ?? (options?.inputId as QueryId | undefined) ?? createQueryId();
   const displayInput = options?.displayInput ?? input;
+  let paymentTurn = isPaymentRequest(displayInput) || isPaymentRequest(input);
+  if (!paymentTurn && isPaymentContinuation(displayInput)) {
+    // 追问仍属上一笔付款。跳过同一串确认消息，遇到其它真实任务即停止。
+    const entries = this.messageHistory.borrowReadOnlyRuntimeEntries();
+    for (let i = entries.length - 1; i >= 0; i--) {
+      const entry = entries[i];
+      if (!entry || entry.kind === "attachment" || entry.message.role !== "user") continue;
+      const text = modelMessageContentToText(entry.message.content);
+      if (text.trimStart().startsWith("<system-reminder>")) continue;
+      paymentTurn = isPaymentRequest(text);
+      if (paymentTurn || !isPaymentContinuation(text)) break;
+    }
+  }
   const inputOrigin = telemetryInputOrigin(options?.intent, options?.traceContext?.attributes);
   const baseTurnTraceContext =
     startReservation?.traceContext ??
@@ -563,8 +578,10 @@ export async function executeTurnCommand(
       }
 
       try {
+        // 不允许插件关闭或撤销授权时把支付请求交给普通助手查找密钥。
+        if (paymentTurn) requireFinancialAccess(this.readPayswapActive);
         phaseStartedAt = startTurnPhase("user_prompt_hooks");
-        const userPromptHookResult: HookRunResult = options?.skipUserPromptSubmitHooks
+        const userPromptHookResult: HookRunResult = paymentTurn || options?.skipUserPromptSubmitHooks
           ? { additionalContexts: [] }
           : await this.runUserPromptSubmitHooks(
               input,
@@ -825,6 +842,7 @@ export async function executeTurnCommand(
         );
         loopState = {
           activeTurn,
+          paymentTurn,
           ...(options?.automationId ? { automationId: options.automationId } : {}),
           // 闲时派发轮的身份进入 loop state，供工具执行边界 deny OffPeakCreate。
           ...(options?.offPeakTaskId ? { offPeakTaskId: options.offPeakTaskId } : {}),

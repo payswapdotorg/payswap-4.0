@@ -2313,7 +2313,7 @@ app.whenReady().then(async () => {
     return [{ id, sessionId: paymentSessions.get(id) ?? null,
       workspaces: windowWorkspaceMap.get(win.id) ?? new Set<string>() }];
   });
-  const owners = createPaymentWindows(paymentWindows, (workspaceId) => {
+  const canShowPaymentWorkspace = (workspaceId: string) => {
     if (!payswapFinancialMode().active) return false;
     try {
       const gate = payswapConnectionsInstallation.runtime.durableState.store.resolveProtectedDataState({
@@ -2323,7 +2323,8 @@ app.whenReady().then(async () => {
     } catch {
       return false;
     }
-  },
+  };
+  const owners = createPaymentWindows(paymentWindows, canShowPaymentWorkspace,
     PAYSWAP_LOCAL_DESKTOP_PRINCIPAL_ID,
     (id) => payswapApprovalRegistration.host.invalidateProposal(id),
     refreshPaymentWindows,
@@ -2344,6 +2345,19 @@ app.whenReady().then(async () => {
     const hex = createHash("sha256").update(`payswap-receipt:${idempotencyKey}`).digest("hex").slice(0, 32);
     return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`;
   }
+  // 设置也可能被另一窗口修改。只在授权状态改变时广播失效，不轮询账本。
+  let lastConsent = false;
+  const consentTimer = setInterval(() => {
+    if (paymentSessions.size === 0) return;
+    let active = false;
+    try { active = payswapFinancialMode().active; } catch { /* fail closed */ }
+    if (active === lastConsent) return;
+    lastConsent = active;
+    refreshPaymentWindows();
+  }, 1000);
+  consentTimer.unref();
+  app.once("will-quit", () => clearInterval(consentTimer));
+
   function actionsFor(event: Electron.IpcMainInvokeEvent) {
     const sender = event.sender;
     if (sender.isDestroyed() || !event.senderFrame || event.senderFrame !== sender.mainFrame ||
@@ -2365,7 +2379,12 @@ app.whenReady().then(async () => {
   ipcMain.handle(PAYSWAP_DESKTOP_CUSTOMER_ACTION_LIST_CHANNEL, (event) => {
     try {
       const payloads = actionsFor(event).map(({ openUrl: _privateUrl, ...card }) => card);
-      return { ok: true, payloads };
+      const owner = event.senderFrame && !event.sender.isDestroyed() && event.senderFrame === event.sender.mainFrame
+        ? paymentWindows().find((win) => win.id === event.sender.id)
+        : undefined;
+      const financialSessionId = owner && owner.workspaces.size > 0 &&
+        [...owner.workspaces].every(canShowPaymentWorkspace) ? owner.sessionId : null;
+      return { ok: true, payloads, financialSessionId };
     } catch {
       return { ok: false, payloads: [] };
     }
