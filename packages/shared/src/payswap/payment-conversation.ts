@@ -1,9 +1,10 @@
 
 /** Payment routing and presentation. Actual write authority stays in the desktop broker. */
 const PROVIDER = /\b(?:payswap|stripe|paypal|paystack)\b/i;
-const OPERATION = /\b(?:create|make|generate|collect|charge|take|bill|paid|pay|send|check|show|view|get|list|find|request|issue|refund|submit|accept|receive|transfer|withdraw|cancel|verify|reconcile|retrieve|share|copy|open|using|my|our|me|which|how much)\b/i;
+const MONEY_BODY = "[$€£₵₦]\\s*\\d|\\b(?:usd|eur|gbp|ghs|ngn)\\s*\\d|\\d\\s*(?:usd|eur|gbp|ghs|ngn|dollars?|cedis?|euros?|pounds?)\\b";
+const MONEY = new RegExp(`(?:${MONEY_BODY})`, "i");
+const PERSON = /\b(?:customers?|clients?|buyers?|payers?|patients?|tenants?|guests?|them|him|her)\b/i;
 const PAYMENT = /\b(?:payments?|payment links?|checkout links?|checkout sessions?|payouts?|refunds?|deposits?|invoices?|transactions?|balances?|charges?|receipts?)\b/i;
-const MONEY = /(?:[$€£₵₦]\s*\d|\b(?:usd|eur|gbp|ghs|ngn)\s*\d|\d\s*(?:usd|eur|gbp|ghs|ngn|dollars?|cedis?|euros?|pounds?)\b)/i;
 const GATEWAY = "mcp__plugin_payswap_gateway__";
 const OPERATIONS = new Set([
   "payswap_compile_intent", "payswap_check_eligibility", "payswap_discover_routes",
@@ -11,34 +12,85 @@ const OPERATIONS = new Set([
   "payswap_get_control_surface", "payswap_submit_provider_write",
 ]);
 
+// A merchant's request and a developer's request about payment software share most of their words.
+// What separates them is evidence: money that moves, a payment status, setup, or the merchant's own
+// payment account. A request that carries engineering context is ordinary development unless an
+// amount moves to a person or a phrase can only mean money.
+const CORE_PHRASE = /\b(?:payment (?:links?|requests?)|checkout links?|checkout sessions?|pay me|pay by card|get paid|approved (?:the )?card)\b/i;
+const MONEY_PHRASE = /\b(?:hosted checkout|pay (?:with|using) (?:a )?card|(?:customer|client|buyer)s? paid|been paid|accept(?:ing)? (?:card |online |mobile )?payments?|take (?:card )?payments?|receive payments?|collect (?:a |the )?deposit|lien de paiement|encaisser|demande de paiement)\b/i;
+const TAKINGS = /\b(?:how much|what)\b[^.!?\n]{0,30}\b(?:money|revenue|takings|income|earnings)\b/i;
+const STATUS = /\b(?:did|has|have|was|were|is)\b[^.!?\n]{0,60}?\b(?:(?:pay|pays|paying)(?! attention)|paid|settle[ds]?|refund(?:ed|s)?|fail(?:ed|s)?|gone through|come through|arrived)\b/i;
+const SETUP = /\b(?:set ?up|connect|configure|config|add|link|enable|install|onboard)\b[^.!?\n]{0,20}\b(?:payswap|stripe|paypal|paystack|payments?|my (?:stripe|paypal|paystack) account)\b/i;
+const DETERMINER = "(?:a|an|the|my|our|this|that|these|those|another|one|two|new|full|partial|last|recent|latest|final|test|small)";
+// A verb of movement or issue followed by its money object: "send an invoice", "take a card payment".
+const ACTION = new RegExp(
+  `\\b(?:create|make|generate|collect|send|issue|raise|request|take|accept|process|refund|withdraw|payout)\\b(?:\\s+(?:me|us))?\\s+${DETERMINER}\\b[^.!?\\n]{0,25}?\\b(?:payments?|payment links?|checkout|payouts?|refunds?|receipts?|deposits?|invoices?)\\b`,
+  "i",
+);
+// A verb of movement with nothing but an amount: "Collect $25".
+const AMOUNT = new RegExp(`\\b(?:collect|charge|request|take|process|refund|send|withdraw|deposit|transfer|pay|bill|invoice)\\b[^.!?\\n]{0,15}?(?:${MONEY_BODY})`, "i");
+// "Charge" also means battery, accusation and responsibility: only an operation on a charge counts.
+const CHARGE = new RegExp(`\\b(?:refund|dispute|reverse|void|cancel|charge)\\b\\s+${DETERMINER}\\b[^.!?\\n]{0,25}?\\bcharges?\\b`, "i");
+const ACCOUNT_READ = /\b(?:show|list|check|get|view|find|see|read|export|pull|display)\b[^.!?\n]{0,40}\b(?:my|our|recent|latest|last|today'?s|this (?:week|month)|all|the|any|pending|unsettled|upcoming)\b[^.!?\n]{0,20}\b(?:payments?|transactions?|payouts?|refunds?|invoices?|receipts?|activity|sales|earnings|takings|disputes?)\b/i;
+const MY_MONEY = /\b(?:my|our)\b[^.!?\n]{0,20}\b(?:balance|payouts?|refunds?|invoices?|receipts?|transactions|payments?|earnings|takings|deposits)\b/i;
+const MY_CREDENTIALS = /\b(?:my|our)\b[^.!?\n]{0,30}\b(?:credentials?|secret keys?|api keys?|keys|secrets?)\b/i;
+const PROVIDER_OBJECT = /\b(?:balance|account|payouts?|refunds?|transactions?|payments?|invoices?|checkout|receipts?|charges?|dashboard|keys?|secrets?|credentials|activity|sales|takings|earnings|fees?)\b/i;
+const MONEY_PARTY = /\b(?:owe[sd]?|need|customer|client|payer|merchant|link|bill|card)\b/i;
+// Terms of software work. With these present a request stays ordinary unless money moves to a person.
+const CODE_WORDS = "api|sdk|webhooks?|endpoints?|integration|integrate|code|coding|functions?|classes|methods?|typescript|javascript|python|java|golang|rust|ruby|php|node|react|vue|angular|svelte|next\\.js|django|rails|laravel|spring|bugs?|errors?|debug|refactor|implement|deploy|compile|schema|migration|databases?|sql|orm|components?|modules?|library|packages?|npm|pip|repo|git|unit tests?|testing|templates?|ui|css|html|http|simulation|calculation|logging|callbacks?|regex|json|xml|yaml|docker|backend|frontend|login|authentication|validation|handler|controller|router|tables?|ssh|gpg|pgp";
+// The artefacts of payment software: a form, a page, a service, a paid plan.
+const SOFTWARE_WORDS = "(?:payment|payments|checkout|refund|refunds|invoice|invoices|billing|payout|card|paid|free|trial)\\s+(?:forms?|pages?|dialogs?|modals?|screens?|components?|templates?|buttons?|flows?|handlers?|validation|fields?|ui|layout|logic|steps?|polic(?:y|ies)|terms|wording|text|copy|email|gateway|services?|system|status|intent|plans?|tiers?|version|account)";
+const ENGINEERING = new RegExp(`\\b(?:${CODE_WORDS}|${SOFTWARE_WORDS})\\b`, "i");
+const CHINESE = /收款|付款链接|查询余额|发起支付|批准付款|支付请求|给客户退款|开发票/i;
+
 export function isPaymentRequest(input: string): boolean {
   const text = input.normalize("NFKC");
-  return (
-    (PROVIDER.test(text) && (OPERATION.test(text) || PAYMENT.test(text) || MONEY.test(text) ||
-      /\b(?:credentials?|keys?|accounts?|secrets?|checkout|activity)\b/i.test(text))) ||
-    (OPERATION.test(text) && (PAYMENT.test(text) || MONEY.test(text))) ||
-    (MONEY.test(text) && /\b(?:owe[sd]?|need|customer|client|payer|merchant|link|bill|card)\b/i.test(text)) ||
-    /\b(?:pay me|pay by card|customer paid|client paid|been paid|has (?:he|she|the payer) paid|collect (?:a |the )?deposit)\b/i.test(text) ||
-    /\b(?:payment (?:link|request)|checkout link|approved (?:the )?card|lien de paiement|encaisser|demande de paiement)\b/i.test(text) ||
-    /收款链接|付款链接|创建收款|查询余额|发起支付|批准付款|支付请求/i.test(text) ||
-    text.includes(GATEWAY)
-  );
+  // A payment request is a short instruction. Long pasted text is a document about payments.
+  if (text.length > 1500) return false;
+  if (text.includes(GATEWAY) || CHINESE.test(text)) return true;
+  if (ENGINEERING.test(text)) {
+    return (MONEY.test(text) && PERSON.test(text)) || CORE_PHRASE.test(text) ||
+      (PROVIDER.test(text) && MY_CREDENTIALS.test(text));
+  }
+  if (CORE_PHRASE.test(text) || MONEY_PHRASE.test(text) || TAKINGS.test(text) || STATUS.test(text) ||
+      SETUP.test(text) || ACTION.test(text) || AMOUNT.test(text) || CHARGE.test(text) || ACCOUNT_READ.test(text) ||
+      MY_MONEY.test(text) || MY_CREDENTIALS.test(text) || /\bbalance\s*[?.!]*$/i.test(text.trim()) ||
+      (MONEY.test(text) && MONEY_PARTY.test(text)) ||
+      (PROVIDER.test(text) && (/\b(?:my|our)\b/i.test(text) || PROVIDER_OBJECT.test(text)))) {
+    return true;
+  }
+  return false;
 }
+
+const CONFIRMATION = /^(?:(?:yes|ok(?:ay)?|approved?|i approved(?: (?:the )?(?:card|it|that))?|denied?|i deny|submit|send|do it|proceed|continue|try again|retry|go ahead|check again|no|cancel|confirm|use|oui|please proceed|same one|that one|status|open it|copy it)\b|继续|确认|提交|同意)/i;
+const BARE_ANSWER = /^(?:usd|gbp|eur|ghs|ngn|automatic|stripe|card|[0-9.,]+)\s*[.!\s]*$/i;
+const ORDINARY_TASK = /\b(?:email|e-mail|mail|files?|documents?|docs?|spreadsheets?|sheets?|images?|pictures?|photos?|slides?|meetings?|calendar|reminders?|remind|search|google|browse|launch|delete|rename|write|draft|compose|translate|summarise|summarize|explain|haiku)\b/i;
 
 export function isPaymentContinuation(input: string): boolean {
-  return /^(?:(?:yes|ok(?:ay)?|approved?|i approved|submit|send|do it|proceed|continue|try again|retry|go ahead|check again|no|cancel|confirm|use|oui|please proceed|same one|that one|status|open it|copy it)\b|继续|确认|提交|同意)/i.test(input.trim()) ||
-    MONEY.test(input) || /^(?:usd|gbp|eur|ghs|ngn|automatic|stripe|card|[0-9.]+)[.!\s]*$/i.test(input.trim());
+  const text = input.trim();
+  // A continuation answers the gateway's own question in a few words. A new task in the same chat,
+  // even one that starts with "send" or "status", keeps the ordinary tools.
+  return text.length <= 80 && (CONFIRMATION.test(text) || MONEY.test(text) || BARE_ANSWER.test(text)) &&
+    !ENGINEERING.test(text) && !ORDINARY_TASK.test(text);
 }
 
-export function requireFinancialAccess(read: (() => boolean) | undefined): void {
+/** What a merchant is told when PaySwap cannot take a payment task. It carries no account data. */
+export const PAYSWAP_SETUP_GUIDANCE =
+  "PaySwap is turned off, so I can't handle a payment request here. To enable it: Settings → Plugins → PaySwap → Advanced details → Configuration, switch Financial workspace on and save. Then connect Stripe in Settings → Payment connections and ask again. Never paste keys in chat.";
+
+/** The setup guidance when PaySwap cannot take a payment task, or undefined when it can. */
+export function financialAccessGuidance(read: (() => boolean) | undefined): string | undefined {
   try {
-    if (read?.() === true) return;
+    if (read?.() === true) return undefined;
   } catch {
     // 读取失败与未授权相同，绝不回退到通用工具或透出配置。
   }
-  throw new Error(
-    "PaySwap unavailable. Enable PaySwap and Financial workspace in Settings → Plugins → PaySwap → Advanced details → Configuration. Save, then connect Stripe in Payment connections. Never paste keys in chat.",
-  );
+  return PAYSWAP_SETUP_GUIDANCE;
+}
+
+export function requireFinancialAccess(read: (() => boolean) | undefined): void {
+  const guidance = financialAccessGuidance(read);
+  if (guidance !== undefined) throw new Error(guidance);
 }
 
 export function isPayswapGatewayTool(
@@ -97,6 +149,8 @@ export function projectPaymentHistory<T extends { kind: string }>(rows: readonly
       // 工具详情、推理与流式片段都可能泄露账号或半截链接。
       if (row.kind !== "assistantText") return;
       if (!active) {
+        // The setup guidance is what a merchant needs while PaySwap is off, and it holds no account data.
+        if (row.text === PAYSWAP_SETUP_GUIDANCE) { visible.push(raw); return; }
         if (!hidden.has(id)) visible.push({ ...raw, text: HIDDEN });
         hidden.add(id);
         return;
@@ -113,3 +167,15 @@ export function projectPaymentHistory<T extends { kind: string }>(rows: readonly
   });
   return visible;
 }
+
+/**
+ * Standing rule for every main-agent context, present whether or not PaySwap is enabled. The
+ * classifier above decides which turns are confined to the gateway; this covers the phrasings it
+ * cannot see, so a payment request is still answered without a credential hunt or an invented link.
+ */
+export const PAYSWAP_PAYMENT_CONDUCT = [
+  "PaySwap payment conduct. Taking a payment, requesting money, issuing a refund or payout, reading the balance or activity of a payment account, and obtaining a payment provider's credentials are payment tasks.",
+  "Handle a payment task only with the PaySwap tools. When they are not available, do not search files, environment variables or the web for payment credentials, do not construct a payment or checkout link, and do not move money through another service.",
+  "Say that PaySwap must be enabled under Settings → Plugins → PaySwap → Advanced details → Configuration, and that a provider key is entered only in Settings → Payment connections, never in chat.",
+  "Building or changing payment software is an ordinary development task.",
+].join(" ");

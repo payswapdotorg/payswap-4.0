@@ -1,7 +1,11 @@
-
 import { describe, expect, it } from "vitest";
+import { createSessionId } from "@zcode/contracts";
 import { getTurnTools } from "../src/runtime/methods/turn-tool-visibility.js";
 import { executeToolCallsForModelStep } from "../src/runtime/methods/turn-tools.js";
+import { createContextBuilderFromSnapshot } from "../src/runtime/methods/context.js";
+import { createTestAgentRuntime } from "./test-agent-runtime.js";
+import { createTestSessionEventStore } from "./test-event-store.js";
+import { createTestModelFactory } from "./test-runtime-model.js";
 
 const toolName = "payswap_get_account_overview";
 const gateway = "mcp__plugin_payswap_gateway__" + toolName;
@@ -43,5 +47,56 @@ describe("New Task financial tools", () => {
       const batch = { toolCalls: [{ name: gateway }, { name }] } as unknown as Parameters<typeof executeToolCallsForModelStep>[1];
       await expect(executeToolCallsForModelStep.call(runtime, state, batch)).rejects.toThrow(/verified payment tools/);
     }
+  });
+
+  it("carries the standing payment conduct rule in every main-agent context, enabled or not", () => {
+    const runtime = {
+      config: {},
+      skillLoadOutcome: { skills: [], diagnostics: [], totalDiscovered: 0 },
+      registry: {},
+      getTools: () => [],
+    } as unknown as Parameters<typeof createContextBuilderFromSnapshot>[0];
+    const snapshot = {
+      workingDirectory: ".",
+      currentDate: "2026-12-26",
+      envInfo: { cwd: ".", platform: "win32", shell: "powershell", osVersion: "test", nodeVersion: "test" },
+    } as unknown as Parameters<typeof createContextBuilderFromSnapshot>[1];
+    for (const active of [true, false]) {
+      runtime.readPayswapActive = () => active;
+      const built = createContextBuilderFromSnapshot.call(runtime, snapshot).build();
+      const system = built.systemMessages.filter((message) => message.role === "system").map((message) => String(message.content)).join("\n");
+      expect(system.match(/PaySwap payment conduct/g)).toHaveLength(1);
+      expect(system).toContain("do not search files, environment variables or the web for payment credentials");
+      expect(built.sections.find((section) => section.source === "payswap_payment_conduct")?.cacheHint).toBe("stable");
+    }
+  });
+
+  it("with PaySwap off a payment task ends with setup guidance and never reaches the model", async () => {
+    const requests: string[] = [];
+    const runtime = createTestAgentRuntime(
+      createSessionId("payswap-off-guidance"),
+      { titleGeneration: { enabled: false }, workingDirectory: "/workspace/project" },
+      {
+        eventStore: createTestSessionEventStore(),
+        readPayswapActive: () => false,
+        modelFactory: createTestModelFactory({
+          maxOutputTokens: 64_000,
+          properties: { contextWindow: 128_000 },
+          async generateText(_request, observation) {
+            requests.push("model");
+            return {
+              finishReason: "stop",
+              model: observation.model,
+              text: "done",
+              usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+            };
+          },
+        }),
+      },
+    );
+    const result = await runtime.executeTurn("Create a $25 payment request using my Stripe account.");
+    expect(requests).toHaveLength(0);
+    expect(JSON.stringify(result)).toContain("Financial workspace");
+    expect(JSON.stringify(result)).not.toMatch(/Turn execution failed|error/i);
   });
 });

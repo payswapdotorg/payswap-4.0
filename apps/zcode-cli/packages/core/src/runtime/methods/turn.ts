@@ -1,5 +1,5 @@
 import { modelMessageContentToText } from "@zcode/contracts";
-import { isPaymentRequest, isPaymentContinuation, requireFinancialAccess } from "@zcode/shared/payswap-customer-action-desktop";
+import { isPaymentRequest, isPaymentContinuation, financialAccessGuidance } from "@zcode/shared/payswap-customer-action-desktop";
 import { beginLocalTurnPreparation, type LocalTtftDetail } from "@zcode/contracts";
 import { runtimeInputMetadata } from "../../agent/runtime-input-presentation.js";
 import { refreshWorkspaceTrustAdmission } from "./mcp.js";
@@ -578,12 +578,15 @@ export async function executeTurnCommand(
       }
 
       try {
-        // 不允许插件关闭或撤销授权时把支付请求交给普通助手查找密钥。
-        if (paymentTurn) requireFinancialAccess(this.readPayswapActive);
+        // 不允许插件关闭或撤销授权时把支付请求交给普通助手查找密钥。PaySwap 未开启时以开启说明
+        // 结束本轮：不调用模型、不运行任何工具，也不把它呈现为一次故障。
+        const payswapGuidance = paymentTurn ? financialAccessGuidance(this.readPayswapActive) : undefined;
         phaseStartedAt = startTurnPhase("user_prompt_hooks");
-        const userPromptHookResult: HookRunResult = paymentTurn || options?.skipUserPromptSubmitHooks
-          ? { additionalContexts: [] }
-          : await this.runUserPromptSubmitHooks(
+        const userPromptHookResult: HookRunResult = payswapGuidance
+          ? { additionalContexts: [], preventContinuation: true, stopReason: payswapGuidance }
+          : paymentTurn || options?.skipUserPromptSubmitHooks
+            ? { additionalContexts: [] }
+            : await this.runUserPromptSubmitHooks(
               input,
               attachments,
               turnTraceContext,

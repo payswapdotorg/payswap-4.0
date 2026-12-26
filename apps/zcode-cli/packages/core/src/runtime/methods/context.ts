@@ -1,5 +1,6 @@
 import { join } from "node:path";
 
+import { PAYSWAP_PAYMENT_CONDUCT } from "@zcode/shared/payswap-customer-action-desktop";
 import {
   traceContextToLogContext,
   createContextBuilder,
@@ -119,6 +120,22 @@ export async function getSkillCatalog(
   };
 }
 
+/**
+ * Adds the standing PaySwap payment conduct rule to a main-agent context. It rides in every turn,
+ * including when PaySwap is disabled, so a payment request the deterministic classifier does not
+ * confine is still answered without a credential hunt or an invented link.
+ */
+function addPayswapPaymentConduct(builder: ContextBuilder): ContextBuilder {
+  return builder.addSection({
+    name: "PaySwap payment conduct",
+    source: "payswap_payment_conduct",
+    injectionTarget: "system",
+    cacheHint: "stable",
+    content: PAYSWAP_PAYMENT_CONDUCT,
+    preview: PAYSWAP_PAYMENT_CONDUCT.slice(0, 100),
+  });
+}
+
 export function createContextBuilderFromSnapshot(
   this: AgentRuntimeInternal,
   snapshot: ContextSourceSnapshot,
@@ -172,7 +189,9 @@ export function createContextBuilderFromSnapshot(
     guidanceToolNames: this.getTools(options.model).map((tool) => tool.name),
   };
 
-  return createContextBuilder(contextConfig).setToolRegistry(this.registry);
+  // The payment conduct rule is present whether or not PaySwap is enabled: it covers the phrasings
+  // the deterministic classifier cannot confine.
+  return addPayswapPaymentConduct(createContextBuilder(contextConfig).setToolRegistry(this.registry));
 }
 
 export async function loadProjectMemoryRoot(
