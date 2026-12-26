@@ -237,6 +237,11 @@ Start Plan 的模型目录仍由 `billing/balance` 与 `client/configs.builtinMo
 已持久化的小写 `glm-5.4` 选择不在冻结迁移表内（Todo112 §4），不会被改写；选择按精确且区分大小写
 匹配，解析为 `model-not-found`。
 
+2026-12-26 追记：登记后规范大小写 `GLM-5.4` 在本客户端的同一套餐端点仍只返回空的 `start`、
+`finish-step`、`finish` 流，原因未查明；同一账号在更新的客户端上可正常应答。产品负责人决定冻结
+GLM-5.4 的接入与排查：登记保留不动，上述验收场景暂缓，待产品负责人明确重新开启后再继续。
+首次 Windows MVP 的验收改用 GLM-5.3-Flash（Z.ai 个人套餐 GLM Coding Pro）完成。
+
 ## Signed-out Preview
 
 When a user opens either Start Plan entry before logging in, the settings panel
