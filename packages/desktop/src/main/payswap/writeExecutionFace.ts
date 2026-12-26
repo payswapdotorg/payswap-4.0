@@ -59,6 +59,7 @@ import {
   planPayswapWrite,
 } from "@zcode/shared/payswap";
 import type { PayswapOperationId, PayswapPspProvider } from "@zcode/shared/payswap";
+import { waitForCheckoutCard } from "./waitForCheckoutCard.js";
 import { resolveTransactionForReversal } from "./transactionBinding.js";
 import {
   intentBindingOf,
@@ -181,6 +182,11 @@ export function createPayswapProviderWriteFace(deps: {
       throw new Error(
         "payswap provider write: the resolved principal does not own the desktop connection store",
       );
+    }
+    if (deps.windowChannel && isPayswapProposalContinuationRequest(incoming)) {
+      const card = await waitForCheckoutCard(incoming.proposalId, context, deps.windowChannel, () => deps.writeExecution.approvalProposals());
+      if (card === "closed") return refusal("approval_denied", "The original checkout approval was declined, expired or is unavailable. Stop here.");
+      if (card === "pending") return { kind: "approval_required", message: "Waiting for the original card. After approval, continue the same proposal in this task. Do not retry automatically." };
     }
     const durableState = deps.durableState();
     const nowIso = now();

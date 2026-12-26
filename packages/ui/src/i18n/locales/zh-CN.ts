@@ -1442,9 +1442,13 @@ const zhCN: Record<string, string> = {
   "payswap.card.unquoted": "尚未报价",
   "payswap.card.expires": "授权到期时间",
   "payswap.card.nextStep":
-    "仅批准一笔新请求。如需继续，请在本任务中提交已批准的请求。使用请求卡片上的复制付款链接。重试前请先检查原付款状态。",
+    "仅批准一笔新 Stripe 测试请求。客户支付后 Stripe 将自动扣款。请使用复制付款链接分享。重试前请先检查原付款状态。",
   "payswap.card.fees": "费用上限",
   "settings.payswap.title": "支付连接",
+  "payswap.connections.serviceIssue":
+    "Windows 支付服务不可用。请从托盘退出 ZCode Preview，按照 Windows 设置指南安装或验证服务，再打开 Preview 连接。请保留现有付款数据。",
+  "payswap.connections.registrationIssue":
+    "Windows 拒绝了支付服务注册。从托盘退出所有 ZCode Preview 实例，再启动一个已安装的 Preview。如果问题仍然存在，请核对服务与已安装的版本。请保留现有连接。",
   "payswap.connections.description":
     "前往设置 → 插件 → PaySwap → 高级详情 → 配置，启用 PaySwap 和金融工作区并保存。在此连接 Stripe 测试账户。不要在对话中输入密钥。",
   "payswap.connections.unavailable": "支付连接仅在桌面应用中可用。",

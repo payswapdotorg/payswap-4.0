@@ -11,6 +11,10 @@ GLM-5.3-Flash plan. Use a single Preview and never reopen a settled payment for 
    Check a regular non-financial New Task still works.
 2. With consent, payment tasks use only the PaySwap gateway. Clarifications must wait for
    an explicit response. No timed default, model reply or setting can approve a payment.
+   For a Stripe test checkout, keep the same submission open briefly while the card is
+   pending. Only a real click on that card can approve. Timeout leaves it pending without a
+   write. Denial, expiry or loss of window ownership must never submit. After a later approval,
+   continue the same proposal in the same task. Never use a replacement to recover a timeout.
    The host must still verify the original card, principal, plan, expiry and replay controls.
 3. Exercise a streamed answer, a reopened task and a reloaded window. An assistant-written
    payment link must never be usable. Only the verified banner can copy or open a link.
@@ -122,6 +126,53 @@ Exit 0 means the supplied facts agree, 1 means invalid input or inconsistent loc
 ### Fresh Windows x64 setup
 
 Use the [P8 register](../p0/10-roadmap.md#live-delivery-status--single-authoritative-register) to select the successful **PaySwap Windows preview** run at the reviewed code revision. Check the artifact digest, commit, installer size, SHA-256 and signing status against the job output and `windows-preview.json`. This is an unsigned sandbox candidate. Public pre-releases 1 and 2 predate the fixes. The delivered build is pre-release [`v3.17.2-p8-mvp-preview.3`](https://github.com/payswapdotorg/payswap-4.0/releases/tag/v3.17.2-p8-mvp-preview.3), tagged on `e9dea3c9`; a merchant downloads it from there and checks the installer's SHA-256 against the register before running.
+
+#### First use for a merchant
+
+1. Install the verified Windows x64 build. If Preview opens, quit **ZCode Preview** from
+   its tray icon. Leave any separate ZCode app alone. Keep the same Windows account.
+   If this PC already has a custodian, a payment profile or an earlier Preview, **stop here**
+   and follow the in-place instructions below. Do not uninstall or clear payment history.
+2. Only for a genuinely new installation, open Windows PowerShell as administrator under
+   the installing account. Get the **helper** SHA-256 from the matching build record.
+   Run these commands in that window. They do not change the script execution policy.
+
+```powershell
+$ErrorActionPreference = 'Stop'
+$root = Read-Host 'Installed ZCode Preview directory'
+$helper = Join-Path $root 'resources\payswap-broker-peer\payswap-broker-peer-helper.exe'
+$image = Join-Path $root 'ZCode Preview.exe'
+$expected = (Read-Host 'Published helper SHA-256 for this build').Trim()
+if (Get-Process 'ZCode Preview' -ErrorAction SilentlyContinue) { throw 'Quit Preview first' }
+if ((Get-Service PayswapCustodianSvc -ErrorAction SilentlyContinue) -or (Test-Path 'C:\ProgramData\payswap')) { throw 'Existing payment installation. Use in-place maintenance.' }
+if (-not (Test-Path -LiteralPath $image -PathType Leaf)) { throw 'Wrong Preview directory' }
+if ($expected -notmatch '^[a-f0-9]{64}$' -or (Get-FileHash -LiteralPath $helper -Algorithm SHA256).Hash -ne $expected) { throw 'Unexpected helper' }
+& $helper --svc-install --image $image
+if ($LASTEXITCODE -ne 0) { throw 'Service installation failed. Do not reinstall over a partial setup.' }
+& $helper --svc-verify --expected-helper-sha256 $expected
+if ($LASTEXITCODE -ne 0) { throw 'Service verification failed' }
+Get-Service PayswapCustodianSvc
+```
+
+3. Require **Running**. Launch Preview normally and sign in. In **Settings → Model
+   settings** connect an authorised plan. The Preview 3 walkthrough used GLM-5.3-Flash
+   on Z.ai GLM Coding Pro. Select it at the bottom of New Task and check an ordinary reply.
+4. In **Settings → Plugins** enable PaySwap. Open **PaySwap → Advanced details →
+   Configuration**, turn on **Financial workspace**, then **Save configuration**. Use
+   **Settings → Payment connections → Stripe** to connect a dedicated test account.
+   If registration fails, quit all Preview processes through their tray menus, reopen one
+   installed Preview and verify the service if it still fails. Never put a key into chat.
+5. Ask “Which Stripe account am I using? Show my balance and recent payments.”
+   Verify the masked merchant and test mode before requesting a new collection.
+   For an authorised test only, ask “Create a $25 payment request using my Stripe account.”
+   Check amount, fees and expiry on the card before approving. Use **Copy payment link**
+   on the matching card. A missing link, interrupted tool or delayed answer is a reason to
+   check the original request first. Use **Check payment** to refresh the receipt.
+   If the original card is still awaiting a decision, approve or deny that card. If approved
+   after the wait, ask to continue the same approved request in that task.
+6. To stop using PaySwap, finish reconciliation, disconnect the test account in Payment
+   connections and turn Financial workspace off. Quit from the Preview tray. Keep any
+   existing service and records intact until their specific removal is authorised.
 
 **Payment already demonstrated.** The [original Windows run](https://github.com/payswapdotorg/payswap-4.0/pull/201#issuecomment-7892925869) on `962310ae` reached a single USD 25 test collection, verified capture and a durable receipt across two restarts. The [correction](https://github.com/payswapdotorg/payswap-4.0/pull/201#issuecomment-7894288288) confirms a same-PC browser profile and manual shutdown. Keep that case closed. Never resubmit it. The [26 December journey](../p0/10-roadmap.md#first-windows-mvp) on `e9dea3c9` ran the signed-in steps from a plain request, with tray Quit and no duplicate writes; its payer was again a browser on the same PC. A payment from a separate device is still open.
 

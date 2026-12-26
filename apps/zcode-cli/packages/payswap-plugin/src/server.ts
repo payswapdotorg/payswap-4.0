@@ -48,7 +48,7 @@ import { renderPanelHtml } from "./panels.ts";
 const REFUSAL_NOTE =
   "Use only PaySwap for payments. For missing details ask in plain text and wait for the user. " +
   "Never print or construct URLs, keys or provider identifiers. Direct the merchant to Copy payment link on the PaySwap card. " +
-  "After the merchant approves, submit only the same approved proposal. Never create another proposal to retry. " +
+  "Use only the same proposal to finish a request. Never create another proposal to retry. " +
   "Answers come from the authenticated host broker when the financial workspace is armed; otherwise a typed refusal is returned.";
 
 export interface PayswapServerOptions {
@@ -178,8 +178,9 @@ export function createPayswapServer(options: PayswapServerOptions = {}): McpServ
         "never a plugin surface, never the model. " +
         "Every payment request goes through this step: compile the intent (for a collection, " +
         "nominate operation 'collections.create'), call this tool with its intentId, then tell the " +
-        "merchant to approve or deny the card. " +
-        "Returns the proposalId that payswap_submit_provider_write takes once the card is approved. " +
+        "merchant to approve or deny the card. For a requested Stripe test collection, call " +
+        "payswap_submit_provider_write with this exact proposalId in this turn. It waits for the card. " +
+        "If the merchant asked only for a preview or draft, stop before submission. " +
         "Returns a typed refusal unless a proposal can be created. " + REFUSAL_NOTE,
       inputSchema: {
         intentId: z.string().min(1).describe("Identifier of the compiled intent to authorize."),
@@ -265,10 +266,11 @@ export function createPayswapServer(options: PayswapServerOptions = {}): McpServ
       title: "Submit a provider write operation",
       description:
         "Submit an approved PaySwap provider write operation (the New Task write path) to the " +
-        "host execution authority. Two accepted forms. (1) Preferred after an approved card: " +
+        "host execution authority. Two accepted forms. (1) Preferred for a checkout card: " +
         '{"contractVersion", "proposalId"} with contractVersion "5.2.0" — pass the proposalId ' +
-        "returned by payswap_request_authorization once the merchant has approved the " +
-        "authorization card; " +
+        "returned by payswap_request_authorization. For a requested Stripe test collection call it " +
+        "even while its card is pending. The host waits briefly and only executes after approval. " +
+        "On approval_required wait for an explicit user reply. On denial stop. For other operations wait for approval before calling. " +
         "the host itself derives every binding fact (route, leg, account, amount, grant, " +
         "idempotency key) from the approved proposal — never fabricate any other field. " +
         "Submitting the same approved proposal again is answered from the ledger and never " +

@@ -1557,7 +1557,7 @@ const enUS: Record<string, string> = {
   "payswap.card.unquoted": "Not quoted",
   "payswap.card.expires": "Approval expires",
   "payswap.card.nextStep":
-    "Approve only one new request. If asked to continue, submit the approved request in this task. Use Copy payment link on the request card. For a retry, check the existing payment first.",
+    "Approve one new Stripe test request. Stripe captures the payment automatically when the customer pays. Share only via Copy payment link. To retry, check the existing request first.",
   "payswap.card.fees": "Max fees",
   "payswap.customerAction.awaitingTitle": "Payment request created",
   "payswap.customerAction.awaitingBody": "Awaiting payment — the customer can pay now via the hosted checkout. PaySwap confirms the payment by reading the provider directly; this banner updates only after verified settlement.",
@@ -1582,6 +1582,10 @@ const enUS: Record<string, string> = {
   "payswap.customerAction.linkCopyFailed": "Link not copied. Do not paste from the clipboard — it may still hold an old link.",
   "payswap.customerAction.linkOpenFailed": "Could not open the checkout. Nothing was sent to the customer.",
   "settings.payswap.title": "Payment connections",
+  "payswap.connections.serviceIssue":
+    "Windows payment service unavailable. Quit ZCode Preview from the tray. Follow the Windows setup guide to install or verify the service, then reopen Preview before connecting. Keep existing payment data.",
+  "payswap.connections.registrationIssue":
+    "Windows refused the payment service registration. Quit all ZCode Preview instances from the tray, then open one installed Preview. If it still fails, verify the service against your installed build. Keep your existing connection.",
   "payswap.connections.description":
     "Enable PaySwap under Settings → Plugins → PaySwap → Advanced details → Configuration. Turn on Financial workspace and save. Connect a Stripe test account here. Keep keys out of chat.",
   "payswap.connections.unavailable": "Payment connections are available in the desktop app.",

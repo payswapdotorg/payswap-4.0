@@ -2384,7 +2384,11 @@ app.whenReady().then(async () => {
         : undefined;
       const financialSessionId = owner && owner.workspaces.size > 0 &&
         [...owner.workspaces].every(canShowPaymentWorkspace) ? owner.sessionId : null;
-      return { ok: true, payloads, financialSessionId };
+      // 仅返回安装状态码。不要把 native stderr、路径或注册材料交给渲染器。
+      const setupIssue = process.platform === "win32" && app.isPackaged &&
+        event.senderFrame && event.senderFrame === event.sender.mainFrame &&
+        custodianProvisioning.state === "inactive" ? custodianProvisioning.reason : null;
+      return { ok: true, payloads, financialSessionId, setupIssue };
     } catch {
       return { ok: false, payloads: [] };
     }

@@ -61,6 +61,9 @@ jobs:
       - name: Architecture check (0 violations gate)
         run: node scripts/architecture/architecture-check.mjs check
 
+      - name: Verify New Task payment tool admission
+        run: pnpm --filter @zcode/core exec vitest run tests/payswap-payment-tools.test.ts
+
       - name: Payswap plugin package tests
         run: pnpm --filter @zcode/payswap-plugin run test
 
@@ -132,6 +135,7 @@ jobs:
           packages/services/test/payswap-paypal-live-conformance.test.ts
           packages/services/test/payswap-stripe-read-back.test.ts
           packages/ui/test/payswap-connection-ui-presentation.test.ts
+          packages/ui/test/payswap-customer-action-banner-presentation.test.ts
 
       # PaySwap P3（架构师 2026-11-15 交接开工）：协议契约法则电池的 PR CI 注册
       # （同 P2 模式 —— exact PR head 上可复现的绿；清单本身不是执行证据）。

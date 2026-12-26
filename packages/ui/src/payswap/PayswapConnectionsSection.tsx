@@ -107,6 +107,19 @@ export function PayswapConnectionsSection(): React.ReactNode {
   const [mode, setMode] = useState<"test" | "live">("test");
   const [displayName, setDisplayName] = useState("");
   const [connecting, setConnecting] = useState(false);
+  const [setupIssue, setSetupIssue] = useState<"service" | "registration" | null>(null);
+  useEffect(() => {
+    let current = true;
+    // 托管注册只在 Preview 进程启动时取得，失败时先指引商户恢复，不要反复收集密钥。
+    void platform?.payswapListCustomerActions?.().then((result) => {
+      if (!current || !result || typeof result !== "object" || !("setupIssue" in result)) return;
+      const issue = result.setupIssue;
+      if (typeof issue !== "string") return;
+      setOperatorSecret("");
+      setSetupIssue(issue === "register-refused" ? "registration" : "service");
+    }).catch(() => { /* 连接端口独立执行托管检查。 */ });
+    return () => { current = false; };
+  }, [platform]);
   const [notice, setNotice] = useState<PayswapConnectionNotice | null>(null);
   const [rows, setRows] = useState<PayswapConnectionStatusProjection[] | null>(null);
   const [busyConnectionId, setBusyConnectionId] = useState<string | null>(null);
@@ -144,7 +157,7 @@ export function PayswapConnectionsSection(): React.ReactNode {
   }, [refreshList]);
 
   const handleConnect = useCallback(async () => {
-    if (!rpc || connecting) return;
+    if (!rpc || connecting || setupIssue) return;
     const secret = operatorSecret.trim();
     if (!secret) return;
     // client-credentials 形态（PayPal）：clientId 与显式模式是凭据对的法定
@@ -175,7 +188,7 @@ export function PayswapConnectionsSection(): React.ReactNode {
     } finally {
       if (mountedRef.current) setConnecting(false);
     }
-  }, [rpc, connecting, operatorSecret, displayName, providerId, clientCredentials, clientId, mode, refreshList]);
+  }, [rpc, connecting, setupIssue, operatorSecret, displayName, providerId, clientCredentials, clientId, mode, refreshList]);
 
   const handleRowAction = useCallback(
     async (connectionId: string, action: "refresh" | "revoke") => {
@@ -217,6 +230,12 @@ export function PayswapConnectionsSection(): React.ReactNode {
       <p className="text-ui-sm text-foreground-subtle">
         {intl.formatMessage({ id: "payswap.connections.description" })}
       </p>
+      {setupIssue && (
+        <p role="alert" className="rounded-lg border border-border p-3 text-ui-sm">
+          {intl.formatMessage({ id: setupIssue === "registration"
+            ? "payswap.connections.registrationIssue" : "payswap.connections.serviceIssue" })}
+        </p>
+      )}
 
       <SettingsGroupCard>
         <div className="border-b border-border px-4 py-3 text-ui-base font-semibold text-foreground">
@@ -248,6 +267,7 @@ export function PayswapConnectionsSection(): React.ReactNode {
             control={
               <Input
                 id="payswap-connect-secret"
+                disabled={setupIssue !== null}
                 data-testid="payswap-connect-secret"
                 type="password"
                 autoComplete="new-password"
@@ -321,7 +341,7 @@ export function PayswapConnectionsSection(): React.ReactNode {
               type="button"
               data-testid="payswap-connect-submit"
               disabled={
-                connecting ||
+                connecting || setupIssue !== null ||
                 operatorSecret.trim().length === 0 ||
                 (clientCredentials && clientId.trim().length === 0)
               }
