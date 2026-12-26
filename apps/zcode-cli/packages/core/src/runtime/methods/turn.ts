@@ -18,6 +18,7 @@ import {
   createQueryId,
   createModelUsageSummaryFromEvents,
   createMessageId,
+  createPartId,
   createTurnId,
   runWithContextAsync,
   traceContextToLogContext,
@@ -596,6 +597,37 @@ export async function executeTurnCommand(
         if (userPromptHookResult.preventContinuation) {
           const response =
             userPromptHookResult.stopReason ?? "Prompt blocked by UserPromptSubmit hook.";
+          if (payswapGuidance && options?.skipInputRecord !== true) {
+            // Record what the merchant asked and what they were told, as any other turn does. Without
+            // this the task stays empty and shows neither the request nor the direction.
+            const created = Date.now();
+            const guidanceMessageId = createMessageId();
+            await this.persistUserPrompt(
+              userMessageId,
+              displayInput,
+              undefined,
+              turnTraceContext,
+              { intent: options?.intent, inputPresentation: options?.inputPresentation },
+            );
+            await this.persistAssistantMessage(
+              guidanceMessageId,
+              userMessageId,
+              created,
+              { completed: created, finish: "stop" },
+              turnTraceContext,
+            );
+            await this.persistPart(
+              {
+                id: createPartId(),
+                sessionID: this.sessionId,
+                messageID: guidanceMessageId,
+                type: "text",
+                text: payswapGuidance,
+                time: { start: created, end: created },
+              },
+              turnTraceContext,
+            );
+          }
           if (activeTurn) activeTurn.steerable = false;
           turnMachine = new TurnMachineImpl(turnMachine.complete(response, "success"));
           const turnUsage = createModelUsageSummaryFromEvents(events);

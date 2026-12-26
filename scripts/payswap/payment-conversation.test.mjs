@@ -111,6 +111,55 @@ test("with PaySwap off a payment task ends with setup guidance, shown in full an
   assert.deepEqual(projectPaymentHistory(rows, true), rows);
 });
 
+test("a merchant always sees the request they typed, whatever it contains", () => {
+  const rows = [
+    { kind: "userInput", turnId: "a", text: "Create a $25 payment request using my Stripe account." },
+    { kind: "assistantText", turnId: "a", text: PAYSWAP_SETUP_GUIDANCE },
+    { kind: "userInput", turnId: "b", text: "Set up payments for my.example.shop" },
+    { kind: "userInput", turnId: "c", text: "Send an invoice to a@b.co and charge the acct_12345678 account" },
+  ];
+  // The request and the guidance are shown word for word, with PaySwap on or off.
+  for (const active of [false, true]) assert.deepEqual(projectPaymentHistory(rows, active), rows);
+  // The assistant's own link in a financial turn is still replaced.
+  const leak = [{ kind: "userInput", turnId: "d", text: "Create a $25 payment request" },
+    { kind: "assistantText", turnId: "d", text: "Pay at https://example.invalid/pay" }];
+  assert.match(projectPaymentHistory(leak, true)[1].text, /Copy payment link/);
+  assert.equal(projectPaymentHistory(leak, true)[0], leak[0]);
+});
+
+test("directions that name a settings path or a plain domain are text, not a payment link", () => {
+  // A menu path and bare host names are how a merchant is told where to click. Only a real link
+  // is replaced, so a reply is never swapped for the link notice over words like "Configuration".
+  for (const text of [
+    PAYSWAP_SETUP_GUIDANCE,
+    "Open Settings → Plugins → PaySwap → Advanced details → Configuration.",
+    "Save, then connect Stripe in Settings → Payment connections.",
+    "You can read more at docs.stripe.com and support.example.com before you continue.",
+  ]) {
+    assert.equal(safePaymentReply(text, true), text.replace(/\b(?:acct|cs_test|cs_live|pi|ch)_[\w-]+/gi, "[hidden]"));
+    assert.equal(safePaymentReply(text, false), text.replace(/\b(?:(?:sk|pk|rk)_(?:test|live)|whsec|cs_test|cs_live|acct)_[\w-]+/gi, "[hidden]"));
+  }
+  for (const text of [
+    "Pay at https://checkout.stripe.com/c/pay/cs_test_notreal", "Pay here: https://example.invalid/pay",
+    "Use buy.stripe.com/example", "Open [pay](https://example.invalid/pay) to pay",
+    "www.example.invalid/pay", "javascript:alert(1)", "data:text/html,pay", "pay here: example.invalid/pay",
+    "example.invalid:8443/pay", "example.invalid?pay=1",
+  ]) assert.equal(safePaymentReply(text, true), "Use Copy payment link on the verified PaySwap card. If no link is available, check the payment status in PaySwap.", text);
+  // An assistant-written link is never the verified one where money is concerned. A reply about
+  // taking a payment loses its link in an ordinary turn too; ordinary documentation links are kept.
+  for (const text of ["Pay here: https://example.invalid/pay", "Pay at https://buy.stripe.com/example",
+    "You can pay at www.example.invalid/checkout", "Here is the payment link: https://example.invalid/x",
+    "The invoice can be paid at example.invalid/pay", "the link to pay is https://example.invalid/pay"]) {
+    assert.doesNotMatch(safePaymentReply(text, false), /https?:|www\.|\.invalid/i, text);
+  }
+  assert.equal(safePaymentReply("See https://example.org/docs for details.", false), "See https://example.org/docs for details.");
+  assert.equal(safePaymentReply("The React docs at react.dev/reference are useful; $25 is the price.", false), "The React docs at react.dev/reference are useful; $25 is the price.");
+  assert.match(safePaymentReply("See https://example.org/docs for details.", true), /Copy payment link/);
+  // An ordinary reply with no link is untouched, and an ordinary reply still masks a stray key.
+  assert.equal(safePaymentReply("Your total is $25 and the refund takes 5 days.", false), "Your total is $25 and the refund takes 5 days.");
+  assert.doesNotMatch(safePaymentReply("key sk_test_placeholder here", false), /sk_test_placeholder/);
+});
+
 test("only the actual PaySwap MCP server may handle a financial turn", () => {
   const toolName = "payswap_get_account_overview";
   const name = "mcp__plugin_payswap_gateway__" + toolName;

@@ -6,6 +6,7 @@ import { createContextBuilderFromSnapshot } from "../src/runtime/methods/context
 import { createTestAgentRuntime } from "./test-agent-runtime.js";
 import { createTestSessionEventStore } from "./test-event-store.js";
 import { createTestModelFactory } from "./test-runtime-model.js";
+import { createRecordingMessageStore } from "./runtime-output-token-continuation-test-helpers.js";
 
 const toolName = "payswap_get_account_overview";
 const gateway = "mcp__plugin_payswap_gateway__" + toolName;
@@ -73,11 +74,13 @@ describe("New Task financial tools", () => {
 
   it("with PaySwap off a payment task ends with setup guidance and never reaches the model", async () => {
     const requests: string[] = [];
+    const store = createRecordingMessageStore();
     const runtime = createTestAgentRuntime(
       createSessionId("payswap-off-guidance"),
       { titleGeneration: { enabled: false }, workingDirectory: "/workspace/project" },
       {
         eventStore: createTestSessionEventStore(),
+        sessionStore: store as never,
         readPayswapActive: () => false,
         modelFactory: createTestModelFactory({
           maxOutputTokens: 64_000,
@@ -98,5 +101,15 @@ describe("New Task financial tools", () => {
     expect(requests).toHaveLength(0);
     expect(JSON.stringify(result)).toContain("Financial workspace");
     expect(JSON.stringify(result)).not.toMatch(/Turn execution failed|error/i);
+
+    // The task must show what the merchant asked and what they were told, and keep both after a reopen.
+    expect(store.savedMessages.map((message) => message.role)).toEqual(["user", "assistant"]);
+    const text = (role: string) =>
+      store.savedParts
+        .filter((part) => part.messageID === store.savedMessages.find((message) => message.role === role)?.id)
+        .map((part) => part.text)
+        .join("");
+    expect(text("user")).toContain("Create a $25 payment request");
+    expect(text("assistant")).toContain("Financial workspace");
   });
 });

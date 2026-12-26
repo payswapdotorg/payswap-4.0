@@ -102,17 +102,26 @@ export function isPayswapGatewayTool(
 }
 
 const CHECKOUT = /(?:checkout\.stripe\.com|buy\.stripe\.com|paystack\.com\/pay|paypal\.me|paypal\.com\/checkout)/i;
-const LINK = /(?:[a-z][\w+.-]*:\/\/|www\.|(?:data|javascript|mailto|tel|file):|\]\s*\[|\]\s*\(|<\s*(?:a|img)\b|\b[\w-]+\.[a-z]{2,}\b|\/\/\S+|(?:\d{1,3}\.){3}\d{1,3})/i;
+// A link carries a scheme, a www. prefix, markdown link syntax, an IP address, a bare // host, or
+// a domain with a path, port or query ("example.invalid/pay"). A plain domain in a sentence ("read
+// more at docs.stripe.com") is text: a merchant's directions name menu paths and sites, and
+// replacing those with the link notice would hide what they were told.
+const LINK = /(?:[a-z][\w+.-]*:\/\/|www\.|(?:data|javascript|mailto|tel|file):|\]\s*\(|<\s*(?:a|img)\b|\/\/\S+|(?:\d{1,3}\.){3}\d{1,3}|\b[\w-]+(?:\.[\w-]+)*\.[a-z]{2,}(?::\d+)?[/?#]\S*)/i;
 const REFERENCE = /\b(?:(?:acct|cs|pi|ch|cus|pm|pyr|in|re|txn|evt|seti|src|tr|po|link|plink|price|prod|req|tok|sk_test|sk_live|pk_test|pk_live|rk_test|rk_live|whsec)_[\w-]+|[a-f\d]{32,}|[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}|(?:\d[ -]?){12,18}\d)\b/gi;
 const LINK_NOTICE = "Use Copy payment link on the verified PaySwap card. If no link is available, check the payment status in PaySwap.";
 const HIDDEN = "Payment details hidden. Enable PaySwap and Financial workspace in Settings → Plugins → PaySwap → Advanced details → Configuration to view them.";
 
+// A reply about taking money, in the words the assistant itself uses. A payment request the
+// classifier does not confine is answered in an ordinary turn, and a link in such a reply is never
+// the verified one.
+const PAYMENT_TALK = /\b(?:pay(?:ment)?s?|checkout|invoice[sd]?|refund(?:ed|s)?|payout|charge[sd]?|collect)\b[^.!?\n]{0,40}\b(?:link|url|here|now|below|at this|at|via|through|using)\b|\b(?:link|url)\b[^.!?\n]{0,40}\b(?:to pay|for (?:the )?(?:payment|invoice|checkout)|payment (?:link|page))\b/i;
+
 export function safePaymentReply(text: string, financial: boolean): string {
-  if (!financial && !CHECKOUT.test(text)) {
-    return text.replace(/\b(?:(?:sk|pk|rk)_(?:test|live)|whsec|cs_test|cs_live|acct)_[\w-]+/gi, "[hidden]");
-  }
   const normalized = text.normalize("NFKC").replace(/[\u200B-\u200F\uFEFF]/g, "");
-  if (CHECKOUT.test(normalized) || (financial && LINK.test(normalized))) return LINK_NOTICE;
+  // A link the assistant writes is never the verified one where money is concerned: in a financial
+  // turn, in any reply that carries a checkout host, and in any reply about taking a payment.
+  // Ordinary documentation links are kept. Menu paths and plain domain names are not links.
+  if (CHECKOUT.test(normalized) || LINK.test(normalized) && (financial || PAYMENT_TALK.test(normalized))) return LINK_NOTICE;
   return (financial ? normalized : text).replace(REFERENCE, "[hidden]");
 }
 
@@ -156,7 +165,9 @@ export function projectPaymentHistory<T extends { kind: string }>(rows: readonly
         return;
       }
     }
-    if (typeof row.text === "string" && (row.kind === "assistantText" || row.kind === "userInput")) {
+    if (typeof row.text === "string" && row.kind === "assistantText") {
+      // Only the assistant's words are rewritten. A merchant always sees what they typed: pasting a
+      // link or an account reference into the request is the merchant's own doing, not a leak.
       const text = protectedTurn && row.state === "streaming" ? "…" : safePaymentReply(row.text, protectedTurn);
       if (text !== row.text) {
         visible.push({ ...raw, text });
