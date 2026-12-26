@@ -792,7 +792,6 @@ export function createPayswapProviderWriteFace(deps: {
     }
   };
 }
-
 /**
  * 批准裁决（TL 设计：批准流 proposal records —— 「exact planned operation」匹配）：
  * identity（intent 绑定 + 腿幂等键 + payer + 金额）逐项一致且 status = approved 的
