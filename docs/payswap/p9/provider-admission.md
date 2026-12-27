@@ -87,6 +87,36 @@ A provider is named on the wire, in storage, in tools and in the UI by one **pro
 
 **Checkout destinations stay closed.** The official checkout host table is keyed by the three built-ins. A namespaced provider has no entry, so its checkout actions are refused `customer_action_destination_refused` until the release policy supplies approved destinations. The record schemas accept a namespaced id now, so that the write-path slice needs no second contract bump.
 
+#### Catalogue v1 · 27 December 2026
+
+A **profile** is the host's reviewed description of one payment operation: what it takes, what it returns, and how its result is read back. A definition only selects profiles and fields; it never describes one. The catalogue is the closed list of profiles a definition may name. The law is `checkPayswapDefinitionProfiles(definition)` and `projectPayswapProfileFields(…)` in `packages/shared/src/payswap/provider-profiles.ts`, legislated in that module's `CONTRACT.md`.
+
+| Profile | Operation | Takes | Returns |
+|---|---|---|---|
+| `payment-lookup-v1` | `payment_objects.read` | `paymentReference` | `reference`*, `status`*, `amountMinor`, `currency`, `settledAt` |
+| `hosted-collection-v1` | `collections.create` | `amountMinor`†, `currency`†, `payerContactRef` | `reference`*, `status`*, `checkoutActionUrl`*, `expiresAt` |
+
+\* mandatory: a definition must select it. † material: the host binds it from the approved plan. A definition may list a material field and can neither supply nor alter it.
+
+**Field kinds.** `string`, `integer`, `currency`, `status`, `httpsUrl` and `timestamp`. Every value is a string, and the field limits refuse a number where a string is required. Each kind has one rule, and a value of the wrong kind is never coerced:
+
+| Kind | Rule |
+|---|---|
+| `string` | 1 to 256 printable ASCII characters |
+| `integer` | a canonical non-negative decimal string of at most 16 digits: no sign, no decimal point, no leading zero |
+| `currency` | exactly three uppercase ASCII letters |
+| `status` | one of `settled`, `failed`, `no-record`, `pending` and `unknown`, the read-back outcome kinds, so a profile's status means the same thing as the authority's verdict |
+| `httpsUrl` | an `https` URL of 12 to 2048 characters, with a host and without user information or a non-default port |
+| `timestamp` | ISO-8601 UTC, `YYYY-MM-DDTHH:MM:SS` with optional milliseconds and a `Z` suffix, the same rule as the operation contract's timestamp |
+
+**Compatibility.** Every requested operation is checked against its profile: the profile exists; it serves that operation; every listed input and output field is a field of that profile; every mandatory output is selected. Issues are typed (`profile_unknown`, `profile_operation_mismatch`, `profile_field_unknown`, `profile_field_mandatory`), carry the definition's field paths, and are all reported in document order. Material inputs are bound by the host whether or not a definition lists them.
+
+**Field limits.** `projectPayswapProfileFields` reduces a profile's values to the selected fields and checks each value against its kind. A value of the wrong kind is refused (`profile_field_value_invalid`): it is never passed through and never repaired. The builder's synthetic preview and the compiled adapter use the same function, so what a user tests offline is what runs.
+
+**Synthetic examples.** Each profile carries one reviewed synthetic example: inputs and outputs, with no real account, person or payment in it. It is the only data an unsigned definition ever sees.
+
+**Not decided here.** Which PSP serves a profile, and its endpoints, authentication and status mapping, belong to the reviewed profile implementations. Whether a release is approved belongs to the release policy. Adding a profile is a reviewed host change; a new financial primitive never arrives through a definition.
+
 ## Work in the existing code
 
 Paths below are relative to the repository root. Check the latest symbols before changing a contract. Keep the original built-ins operational throughout migration.

@@ -109,3 +109,6 @@ export * from "./provider-definition.js";
 // P8.3（用户适配器工作流）：provider 身份法则 —— 内置三家封闭不变 + 命名空间扩展身份
 // （不可信直至当前已签名 release policy 解析到已批准 release）。操作契约 6.0.0。
 export * from "./provider-identity.js";
+// P8.3（用户适配器工作流）：profile 目录 v1 —— host 拥有的受评审操作描述 + 定义相容性
+// 裁决 + 字段极限。零运行时依赖（浏览器可用）；定义只能选择 profile，永不描述 profile。
+export * from "./provider-profiles.js";

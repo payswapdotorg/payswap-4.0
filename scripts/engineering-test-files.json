@@ -240,6 +240,7 @@
   "packages/services/test/payswap-p8-provider-definition.test.ts",
   "packages/services/test/payswap-p8-provider-identity.test.ts",
   "packages/services/test/payswap-p8-provider-leg-port.test.ts",
+  "packages/services/test/payswap-p8-provider-profiles.test.ts",
   "packages/services/test/payswap-p8-read-back-port.test.ts",
   "packages/services/test/payswap-p8-refund-accounting.test.ts",
   "packages/services/test/payswap-p8-refund-pagination.test.ts",
