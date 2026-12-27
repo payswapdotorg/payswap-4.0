@@ -27,6 +27,18 @@ GLM-5.3-Flash plan. Use a single Preview and never reopen a settled payment for 
    normal tray exit, the signed-out return page and one receipt after both restarts. Run
    through first-use setup on a genuinely clean profile separately. Never wipe a profile.
 
+**Results, 27 December 2026 — candidate `3bc1752e` on PR #201, after the published pre-release and not released.** Driven on the original PC's installed app with GLM-5.3-Flash in Stripe test mode, using one fresh sandbox request. The commits, counts and checks are in the [P8 register](../p0/10-roadmap.md#live-delivery-status--single-authoritative-register).
+
+| Step | Result on the installed app |
+|---|---|
+| 1 · PaySwap off | Pass. Plugin off, and plugin on with Financial workspace off: setup directions as a normal message, still there when the task is reopened; no tool ran. An ordinary development request and a haiku ran normally. Before the fix a plain development request was refused. |
+| 2 · Card | Pass. The clarification waited for an explicit answer. A card left pending made no write, and a repeated request read the state instead of creating a second request. Deny stopped with no write. Approve completed once, without a second prompt. |
+| 3 · Links and reopen | Pass. Copy reported the link copied and the conversation held no link. The task's history was intact after reopening and after restarts. |
+| 4 · Layout | Pass at this window height. The banner sits at the top right, clear of the composer. Financial workspace off hides the banner, amount and reference and keeps the guidance. Narrow heights, expiry and failed copy were not reached live. |
+| 5 · Phone and clean profile | Not run. One USD 25 test request is kept pending for the phone payment; its link is valid until 28 December 08:34 local time. |
+
+**Open — the request banner after a restart.** Within one run the banner returns on the task that issued the request and on no other. After a restart it shows in every task of the window, with Copy, Open and Check enabled. It is the merchant's own request in the same workspace and those controls authorise nothing, so nothing can be approved or written from it. The cause is a missing fact: no stored record, card payload or tool result names the issuing task, and the stored action is a closed record. The fix is to store the issuing task with the request, a durable-state change that waits for the product owner's decision. Until then `3bc1752e` keeps this restart behaviour, which the published pre-release also has.
+
 > **First build.** Use the [first Windows MVP decision](../p0/10-roadmap.md#first-windows-mvp) and the [blocker procedure](00-takeover.md#when-progress-stops). Choose one eligible path. Prove the shared safeguards and that path through payment, reconciliation and restart. Refunds, payouts, additional providers and combined scenarios below guide full P8 work after delivery.
 
 Procedures for [the P8 decision](../p0/10-roadmap.md#p8--unified-psp-operations-workspace-and-money-movement-control-surface). See [takeover](00-takeover.md) for setup and evidence, [provider matrix](provider-matrix.md) for endpoint constraints and [examples](../customer-journeys.md) for customer roles. This file translates the 18 December 2026 Stripe investigation and provider research into reproducible engineering tasks.
