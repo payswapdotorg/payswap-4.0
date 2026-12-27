@@ -271,7 +271,7 @@ function refundRequestFor(
   const legId = overrides.legId ?? LEG_ID;
   const digest = overrides.digest ?? DIGEST;
   return payswapOperationRequestSchema.parse({
-    contractVersion: "5.2.0",
+    contractVersion: "6.0.0",
     operation: "refunds.create",
     provider: "stripe",
     environment: "sandbox",

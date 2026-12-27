@@ -351,7 +351,7 @@ describe("compile tool inputSchema rides the v2 wire schema (P5 wave W+, defect 
     expect(authorize?.description).toMatch(/payswap_submit_provider_write/);
     expect(authorize?.description).toMatch(/approves or denies/);
     const submit = tools.find((entry) => entry.name === "payswap_submit_provider_write");
-    expect(submit?.description).toContain('"5.2.0"');
+    expect(submit?.description).toContain(`"${PAYSWAP_OPERATION_CONTRACT_VERSION}"`);
     expect(submit?.description).toMatch(/never\s+repeats the provider write/);
   });
 });

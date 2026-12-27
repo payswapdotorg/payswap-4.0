@@ -85,9 +85,9 @@ async function evidenced(secret = SK, body: unknown = stripeAccountBody()) {
   return outcome.evidence;
 }
 
-function recordOf(evidence: PayswapWriteCapabilityEvidence): PayswapCapabilityRecord {
+function recordOf(evidence: PayswapWriteCapabilityEvidence, providerId = "stripe"): PayswapCapabilityRecord {
   const record = derivePayswapCapabilityRecord({
-    providerId: "stripe",
+    providerId,
     connectionId: "conn-1",
     outcome: {
       kind: "verified",
@@ -324,7 +324,7 @@ describe("negative closure on an evidence-derived record — every refusal is ty
 function writeRequest(operation: string, environment: "sandbox" | "live" = "sandbox"): PayswapOperationRequest {
   const intent = { intentId: INTENT_ID, intentRevision: 1, routeId: "rt-standalone", legId: "leg-standalone", factsDigest: "facts-standalone" };
   return {
-    contractVersion: "5.2.0",
+    contractVersion: "6.0.0",
     operation,
     provider: "stripe",
     environment,
@@ -409,6 +409,27 @@ describe("planning gate on an evidence-derived record — environment and operat
     expect(plan({ request: { operation: "collections.read" } })).toMatchObject({ kind: "refused", code: "operation_not_executable", stage: "capability" });
     expect(plan({ supported: ["collections.create"] })).toMatchObject({ kind: "refused", code: "adapter_operation_not_supported", stage: "adapter" });
     expect(plan({ supported: null })).toMatchObject({ kind: "refused", code: "adapter_missing", stage: "adapter" });
+  });
+
+  it("a namespaced provider id is well-formed wire text and never falls back to a built-in adapter", () => {
+    // Provider identity law (contract 6.0.0): the request and the capability record may speak a
+    // namespaced id, and every earlier gate passes. Nothing is registered for that id, so the
+    // planning gate answers adapter_missing — the prefix "stripe" buys no access to Stripe's adapter.
+    const evidence = recordOf({
+      providerId: "stripe-labs.example-pay",
+      providerAccountId: "acct_1",
+      credential: { class: "unrestricted" },
+      defaultCurrency: "USD",
+      country: "FR",
+      operations: [{ operation: "transfers.create", status: "enabled" }],
+    }, "stripe-labs.example-pay");
+    const parsed = payswapOperationRequestSchema.safeParse({ ...writeRequest("transfers.create"), provider: "stripe-labs.example-pay" });
+    expect(parsed.success).toBe(true);
+    expect(plan({ request: { provider: "stripe-labs.example-pay" }, host: { capability: evidence } })).toMatchObject({
+      kind: "refused",
+      code: "adapter_missing",
+      stage: "adapter",
+    });
   });
 
   it("an unknown operation stays unknown through the whole planning gate — no later stage rescues it", () => {

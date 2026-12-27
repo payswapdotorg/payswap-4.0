@@ -347,7 +347,7 @@ describe("J-FIX-20 — the production startup assembly drives the authorization 
       expect(grants).toHaveLength(1);
       const grant = grants[0]!;
       const originalRequest = {
-        contractVersion: "5.2.0",
+        contractVersion: "6.0.0",
         operation: "collections.create",
         provider: "stripe",
         environment: "sandbox",
@@ -382,7 +382,7 @@ describe("J-FIX-20 — the production startup assembly drives the authorization 
         expect(refused).toMatchObject({ kind: "refused" });
         expect(submitted).toHaveLength(0);
       }
-      const continuation = { contractVersion: "5.2.0", proposalId: wire.proposalId } as const;
+      const continuation = { contractVersion: "6.0.0", proposalId: wire.proposalId } as const;
       const outcome = await client.submitProviderWrite(continuation, "sess-direct-law", SCOPE);
       expect(outcome.kind === "reconciled" || outcome.kind === "executed", JSON.stringify(outcome)).toBe(true);
       expect(submitted).toHaveLength(1);
@@ -665,7 +665,7 @@ describe("J-FIX-20 — the production startup assembly drives the authorization 
       const grant = first.approvalHost.grants()[0]!;
       const outcome = await first.client.submitProviderWrite(
         {
-          contractVersion: "5.2.0",
+          contractVersion: "6.0.0",
           operation: "collections.create",
           provider: "stripe",
           environment: "sandbox",

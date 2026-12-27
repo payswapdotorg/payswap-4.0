@@ -386,7 +386,7 @@ describe("direct PSP operation decision path (J-FIX-15) — the §4 mandatory ac
       durableState: () => fixture.durableState,
     });
     const bareRequest = {
-      contractVersion: "5.2.0",
+      contractVersion: "6.0.0",
       operation: "collections.create",
       provider: "stripe",
       environment: "sandbox",
@@ -518,7 +518,7 @@ describe("direct PSP operation decision path (J-FIX-15) — the §4 mandatory ac
       durableState: () => fixture.durableState,
     });
     const request = {
-      contractVersion: "5.2.0",
+      contractVersion: "6.0.0",
       operation: "collections.create",
       provider: "stripe",
       environment: "sandbox",
@@ -722,7 +722,7 @@ describe("direct PSP operation decision path (J-FIX-15) — the §4 mandatory ac
         oracleLegId,
       );
       const baseRequest = {
-        contractVersion: "5.2.0",
+        contractVersion: "6.0.0",
         operation: "collections.create",
         provider: "stripe",
         environment: "sandbox",
@@ -964,7 +964,7 @@ describe("direct PSP operation decision path (J-FIX-15) — the §4 mandatory ac
       expect(wrongChallenge.status !== "approved", JSON.stringify(wrongChallenge)).toBe(true);
       const writeAfterDeny = await client.submitProviderWrite(
         {
-          contractVersion: "5.2.0",
+          contractVersion: "6.0.0",
           operation: "collections.create",
           provider: "stripe",
           environment: "sandbox",
@@ -1195,7 +1195,7 @@ describe("direct PSP operation decision path (J-FIX-15) — the §4 mandatory ac
       // 拒绝后的写面重问：引用全部合法（wire 派生），但授权事实永不成立 → approval_denied。
       const writeAfterDenial = await client.submitProviderWrite(
         {
-          contractVersion: "5.2.0",
+          contractVersion: "6.0.0",
           operation: "collections.create",
           provider: "stripe",
           environment: "sandbox",
@@ -1275,7 +1275,7 @@ describe("direct PSP operation decision path (J-FIX-15) — the §4 mandatory ac
 
       // 同一批准流铸造的授权事实驱动的写请求 —— 无任何改写/占位。
       const grantedRequest = {
-        contractVersion: "5.2.0",
+        contractVersion: "6.0.0",
         operation: "collections.create",
         provider: "stripe",
         environment: "sandbox",
@@ -1355,7 +1355,7 @@ describe("direct PSP operation decision path (J-FIX-15) — the §4 mandatory ac
 
       // ---- 否定臂 1：猜测的 proposalId = typed 拒绝，零 provider 触达 ----
       const unknownContinuation = await client.submitProviderWrite(
-        { contractVersion: "5.2.0", proposalId: "psp_does-not-exist" } as never,
+        { contractVersion: "6.0.0", proposalId: "psp_does-not-exist" } as never,
         "sess-direct-law",
         SCOPE,
       );
@@ -1367,7 +1367,7 @@ describe("direct PSP operation decision path (J-FIX-15) — the §4 mandatory ac
 
       // ---- 否定臂 2：pending proposal（人还没批）= approval_required 结局，零执行 ----
       const pendingContinuation = await client.submitProviderWrite(
-        { contractVersion: "5.2.0", proposalId: wire.proposalId } as never,
+        { contractVersion: "6.0.0", proposalId: wire.proposalId } as never,
         "sess-direct-law",
         SCOPE,
       );
@@ -1390,7 +1390,7 @@ describe("direct PSP operation decision path (J-FIX-15) — the §4 mandatory ac
       });
       expect(denyVerdict.status, JSON.stringify(denyVerdict)).toBe("denied");
       const deniedContinuation = await client.submitProviderWrite(
-        { contractVersion: "5.2.0", proposalId: wire.proposalId } as never,
+        { contractVersion: "6.0.0", proposalId: wire.proposalId } as never,
         "sess-direct-law",
         SCOPE,
       );
@@ -1420,7 +1420,7 @@ describe("direct PSP operation decision path (J-FIX-15) — the §4 mandatory ac
 
       // ---- 正臂：只带 proposalId 的续接 —— host 派生全部绑定事实并恰好派发一次 ----
       const outcome = await client.submitProviderWrite(
-        { contractVersion: "5.2.0", proposalId: wire2.proposalId } as never,
+        { contractVersion: "6.0.0", proposalId: wire2.proposalId } as never,
         "sess-direct-law",
         SCOPE,
       );
@@ -1434,7 +1434,7 @@ describe("direct PSP operation decision path (J-FIX-15) — the §4 mandatory ac
 
       // ---- 恰一次：同一续接重问 = 在册结局重放（零新派发）----
       const repeatOutcome = await client.submitProviderWrite(
-        { contractVersion: "5.2.0", proposalId: wire2.proposalId } as never,
+        { contractVersion: "6.0.0", proposalId: wire2.proposalId } as never,
         "sess-direct-law",
         SCOPE,
       );

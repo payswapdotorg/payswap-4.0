@@ -47,18 +47,18 @@ import type {
 } from "@zcode/shared/payswap";
 import {
   PAYSWAP_LOCAL_DESKTOP_PRINCIPAL_ID,
-  PAYSWAP_PSP_PROVIDERS,
   PAYSWAP_WRITE_OPERATIONS,
 
   decidePayswapRecovery,
 
   evaluatePayswapOperationCapability,
   isPayswapProposalContinuationRequest,
+  parsePayswapProviderId,
   payswapLegIdempotencyKey,
   payswapTupleDigest,
   planPayswapWrite,
 } from "@zcode/shared/payswap";
-import type { PayswapOperationId, PayswapPspProvider } from "@zcode/shared/payswap";
+import type { PayswapOperationId } from "@zcode/shared/payswap";
 import { waitForCheckoutCard } from "./waitForCheckoutCard.js";
 import { resolveTransactionForReversal } from "./transactionBinding.js";
 import {
@@ -281,18 +281,17 @@ export function createPayswapProviderWriteFace(deps: {
       : incoming;
     const decisionLeg =
       route.legs.find((candidate) => candidate.legId === intentBinding.legId) ?? null;
-    // J-MVP-1：续接路径的 provider 必须在 PSP 闭集内（tuple 的 wire provider 是宽
-    // 字符串 —— 授权面只对已注册 PSP 发卡；闭集外 = typed 拒绝，绝不流入绑定面）。
+    // J-MVP-1 / 契约 6.0.0：续接路径的 provider 必须是内置 PSP（tuple 的 wire provider 是宽
+    // 字符串 —— 授权面只对已注册 PSP 发卡）。命名空间 id（用户添加的 provider）在当前已签名
+    // release policy 解析到已批准 release 之前同样按未知 provider typed 拒绝，绝不流入绑定面。
     const continuationTupleLeg = continuationResolved?.tuple.route.legs[0] ?? null;
-    const continuationProvider =
-      continuationTupleLeg !== null &&
-      (PAYSWAP_PSP_PROVIDERS as readonly string[]).includes(continuationTupleLeg.provider)
-        ? (continuationTupleLeg.provider as PayswapPspProvider)
-        : null;
+    const continuationIdentity =
+      continuationTupleLeg !== null ? parsePayswapProviderId(continuationTupleLeg.provider) : null;
+    const continuationProvider = continuationIdentity?.kind === "core" ? continuationIdentity.providerId : null;
     if (continuationResolved !== null && continuationProvider === null) {
       return refusal(
         "continuation_provider_unknown",
-        "the referenced proposal's provider is not a registered PSP",
+        "the referenced proposal's provider is not a built-in PSP or an installed, approved provider",
       );
     }
     const continuationOperation =

@@ -26,7 +26,7 @@ import {
   type PayswapGrantRecord,
   type PayswapMoney,
   type PayswapOperationId,
-  type PayswapPspProvider,
+  type PayswapProviderId,
 } from "@zcode/shared/payswap";
 import type { PayswapOpportunityCandidate } from "@zcode/shared/payswap";
 import type { PayswapRouteLeg } from "@zcode/shared/payswap";
@@ -66,7 +66,7 @@ export interface PayswapExecutionBindingRefs {
   readonly routeId: string;
   readonly legId: string;
   readonly factsDigest: string;
-  readonly provider: PayswapPspProvider;
+  readonly provider: PayswapProviderId;
   readonly operation: PayswapOperationId;
   readonly principalId: string;
   /** 请求主体的金额（collections.confirm / 全额退款 = null —— 绑定侧不比较）。 */

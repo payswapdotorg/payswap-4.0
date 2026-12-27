@@ -16,11 +16,10 @@ import type {
   PayswapProposalRecord,
   PayswapSubmitProviderWriteParams,
 } from "@zcode/shared/payswap";
-import type { PayswapPspProvider } from "@zcode/shared/payswap";
 import {
   PAYSWAP_OPERATION_CONTRACT_VERSION,
-  PAYSWAP_PSP_PROVIDERS,
   isPayswapProposalContinuationRequest,
+  parsePayswapProviderId,
   payswapTupleDigest,
 } from "@zcode/shared/payswap";
 
@@ -183,14 +182,19 @@ export function buildContinuationRequest(input: {
       message: "the referenced proposal's authorization tuple carries no intent binding",
     };
   }
-  const provider = (PAYSWAP_PSP_PROVIDERS as readonly string[]).includes(tupleLeg.provider)
-    ? (tupleLeg.provider as PayswapPspProvider)
-    : null;
+  // provider 身份法则（契约 6.0.0）：tuple 腿的 wire provider 是宽字符串。只有内置三家
+  // 在此物化为请求的 provider；命名空间 id（用户添加的 provider）在当前已签名 release
+  // policy 解析到已批准 release 之前一律按未知 provider 拒绝 —— 绝不按前缀 / 名字猜 PSP。
+  const tupleIdentity = parsePayswapProviderId(tupleLeg.provider);
+  const provider = tupleIdentity?.kind === "core" ? tupleIdentity.providerId : null;
   if (provider === null) {
     return {
       kind: "refused",
       code: "continuation_provider_unknown",
-      message: "the referenced proposal's provider is not a registered PSP",
+      message:
+        tupleIdentity === null
+          ? "the referenced proposal's provider is not a provider id"
+          : "the referenced proposal names a user-added provider that no approved release resolves yet",
     };
   }
   const request: PayswapOperationRequest = {

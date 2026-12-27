@@ -15,6 +15,7 @@ import {
   type PayswapOperationRequest,
   type PayswapProviderAdapter,
   type PayswapProviderAdapterRegistry,
+  type PayswapProviderId,
   type PayswapProviderSubmission,
   type PayswapResolvedBeneficiary,
   type PayswapWriteHostContext,
@@ -77,7 +78,7 @@ const CONTRACT_IDEMPOTENCY_KEY = deriveIdempotencyKeyFor(BASE_TUPLE);
 /** 合法请求（outbound transfer，amount 50.00 USD，fee 1.50 USD）。 */
 export function baseRequest(): PayswapOperationRequest {
   return payswapOperationRequestSchema.parse({
-    contractVersion: "5.2.0",
+    contractVersion: "6.0.0",
     operation: "transfers.create",
     provider: "stripe",
     environment: "sandbox",
@@ -156,6 +157,7 @@ export function hostContext(overrides: Partial<PayswapWriteHostContext> = {}): P
 }
 
 export interface AdapterOptions {
+  /** A built-in id. A namespaced id also needs its release ref on the adapter. */
   readonly provider?: "stripe" | "paypal" | "paystack";
   readonly supported?: readonly PayswapOperationId[];
   readonly submissions?: PayswapProviderSubmission[];

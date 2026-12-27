@@ -106,3 +106,6 @@ export * from "./checkout-return.js";
 // P8.3（用户适配器工作流）：provider definition v1 —— 封闭 schema 与纯字节解析器。
 // 输出是深冻结的**不可信但形状合法**的数据；签名、策略、安装与权限都不在这一面裁决。
 export * from "./provider-definition.js";
+// P8.3（用户适配器工作流）：provider 身份法则 —— 内置三家封闭不变 + 命名空间扩展身份
+// （不可信直至当前已签名 release policy 解析到已批准 release）。操作契约 6.0.0。
+export * from "./provider-identity.js";

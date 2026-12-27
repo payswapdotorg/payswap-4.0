@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import {
+  PAYSWAP_OPERATION_CONTRACT_VERSION,
   payswapAccountOverviewParamsSchema,
   payswapControlSurfaceParamsSchema,
   payswapIntentCompileParamsSchema,
@@ -267,7 +268,8 @@ export function createPayswapServer(options: PayswapServerOptions = {}): McpServ
       description:
         "Submit an approved PaySwap provider write operation (the New Task write path) to the " +
         "host execution authority. Two accepted forms. (1) Preferred for a checkout card: " +
-        '{"contractVersion", "proposalId"} with contractVersion "5.2.0" — pass the proposalId ' +
+        '{"contractVersion", "proposalId"} with contractVersion "' + PAYSWAP_OPERATION_CONTRACT_VERSION +
+        '" — pass the proposalId ' +
         "returned by payswap_request_authorization. For a requested Stripe test collection call it " +
         "even while its card is pending. The host waits briefly and only executes after approval. " +
         "On approval_required wait for an explicit user reply. On denial stop. For other operations wait for approval before calling. " +
