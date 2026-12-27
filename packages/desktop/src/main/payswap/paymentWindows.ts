@@ -19,6 +19,8 @@ interface PaymentWindow {
 
 interface Owner extends Scope {
   readonly channel: PayswapWindowChannel;
+  /** The window that issued the request. It outlives the channel, which stops resolving on navigation. */
+  readonly windowId: number;
   readonly proposalId: string;
 }
 
@@ -31,11 +33,14 @@ export function createPaymentWindows(
 ) {
   const channels = new Map<number, PayswapWindowChannel>();
   // 保留已失效键的墓碑。窗口关闭后不能被当成“重启后无绑定”而改投别处。
+  // 墓碑记住请求来自哪个任务，供 home() 把等待付款的横幅还给那个任务。
   const issued = new Map<string, Owner | null>();
+  const origin = new Map<string, { windowId: number; sessionId: string; workspaceKey: string }>();
 
   function invalidateStale() {
     for (const [key, owner] of issued) {
       if (owner && owner.channel.resolve(owner) === null) {
+        origin.set(key, { windowId: owner.windowId, sessionId: owner.sessionId, workspaceKey: owner.workspaceKey });
         issued.set(key, null);
         invalidate?.(owner.proposalId);
       }
@@ -65,7 +70,7 @@ export function createPaymentWindows(
           invalidate?.(proposalId);
           return;
         }
-        issued.set(key, { sessionId: scope.sessionId, workspaceKey: scope.workspaceKey, proposalId, channel });
+        issued.set(key, { sessionId: scope.sessionId, workspaceKey: scope.workspaceKey, proposalId, channel, windowId: id });
       },
       owns(scope, key) {
         const owner = issued.get(key);
@@ -87,6 +92,24 @@ export function createPaymentWindows(
     // 重启后没有内存卡。持久记录只允许恢复到唯一的本地主体工作区。
     const candidates = windows().filter((w) => channels.has(w.id) && w.workspaces.has(workspace));
     return candidates.length === 1 ? candidates[0]!.id : null;
+  }
+
+  // 已提交、等待付款的请求只用于显示横幅：商家复制链接和查询付款的入口。它不授权任何
+  // 操作，所以随发起它的任务走 —— 商家离开任务会撤销批准并留下墓碑，但回到那个任务时
+  // 必须再次看到自己的请求。批准本身不恢复；请求也不会改投另一个任务或另一扇窗口。
+  function home(key: string, plan: { principalId: string; workspaceId?: string }): number | null {
+    if (!issued.has(key)) return target(key, plan);
+    const workspace = plan.workspaceId;
+    const owner = issued.get(key);
+    if (owner) {
+      return workspace === owner.workspaceKey && plan.principalId === principal && allowed(workspace)
+        ? owner.channel.resolve(owner) : null;
+    }
+    const from = origin.get(key);
+    if (!from || workspace !== from.workspaceKey || plan.principalId !== principal || !allowed(workspace)) return null;
+    // Only the window that issued the request, back on the task it was issued in.
+    const win = windows().find((w) => w.id === from.windowId);
+    return win && channels.has(win.id) && win.sessionId === from.sessionId ? win.id : null;
   }
 
   // 真实桌面刷新时复用 host 进程及其端口。撤销旧文档权限，在新会话同步前禁止发卡。
@@ -112,5 +135,5 @@ export function createPaymentWindows(
     return channel;
   }
 
-  return { attach, bind, detach, target, invalidateStale };
+  return { attach, bind, detach, target, home, invalidateStale };
 }

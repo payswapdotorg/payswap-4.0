@@ -2367,7 +2367,10 @@ app.whenReady().then(async () => {
       evidenceRecords: state.evidence.records(),
       lookupPlan: (key) => {
         const plan = state.plannedOperations.lookup(key);
-        return plan && owners.target(key, plan) === sender.id ? plan : null;
+        // These are banners for requests already submitted: copy a link, open a checkout, check a
+        // payment. They authorise nothing, so they follow the issuing task when the merchant
+        // returns to it. The approval that allowed the request stays revoked by a navigation.
+        return plan && owners.home(key, plan) === sender.id ? plan : null;
       },
       lookupDispatch: (key) => state.plannedOperations.dispatch(key)?.providerRef ?? null,
       listActions: (key) => state.customerActions.list(key),

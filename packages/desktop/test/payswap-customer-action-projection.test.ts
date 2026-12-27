@@ -510,4 +510,71 @@ describe("payment actions stay on the issuing host bridge", () => {
     expect(b.resolve(scope)).toBeNull();
     expect(b.owns(scope, key)).toBe(false);
   });
+
+  it("shows an awaiting-payment request again when the merchant returns to its own task, and only there", () => {
+    // A merchant who leaves the task and comes back must find the request they already made: the
+    // banner is how they copy the link and check the payment. It follows the issuing task, never a
+    // different one, and the approval itself stays revoked by the navigation.
+    let sessionId: string | null = "s9";
+    const windows = () => [{ id: 9, sessionId, workspaces: new Set(["books"]) }];
+    const owners = createPaymentWindows(windows, () => true, "me");
+    let navigate!: (details: { isMainFrame: boolean; isSameDocument: boolean }) => void;
+    // As in the real binding: a navigation clears the window's session before the new one syncs.
+    const host = owners.bind({
+      id: 9,
+      once: () => {},
+      on: (_, listener) => { navigate = listener; },
+    }, () => { sessionId = null; });
+    host.issued(scope, key, "proposal");
+    expect(owners.target(key, plan)).toBe(9);
+    expect(owners.home(key, plan)).toBe(9);
+    // Leaving the task is a full navigation: the session is cleared and the approval is revoked.
+    navigate({ isMainFrame: true, isSameDocument: false });
+    expect(sessionId).toBeNull();
+    expect(host.owns(scope, key)).toBe(false);
+    expect(owners.target(key, plan)).toBeNull();
+    expect(owners.home(key, plan)).toBeNull();
+    // In another task the request is not this task's to show, and it still authorises nothing.
+    sessionId = "s7";
+    expect(owners.home(key, plan)).toBeNull();
+    expect(owners.target(key, plan)).toBeNull();
+    // Back on its own task the request can be shown again, and it is still not an approval.
+    sessionId = "s9";
+    expect(owners.home(key, plan)).toBe(9);
+    expect(owners.target(key, plan)).toBeNull();
+    expect(host.owns(scope, key)).toBe(false);
+    // A different principal or workspace never receives it.
+    expect(owners.home(key, { ...plan, principalId: "other" })).toBeNull();
+    expect(owners.home(key, { ...plan, workspaceId: "other" })).toBeNull();
+    // Once revoked, a request with two windows on its task is shown to neither of them.
+    let seven: string | null = "s9";
+    let nineId: string | null = "s9";
+    const two = () => [
+      { id: 9, sessionId: nineId, workspaces: new Set(["books"]) },
+      { id: 7, sessionId: seven, workspaces: new Set(["books"]) },
+    ];
+    const both = createPaymentWindows(two, () => true, "me");
+    both.attach(7);
+    const nine = both.attach(9);
+    nine.issued(scope, key, "proposal");
+    expect(both.home(key, plan)).toBe(9);
+    nineId = "s7";
+    expect(both.home(key, plan)).toBeNull();
+    nineId = "s9";
+    expect(both.home(key, plan)).toBe(9);
+    // Detaching the issuing window revokes the request: with that window gone nothing is shown,
+    // and the other window on the same task never receives it.
+    both.detach(9);
+    expect(both.home(key, plan)).toBeNull();
+    expect(both.home(key, { ...plan, principalId: "other" })).toBeNull();
+    // The issuing window back on its own task sees it again, even with another window on that task.
+    both.attach(9);
+    expect(both.home(key, plan)).toBe(9);
+    nineId = "s7";
+    expect(both.home(key, plan)).toBeNull();
+    nineId = "s9";
+    seven = "s7";
+    expect(both.home(key, plan)).toBe(9);
+    expect(both.target(key, plan)).toBeNull();
+  });
 });
