@@ -112,3 +112,8 @@ export * from "./provider-identity.js";
 // P8.3（用户适配器工作流）：profile 目录 v1 —— host 拥有的受评审操作描述 + 定义相容性
 // 裁决 + 字段极限。零运行时依赖（浏览器可用）；定义只能选择 profile，永不描述 profile。
 export * from "./provider-profiles.js";
+// P8.3（用户适配器工作流）：release policy v1 —— 策略文档的封闭 schema（release-policy-document）
+// 与信任链验证 / release 解析（release-policy）。策略文档 = 对精确字节签名的评审决定；
+// 信任只来自宿主供给的 release 信任锚，空集拒绝一切 bundle。
+export * from "./release-policy-document.js";
+export * from "./release-policy.js";

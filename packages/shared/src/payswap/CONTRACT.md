@@ -2089,3 +2089,15 @@ storedBindingJson }`（交还**原始**绑定供裁决，绝不发新授权）�
 - **status 即权威词表**：`status` 字段的取值 = 读回结局闭集（settled / pending / failed / no-record / unknown）—— profile 的 status 与 authority 的裁决同义，不另立词表。
 - **合成样例**：每条 profile 恰一份受评审的合成样例（输入 + 输出；无真实账户、真人或支付）—— 未签名定义唯一可见的数据。
 - **边界不变**：本模块不知道 PSP、端点、认证与状态映射（受评审 profile 实现面），不裁决 release 是否批准（release policy 面）；纯函数，零运行时依赖（三处 import 皆只取类型），浏览器可用。
+
+**P8.3 —— release policy v1（签名评审决定 + release 解析法则）：把「形状合法」变成「已批准的一个 release」（规范全文 = `docs/payswap/p9/provider-admission.md`「Release policy v1」；2026-12-27 立法；RED 电池先行）。** 法则（normative）：
+- **一个产物**：评审决定 = release policy 文档本身 —— 「对精确字节签名的评审决定安装一个版本」只有这一种实现。策略由 release 授权方密钥（信任锚）签名；定义由策略钉住的 publisher 密钥签名。两道批准相互独立，缺一不可。
+- **bundle**：`readPayswapReleaseBundle(bytes)` —— 恰六键的 JSON（`schemaVersion` / `definition` / `binding` / `publisherSignature` / `policy` / `release{keyId,signature}`）；字节法则沿用定义解析器（纯 ASCII、无转义、整数字面量、嵌套 ≤ 12、重复键即拒）；≤ 512 KiB；base64 必须规范（解码再编码得同一文本）；各分量解码后各有上限。签名**分离**且各自覆盖**原始字节** —— 评审与验证之间不做任何规范化，改一个字节（哪怕只是重排版）签名即失效。
+- **文档封闭**：`parsePayswapReleasePolicy(bytes)` —— 恰 19 键（`schemaVersion` `decision` `providerId` `publisher` `version` `definitionDigest` `bindingDigest` `contractVersion` `catalogueVersion` `platforms` `mode` `regions` `scopes` `operations` `limits` `publisherKey` `revision` `issuedAt` `expiresAt`），未知键、缺键、形状不合、超限皆为 typed issue（`release_field_missing` / `release_unknown_field` / `release_invalid_field` / `release_limit_exceeded` / `release_duplicate_item`），路径沿用定义词表且永不回显非标识符；issue 按 **schema 序**报告（未知键在其后，文档序），至多 32 条。内置 provider 不得拥有策略。定义面的内容法则（形似凭据即拒）不适用于策略文档：摘要与公钥天然是令牌形状，信任来自签名。
+- **先验签后解析**：`verifyPayswapReleaseBundle` 的次序固定 —— 读 bundle → 按 `keyId` 查信任锚 → 对 policy 原始字节验 release 签名 → **此后才**解析 policy 并做其余检查。未经认证的 policy 内容对结果零影响；信任失败只报首个 typed issue，不泄露任何内层细节。
+- **交叉检查全报、定序**：两个摘要 → 定义可解析 → 三个身份字段 → 契约版本（major 相等且 minor ≤ host）→ 目录版本（相等）→ 平台 → 许可操作（每个 {operation, profile} 对必须在定义的 requestedOperations 之内 —— 策略只收窄、永不放宽）→ 定义合目录 → publisher 签名 → 时间 → revision。全部 issue 按此序报告，上限 32；依赖前一步的检查在前一步失败时跳过（解析不了的定义没有身份与操作可比）。
+- **时间即输入**：验证器不读时钟；`now` 与 `platform` 由调用方供给。有效期 = `[issuedAt − 5 分钟, expiresAt)`；新鲜度在每次使用时重判，不在安装时一次定终身。
+- **revision 单调**：验证器以回调取得该 provider 的当前策略摘要（revision + 策略字节串的 SHA-256）。一个 revision 只对应一份文档 —— 比对的是整份策略字节的摘要而非其中几个字段（同号而限额 / 范围 / 有效期有任何不同都是另一份文档）。更低 = `release_rollback`；同 revision 同字节 = 同一决定、标 `unchanged`；同 revision 异字节 = `release_rollback`；更高 = 接受 —— `approve` 解析出 release 并取代先前者，`revoke` 使该 provider 不再有任何已批准 release。摘要形状不合 = `release_invalid_input`（绝不猜）。回调只在其余一切检查通过后被询问，且恰一次。
+- **信任锚 = 唯一信任源**：`PayswapReleaseTrustAnchor{keyId, publicKeyBase64}` 由宿主装配供给；空集拒绝一切 bundle。可分发包在 owner 决定签名密钥保管之前不供给任何锚 —— 用户添加的 provider 在其中无任何路径可装。host 只持有公钥；签名密钥留在 release 授权方（插件与商户进程之外）。
+- **产出**：`{ kind: "refused", issues }`，或 `{ kind: "resolved" | "revoked", status: "new" | "unchanged", … }` —— `resolved` 带 `release`，其 `ref` 即既有的 `PayswapExtensionReleaseRef`（providerId / version / definitionDigest / policyRevision），并带 `bindingDigest`、`policyDigest`（策略字节串的 SHA-256）、冻结的策略与定义、以及对此法则不透明的 binding 原始字节（解码所得的独占副本）；`revoked` 带冻结的策略与 `policyDigest`。
+- **对任何输入不抛**：形状不合一律 typed refusal；代价有界（复用定义扫描器的线性字节法则）。

@@ -117,6 +117,49 @@ A **profile** is the host's reviewed description of one payment operation: what 
 
 **Not decided here.** Which PSP serves a profile, and its endpoints, authentication and status mapping, belong to the reviewed profile implementations. Whether a release is approved belongs to the release policy. Adding a profile is a reviewed host change; a new financial primitive never arrives through a definition.
 
+#### Release policy v1 · 27 December 2026
+
+A definition that parses and fits the catalogue is still untrusted. It becomes an approved release only through a **release policy**: a small document that the release authority signs for the exact bytes it reviewed. The reviewer's decision and the policy are one artifact, so "a reviewer decision signed for the exact bytes installs one version" has exactly one implementation. The law is `verifyPayswapReleaseBundle(…)` in `packages/shared/src/payswap/release-policy.ts`, with the document grammar in `release-policy-document.ts`, legislated in that module's `CONTRACT.md`.
+
+**The bundle.** A user installs one file. It is a JSON object with exactly six keys: `schemaVersion` (the integer `1`); `definition`, `binding`, `publisherSignature` and `policy`, each the standard base64 of the bytes it names; and `release`, an object with `keyId` and `signature`. Base64 is canonical: encoding the decoded bytes again yields the same text. The bundle is read under the byte law of the definition parser (ASCII only, no escape sequences, integer literals, nesting of at most 12 containers, duplicate keys refused) and may be at most 512 KiB. Signatures are detached: each is over the raw bytes of the document it signs. Nothing is canonicalised between review and verification, so any change to the file, even a reformatting, invalidates a signature.
+
+| Signature | Over | By | Proves |
+|---|---|---|---|
+| `publisherSignature` | the definition bytes | the publisher key that the policy pins | the publisher the reviewer verified authored these exact bytes |
+| `release.signature` | the policy bytes | a key among the host's release trust anchors | the release authority approved this exact policy |
+
+**The policy document.** One JSON object with exactly the keys below. No other key is accepted.
+
+| Field | Rule |
+|---|---|---|
+| `schemaVersion` | The integer `1`. |
+| `decision` | `approve` or `revoke`. |
+| `providerId`, `publisher`, `version` | A namespaced provider id in the frozen identity law, its publisher and the release's version. A built-in provider cannot have a policy. Each must equal the definition's. |
+| `definitionDigest`, `bindingDigest` | The SHA-256 of the definition bytes and of the binding bytes: 64 lowercase hexadecimal characters. |
+| `contractVersion` | The operation contract the release was reviewed against. Its major must equal the host's and its minor must not exceed the host's. |
+| `catalogueVersion` | The profile catalogue version. It must equal the host's. |
+| `platforms` | 1 to 8 unique platform names. The host's platform must be among them. |
+| `mode` | Exactly `sandbox`. |
+| `regions` | 1 to 250 unique two-letter region codes. |
+| `scopes` | 0 to 32 unique provider scope names. |
+| `operations` | 1 to 32 unique pairs of `operation` and `profile`. Every pair must be among the definition's requested operations. A policy narrows a definition; it never widens one. |
+| `limits` | `maxAmountMinor`, a canonical integer string. Required whenever a permitted operation is a write. |
+| `publisherKey` | The publisher's Ed25519 public key: the raw 32 bytes in base64. |
+| `revision` | A positive integer. A higher number means a later decision. |
+| `issuedAt`, `expiresAt` | ISO-8601 UTC timestamps. `expiresAt` is later than `issuedAt`. |
+
+The binding is opaque to this law beyond its size and its digest. It describes how the provider's API serves each operation, and its grammar is legislated with the compiler that consumes it.
+
+**Verification order.** The bundle is read, then the key is looked up, then the release signature is verified over the policy bytes. Only then is the policy document parsed and every other check made, so nothing inside an unauthenticated policy can influence the result. The checks follow in a fixed order and all issues are reported, typed, in that order: the two digests; that the definition parses; the three identity fields; the contract version; the catalogue version; the platform; the permitted operations; that the definition fits the catalogue; the publisher signature; the time; the revision. A check that depends on an earlier one that failed is skipped: a definition that does not parse has no identity and no operations to compare.
+
+**Time.** The verifier takes the time as an argument and reads no clock. A policy is valid from five minutes before `issuedAt`, to allow for clock skew, up to but excluding `expiresAt`. Freshness is therefore decided again at every use and not once at install.
+
+**Revision and rollback.** The verifier is told the current policy for this provider, if there is one: its revision and the SHA-256 of its policy bytes. A revision names exactly one document, so the comparison is against the digest of the whole policy, never against a few of its fields: the same revision with a changed limit, scope or expiry is a second document pretending to be the first. A lower revision is refused as `release_rollback`. The same revision with the same bytes changes nothing: the result is the same decision marked `unchanged`. The same revision with different bytes is refused as `release_rollback`. A higher revision is accepted: an `approve` resolves the release and replaces any earlier one, and a `revoke` leaves the provider with no approved release. The verifier asks for the current policy only after every other check has held, and asks once.
+
+**Trust anchors.** The host assembly supplies the release trust anchors, each a key id and a raw Ed25519 public key. An empty set refuses every bundle. The distributable build supplies none until the owner decides who holds the release signing key, so a user-added provider cannot be installed in it by any path. Only public keys enter the host; the signing key stays with the release authority, outside the plugin and the merchant process.
+
+**Not decided here.** Who holds the release signing key and how it is custodied; how policies reach an installed host; the binding grammar; how the isolated conformance build receives its test anchor; and the enforcement of `regions`, `scopes` and `limits`, which belongs to the connection and execution steps.
+
 ## Work in the existing code
 
 Paths below are relative to the repository root. Check the latest symbols before changing a contract. Keep the original built-ins operational throughout migration.
