@@ -103,3 +103,6 @@ export * from "./money-units.js";
 // （scheme/模板/解析/静态页 —— 单一事实源；adapter 的 collectionSuccessUrl、desktop
 // 协议安装与电池共用）。
 export * from "./checkout-return.js";
+// P8.3（用户适配器工作流）：provider definition v1 —— 封闭 schema 与纯字节解析器。
+// 输出是深冻结的**不可信但形状合法**的数据；签名、策略、安装与权限都不在这一面裁决。
+export * from "./provider-definition.js";

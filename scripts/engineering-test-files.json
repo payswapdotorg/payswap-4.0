@@ -236,6 +236,7 @@
   "packages/services/test/payswap-p8-execution-binding.test.ts",
   "packages/services/test/payswap-p8-gate-eligibility-agreement.test.ts",
   "packages/services/test/payswap-p8-operation-class-authority.test.ts",
+  "packages/services/test/payswap-p8-provider-definition.test.ts",
   "packages/services/test/payswap-p8-provider-leg-port.test.ts",
   "packages/services/test/payswap-p8-read-back-port.test.ts",
   "packages/services/test/payswap-p8-refund-accounting.test.ts",
