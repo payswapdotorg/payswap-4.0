@@ -3,7 +3,7 @@
 For the [first Windows MVP](../p0/10-roadmap.md#first-windows-mvp) prove the operations on one chosen path. Use this matrix for capability decisions. Missing access to another provider cannot block that build. The full cohort applies to [P8 closure](../p0/10-roadmap.md#full-p8).
 
 **Base revision:** `5a67add6314b3f8375e46d01620ea7dbfc3bec95` (PR #170 merge) · **Facts retrieved:**
-2026-12-08 · **Owner:** TL
+2026-12-08, §5 corrected 2026-12-27 · **Owner:** TL
 
 > **Interpretation · 18 December 2026.** The [canonical register](../p0/10-roadmap.md#live-delivery-status--single-authoritative-register) owns status. Start with the [takeover](00-takeover.md) and [packaged Windows journeys](windows-payment-journeys.md). The table describes API candidates and conditions. No row authorises a connection or asserts that its Windows journey passed.
 
@@ -104,24 +104,32 @@ states no condition, so both are recorded as listed.
 
 ## 5. Paystack
 
-Paystack documents only `Authorization: Bearer <secret key>`, and a secret key "calls every
-endpoint in the Paystack API" — there is **no scope or permission model**. Treat the key as
-account-wide, and therefore as the highest-blast-radius credential in the cohort.
+**Correction · 27 December 2026.** Until this date this section said Paystack has no scope or
+permission model. That was wrong: the [facts file §9](../provider-facts/paystack-write.md#9-authentication-and-permissions)
+had already recorded restricted keys. A secret key (`sk_`) "calls every endpoint in the Paystack API"
+and stays the highest-blast-radius credential in the cohort. A restricted key (`rk_`, `rk_test_` in
+test mode) carries only the permissions chosen for it, as `resource:read` or `resource:write`, and
+write includes read. Connect with a restricted test key holding the smallest scopes for the selected
+operations. Never select a PSP from a key prefix, try a key on another service, or fall back to a
+full secret key. `disputes_refunds:write` also permits dispute responses: disclose that and deny any
+unwanted operation inside PaySwap. The exact scope each endpoint requires, and the separate answers
+for an invalid or expired key (401), a missing scope (403) and a product restriction, are tested per
+operation before P8.4 enables it.
 
 | Operation | Status | Endpoint | Permission | Sandbox |
 |---|---|---|---|---|
-| `collections.create` | supported | `POST /transaction/initialize` | account-wide secret key | test mode (`sk_test_…`) |
+| `collections.create` | supported | `POST /transaction/initialize` | `transactions:write`, or the secret key | test mode (`sk_test_…`, or a restricted `rk_test_…` key) |
 | `collections.confirm` | **unavailable** — no server-side confirmation; completion happens in the customer's checkout and only `verify` speaks authoritatively. Typed reason: `operation_not_supported_by_provider` | — | — | — |
 | `collections.capture` | **unavailable** — no authorization/capture split. Typed reason: `operation_not_supported_by_provider` | — | — | — |
-| `refunds.create` | supported | `POST /refund` | account-wide secret key | test mode |
-| `transfers.create` | conditional on eligible business | `POST /transfer` (`source: balance`) | account-wide secret key | test mode; requires a funded test balance and an existing recipient. **Test transfers always return `success`** — the sandbox proves the call shape, never processing, failure or reversal. A **starter business** is refused at the account level (HTTP 400, live 2026-12-12), so on one the sandbox proves the call shape and the typed refusal, never a settlement |
+| `refunds.create` | supported | `POST /refund` | `disputes_refunds:write` (also permits dispute responses), or the secret key | test mode |
+| `transfers.create` | conditional on eligible business | `POST /transfer` (`source: balance`) | `transfers:write`, or the secret key | test mode; requires a funded test balance and an existing recipient. **Test transfers always return `success`** — the sandbox proves the call shape, never processing, failure or reversal. A **starter business** is refused at the account level (HTTP 400, live 2026-12-12), so on one the sandbox proves the call shape and the typed refusal, never a settlement |
 | `payouts.create` | **unavailable** — no payout object distinct from a transfer to your own recipient. Typed reason: `operation_not_supported_by_provider` | — | — | — |
 
 | Operation | Eligibility, amount, currency, beneficiary, fee constraints | Idempotency & retry | Read-back evidence |
 |---|---|---|---|
 | `collections.create` | `email` + `amount` required; currency per account country (and per merchant: a currency the merchant has not enabled is refused, live 2026-12-11); returns `authorization_url`, `access_code`, `reference` and **no status field** — no funds move | **No idempotency header exists.** Dedupe rests on a caller-supplied unique `reference`; a duplicate `reference` **errors** rather than replaying | `GET /transaction/verify/{reference}` → `data.status`, `data.amount`, `paid_at`. `abandoned` is the standing state of an unpaid session (non-final); after a refund the transaction reads `reversal-pending`, then `reversed` (live 2026-12-11/12) |
 | `refunds.create` | refund by `transaction` id or `reference`; partial supported; refund dedupe **NOT STATED** — a retried refund can double-refund | no `reference` parameter, no documented dedupe | `GET /refund/{id}` → `data.status` (`pending` / `processing` non-final, `processed` settled, `failed` nothing moved; `needs-attention` stays `unknown`). Corrected 2026-12-12: an earlier revision said refunds had no read-back endpoint; Fetch and List Refund are documented and answered live |
-| `transfers.create` | requires an existing recipient (`recipient_code`); `source: balance`; sufficient balance; corridor/currency limits apply; `reason` required | unique `reference` — same reference is a retry, new reference is a **new transfer** | `GET /transfer/verify/{reference}` → `data.status` (`pending` / `success` / `failed` / `otp` / `abandoned` / `reversed` / `blocked` / `rejected` / `received` — `queued` is a response message, not a status); webhooks `transfer.success`/`failed`/`reversed` |
+| `transfers.create` | requires an existing recipient (`recipient_code`); `source: balance`; sufficient balance; corridor/currency limits apply; `reason` required | unique `reference`, 16–50 characters of lowercase letters, digits, `-` and `_` per the v2 guide retrieved 2026-12-27 (the legacy guide says no more than 100; see facts §6) — same reference is a retry, new reference is a **new transfer** | `GET /transfer/verify/{reference}` → `data.status` (`pending` / `success` / `failed` / `otp` / `abandoned` / `reversed` / `blocked` / `rejected` / `received` — `queued` is a response message, not a status); webhooks `transfer.success`/`failed`/`reversed` |
 
 ## 6. Unsupported and conditional — required typed refusals
 

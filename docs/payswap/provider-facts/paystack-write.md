@@ -1,9 +1,9 @@
-**P8 write-path facts · retrieved 2026-12-08 · corrected against the live test-mode API 2026-12-11/12 (§12) · backs [p8/provider-matrix.md](../p8/provider-matrix.md) · research evidence, not an acceptance record**
+**P8 write-path facts · retrieved 2026-12-08 · corrected against the live test-mode API 2026-12-11/12 (§12) and against Paystack documentation 2026-12-27 (§6 transfer reference length, §9 restricted keys) · backs [p8/provider-matrix.md](../p8/provider-matrix.md) · research evidence, not an acceptance record**
 
 # Paystack payment-write operations — documented facts
 
 Official Paystack developer documentation only. All URLs accessed **2026-12-08**. Where the docs are silent this file says **NOT STATED**; nothing is inferred.
-Later retrievals and live observations are dated inline and collected in [§12](#12-live-verification-log-test-mode--sk_test_-key-no-real-funds). An observation is labelled as one and is never folded into a documented table as if the docs said it. One earlier entry of this file was wrong: §4 recorded no refund read-back endpoint (corrected 2026-12-12).
+Later retrievals and live observations are dated inline and collected in [§12](#12-live-verification-log-test-mode--sk_test_-key-no-real-funds). An observation is labelled as one and is never folded into a documented table as if the docs said it. One earlier entry of this file was wrong: §4 recorded no refund read-back endpoint (corrected 2026-12-12). One reader of this file was wrong too: the matrix's §5 said Paystack has no permission model until 2026-12-27, although §9 below had recorded restricted keys since 2026-12-08.
 Two official hosts are in use: `paystack.com/docs/...` (guides + older reference, often without required flags) and `paystack.com/docs/v2/api/...` (newer reference with explicit `required` markers). Conflicts are quoted, not reconciled.
 
 ## 1. Initialize transaction
@@ -166,6 +166,8 @@ The reference prints no required/optional column. The canonical sample sends `so
 - "Before retrying a transfer, ensure you've gotten a conclusive status... you should use the same transfer reference."
 - Recommended: a v4 UUID of no more than 100 characters, or at least 16 alphanumerics. Omitted reference → Paystack generates one, which "defeats the purpose of the transfer reference."
 
+**Retrieved 2026-12-27 — the two guides disagree on length.** The v2 guide https://paystack.com/docs/v2/gh/disbursements/transfers/single-transfers says: "We recommend generating a v4 UUID reference of no more than 50 characters. However, here are the constraints to take note of regardless of the logic you decide to implement: 1. The reference can only contain lowercase letters (`a-z`), digits (`0-9`) and these symbols: underscore (`_`) and dash [...]. 2. The minimum length should be 16 characters. 3. The maximum length should be 50 characters." (The page prints the dash as `_`; its troubleshooting table names "hyphen (`-`) and underscore (`_`)".) The legacy guide quoted above still says "no more than 100 characters", and https://paystack.com/docs/api/transfer/ states no length: "If specified, the field should be a unique identifier (in lowercase) for the object. Only `-`,`_` and alphanumeric characters allowed." Take the stricter v2 rule: 16–50 characters. The adapter's `derivePaystackReference` derives `psw-` + 64 hex = 68 characters against the legacy figure. It satisfies the legacy recommendation and breaks the v2 maximum. Whether the live API rejects 68 characters is **NOT STATED** and unobserved: every transfer on the test business was refused at the account level (see below and §12), so no reference reached validation. P8.4 derives a reference of 16–50 characters for each new transfer, persists it once before sending and keeps every previously persisted identifier unchanged. No length is recorded for the transaction `reference` (§1); the transfer limit is not applied to transaction initialization.
+
 Character set differs from payments: transfers allow `-`, `_` + lowercase alphanumerics; payments allow `-`, `.`, `=` + alphanumerics.
 
 | Transfer `status` | Documented meaning | Conclusive? |
@@ -279,6 +281,10 @@ Sources: https://paystack.com/docs/api/authentication/, https://paystack.com/doc
 
 **NOT STATED:** per-endpoint, per-amount, per-recipient or per-country scoping. Scopes are resource-level only (`payouts` is `write`-only, the closest thing to a transfers-only key).
 
+**Retrieved 2026-12-27 — restricted keys, from the support centre.** https://support.paystack.com/en/articles/11633026 ("Restricted API keys and webhook signing secrets"). Quoted statements: a restricted key "can only perform the actions you allow"; each permission covers one area with Read or Write access, and "Write access includes read access"; "If a key tries something outside its permissions, the request fails with the message 'This restricted key is not permitted to perform this action.'"; "You can never give a restricted key access to manage API keys, your account settings or your team members"; "Refunds and disputes share one permission. A key that can create refunds can also respond to disputes."; a restricted key cannot verify webhooks, which need a separate `whsec_` signing secret; "Test keys and live keys are separate"; expiry is "up to a year, or no expiration"; on rotation the old key works "up to 24 hours", and a revoke "stops on the next request"; the IP allowlist "applies to your secret key and all your restricted keys". Its permission table maps the selections: accept payments → Transactions: Write; confirm payments only → Transactions: Read; issue refunds → Disputes & Refunds: Write; send transfers → Transfers: Write; the balance is read only.
+
+**Consequence for PaySwap (2026-12-27).** The matrix's §5 statement that Paystack has no permission model was wrong and is corrected. Prefer a restricted test key per connection with the smallest scopes for the selected operations, and never fall back to a full secret key. A refund key can also answer disputes: disclose that and refuse unwanted operations inside PaySwap. The exact scope each endpoint requires, and the separate answers for an invalid or expired key (401), a missing scope (403) and a product restriction, are tested per operation before P8.4 enables it; they are **NOT STATED** per endpoint here.
+
 ## 10. Countries, currencies and limits
 
 Sources: https://paystack.com/docs/api/, https://paystack.com/docs/llms.txt, https://paystack.com/docs/payments/payment-channels/, https://paystack.com/docs/api/errors/transaction/ (accessed 2026-12-08)
@@ -366,6 +372,7 @@ The traps below come from the live test-mode runs of 2026-12-11/12 (§12), not f
 17. **Merchant-level refusals arrive as ordinary API errors.** A currency the merchant has not enabled → HTTP 403 with "Currency not supported by merchant" (KES and ZAR on a Ghanaian test business, 2026-12-11); a starter business's transfer → HTTP 400 (2026-12-12). Neither is a key problem, and reading the 403 as "permission denied" would misreport the first.
 18. **`abandoned` does not mean unpayable.** A session that read `abandoned` right after initialize was paid at the checkout afterwards (2026-12-11). Treating it as a final failure closes a session the customer can still complete.
 19. **A refund is readable, and this file said it was not.** Fetch and List Refund are documented (§4, corrected 2026-12-12). An adapter note that repeated the old claim made every refund read-back `unknown`.
+20. **The two transfer guides disagree on reference length** (documentation, retrieved 2026-12-27). The v2 guide sets 16–50 characters as a constraint; the legacy guide recommends no more than 100. The adapter derives 68. Use the stricter rule and record the disagreement rather than one range (§6).
 
 ## Gaps recorded as NOT STATED
 
@@ -386,6 +393,7 @@ The traps below come from the live test-mode runs of 2026-12-11/12 (§12), not f
 | 13 | Whether `reversal-pending` is accepted by the List Transactions `status` filter | NOT STATED — absent from the published table |
 | 14 | Whether List / Fetch Refund are immediately consistent with Create | NOT STATED |
 | 15 | Where a merchant enables additional currencies | NOT STATED in the API docs — observed: KES and ZAR refused for one merchant |
+| 16 | Whether the live API enforces the v2 50-character maximum for transfer references | NOT STATED — the guides disagree (v2: 50, legacy: 100); never observed, because every test transfer was refused at the account level (§6) |
 
 ## Suggested next checks
 

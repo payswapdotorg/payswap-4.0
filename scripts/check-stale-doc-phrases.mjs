@@ -22,6 +22,11 @@ const STALE_PHRASES = [
     pattern: /hook additional context 拼/i,
     rule: "工具 Hook 文本是批次后的 tool_hook_context 附件，不拼进 tool result（hooks.md「聚合规则」）",
   },
+  {
+    // 只匹配旧矩阵的加粗原句；更正说明里不加粗的转述不受影响。
+    pattern: /\*\*no scope or permission model\*\*/,
+    rule: "Paystack 有受限密钥（rk_，resource:read / resource:write）；见 docs/payswap/p8/provider-matrix.md §5 与 provider-facts/paystack-write.md §9（2026-12-27 更正）",
+  },
 ];
 
 async function listMarkdownFiles(dir) {
