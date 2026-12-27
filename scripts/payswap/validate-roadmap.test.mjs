@@ -31,7 +31,12 @@ function fixture() {
   };
   const headings = milestones.map((id) => {
     const refs = (links[id] ?? []).map((path) => `[test](../${path})`).join(" ");
-    const scope = id === "P8" ? "#### First Windows MVP\nTest journey.\n#### Full P8\nCohort.\n" : "";
+    const scope =
+      id === "P8"
+        ? "#### First Windows MVP\nTest journey.\n#### Full P8\nCohort.\n1. **P8.1 — Protect the outcome.** A\n2. **P8.2 — Stripe vertical.** B\n3. **P8.3 — User adapter workflow.** C\n4. **P8.4 — PayPal and Paystack.** D\n5. **P8.5 — Combined experience.** E\n"
+        : id === "P9"
+          ? "1. **P9.1 — Open provider admission.** Prove one additional approved PSP.\n"
+          : "";
     return `### ${id} — Example milestone\n${scope}${refs}`;
   }).join("\n");
   const rows = milestones.map((id) => `| ${id} — Example milestone | not_started | fixture |`).join("\n");
@@ -141,6 +146,61 @@ test("keeps a distinct MVP release inside P8 before full cohort acceptance", (t)
     assert.notEqual(changed, original);
     writeFileSync(path, changed);
     assert.ok(validateRoadmap(root).some((issue) => issue.includes("First Windows MVP")));
+  }
+});
+
+// The cohort order is product direction (27 December 2026): the user adapter
+// workflow is proven before it carries the PayPal and Paystack definitions,
+// and P9.1 extends that mechanism without dropping its own additional-provider proof.
+test("keeps the user adapter workflow ahead of the PayPal and Paystack adapters", (t) => {
+  const { root, docs } = productFixture(t);
+  const path = join(docs, "p0", "10-roadmap.md");
+  const original = readFileSync(path, "utf8");
+  assert.deepEqual(validateRoadmap(root), []);
+  const workflow = original.match(/^\d+\. \*\*P8\.3 — User adapter workflow\.\*\*[^\n]*\n/m)?.[0];
+  const providers = original.match(/^\d+\. \*\*P8\.4 — PayPal and Paystack[^\n]*\n/m)?.[0];
+  assert.ok(workflow && providers, "the committed roadmap carries both steps");
+  const swapped = original
+    .replace(workflow, "")
+    .replace(
+      providers,
+      `${providers.replace("**P8.4 —", "**P8.3 —")}${workflow.replace("**P8.3 —", "**P8.4 —")}`,
+    );
+  for (const [changed, expected] of [
+    [original.replace(workflow, ""), "P8 cohort order"],
+    [swapped, "P8 cohort order"],
+    [original.replace("**P8.3 — User adapter workflow.", "**P8.4 — User adapter workflow."), "numbered P8.3"],
+    [original.replace("one additional approved PSP", "one additional provider"), "P9.1"],
+    [original.replace("**P9.1 — Open provider admission.**", "**Provider admission.**"), "P9.1"],
+  ]) {
+    assert.notEqual(changed, original);
+    writeFileSync(path, changed);
+    assert.ok(
+      validateRoadmap(root).some((issue) => issue.includes(expected)),
+      `expected an issue containing "${expected}"`,
+    );
+  }
+});
+
+test("the minimal governance fixture must still carry the ordered cohort steps", (t) => {
+  const root = fixture();
+  t.after(() => rmSync(root, { force: true, recursive: true }));
+  const path = join(root, "docs", "payswap", "p0", "10-roadmap.md");
+  const original = readFileSync(path, "utf8");
+  for (const [changed, expected] of [
+    [original.replace("3. **P8.3 — User adapter workflow.** C\n", ""), "P8 cohort order"],
+    [
+      original.replace(
+        "3. **P8.3 — User adapter workflow.** C\n4. **P8.4 — PayPal and Paystack.** D\n",
+        "3. **P8.3 — PayPal and Paystack.** D\n4. **P8.4 — User adapter workflow.** C\n",
+      ),
+      "P8 cohort order",
+    ],
+    [original.replace("1. **P9.1 — Open provider admission.** Prove one additional approved PSP.\n", ""), "P9.1"],
+  ]) {
+    assert.notEqual(changed, original);
+    writeFileSync(path, changed);
+    assert.ok(validateRoadmap(root).some((issue) => issue.includes(expected)), expected);
   }
 });
 

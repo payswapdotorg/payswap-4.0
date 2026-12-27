@@ -80,6 +80,49 @@ function validateProviderDocs(docsRoot, roadmap, errors) {
   if (expected.size > 0) errors.push(`Customer journey IDs missing: ${[...expected.keys()].join(", ")}`);
 }
 
+// Product direction of 27 December 2026: the user adapter workflow is built and
+// proven before it carries the PayPal and Paystack definitions, the combined
+// experience follows both, and P9.1 extends that mechanism while keeping its own
+// proof with one additional provider.
+const P8_COHORT_ORDER = [
+  "Protect the outcome",
+  "Stripe vertical",
+  "User adapter workflow",
+  "PayPal and Paystack",
+  "Combined experience",
+];
+
+function validateCohortOrder(roadmap, errors) {
+  const sections = roadmap.split(/^(?=#{2,3} )/m);
+  const cohort = sections.find((part) => part.startsWith("### P8 —")) ?? "";
+  const expansion = sections.find((part) => part.startsWith("### P9 —")) ?? "";
+  const steps = [...cohort.matchAll(/^(\d+)\. \*\*P8\.(\d+) — ([^*\n]+?)\.\*\*/gm)].map((match) => ({
+    position: Number(match[1]),
+    number: Number(match[2]),
+    title: match[3],
+  }));
+  P8_COHORT_ORDER.forEach((title, index) => {
+    if (steps[index]?.title.startsWith(title) !== true) {
+      errors.push(
+        `P8 cohort order: list step ${index + 1} as P8.${index + 1} — ${title} (the user adapter workflow precedes the PayPal and Paystack adapters, and the combined experience follows both).`,
+      );
+    }
+  });
+  steps.forEach((step, index) => {
+    if (step.position !== index + 1 || step.number !== index + 1) {
+      errors.push(
+        `P8 cohort step at list position ${index + 1} must be numbered P8.${index + 1} (found list ${step.position}, P8.${step.number}).`,
+      );
+    }
+  });
+  const admission = expansion.match(/^\d+\. \*\*P9\.1 — Open provider admission\.\*\*(.*)$/m);
+  if (!admission || !admission[1].includes("one additional approved PSP")) {
+    errors.push(
+      "P9.1 — Open provider admission must extend the P8.3 mechanism and keep its proof with one additional approved PSP.",
+    );
+  }
+}
+
 export function validateRoadmap(repositoryRoot = DEFAULT_ROOT) {
   const root = resolve(repositoryRoot);
   const docsRoot = join(root, "docs", "payswap");
@@ -120,6 +163,7 @@ export function validateRoadmap(repositoryRoot = DEFAULT_ROOT) {
   }
 
   validateProviderDocs(docsRoot, roadmap, errors);
+  validateCohortOrder(roadmap, errors);
 
   for (const path of markdownFiles(docsRoot)) {
     if (path === canonicalPath) continue;
