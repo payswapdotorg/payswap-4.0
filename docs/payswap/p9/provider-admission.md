@@ -39,6 +39,33 @@ Start with one bounded UTF-8 JSON document and a separate signed distribution en
 
 Freeze the versioned schema and fixture limits in the shared contract before implementation. Reject duplicate keys at parse time, unknown fields, ambiguous Unicode identifiers, collisions with built-ins, unbounded nesting, excessive sizes, invalid encodings, source code, executable templates, inline credentials and arbitrary URLs. Exclude install hooks, archives and native libraries from the first format. An unknown profile can generate a review request only. Allow explicit bounded field mappings by approved profile, never an expression evaluator.
 
+#### Frozen v1 definition · 27 December 2026
+
+The law is `parsePayswapProviderDefinition(bytes)` in `packages/shared/src/payswap/provider-definition.ts`, legislated in that module's `CONTRACT.md`. The parser is pure: it reads bytes, performs no I/O and grants nothing. The byte scanner and the content law sit in the internal sibling `provider-definition-scan.ts`, which imports nothing and is not exported from the package barrel; `provider-definition.ts` re-exports the refusal vocabulary under the same names. Its valid output is an **untrusted, well-formed** definition until a release policy resolves it.
+
+| Field | Rule |
+|---|---|
+| `schemaVersion` | Integer literal `1`. Any other integer is refused as an unsupported version. |
+| `publisher` | 2–63 characters: lowercase letters, digits and single hyphens; starts with a letter, ends with a letter or digit. Each hyphen-separated segment is at most 20 characters. |
+| `providerId` | The `publisher`, one dot, then a name with the same grammar. The prefix must equal `publisher`, so one publisher cannot file under another's namespace. |
+| `version` | `MAJOR.MINOR.PATCH` with no leading zeros, pre-release or build part, at most 32 characters. |
+| `requestedOperations` | 1–32 items, each an object with the five keys below. `operation` is unique across items. |
+| `operation` | A member of the existing closed vocabulary `PAYSWAP_OPERATIONS`: seven reads and six writes. The vocabulary does not grow through definitions. |
+| `environment` | Exactly `sandbox`. `live` is refused as unsupported; the operator live gate stays a separate decision. |
+| `profile` | 2–63 characters: lowercase segments joined by single hyphens, ending in `-v` and a positive integer. The parser judges only the form. Whether the profile exists, and whether the fields fit it, are host decisions. |
+| `inputFields` | 0–64 unique field names. |
+| `outputFields` | 1–64 unique field names. |
+
+A field name is 1–64 characters, starts with a lowercase letter and continues with letters and digits. Each word, split at uppercase letters, is at most 20 characters.
+
+**Byte and document rules.** At most 262,144 bytes. ASCII only: a byte order mark and any byte above `0x7F`, which includes every invalid UTF-8 sequence, are refused. Strings hold printable ASCII without escape sequences. Numbers are integer literals of at most 16 digits within the safe range; a fraction, an exponent, a leading zero or `-0` is refused. Nesting reaches at most 12 containers. Duplicate object keys, `__proto__`, `constructor` and `prototype` keys, trailing content and comments are refused.
+
+**Content rules that apply even to a well-formed identifier.** A key or value shaped like a credential is refused: a `sk-`, `rk-` or `pk-` key with a test or live marker, a private-key block, a webhook secret, a known token prefix, a JSON web token, a run of 32 or more hexadecimal characters, or a single word longer than 20 characters. A key or value shaped like a URL is refused: a scheme, `//`, or a leading `www.`. Identifiers are words, not tokens. The publisher names `payswap` and `zcode`, and anything they prefix with a hyphen, are reserved.
+
+**Refusals.** Every refusal is typed: a closed code, a field path such as `requestedOperations[2].inputFields[4]`, and a fixed explanation. The parser never echoes an input value unless that value is itself a well-formed short identifier; an object key that is not one appears in a path as `<key>` and in an explanation as `(name withheld)`. It reports the first byte-level fault, then content issues, then structural issues, each group in document order, and at most 32 in total. A valid result is frozen. The parser never throws on untrusted input, and its cost is linear in the input: no detection pattern may backtrack quadratically.
+
+**Not decided here.** Profile existence, field compatibility with the profile, publisher verification, signatures, policy, installation and every permission. An unknown profile is therefore accepted by the parser, so the builder can save the draft and export a review request.
+
 The trusted host separately pins the publisher identity and issuer, PSP identity, content digest, API revision, release metadata version and expiry, permitted regions and modes, operation, required scopes, caps, origin, method, path pattern, query/body fields, secret placement, redirect policy, status semantics and read-back verifier. A new provider whose API cannot fit an existing profile needs a reviewed host change. A community definition cannot map a response to paid, choose a credential, change the beneficiary or author a grant.
 
 ## Work in the existing code
