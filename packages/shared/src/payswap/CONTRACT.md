@@ -2080,3 +2080,12 @@ storedBindingJson }`（交还**原始**绑定供裁决，绝不发新授权）�
 - **历史字节不变**：存量 plan / grant / 证据 / 收据保留写入时的 id 与契约版本，读者原样接受；不重写任何存量记录（durable 规划半只要求 `contractVersion` 为非空串）。
 - **checkout 目的地暂闭**：官方 checkout host 允许表只按内置三家键控；命名空间 provider 无表项 → 其 checkout 动作在 release policy 提供批准目的地之前一律 `customer_action_destination_refused`（fail-closed）。
 - **边界不变**：本模块不解析 release policy、不读存储、不触网络；release 绑定的**裁决**（签名、策略新鲜度、撤销代）在 release policy 面。
+
+**P8.3 —— profile 目录 v1（provider profiles）：host 拥有的受评审操作描述 + 定义相容性法则（规范全文 = `docs/payswap/p9/provider-admission.md`「Catalogue v1」；2026-12-27 立法；RED 电池先行）。** 法则（normative）：
+- **目录封闭**：`PAYSWAP_PROVIDER_PROFILES` 恰两条 —— `payment-lookup-v1`（`payment_objects.read`）与 `hosted-collection-v1`（`collections.create`）。定义只能**选择** profile 与字段，永不描述 profile；新增 profile = 受评审的 host 变更，绝不经定义到达（新的金融原语同此）。
+- **字段三性**：`selectable`（定义可选择是否暴露）；`mandatory`（必选 —— 定义未选 = `profile_field_mandatory`）；`material`（物质字段：只由 host 从已批准 plan 绑定 —— 定义可列、不可供、不可改）。
+- **相容性**：`checkPayswapDefinitionProfiles(definition)` 逐操作裁决 —— profile 存在（`profile_unknown`）、服务该操作（`profile_operation_mismatch`）、所列输入 / 输出字段皆属该 profile（`profile_field_unknown`）、必选输出皆被选中（`profile_field_mandatory`）；全部 issue 按文档序报告，路径沿用定义的字段路径词表；任一 issue = 整体不相容。相容时产出**编译选择**（每操作一条：profile 描述符 + 输入字段（恒含物质字段）+ 按目录序的输出字段）。
+- **字段极限**：`projectPayswapProfileFields` 把一组值裁到所选字段并按字段种类校验形状（值一律是字符串；种类规则表 = 规范「Field kinds」：`string` 1–256 个可打印 ASCII；`integer` 规范非负十进制串 ≤ 16 位、无符号无前导零；`currency` 恰三个大写字母；`status` 读回结局闭集；`httpsUrl` https、有 host、无 userinfo、无非默认端口、12–2048 字符；`timestamp` ISO-8601 UTC，与操作契约的时间戳同一规则）；形状不合 = `profile_field_value_invalid`（绝不透传、绝不强转、绝不修补，未选字段一律丢弃）。builder 的合成预览与编译后的 adapter 用**同一个**函数 —— 离线测到的就是运行的。
+- **status 即权威词表**：`status` 字段的取值 = 读回结局闭集（settled / pending / failed / no-record / unknown）—— profile 的 status 与 authority 的裁决同义，不另立词表。
+- **合成样例**：每条 profile 恰一份受评审的合成样例（输入 + 输出；无真实账户、真人或支付）—— 未签名定义唯一可见的数据。
+- **边界不变**：本模块不知道 PSP、端点、认证与状态映射（受评审 profile 实现面），不裁决 release 是否批准（release policy 面）；纯函数，零运行时依赖（三处 import 皆只取类型），浏览器可用。
