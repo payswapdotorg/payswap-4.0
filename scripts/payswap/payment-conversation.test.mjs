@@ -32,6 +32,11 @@ test("payment intent cannot fall back to generic tools when the plugin or consen
 // words. The first list must reach the gateway; the second must keep the ordinary tools, because
 // a fresh profile starts with the Financial workspace off and a refusal there breaks ordinary use.
 const MERCHANT_REQUESTS = [
+  "Collect a deposit for API work", "I'd like to collect $25 for the API", "What's my payment status?",
+  "Did my $25 arrive?", "Has the $25 come through?", "Was my card declined?",
+  "Can you check if that $25 arrived?", "What is the status of my deposit for the code?",
+  "Can you tell if the customer has paid for the API fix?", "Is my payment pending?",
+  "Request a deposit for the backend migration", "Collect a deposit for the API fix",
   "Please collect $25 for the API work", "Can you send the guest a link to pay?",
   "What's the status of my $25 deposit?", "Did the customer finish checkout?",
   "Send John a link for the deposit", "Get me a link so Ama can pay the deposit",
@@ -50,6 +55,10 @@ const MERCHANT_REQUESTS = [
   "Send an invoice for $50 to Jane", "Create a payment request for 25 dollars", "Create a test payment",
 ];
 const ORDINARY_REQUESTS = [
+  "Please confirm receipt of my email", "Have you paid attention?", "Did my git checkout fail?",
+  "Did my Stripe checkout component test fail?", "Check the receipt of the parcel",
+  "Can you help write a function to collect $25 from a guest?", "How do I create a checkout link in the Stripe API?",
+  "How much do I have to pay for an Apple developer account?", "Has the Stripe code review finished?",
   "Why did my build fail?", "Did the parcel arrive?", "Has the bus arrived?",
   "Has the test failed?", "Did the deployment go through?", "Why did it fail?",
   "Fix the payment status badge in the Stripe dashboard component",

@@ -125,6 +125,8 @@ describe("New Task financial tools", () => {
 
     for (const phrase of [
       "Please collect $25 for the API work",
+      "Collect a deposit for API work",
+      "Did my $25 arrive?",
       "Can you send the guest a link to pay?",
       "What's the status of my $25 deposit?",
     ]) {

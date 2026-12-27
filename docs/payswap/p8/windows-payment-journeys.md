@@ -4,7 +4,8 @@
 
 - With PaySwap off, ask to collect a deposit for API work, send a guest a link to pay
   and check a deposit. Each must return setup guidance before any model or tool runs.
-  A failed software build question must remain an ordinary task.
+  Also try “Did my $25 arrive?” and “Collect a deposit for API work” without specifying
+  an amount. A failed software build and confirming receipt of an email stay ordinary tasks.
 - New requests follow their original task within a run and after a restart. Revoking the
   workspace or switching principals hides both cards and actions. When an earlier request
   has no issuing task, never guess one. With only its workspace open, choose **Settings →

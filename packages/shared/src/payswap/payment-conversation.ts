@@ -21,12 +21,15 @@ const MONEY_PHRASE = /\b(?:hosted checkout|pay (?:with|using) (?:a )?card|(?:cus
 const TAKINGS = /\b(?:how much|what)\b[^.!?\n]{0,30}\b(?:money|revenue|takings|income|earnings)\b/i;
 // "Did my build fail?" is not a payment inquiry. Require a money object for generic outcomes.
 const MONEY_OBJECT = /\b(?:deposits?|payments?|checkouts?|charges?|invoices?|payouts?|refunds?|transfers?|receipts?|transactions?)\b/i;
-const OUTCOME = /\b(?:status|paid|unpaid|pending|settle[ds]?|refunded|fail(?:ed)?|gone through|go through|come through|arrived|received|complete[d]?|finish(?:ed)?|successful|declined|captured|cleared|expired)\b/i;
-const PAID_QUESTION = /\b(?:did|has|have|was|were|is|whether|if)\b[^.!?\n]{0,60}?\b(?:pay(?! attention)|paid|paying)\b/i;
-const PAYMENT_STATUS = /\b(?:check|track|verify|confirm|look up)\b[^.!?\n]{0,45}\b(?:deposits?|payments?|checkout|payouts?|invoices?|refunds?|receipts?)\b/i;
+const OUTCOME = /\b(?:status|paid|unpaid|pending|settle[ds]?|refunded|fail(?:ed)?|gone through|go through|come through|arrive[ds]?|received|complete[d]?|finish(?:ed)?|successful|declined|captured|cleared|expired)\b/i;
+const PAID_QUESTION = /\b(?:did|has|have(?!\s+to)|was|were|is|whether|if)\b[^.!?\n]{0,60}?\b(?:pay|paid|paying)\b(?!\s+attention)/i;
+const PAYMENT_STATUS = /\b(?:check|track|verify|confirm|look up)\b[^.!?\n]{0,45}\b(?:deposits?|payments?|checkout|payouts?|invoices?|refunds?|receipts?(?!\s+of\b))\b/i;
 const PAYMENT_LINK = /\blink\b[^.!?\n]{0,50}\b(?:pay|payments?|checkout|deposits?|invoices?|collect)\b|\b(?:deposit|invoice|collection|pay)\s+link\b/i;
 const MONEY_WORDS = /\b(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand)\s+(?:dollars?|pounds?|euros?|cedis?|naira)\b/i;
-const MOVE = /^(?:(?:please|kindly|can you|could you|would you|i want to|i need to|help me)\s+)*(?:collect|charge|request|take|process|refund|send|withdraw|deposit|transfer|pay|bill|invoice)\b/i;
+const MOVE = /^(?:(?:please|kindly|can you|could you|would you|i want to|i need to|i(?:['’]d| would) like to|help me)\s+)*(?:collect|charge|request|take|process|refund|send|withdraw|deposit|transfer|pay|bill|invoice)\b/i;
+const PERSONAL_STATUS = /\b(?:my|our|that|this|the)\s+(?:(?:latest|last|test|stripe)\s+)?(?:payments?|deposits?|invoices?|refunds?|payouts?)\b/i;
+const CARD_DECLINED = /\b(?:my|our|the|customer['’]s)\s+card\s+(?:was\s+|get\s+|been\s+)?declined\b/i;
+const DEVELOPMENT_INSTRUCTION = /^(?:(?:please|can you|could you|help)\s+)*(?:write (?:an? |the )?(?:function|test|script|component|example)|how (?:do i|to) (?:create|implement|test|mock|simulate)\b)/i;
 const SOFTWARE_TASK = /\b(?:explain|example|sample|simulate|mock|write|build|implement|debug|fix|refactor|how (?:do|to)|unit tests?|testing|tests?|test cases?)\b/i;
 const SETUP = /\b(?:set ?up|connect|configure|config|add|link|enable|install|onboard)\b[^.!?\n]{0,20}\b(?:payswap|stripe|paypal|paystack|payments?|my (?:stripe|paypal|paystack) account)\b/i;
 const DETERMINER = "(?:a|an|the|my|our|this|that|these|those|another|one|two|new|full|partial|last|recent|latest|final|test|small)";
@@ -39,7 +42,7 @@ const ACTION = new RegExp(
 const AMOUNT = new RegExp(`\\b(?:collect|charge|request|take|process|refund|send|withdraw|deposit|transfer|pay|bill|invoice)\\b[^.!?\\n]{0,15}?(?:${MONEY_BODY})`, "i");
 // "Charge" also means battery, accusation and responsibility: only an operation on a charge counts.
 const CHARGE = new RegExp(`\\b(?:refund|dispute|reverse|void|cancel|charge)\\b\\s+${DETERMINER}\\b[^.!?\\n]{0,25}?\\bcharges?\\b`, "i");
-const ACCOUNT_READ = /\b(?:show|list|check|get|view|find|see|read|export|pull|display)\b[^.!?\n]{0,40}\b(?:my|our|recent|latest|last|today'?s|this (?:week|month)|all|the|any|pending|unsettled|upcoming)\b[^.!?\n]{0,20}\b(?:payments?|transactions?|payouts?|refunds?|invoices?|receipts?|activity|sales|earnings|takings|disputes?)\b/i;
+const ACCOUNT_READ = /\b(?:show|list|check|get|view|find|see|read|export|pull|display)\b[^.!?\n]{0,40}\b(?:my|our|recent|latest|last|today'?s|this (?:week|month)|all|the|any|pending|unsettled|upcoming)\b[^.!?\n]{0,20}\b(?:payments?|transactions?|payouts?|refunds?|invoices?|receipts?(?!\s+of\b)|activity|sales|earnings|takings|disputes?)\b/i;
 const MY_MONEY = /\b(?:my|our)\b[^.!?\n]{0,20}\b(?:balance|payouts?|refunds?|invoices?|receipts?|transactions|payments?|earnings|takings|deposits)\b/i;
 const MY_CREDENTIALS = /\b(?:my|our)\b[^.!?\n]{0,30}\b(?:credentials?|secret keys?|api keys?|keys|secrets?)\b/i;
 const PROVIDER_OBJECT = /\b(?:balance|account|payouts?|refunds?|transactions?|payments?|invoices?|checkout|receipts?|charges?|dashboard|keys?|secrets?|credentials|activity|sales|takings|earnings|fees?)\b/i;
@@ -57,13 +60,18 @@ export function isPaymentRequest(input: string): boolean {
   if (text.length > 1500 && /^(?:summari[sz]e|translate|proofread)\b/i.test(text.trimStart())) return false;
   if (text.includes(GATEWAY) || CHINESE.test(text)) return true;
   const money = MONEY.test(text) || MONEY_WORDS.test(text);
-  const status = MONEY_OBJECT.test(text) && (OUTCOME.test(text) || PAYMENT_STATUS.test(text));
-  // A merchant may be charging for API work. The subject of the sale is not a coding task.
+  const status = ((money || MONEY_OBJECT.test(text)) && OUTCOME.test(text)) || PAYMENT_STATUS.test(text);
   const development = ENGINEERING.test(text);
+  const instruction = text.trimStart();
+  // 商家可以为软件工程收取订金；费用用途本身不能把收款请求变成编程任务。
+  const deposit = /\bdeposit\b(?!\s+(?:form|calculator|page|component))/i.test(instruction);
+  if (MOVE.test(instruction) && (money || deposit)) return true;
+  if (PERSON.test(text) && PAID_QUESTION.test(text) && !DEVELOPMENT_INSTRUCTION.test(instruction)) return true;
+  if (development && DEVELOPMENT_INSTRUCTION.test(instruction) && !MY_CREDENTIALS.test(text) &&
+      !/\b(?:my|our)\s+(?:stripe|paypal|paystack)\b/i.test(text)) return false;
   if (!development || !SOFTWARE_TASK.test(text)) {
-    if (PAYMENT_LINK.test(text) || (money && (MOVE.test(text.trimStart()) || !development && AMOUNT.test(text))) ||
-        (PERSON.test(text) && PAID_QUESTION.test(text)) ||
-        (status && (!development || PROVIDER.test(text) || money))) return true;
+    if (PAYMENT_LINK.test(text) || CARD_DECLINED.test(text) ||
+        (status && (!development || PERSONAL_STATUS.test(text) || money))) return true;
   }
   if (development) {
     return (MONEY.test(text) && PERSON.test(text)) || CORE_PHRASE.test(text) ||
