@@ -25,6 +25,8 @@
 
 import { z } from "zod";
 import { PAYSWAP_OPERATION_ENVIRONMENTS, PAYSWAP_PSP_PROVIDERS } from "./operation-ids.js";
+import { payswapProviderIdSchema } from "./operation-contract.js";
+import type { PayswapProviderId } from "./provider-identity.js";
 import { payswapIsoDateTimeSchema } from "./parties.js";
 
 /** 动作种类闭集（FIX-1 的最小闭环 —— 只有 provider checkout 一臂）。 */
@@ -39,6 +41,9 @@ export type PayswapCustomerActionInstruction = (typeof PAYSWAP_CUSTOMER_ACTION_I
  * 官方 checkout 目的地允许表（检索 2026-12-08/12：Stripe Checkout 托管页、PayPal
  * checkout、PayStack 托管页）。host 必须**全等**命中（大小写归一后）；子域、路径通配、
  * 端口变体一律不在表内。PayPal 两环境 host 不同 —— 环境错位 = 拒绝。
+ *
+ * 表只按内置三家键控。命名空间 provider（契约 6.0.0 的扩展身份）没有表项：在 release
+ * policy 提供批准目的地之前，它的 checkout 动作一律 `customer_action_destination_refused`。
  */
 export const PAYSWAP_CUSTOMER_ACTION_ALLOWED_HOSTS: Readonly<
   Record<(typeof PAYSWAP_PSP_PROVIDERS)[number], Readonly<Record<"sandbox" | "live", readonly string[]>>>
@@ -48,13 +53,16 @@ export const PAYSWAP_CUSTOMER_ACTION_ALLOWED_HOSTS: Readonly<
   paystack: { sandbox: ["checkout.paystack.com"], live: ["checkout.paystack.com"] },
 };
 
-/** 允许表查询（host 归一小写全等；供 validator 与测试共用 —— 不做子域/通配推断）。 */
+/** 允许表查询（host 归一小写全等；供 validator 与测试共用 —— 不做子域/通配推断）。
+ *  `provider` 是任意 provider id：不在表内的 id 恒为不允许（fail-closed）。 */
 export function payswapCustomerActionHostAllowed(
-  provider: (typeof PAYSWAP_PSP_PROVIDERS)[number],
+  provider: string,
   environment: "sandbox" | "live",
   host: string,
 ): boolean {
-  const allowed = PAYSWAP_CUSTOMER_ACTION_ALLOWED_HOSTS[provider]?.[environment] ?? [];
+  const table: Readonly<Record<string, Readonly<Record<"sandbox" | "live", readonly string[]>> | undefined>> =
+    PAYSWAP_CUSTOMER_ACTION_ALLOWED_HOSTS;
+  const allowed = Object.hasOwn(table, provider) ? (table[provider]?.[environment] ?? []) : [];
   return allowed.includes(host.toLowerCase());
 }
 
@@ -63,7 +71,7 @@ export const payswapCustomerNextActionSchema = z
   .object({
     kind: z.literal("provider_checkout"),
     origin: z.literal("provider_response"),
-    provider: z.enum(PAYSWAP_PSP_PROVIDERS),
+    provider: payswapProviderIdSchema,
     environment: z.enum(PAYSWAP_OPERATION_ENVIRONMENTS),
     /** provider 响应里的 checkout URL 原文（≤2048；解析与允许表校验在 validate 半）。 */
     url: z.string().min(12).max(2048),
@@ -115,7 +123,7 @@ export type PayswapCustomerNextActionValidation =
 export function validatePayswapCustomerNextAction(
   input: unknown,
   expected: {
-    readonly provider: (typeof PAYSWAP_PSP_PROVIDERS)[number];
+    readonly provider: PayswapProviderId;
     readonly environment: "sandbox" | "live";
     readonly idempotencyKey: string;
   },

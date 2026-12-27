@@ -68,6 +68,25 @@ A field name is 1–64 characters, starts with a lowercase letter and continues 
 
 The trusted host separately pins the publisher identity and issuer, PSP identity, content digest, API revision, release metadata version and expiry, permitted regions and modes, operation, required scopes, caps, origin, method, path pattern, query/body fields, secret placement, redirect policy, status semantics and read-back verifier. A new provider whose API cannot fit an existing profile needs a reviewed host change. A community definition cannot map a response to paid, choose a credential, change the beneficiary or author a grant.
 
+#### Frozen identity law · 27 December 2026
+
+A provider is named on the wire, in storage, in tools and in the UI by one **provider id**. The law is `parsePayswapProviderId(value)` in `packages/shared/src/payswap/provider-identity.ts`, legislated in that module's `CONTRACT.md`.
+
+| Kind | Form | Rule |
+|---|---|---|
+| Built-in | `stripe`, `paypal`, `paystack` | The closed set `PAYSWAP_PSP_PROVIDERS` is unchanged. Its members remain first-party adapters with their historical readers and ledger bytes. |
+| Namespaced | `<publisher>.<name>` | The `providerId` grammar of the frozen v1 definition and nothing else: two hyphenated identifiers of 2–63 characters joined by exactly one dot, the publisher outside the reserved family. |
+
+**Untrusted until resolved.** Parsing judges shape only. A namespaced id on the wire, in a proposal, in a plan or in a connection record is a request to be resolved, never a fact. It becomes usable only when the current signed release policy resolves it to one approved release. Until that resolution exists, every consumer answers the typed refusal it already uses for an unknown provider. No consumer infers a PSP from a prefix, a name or a substring: `stripe-labs.example-pay` is not Stripe.
+
+**One adapter per provider id.** The write adapter registry is keyed by provider id, one adapter per id across both kinds. A namespaced adapter carries the release it was compiled from (provider id, version, definition digest, policy revision). An adapter for a namespaced id without a well-formed release bound to that same id is refused at registration, and a built-in adapter carries no release. Only trusted host code registers, after policy resolution.
+
+**Historical bytes.** Stored plans, grants, evidence and receipts keep the ids and contract version they were written with. Readers accept them unchanged; no stored record is rewritten.
+
+**Contract version.** Widening `provider` changes its meaning, so the operation contract moves from `5.2.0` to `6.0.0` under the change rule in `p8/operation-contract-v2.md` §10. `operation-ids.ts`, `operation-contract.ts`, `operation-adapter.ts`, `customer-next-action.ts`, `customer-action-desktop.ts` and the desktop continuation are versioned together. The adapter batteries re-run against the new version as the conformance re-check.
+
+**Checkout destinations stay closed.** The official checkout host table is keyed by the three built-ins. A namespaced provider has no entry, so its checkout actions are refused `customer_action_destination_refused` until the release policy supplies approved destinations. The record schemas accept a namespaced id now, so that the write-path slice needs no second contract bump.
+
 ## Work in the existing code
 
 Paths below are relative to the repository root. Check the latest symbols before changing a contract. Keep the original built-ins operational throughout migration.

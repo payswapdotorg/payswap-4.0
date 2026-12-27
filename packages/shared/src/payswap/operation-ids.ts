@@ -34,8 +34,14 @@
  * 可为 null（自收款的对手方 = 发送方记录自身 —— J-FIX-3 操作类权威同一法律）。
  * 显式提名对手方仍必须 verified 证据（逐字不变）。仅新增语义（旧可编译 intent
  * 形状不变）= minor。
+ * 6.0.0（P8.3 provider identity，2026-12-27）：写请求的 `provider` 从内置三家的闭集
+ * 扩为「任意合规 provider id」—— 内置 id，或命名空间 id `<publisher>.<name>`
+ * （provider-admission「Frozen identity law」）。含义变更（provider 不再必然是内置
+ * PSP）= major。命名空间 id 在当前已签名 release policy 解析到已批准 release 之前
+ * 一律不可信：各消费方答既有的「未知 provider」typed 拒绝，绝不回落到内置 adapter。
+ * `PAYSWAP_PSP_PROVIDERS` 三项不变；存量 5.2.0 规划原样可读。
  */
-export const PAYSWAP_OPERATION_CONTRACT_VERSION = "5.2.0" as const;
+export const PAYSWAP_OPERATION_CONTRACT_VERSION = "6.0.0" as const;
 export type PayswapOperationContractVersion = typeof PAYSWAP_OPERATION_CONTRACT_VERSION;
 
 export const PAYSWAP_PSP_PROVIDERS = ["stripe", "paypal", "paystack"] as const;

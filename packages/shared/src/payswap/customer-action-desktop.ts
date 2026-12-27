@@ -22,12 +22,13 @@
 import { z } from "zod";
 import { payswapIsoDateTimeSchema, payswapMoneySchema } from "./parties.js";
 import { payswapCustomerActionHostAllowed } from "./customer-next-action.js";
+import { payswapProviderIdSchema } from "./operation-contract.js";
 import {
   PAYSWAP_OPERATION_ENVIRONMENTS,
   PAYSWAP_PSP_PROVIDERS,
   type PayswapOperationEnvironment,
-  type PayswapPspProvider,
 } from "./operation-ids.js";
+import { isPayswapProviderId, parsePayswapProviderId } from "./provider-identity.js";
 
 /** main → renderer 的结构化推送通道（与 Class-B 卡面通道同模式）。 */
 export const PAYSWAP_DESKTOP_CUSTOMER_ACTION_CHANNEL = "payswap:customer-action" as const;
@@ -59,7 +60,7 @@ export const payswapCustomerActionCardPayloadSchema = z
       .string()
       .regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/),
     status: z.enum(["awaiting_payment", "paid", "under_review"]),
-    provider: z.enum(PAYSWAP_PSP_PROVIDERS),
+    provider: payswapProviderIdSchema,
     environment: z.enum(PAYSWAP_OPERATION_ENVIRONMENTS),
     /** 结算金额/币种（awaiting = 请求金额；paid = 请求金额 —— 金额对账在证据层）。 */
     amount: payswapMoneySchema,
@@ -114,7 +115,13 @@ export function buildPayswapCustomerActionCardPayload(input: {
   if (input.action.kind !== "provider_checkout") {
     return { ok: false, code: "customer_action_input_invalid" };
   }
-  const provider = input.action.provider as PayswapPspProvider;
+  // provider id 先过身份法则（内置三家或命名空间 id）；命名空间 id 在官方允许表里没有
+  // 表项 —— 其 checkout 动作在 release policy 提供批准目的地之前一律不投影。
+  const identity = parsePayswapProviderId(input.action.provider);
+  if (identity === null) {
+    return { ok: false, code: "customer_action_input_invalid" };
+  }
+  const provider = identity.providerId;
   const environment = input.action.environment as PayswapOperationEnvironment;
   let parsedUrl: URL;
   try {
@@ -162,9 +169,9 @@ export function buildPayswapCustomerActionReceiptPayload(input: {
   readonly receiptId: string;
   readonly createdAt: string;
 }): PayswapCustomerActionCardBuild {
-  const provider = input.provider as PayswapPspProvider;
+  const provider = input.provider;
   const environment = input.environment as PayswapOperationEnvironment;
-  if (!PAYSWAP_PSP_PROVIDERS.includes(provider) || !PAYSWAP_OPERATION_ENVIRONMENTS.includes(environment)) {
+  if (!isPayswapProviderId(provider) || !PAYSWAP_OPERATION_ENVIRONMENTS.includes(environment)) {
     return { ok: false, code: "customer_action_input_invalid" };
   }
   const parsed = payswapCustomerActionCardPayloadSchema.safeParse({
@@ -193,8 +200,7 @@ export function payswapCustomerActionLinkAllowed(url: string): boolean {
     return false;
   }
   if (parsedUrl.protocol !== "https:") return false;
-  const providers: readonly PayswapPspProvider[] = ["stripe", "paypal", "paystack"];
-  return providers.some((provider) =>
+  return PAYSWAP_PSP_PROVIDERS.some((provider) =>
     payswapCustomerActionHostAllowed(provider, "sandbox", parsedUrl.host) ||
     payswapCustomerActionHostAllowed(provider, "live", parsedUrl.host),
   );

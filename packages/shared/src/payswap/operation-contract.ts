@@ -5,6 +5,10 @@
  * - **封闭**：每个对象 `.strict()` —— 未知字段直接失败。provider worker 不能把
  *   raw endpoint 参数夹带进执行路径（§4「Do not expose arbitrary provider APIs or
  *   raw endpoint parameters to the model」）。
+ * - **provider id 而非内置枚举**（契约 6.0.0）：`provider` 是内置三家或命名空间 id
+ *   `<publisher>.<name>`（形状由 `provider-identity.ts` 判定）。命名空间 id 通过 schema
+ *   不代表任何权威 —— 可用性只在当前已签名 release policy 解析之后；在此之前它得到的是
+ *   既有的「未知 provider」typed 拒绝。内置三家的闭集不变。
  * - **模型不供凭证**：请求内没有任何凭据、key、scope 字段。凭据只存在于
  *   host 的 credential store（`payswap:psp:<providerId>:<connectionId>:<kind>`）。
  * - **模型不供身份**：principal / workspace / connected account 由 host 解析；
@@ -17,24 +21,31 @@
  */
 
 import { z } from "zod";
+import { isPayswapProviderId, type PayswapProviderId } from "./provider-identity.js";
 import { payswapMoneySchema, payswapMoneyValueRegex, type PayswapMoney } from "./parties.js";
 import {
   PAYSWAP_CANONICAL_OBJECT_KINDS,
   PAYSWAP_OPERATION_CONTRACT_VERSION,
   PAYSWAP_OPERATION_ENVIRONMENTS,
   PAYSWAP_OPERATION_REQUIREMENTS,
-  PAYSWAP_PSP_PROVIDERS,
   PAYSWAP_SUBJECT_KINDS,
   PAYSWAP_WRITE_OPERATIONS,
   type PayswapCanonicalObjectKind,
   type PayswapOperationEnvironment,
   type PayswapOperationId,
-  type PayswapPspProvider,
   type PayswapSubjectKind,
 } from "./operation-ids.js";
 
 const ISO_UTC = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z$/;
 export const payswapIsoTimestampSchema = z.string().regex(ISO_UTC, "expected ISO-8601 UTC timestamp");
+
+/**
+ * provider id（契约 6.0.0）：内置三家，或命名空间 id `<publisher>.<name>`。形状在这里
+ * 判定；命名空间 id 是否可用由 release policy 在下游解析 —— 它通过 schema 不代表任何权威。
+ */
+export const payswapProviderIdSchema = z.custom<PayswapProviderId>(isPayswapProviderId, {
+  message: "expected a built-in provider id or a namespaced provider id",
+});
 
 // 金额**不**在本契约另立一套：直接复用 `parties.ts` 的 `payswapMoneySchema`
 // （doc 06 §2.1 —— 十进制定点字符串，永不 float；ISO-4217 大写三位）。两份金额类型
@@ -174,7 +185,7 @@ const payswapOperationRequestShape = {
    * 而读路径永不结算 —— 那是两套语义揉在一个请求里。
    */
   operation: z.enum(PAYSWAP_WRITE_OPERATIONS),
-  provider: z.enum(PAYSWAP_PSP_PROVIDERS),
+  provider: payswapProviderIdSchema,
   environment: z.enum(PAYSWAP_OPERATION_ENVIRONMENTS),
   principal: payswapPrincipalRefSchema,
   account: payswapConnectedAccountRefSchema,
@@ -307,7 +318,7 @@ export function isPayswapProposalContinuationRequest(
 export interface PayswapProviderSubmission {
   readonly contractVersion: typeof PAYSWAP_OPERATION_CONTRACT_VERSION;
   readonly operation: PayswapOperationId;
-  readonly provider: PayswapPspProvider;
+  readonly provider: PayswapProviderId;
   readonly environment: PayswapOperationEnvironment;
   readonly idempotencyKey: string;
   readonly attempt: number;

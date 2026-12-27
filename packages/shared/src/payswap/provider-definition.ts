@@ -176,6 +176,27 @@ function isProviderId(value: string): boolean {
   return isKebabId(value.slice(0, dot)) && isKebabId(value.slice(dot + 1));
 }
 
+// 三条文法谓词对外：provider identity 法则复用同一份文法，仓库里不出现第二份。
+
+/** `providerId` 文法：`<publisher>.<name>`，两段各为 2–63 字符的小写连字符标识符。 */
+export function isPayswapDefinitionProviderId(value: string): boolean {
+  return isProviderId(value);
+}
+
+/** `version` 文法：`MAJOR.MINOR.PATCH`，无前导零、预发布或构建段，至多 32 字符。 */
+export function isPayswapDefinitionVersion(value: string): boolean {
+  return (
+    value.length <= PAYSWAP_PROVIDER_DEFINITION_LIMITS.maxVersionLength && SEMANTIC_VERSION.test(value)
+  );
+}
+
+/** 保留发布者：`payswap` / `zcode` 及其连字符前缀族。 */
+export function isPayswapReservedPublisher(value: string): boolean {
+  return PAYSWAP_PROVIDER_DEFINITION_RESERVED_PUBLISHERS.some(
+    (reserved) => value === reserved || value.startsWith(`${reserved}-`),
+  );
+}
+
 function textField(fields: Fields, key: string, path: string, issues: Issues): string | null {
   const node = fields.get(key);
   if (node === undefined) return null;
@@ -325,12 +346,7 @@ function validateDocument(root: ScanNode, issues: Issues): PayswapProviderDefini
   const publisherValid = publisher !== null && isKebabId(publisher);
   if (publisher !== null && !publisherValid) {
     addIssue(issues, "definition_invalid_field", "publisher", "expected a lowercase hyphenated identifier of 2 to 63 characters");
-  } else if (
-    publisher !== null &&
-    PAYSWAP_PROVIDER_DEFINITION_RESERVED_PUBLISHERS.some(
-      (reserved) => publisher === reserved || publisher.startsWith(`${reserved}-`),
-    )
-  ) {
+  } else if (publisher !== null && isPayswapReservedPublisher(publisher)) {
     addIssue(issues, "definition_reserved_identity", "publisher", "publisher is reserved");
   }
   const providerId = textField(fields, "providerId", "", issues);
@@ -342,10 +358,7 @@ function validateDocument(root: ScanNode, issues: Issues): PayswapProviderDefini
     addIssue(issues, "definition_identity_mismatch", "providerId", "providerId must sit under its publisher");
   }
   const version = textField(fields, "version", "", issues);
-  if (
-    version !== null &&
-    (version.length > PAYSWAP_PROVIDER_DEFINITION_LIMITS.maxVersionLength || !SEMANTIC_VERSION.test(version))
-  ) {
+  if (version !== null && !isPayswapDefinitionVersion(version)) {
     addIssue(issues, "definition_invalid_field", "version", "expected MAJOR.MINOR.PATCH without leading zeros");
   }
   const requested = fields.get("requestedOperations");
