@@ -89,11 +89,15 @@ export function createPayswapProviderReadBackPort(
       }
 
       // ---- 4) 权威读回（adapter 抛出 = unknown 证据）----
+      // 随规划入册的 providerReference（2026-12-27 更正 —— Paystack transfer reference
+      // 不可由幂等键重算）一并交给 adapter：读回定位用提交时实际发送的值；缺席 =
+      // 存量规划，adapter 沿用派生值（legacy lookup）。
       let raw: PayswapProviderReadBackOutcome;
       try {
         raw = await adapter.readBack({
           idempotencyKey: key,
           ...(providerRef === null ? {} : { providerRef }),
+          ...(plan.providerReference === undefined ? {} : { providerReference: plan.providerReference }),
         });
       } catch (error) {
         return {

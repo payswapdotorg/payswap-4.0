@@ -7,18 +7,25 @@
  * 1. **只做映射**：契约操作 → Paystack HTTP；不选账户、不核收款方、不判能力、不审批、
  *    不去重、不重试、不判结算 —— 全在 host authority。submit 内部零重试；**退款绝不
  *    自动重试**（facts §4：dedupe NOT STATED，无 reference/幂等参数）；unknown 交 host。
- * 2. **reference 语义（Paystack 无幂等头，facts §7）**：reference = 幂等键 sha256 确定性
- *    派生（`derivePaystackReference`，同键必同 reference）。initialize 同 reference 重发
- *    **报错且不回放**（facts §1/trap 2「A duplicate reference is an error, not a replay」）
- *    → duplicate 错误映射为按**同一** reference verify 读回、返回既有会话的诚实状态
- *    （submitted + data.status 原样；submitted 永不声称结算）—— 绝不伪造回放、绝不重发
- *    initialize 铸第二个会话。duplicate 的 HTTP 状态 NOT STATED（facts Gap 1），检测只按
- *    官方两条 message 文案（法则见 `DUPLICATE_REFERENCE_PHRASES`）。transfer 同 reference
- *    重发**就是**官方重试机制（防双贷，facts §6）；refund 无去重键 → 见法则 1。
- * 3. **reference 字符集**：payments 允许 `-` `.` `=` + 字母数字，transfers 允许 `-` `_` +
- *    **小写**字母数字（facts trap 14「One shared generator will emit invalid transfers
- *    when it uses uppercase or `.`/`=`」）—— 派生取交集 `[a-z0-9-]`：`psw-` + 64 hex =
- *    68 字符 ≤ 100（transfers 指引）且 ≥ 16 位字母数字。
+ * 2. **reference 语义（Paystack 无幂等头，facts §7）**：reference 承载幂等与重试语义。
+ *    initialize 同 reference 重发**报错且不回放**（facts §1/trap 2「A duplicate reference
+ *    is an error, not a replay」）→ duplicate 错误映射为按**同一** reference verify 读回、
+ *    返回既有会话的诚实状态（submitted + data.status 原样；submitted 永不声称结算）——
+ *    绝不伪造回放、绝不重发 initialize 铸第二个会话。duplicate 的 HTTP 状态 NOT STATED
+ *    （facts Gap 1），检测只按官方两条 message 文案（法则见 `DUPLICATE_REFERENCE_PHRASES`）。
+ *    transfer 同 reference 重发**就是**官方重试机制（防双贷，facts §6）；refund 无去重键
+ *    → 见法则 1。两个操作的 reference 来源不同（2026-12-27 更正，facts §6/trap 20）：
+ *    initialize 恒为幂等键的确定性派生（`derivePaystackReference`，同键必同 reference）；
+ *    transfer 用**规划时铸出、随规划入册**的 `providerReference`（
+ *    `mintPayswapPaystackTransferReference`，`psw-` + UUID 形态，40 字符）—— 恢复逐字
+ *    复用，适配层**绝不另铸新值**（新 reference = provider 视为**新**转账 → 双贷）。
+ * 3. **reference 字符集与长度**：payments 允许 `-` `.` `=` + 字母数字，transfers 允许
+ *    `-` `_` + **小写**字母数字（facts trap 14「One shared generator will emit invalid
+ *    transfers when it uses uppercase or `.`/`=`」）。长度（facts §6，v2 指南检索
+ *    2026-12-27）：transfer **16–50**；交易 reference 无已记载长度 —— **transfer 上限
+ *    绝不施加于交易初始化**（initialize 恒为 68 字符派生）。入册 transfer reference
+ *    越界（15/51/68/大写等）= `transfer_reference_invalid` 网络前拒绝；缺席 = 本更正
+ *    前入册的存量规划 —— 沿用当年实际发送的派生值（legacy lookup，读回与再派发）。
  * 4. **金额 fail-closed**：subunits 经 `payswapToMinorUnits`（ISO 4217 表，单一实现）。
  *    表外货币（XOF 刻意表外 —— facts §10：在币种表却不在 initialize 枚举）、精度超出、
  *    超出安全整数范围一律 typed 拒绝，**绝不取整、绝不默认 2 位**；共享换算拒绝码整族透传。
@@ -35,12 +42,13 @@
  *    2026-12-08）：提交契约无付款方 email 字段 → host 经 `resolvePayerEmail` 注入；
  *    缺席 = `payer_email_missing` typed 拒绝、**零网络**；绝不捏造、绝不从路由 id 推导。
  * 9. **读回是权威面**（facts §11）：collection → `/transaction/verify/{再派生 reference}`；
- *    transfer → `/transfer/verify/{reference}`（facts §11 主路径）；refund →
- *    `/refund/{refund id}`（facts §4 —— 2026-12-12 更正：官方列有 Fetch Refund 与
- *    List Refunds，真实 API 已证；此前记「refund 无已记载读回端点」是事实错误）。
- *    data.status 按 facts §2/§4/§6 映射；collection 的 `reversal-pending` 是非终局
- *    （facts §4「Reversal Pending」）→ pending；transfer 的 `queued` 不是状态
- *    （trap 7）→ unmapped = unknown。
+ *    transfer → `/transfer/verify/{reference}`（facts §11 主路径；reference 优先取读回
+ *    ref 携带的入册 `providerReference` —— 提交时实际发送的值；缺席 = 存量转账的派生
+ *    值，legacy lookup）；refund → `/refund/{refund id}`（facts §4 —— 2026-12-12 更正：
+ *    官方列有 Fetch Refund 与 List Refunds，真实 API 已证；此前记「refund 无已记载读回
+ *    端点」是事实错误）。data.status 按 facts §2/§4/§6 映射；collection 的
+ *    `reversal-pending` 是非终局（facts §4「Reversal Pending」）→ pending；transfer 的
+ *    `queued` 不是状态（trap 7）→ unmapped = unknown。
  * 10. **测试转账诚实声明**（facts §8）：官方「Test transfers always return success,
  *     because there is no processing involved」—— 测试响应只证明**请求映射**，不证明结算/
  *     失败/逆转；sandbox 验收必须单独证明 checkout/verify 路径（facts §8 测试卡表）。
@@ -90,7 +98,9 @@ export const PAYSWAP_PAYSTACK_WRITE_OPERATIONS = [
  * 适配层拒绝码闭集。前四个 amount/currency 码是 money-units.ts 的**既有**共享闭集码，
  * 整族透传（`minor_units_not_an_integer` 只可能出自读回方向 `payswapFromMinorUnits`，
  * 声明整族以保类型面完整）；其余与 Stripe 适配层同词汇，新增 `payer_email_missing`
- * （facts §1 email 必填 + 契约无 email 字段的缺口，见法则 8）。
+ * （facts §1 email 必填 + 契约无 email 字段的缺口，见法则 8）与
+ * `transfer_reference_invalid`（2026-12-27 更正：入册 transfer reference 越出 v2 指南
+ * 16–50/小写约束 —— facts §6/trap 20，见法则 3）。
  */
 export const PAYSWAP_PAYSTACK_WRITE_REFUSAL_CODES = [
   "adapter_operation_not_supported",
@@ -106,6 +116,7 @@ export const PAYSWAP_PAYSTACK_WRITE_REFUSAL_CODES = [
   "beneficiary_destination_missing",
   "object_reference_missing",
   "provider_reference_kind_mismatch",
+  "transfer_reference_invalid",
 ] as const;
 export type PayswapPaystackWriteRefusalCode = (typeof PAYSWAP_PAYSTACK_WRITE_REFUSAL_CODES)[number];
 
@@ -174,9 +185,20 @@ function refusal(
   return { kind: "failed", code, message };
 }
 
-/** 幂等键 → Paystack reference（同键必同 reference —— 法则 2/3；交集字符集 `[a-z0-9-]`）。 */
+/** 幂等键 → Paystack reference（同键必同 reference —— 法则 2/3；交集字符集 `[a-z0-9-]`）。
+ *  initialize（交易 reference 无已记载长度）恒用它；transfer 的新值由规划时铸出的
+ *  `providerReference` 承载，本派生只作存量（更正前入册）规划的 legacy 值。 */
 export function derivePaystackReference(idempotencyKey: string): string {
   return `psw-${createHash("sha256").update(idempotencyKey, "utf8").digest("hex")}`;
+}
+
+/**
+ * Paystack transfer reference 的已记载约束（facts §6 —— v2 指南检索 2026-12-27）：
+ * 16–50 字符、小写字母/数字/`-`/`_`。入册 reference 越界（如更正前的 68 字符派生值）
+ * = **新发送一律拒绝**；存量值仍可读回（legacy lookup）—— 读回不做本检查。
+ */
+export function isDocumentedPaystackTransferReference(reference: string): boolean {
+  return /^[a-z0-9_-]{16,50}$/.test(reference);
 }
 
 /** 十进制金额 → Paystack 整数最小单位（subunits；拒绝即透传共享 typed 码 —— 法则 4）。 */
@@ -279,6 +301,24 @@ function buildRequest(command: PayswapProviderSubmission, payerEmail: string | n
           detail: "transfers.create needs a recipient code (facts §6: recipient = transfer recipient code)",
         };
       }
+      // reference（2026-12-27 更正，法则 2/3）：新转账用**规划时铸出并随规划入册**的
+      // providerReference（恢复逐字复用 —— 适配层绝不另铸新值，新 reference = provider
+      // 视为**新**转账 → 双贷）；越界 = 网络前 typed 拒绝（16–50、小写 —— facts §6）。
+      // 缺席 = 本更正前入册的存量规划 —— 沿用当年实际发送的派生值（legacy lookup；
+      // 同值重发才是同一笔转账的重试）。
+      const reference = command.providerReference ?? derivePaystackReference(command.idempotencyKey);
+      if (
+        command.providerReference !== undefined &&
+        !isDocumentedPaystackTransferReference(command.providerReference)
+      ) {
+        return {
+          ok: false,
+          code: "transfer_reference_invalid",
+          detail:
+            `the persisted transfer reference (length ${String(command.providerReference.length)})` +
+            " breaks the documented constraint (16-50 characters, lowercase letters, digits, '-' and '_')",
+        };
+      }
       return {
         ok: true,
         request: {
@@ -289,8 +329,8 @@ function buildRequest(command: PayswapProviderSubmission, payerEmail: string | n
             source: "balance",
             amount: minor.value,
             recipient,
-            // 同 reference 重发 = 重试、防双贷（facts §6）；同键必同 reference（法则 2）。
-            reference: derivePaystackReference(command.idempotencyKey),
+            // 同 reference 重发 = 重试、防双贷（facts §6）；入册值逐字透传（法则 2）。
+            reference,
             // facts §6：currency「Defaults to NGN」—— 缺省吞掉非 NGN 金额等于改币种的真金
             // 错误，因此**显式**发送 amount 的币种，不依赖危险缺省。
             currency: command.amount.currency,
@@ -662,7 +702,15 @@ export function createPaystackWriteAdapter(
             "the read-back reference alone does not say which family to query; pass the providerRef from dispatch.",
         };
       }
-      const reference = derivePaystackReference(ref.idempotencyKey);
+      // 读回定位 reference（法则 9，facts §11）：collection 恒按幂等键再派生（交易
+      // reference 无已记载长度 —— transfer 上限绝不施加于交易）；transfer 优先用读回
+      // ref 携带的入册 providerReference（提交时实际发送的值 —— 新转账 reference 不可
+      // 由幂等键重算），缺席 = 本更正前入册的存量转账 —— 沿用当年实际发送的派生值
+      //（legacy lookup：68 字符值仍可验证、仍可查找）。
+      const reference =
+        ref.providerRef?.canonicalKind === "transfer" && ref.providerReference !== undefined
+          ? ref.providerReference
+          : derivePaystackReference(ref.idempotencyKey);
       const path = readBackPath(ref.providerRef, reference);
       if (path === null) {
         // refund 的定位键是提交答复给出的 refund id（providerRef.providerObjectId）——

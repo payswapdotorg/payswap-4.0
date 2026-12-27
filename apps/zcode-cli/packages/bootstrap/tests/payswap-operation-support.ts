@@ -58,7 +58,8 @@ export function deriveIdempotencyKeyFor(input: PayswapIdempotencyDerivationInput
     .slice(0, 40);
 }
 
-const BASE_TUPLE: PayswapIdempotencyDerivationInput = {
+/** 幂等键派生元组的基座（provider 可被 paystack 侧用例覆写后重算键）。 */
+export const BASE_TUPLE: PayswapIdempotencyDerivationInput = {
   provider: "stripe",
   operation: "transfers.create",
   intent: {

@@ -41,6 +41,12 @@ export interface PayswapProviderReadBackRef {
   readonly idempotencyKey: string;
   /** 提交已返回对象引用时同时给出，adapter 可优先按对象 id 直读。 */
   readonly providerRef?: PayswapProviderObjectRef;
+  /**
+   * 随规划持久化的 provider reference（2026-12-27 更正 —— Paystack transfer reference
+   * 自此不可由幂等键重算）。读回桥把它从存储的规划带给 adapter（提交时实际发送的
+   * 值）；缺席 = 本更正前入册的存量规划 —— adapter 沿用既有派生值（legacy lookup）。
+   */
+  readonly providerReference?: string;
 }
 
 export interface PayswapProviderAdapter {

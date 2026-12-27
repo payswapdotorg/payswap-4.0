@@ -1,9 +1,11 @@
 import { describe, expect, it } from "vitest";
 import type {
   PayswapProviderObjectRef,
+  PayswapProviderReadBackRef,
   PayswapProviderSubmission,
   PayswapProviderSubmitOutcome,
 } from "@zcode/shared/payswap";
+import { mintPayswapPaystackTransferReference } from "@zcode/shared/payswap";
 import {
   PAYSWAP_PAYSTACK_WRITE_OPERATIONS,
   createPaystackWriteAdapter,
@@ -13,6 +15,12 @@ import {
 const KEY = "idem_0123456789abcdef0123456789abcdef";
 /** 同键必得同一 reference（确定性派生）—— 断言共用这一个值。 */
 const DERIVED = derivePaystackReference(KEY);
+const KEY_OTHER = "idem_fedcba9876543210fedcba9876543210";
+
+/** 规划时为 transfer 铸出并随规划入册的 reference（2026-12-27 更正；缺省实现前的 RED 只在本组用例内调用）。 */
+function mintedReference(key: string = KEY): string {
+  return mintPayswapPaystackTransferReference(key);
+}
 
 /**
  * 夹具密钥**不写成字面量**：`sk_test_…` / `sk_live_…` 形态会被 GitHub push protection
@@ -287,6 +295,169 @@ describe("Paystack write adapter — request mapping", () => {
       currency: "NGN",
       reason: "payswap paystack:transfers.create:leg_1",
     });
+  });
+});
+
+/**
+ * 2026-12-27 更正（facts paystack-write.md §6 trap 20 / matrix §5）：Paystack v2 指南
+ * 约束 transfer reference 为 16–50 字符（小写 + `-`/`_`），既有 68 字符派生超上限。
+ * 新转账的 reference 在**规划时**铸出（`mintPayswapPaystackTransferReference`）、随
+ * 规划入册（planned-operation put 先于首发送）、恢复时逐字复用；适配层只校验与
+ * 透传，绝不在提交/恢复时刻另铸新值（新 reference = Paystack 视为**新**转账 →
+ * 双贷）。交易初始化**不**受 transfer 上限约束（facts §1：交易 reference 无已记载
+ * 长度）—— initialize 恒为 68 字符确定性派生。存量（更正前入册）transfer 规划不
+ * 带该字段：读回与再派发沿用当年实际发送的派生值（legacy lookup）。
+ */
+describe("Paystack write adapter — transfer reference (16–50, persisted once, legacy lookup)", () => {
+  function transferSubmission(reference: string | undefined): PayswapProviderSubmission {
+    const base = submission({
+      operation: "transfers.create",
+      operationId: "paystack:transfers.create:leg_1",
+      beneficiary: { beneficiaryId: "ben_1", revision: 2, providerDestinationId: "RCP_fixture1" },
+      captureMethod: null,
+    });
+    if (reference === undefined) return base;
+    return { ...base, providerReference: reference };
+  }
+
+  function transferReadBack(reference: string | undefined): PayswapProviderReadBackRef {
+    const base: PayswapProviderReadBackRef = {
+      idempotencyKey: KEY,
+      providerRef: { canonicalKind: "transfer", providerObjectId: "TRF_fixture1" },
+    };
+    if (reference === undefined) return base;
+    return { ...base, providerReference: reference };
+  }
+
+  /** 读回假 transport（与下方 read-back 组的 readBackAdapter 同款 —— 本组自带一份）。 */
+  function readBackWith(responses: readonly { status: number; body: unknown }[]) {
+    const transport = fakeTransport(responses);
+    const adapter = createPaystackWriteAdapter({
+      apiClient: transport.client as never,
+      resolveCredential: async () => TEST_KEY,
+      resolveAccount: () => SLOT,
+      timeoutMs: 1000,
+    });
+    return { adapter, captured: transport.captured };
+  }
+
+  function acceptedTransfer(): readonly { status: number; body: unknown }[] {
+    return [
+      {
+        status: 200,
+        body: {
+          status: true,
+          message: "Transfer created",
+          data: { transfer_code: "TRF_fixture1", amount: 5000, currency: "NGN", status: "pending" },
+        },
+      },
+    ];
+  }
+
+  it("mints a lowercase psw- + UUID transfer reference of exactly 40 characters", () => {
+    const reference = mintedReference();
+    expect(reference).toMatch(/^psw-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+    expect(reference).toHaveLength(40);
+    expect(reference).toBe(reference.toLowerCase());
+  });
+
+  it("mints a different reference per attempt (duplicate) and the same reference for the same key (recovery)", () => {
+    // duplicate：另一笔尝试（另一幂等键）永不复用同一 reference。
+    expect(mintedReference(KEY_OTHER)).not.toBe(mintedReference(KEY));
+    // recovery：同一键恒得同一 reference（重启/重问安全）。
+    expect(mintedReference(KEY)).toBe(mintedReference(KEY));
+  });
+
+  it("sends the persisted reference verbatim at the documented length bounds (16 and 50)", async () => {
+    for (const length of [16, 50] as const) {
+      const persisted = "a".repeat(length);
+      const { adapter, captured } = adapterWith(acceptedTransfer(), { withEmailResolver: false });
+      const outcome = await adapter.submit(transferSubmission(persisted));
+      expect(outcome).toMatchObject({
+        kind: "submitted",
+        providerRef: { canonicalKind: "transfer", providerObjectId: "TRF_fixture1" },
+      });
+      expect(captured).toHaveLength(1);
+      expect(bodyOf(captured[0]!)["reference"]).toBe(persisted);
+    }
+  });
+
+  it("refuses a persisted reference outside the documented constraint before the network (lengths 15, 51, 68 and uppercase)", async () => {
+    const cases: readonly { readonly name: string; readonly reference: string }[] = [
+      { name: "15 characters (below the documented minimum)", reference: "a".repeat(15) },
+      { name: "51 characters (above the documented maximum)", reference: "a".repeat(51) },
+      { name: "68 characters (the retired derivation)", reference: "a".repeat(68) },
+      { name: "uppercase letters", reference: "a".repeat(15) + "B".repeat(25) },
+    ];
+    for (const testCase of cases) {
+      const { adapter, captured } = adapterWith(acceptedTransfer(), { withEmailResolver: false });
+      const outcome = await adapter.submit(transferSubmission(testCase.reference));
+      expect(outcome, testCase.name).toMatchObject({
+        kind: "failed",
+        code: "transfer_reference_invalid",
+      });
+      // 零网络：越界 reference 在触达 provider 之前拒绝。
+      expect(captured, testCase.name).toHaveLength(0);
+    }
+  });
+
+  it("never applies the transfer limit to transaction initialization (initialize keeps its 68-character derivation)", async () => {
+    // 即使 submission 带 providerReference（transfer 专用字段），initialize 也忽略它 ——
+    // 交易 reference 恒为幂等键的确定性派生（facts §1 无长度记载；68 在此合法）。
+    const withReference = { ...submission(), providerReference: "a".repeat(40) };
+    const { adapter, captured } = adapterWith([
+      {
+        status: 200,
+        body: {
+          status: true,
+          message: "Authorization URL created",
+          data: { authorization_url: "https://checkout.paystack.test/abc", reference: DERIVED },
+        },
+      },
+    ]);
+    const outcome = await adapter.submit(withReference);
+    expect(outcome).toMatchObject({
+      kind: "submitted",
+      providerRef: { canonicalKind: "collection", providerObjectId: DERIVED },
+    });
+    expect(captured).toHaveLength(1);
+    expect(bodyOf(captured[0]!)["reference"]).toBe(DERIVED);
+    expect(DERIVED).toHaveLength(68);
+  });
+
+  it("reads a new transfer back by the persisted reference and a legacy transfer by the derived one", async () => {
+    const persisted = readBackWith([
+      {
+        status: 200,
+        body: { status: true, message: "Transfer retrieved", data: { transfer_code: "TRF_fixture1", status: "success", amount: 5000, currency: "NGN" } },
+      },
+    ]);
+    const reference = "a".repeat(40);
+    await persisted.adapter.readBack(transferReadBack(reference));
+    // 新转账：读回按**提交时实际发送**的持久 reference 定位（它不可由幂等键重算）。
+    expect(persisted.captured[0]?.url).toBe(`https://api.paystack.co/transfer/verify/${reference}`);
+
+    const legacy = readBackWith([
+      {
+        status: 200,
+        body: { status: true, message: "Transfer retrieved", data: { transfer_code: "TRF_fixture1", status: "success", amount: 5000, currency: "NGN" } },
+      },
+    ]);
+    await legacy.adapter.readBack(transferReadBack(undefined));
+    // legacy lookup：更正前入册的转账按当年实际发送的 68 字符派生值读回 —— 仍可验证。
+    expect(legacy.captured[0]?.url).toBe(`https://api.paystack.co/transfer/verify/${DERIVED}`);
+  });
+
+  it("re-dispatches a legacy transfer plan with the same derived reference it was originally sent with", async () => {
+    // 更正前入册的存量规划（无 providerReference）：再派发必须沿用当年的 68 字符
+    // 派生值 —— 换值会让 Paystack 把重试当成**新**转账（双贷）。68 在此只作存量
+    // 重试值；**新**转账恒携带 16–50 的入册 reference（上一用例）。
+    const { adapter, captured } = adapterWith(acceptedTransfer(), { withEmailResolver: false });
+    const outcome = await adapter.submit(transferSubmission(undefined));
+    expect(outcome).toMatchObject({ kind: "submitted" });
+    expect(captured).toHaveLength(1);
+    expect(bodyOf(captured[0]!)["reference"]).toBe(DERIVED);
+    expect(DERIVED).toHaveLength(68);
   });
 });
 

@@ -1914,6 +1914,20 @@ authorizationId; payerPartyKey; recoveryRequired: true }`。
   权威读回经 order 的 `purchase_units[].payments.captures` 状态读面；capture 的
   独立 GET 端点存在但 order 读面已是权威（matrix §4 原样）。payout item 的
   `SUCCESS` = Payouts 批次项收悉 —— 展示面必须区分「批次项成功」与「收款到账」。
+- **Paystack transfer reference 规划时铸出（2026-12-27 更正；facts paystack-write.md §6
+  trap 20）**：v2 指南约束 transfer reference 为 16–50 字符、小写字母/数字/`-`/`_`；
+  既有的 68 字符确定性派生超该上限。自本更正：`transfers.create` × `paystack` 的
+  submission 携带 `providerReference`（`mintPayswapPaystackTransferReference` =
+  `psw-` + UUID 形态的确定性派生，40 字符，落在 v2 区间）—— **规划时**铸出（规划
+  纯函数：确定性哈希、无随机）、随规划**入册**（planned-operation put 先于首发送；
+  INSERT-only 首见为准）、恢复时**逐字复用**（持久值主导 + 派生确定性双保险；恢复
+  重问与重派发绝不另铸新值 —— 新 reference = provider 视为**新**转账 → 双贷）。
+  适配层只校验与透传：16–50、小写，越界 = `transfer_reference_invalid` 网络前 typed
+  拒绝（15/51/68/大写都不允许新发送）；读回按读回 ref 携带的持久值定位。存量
+  （更正前入册）transfer 规划不带该字段：读回与再派发沿用当年实际发送的 68 字符
+  派生值（legacy lookup —— 仍可验证、仍可查找；只有新发送才拒绝）。交易初始化
+  **不**携带、**不**施加 transfer 上限（交易 reference 无已记载长度 —— facts §1）：
+  initialize 恒为 68 字符确定性派生，与 transfer 的 40 字符互不影响。
   **P8 handoff §2D/§2E —— 决策记录绑定解析与腿桥防御纵深（2026-12-08 立法+实现）。** 法则（normative）：
 
 - **绑定解析（execution/p8ExecutionBinding.ts）**：P8 请求只带引用（intentId/

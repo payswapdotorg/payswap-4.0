@@ -347,6 +347,17 @@ export interface PayswapProviderSubmission {
   readonly beneficiary: (PayswapBeneficiaryRef & { readonly providerDestinationId: string }) | null;
   readonly object: PayswapProviderObjectRef | null;
   readonly captureMethod: "automatic" | "manual" | null;
+  /**
+   * Paystack transfer 专用（2026-12-27 更正 —— facts paystack-write.md §6 trap 20）：
+   * **规划时**铸出（`mintPayswapPaystackTransferReference`，`psw-` + UUID 形态，40 字符，
+   * 落在 v2 指南 16–50 区间）、随规划**入册**（planned-operation put 先于首发送；
+   * INSERT-only 首见为准）、恢复时**逐字复用**。适配层只校验（16–50、小写 —— 越界 =
+   * `transfer_reference_invalid` 网络前拒绝）与透传，绝不在提交/恢复时刻另铸新值
+   * （新 reference = provider 视为**新**转账 → 双贷）。缺席 = 本更正前入册的存量规划
+   * —— 沿用当年实际发送的派生值（legacy lookup）。交易初始化不携带本字段（交易
+   * reference 无已记载长度 —— transfer 上限绝不施加于交易初始化）。
+   */
+  readonly providerReference?: string;
 }
 
 export function isPayswapSubjectKind(value: unknown): value is PayswapSubjectKind {

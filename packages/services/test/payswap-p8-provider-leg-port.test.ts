@@ -315,6 +315,44 @@ describe("planned operation store", () => {
     expect(plans.size()).toBe(2);
   });
 });
+
+/**
+ * 2026-12-27 更正（facts paystack-write.md §6 trap 20）：Paystack transfer 的
+ * reference 随规划入册；腿端口把**存储的规划**交给 adapter —— 首次派发与恢复重派发
+ * 收到的都是同一个入册值，恢复半永远不可能另铸新值（端口面上根本没有铸造入口）。
+ */
+describe("P8 transfer reference — the stored plan's reference rides every dispatch", () => {
+  it("hands the persisted reference to the adapter identically on first dispatch and re-dispatch", async () => {
+    const fake = adapter(SUBMITTED);
+    const reference = "psw-01234567-0123-4123-8123-0123456789ab";
+    const { port } = portWith(fake, plan({ providerReference: reference }));
+    await port.submitLeg(leg());
+    await port.submitLeg(leg());
+    expect(fake.calls).toHaveLength(2);
+    for (const call of fake.calls) {
+      expect(call.providerReference).toBe(reference);
+    }
+  });
+
+  it("keeps different attempts independent — each stored plan carries its own reference", async () => {
+    const fake = adapter(SUBMITTED);
+    const { port, plans } = portWith(fake, plan({ providerReference: "psw-01234567-0123-4123-8123-0123456789ab" }));
+    plans.put(
+      plan({
+        idempotencyKey: "idem_other",
+        legId: "leg_2",
+        operationId: "stripe:transfers.create:leg_2",
+        route: { intentId: "int_1", intentRevision: 1, routeId: "rt_1", legId: "leg_2" },
+        providerReference: "psw-ffffffff-ffff-4fff-8fff-ffffffffffff",
+      }),
+    );
+    await port.submitLeg(leg());
+    await port.submitLeg(leg({ idempotencyKey: "idem_other", legId: "leg_2", operationId: "stripe:transfers.create:leg_2" }));
+    expect(fake.calls).toHaveLength(2);
+    expect(fake.calls[0]?.providerReference).toBe("psw-01234567-0123-4123-8123-0123456789ab");
+    expect(fake.calls[1]?.providerReference).toBe("psw-ffffffff-ffff-4fff-8fff-ffffffffffff");
+  });
+});
 describe("P8 §2E — adversarial leg-bridge matching refuses with zero provider calls", () => {
   const arms: ReadonlyArray<{
     readonly name: string;

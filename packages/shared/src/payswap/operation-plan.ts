@@ -8,7 +8,8 @@
  *   证据入账）。P8 的 provider adapter 实现 P7 的 `PayswapExecutionLegPort`，因此只有
  *   **一条**执行路径。在此另建执行器即违约。
  * - **规划是纯函数**：同样的 request + host 事实 → 同样的 submission 或同样的 typed 拒绝；
- *   无 IO、无时钟、无随机。
+ *   无 IO、无时钟、无随机（Paystack transfer reference 的铸出也走确定性哈希 —— 见
+ *   `mintPayswapPaystackTransferReference`）。
  * - **环境由 host 派生，请求无权选择**（Finding 3）：请求里的 `environment` 只是断言，
  *   与 host 从连接/凭证记录读到的环境不一致即 `environment_mismatch`；能力门用 host 的值。
  * - **模型供的任何权威都被复核**：principal / connected account / 收款方核验 / 费用报价 /
@@ -18,6 +19,8 @@
  *   一个新 key 来「绕开」重放识别。
  * - **只能规划写操作**：读操作留在既有读路径；请求契约本身已不含读操作。
  */
+
+import { createHash } from "node:crypto";
 
 import {
   evaluatePayswapOperationCapability,
@@ -266,6 +269,34 @@ function refused(
   return { kind: "refused", code, stage, ...(detail === undefined ? {} : { detail }) };
 }
 
+/** Paystack transfer reference 的前缀（facts paystack-write.md §6；派生取 `[a-z0-9-]` 交集字符集）。 */
+export const PAYSWAP_PAYSTACK_TRANSFER_REFERENCE_PREFIX = "psw-";
+
+/**
+ * Paystack transfer reference（2026-12-27 更正 —— facts paystack-write.md §6 trap 20 /
+ * matrix §5）：`psw-` + UUID 形态的**确定性**派生（40 字符，落在 v2 指南 16–50 区间）。
+ * 规划时铸出（规划纯函数：确定性哈希、无随机）、随规划入册（planned-operation put
+ * 先于首发送；INSERT-only 首见为准）、恢复时逐字复用 —— 同键必同 reference；适配层
+ * 只校验与透传，绝不在提交/恢复时刻另铸新值（新 reference = provider 视为**新**转账
+ * → 双贷）。交易初始化**不**用它（交易 reference 无已记载长度 —— transfer 上限绝不
+ * 施加于交易初始化）。
+ */
+export function mintPayswapPaystackTransferReference(idempotencyKey: string): string {
+  const digest = createHash("sha256")
+    .update(`payswap-transfer-ref-v1|${idempotencyKey}`, "utf8")
+    .digest("hex");
+  // sha256 取 32 位 hex，排成 UUID 形态（8-4-4-4-12；版本位 4、变体位 [89ab]）——
+  // 小写、仅 [a-z0-9-]，与 Paystack transfer 已记载字符集（facts §6）相容。
+  const uuid = [
+    digest.slice(0, 8),
+    digest.slice(8, 12),
+    `4${digest.slice(13, 16)}`,
+    `${"89ab"[Number.parseInt(digest.slice(16, 17), 16) & 3]}${digest.slice(17, 20)}`,
+    digest.slice(20, 32),
+  ].join("-");
+  return `${PAYSWAP_PAYSTACK_TRANSFER_REFERENCE_PREFIX}${uuid}`;
+}
+
 /**
  * 由已通过全部门的请求派生提交命令。adapter 只看到这个对象 —— 没有 raw endpoint
  * 参数、没有凭据、没有「模型认为已核验」的字段。
@@ -311,5 +342,11 @@ function buildSubmission(
           },
     object,
     captureMethod,
+    // Paystack transfer reference（2026-12-27 更正）：规划时铸出、随规划入册、恢复
+    // 逐字复用。只铸造给 transfers.create × paystack —— 交易初始化不携带（transfer
+    // 上限绝不施加于交易），其它 provider 不携带（Paystack 词汇不出自己的操作）。
+    ...(request.provider === "paystack" && request.operation === "transfers.create"
+      ? { providerReference: mintPayswapPaystackTransferReference(request.idempotency.key) }
+      : {}),
   };
 }
