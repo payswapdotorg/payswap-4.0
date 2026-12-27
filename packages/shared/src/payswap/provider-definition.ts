@@ -190,11 +190,23 @@ export function isPayswapDefinitionVersion(value: string): boolean {
   );
 }
 
+/** `profile` 文法：小写连字符标识符，以 `-v<正整数>` 结尾，至多 63 字符（只判形状；是否存在由目录裁决）。 */
+export function isPayswapDefinitionProfileId(value: string): boolean {
+  return (
+    value.length <= PAYSWAP_PROVIDER_DEFINITION_LIMITS.maxIdentifierLength && PROFILE_ID.test(value)
+  );
+}
+
 /** 保留发布者：`payswap` / `zcode` 及其连字符前缀族。 */
 export function isPayswapReservedPublisher(value: string): boolean {
   return PAYSWAP_PROVIDER_DEFINITION_RESERVED_PUBLISHERS.some(
     (reserved) => value === reserved || value.startsWith(`${reserved}-`),
   );
+}
+
+/** `publisher` 文法：2–63 字符的小写连字符标识符，且不在保留族内（与 `providerId` 的前缀段同一文法）。 */
+export function isPayswapDefinitionPublisher(value: string): boolean {
+  return isKebabId(value) && !isPayswapReservedPublisher(value);
 }
 
 function textField(fields: Fields, key: string, path: string, issues: Issues): string | null {
