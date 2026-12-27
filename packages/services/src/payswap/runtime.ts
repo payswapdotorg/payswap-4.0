@@ -120,9 +120,10 @@ export interface PayswapAccountRuntime {
   readonly writeCapabilityEvidence: (connectionId: string) => Promise<PayswapWriteCapabilityEvidence | null>;
   /**
    * J-FIX-2 —— 交易绑定证据读取半（reversal 类的事务级权威；凭据端口 + 托管路由
-   * transport 与读回同一层 —— 秘密永不物化进宿主）。bound → 事务投影；
-   * unbound → owned:false 投影（门答 transaction_binding_invalid）；auth-failed /
-   * unavailable / 连接缺席或撤销 → null（门答 transaction_binding_missing）。
+   * transport 与读回同一层 —— 秘密永不物化进宿主）。J-FIX-9：collection 目标的
+   * 受信解析半住端口内（payment_intent 现读 → latest_charge → charge 现读）。
+   * bound → 事务投影；unbound → owned:false 投影（门答 transaction_binding_invalid）；
+   * auth-failed / unavailable / 连接缺席或撤销 → null（门答 transaction_binding_missing）。
    */
   readonly transactionEvidence: (input: {
     readonly connectionId: string;
@@ -378,30 +379,22 @@ export function createPayswapAccountRuntime(
       payswapPspSecretCredentialKey(record.providerId, record.connectionId, secretKind),
     );
     if (secret === null) return null;
-    // collection 目标不猜（J-FIX-2 只绑定 charge；latest-charge 解析是调用方职责）
-    // —— owned:false 投影 = 门答 binding_invalid（typed，fail-closed）。
-    if (input.canonicalKind !== "charge") {
-      return {
-        providerObjectId: input.providerObjectId,
-        canonicalKind: "collection",
-        owned: false,
-        lifecyclePermitsRefund: false,
-        currency: null,
-      };
-    }
+    // J-FIX-9：collection 目标的受信解析半住端口内（payment_intent 现读 →
+    // latest_charge → charge 现读，两段权威读回 + id 回显比对）—— runtime 不猜。
+    // unbound → owned:false 投影（门答 binding_invalid，typed fail-closed）。
     const outcome = await stripeTransactionEvidence({
       providerId: input.providerId,
       secretKind: "api-key",
       secret,
       mode: input.mode,
-      canonicalKind: "charge",
+      canonicalKind: input.canonicalKind,
       providerObjectId: input.providerObjectId,
     });
     if (outcome.kind === "bound") return outcome.transaction;
     if (outcome.kind === "unbound") {
       return {
         providerObjectId: input.providerObjectId,
-        canonicalKind: "charge",
+        canonicalKind: input.canonicalKind,
         owned: false,
         lifecyclePermitsRefund: false,
         currency: null,

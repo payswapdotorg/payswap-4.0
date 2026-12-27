@@ -328,6 +328,32 @@ describe("compile tool inputSchema rides the v2 wire schema (P5 wave W+, defect 
     expect(description).toMatch(/connectionId/);
     expect(description).toMatch(/verified-recipient|verified recipient evidence/);
   });
+
+  it("first Windows MVP (2026-12-26) — the compile inputSchema describes its fields and the request tools state the path to the approval card", async () => {
+    // Installed build `62494a59`: the model saw bare field names, guessed the kind and the
+    // operation, and a merchant's plain "Create a $25 payment request" never raised a card.
+    const { client, server } = await connectClient({ [FINANCIAL_WORKSPACE_ENV]: "false" });
+    closer = async () => {
+      await client.close();
+      await server.close();
+    };
+    const tools = (await client.listTools()).tools;
+    const compile = tools.find((entry) => entry.name === "payswap_compile_intent");
+    const properties = (compile?.inputSchema as { properties?: Record<string, { description?: string }> } | undefined)
+      ?.properties;
+    expect(properties?.kind?.description).toMatch(/send, collect, refund, convert, sweep, review/);
+    expect(properties?.operation?.description).toContain("collections.create");
+    expect(properties?.recipientId?.description).toMatch(/Omit it for a collection/);
+    expect(properties?.senderConnectionId?.description).toMatch(/connectionId/);
+    expect(compile?.description).toMatch(/kind 'collect', operation 'collections\.create'/);
+    expect(compile?.description).toMatch(/continue with payswap_request_authorization/);
+    const authorize = tools.find((entry) => entry.name === "payswap_request_authorization");
+    expect(authorize?.description).toMatch(/payswap_submit_provider_write/);
+    expect(authorize?.description).toMatch(/approves or denies/);
+    const submit = tools.find((entry) => entry.name === "payswap_submit_provider_write");
+    expect(submit?.description).toContain('"5.2.0"');
+    expect(submit?.description).toMatch(/never\s+repeats the provider write/);
+  });
 });
 
 // ---------------------------------------------------------------------------

@@ -833,6 +833,10 @@ export default {
             to: "payswap-broker-peer",
             filter: ["manifest.json", "*.exe"],
           },
+          {
+            from: "build/PaySwap-Setup.ps1",
+            to: "PaySwap-Setup.ps1",
+          },
         ]
       : []),
     {

@@ -236,6 +236,24 @@ armsRum.client.useReporter = (reporter) => {
   });
   useReporter(reporter);
 };
+// J-MVP-5（installed-app 启动挂起修复）：SDK init 失败（降级态）后 setConfig 会
+// 同步抛 "Config not initialized" —— 遥测配置面（stability/resource/mcp/network
+// configurator + identity sync）在启动链里逐个触雷。此处单点包住（与上方
+// useReporter 包装同一纪律）：降级态下写入 = typed 落日志后吞掉，遥测组件的失败
+// 永不承载启动链。init 成功时行为逐字不变。
+type ArmsSetConfig = typeof armsRum.setConfig;
+const useSetConfig: ArmsSetConfig = armsRum.setConfig.bind(armsRum) as ArmsSetConfig;
+armsRum.setConfig = ((...args: Parameters<ArmsSetConfig>) => {
+  try {
+    return (useSetConfig as (...a: unknown[]) => unknown)(...args);
+  } catch (error) {
+    logger.warn(
+      "[arms] setConfig skipped (SDK degraded):",
+      error instanceof Error ? error.message : error,
+    );
+    return undefined;
+  }
+}) as ArmsSetConfig;
 export const armsInitPromise = armsRum
   .init({
     enable: ZCODE_ARMS_RUM_ENDPOINT !== "",
@@ -321,6 +339,11 @@ export const armsInitPromise = armsRum
     logger.info(`[arms] electron initialized env=${armsRumEnv} version=${ZCODE_VERSION}`);
   })
   .catch((error) => {
-    logger.error("[arms] electron init failed:", error);
-    throw error;
+    // J-MVP-5（installed-app 启动挂起修复）：ARMS init 失败 = 遥测降级 ——
+    // **绝不 rethrow**。原实现 `throw error` 让 armsInitPromise 变成 rejected，
+    // 而 index.ts 的 whenReady 链 `await armsInitPromise`（无守卫）+ 后续
+    // armsUserIdentitySync.refresh()（SDK 未初始化时 setConfig 同步抛）把启动链
+    // 整个杀死 —— 主窗口创建永远不可达（现象 = 安装后启动无窗口、进程存活）。
+    // 遥测组件的失败永不承载启动链；降级 = 诚实落日志（无 ARMS 上报——非资金面）。
+    logger.error("[arms] electron init failed (telemetry stays degraded):", error);
   });

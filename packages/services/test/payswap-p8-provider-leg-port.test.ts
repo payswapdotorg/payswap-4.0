@@ -14,7 +14,7 @@ const KEY = "idem_0123456789abcdef0123456789abcdef";
 
 function plan(overrides: Partial<PayswapProviderSubmission> = {}): PayswapProviderSubmission {
   return {
-    contractVersion: "5.1.0",
+    contractVersion: "5.2.0",
     operation: "transfers.create",
     provider: "stripe",
     environment: "sandbox",
@@ -70,10 +70,22 @@ function adapter(
 function portWith(
   adapterImpl: PayswapProviderAdapter & { calls: PayswapProviderSubmission[] },
   stored: PayswapProviderSubmission | null = plan(),
+  options: {
+    readonly deliverCustomerAction?: (action: unknown) => void | Promise<void>;
+  } = {},
 ) {
   const plans = createPayswapPlannedOperationStore();
   if (stored !== null) plans.put(stored);
-  return { port: createPayswapProviderLegPort({ adapter: adapterImpl, plans }), plans };
+  return {
+    port: createPayswapProviderLegPort({
+      adapter: adapterImpl,
+      plans,
+      ...(options.deliverCustomerAction === undefined
+        ? {}
+        : { deliverCustomerAction: options.deliverCustomerAction as never }),
+    }),
+    plans,
+  };
 }
 
 const SUBMITTED: PayswapProviderSubmitOutcome = {
@@ -197,6 +209,86 @@ describe("P7 leg port — one execution path, verified handoff", () => {
     const { port } = portWith(fake);
     const outcome = await port.submitLeg(leg());
     expect(outcome).toMatchObject({ kind: "unknown", note: "socket hang up" });
+  });
+});
+
+/**
+ * P8 Windows TL handoff 2026-12-21 §2A —— 派发收悉（durable 绑定）**先于**可选的
+ * 动作投递/通知。缺陷根因：adapter 在 submit 内先写动作 sink 再返回结局，腿端口
+ * 之后才登记派发事实 —— sink 故障（插入失败 / 通知抛错 / 进程死亡）把已收悉的
+ * provider 引用一起丢掉（结局降级 unknown → 读回无引用 → 收款 Session 永远无法
+ * 定位，还可能诱发重放）。法则：派发事实入册 → 动作投递（故障不影响已入册事实，
+ * 也绝不改写结局为 unknown）；读回可再提取动作（§2B 恢复半）。
+ */
+describe("P8 §2A — dispatch record commits before customer-action delivery", () => {
+  it("delivers the acknowledged customer action only after the dispatch record commits", async () => {
+    const delivered: unknown[] = [];
+    const dispatchAtDelivery: Array<unknown> = [];
+    const fake = adapter({
+      ...SUBMITTED,
+      customerAction: {
+        kind: "provider_checkout",
+        origin: "provider_response",
+        provider: "stripe",
+        environment: "sandbox",
+        url: "https://checkout.stripe.com/c/pay/cs_1",
+        destination: { scheme: "https", host: "checkout.stripe.com" },
+        operationRef: { idempotencyKey: KEY, operationId: "stripe:transfers.create:leg_1", legId: "leg_1" },
+        actionId: "123e4567-e89b-42d3-a456-426614174000",
+        instruction: "open_and_authorize",
+        createdAt: "2026-12-08T09:00:02Z",
+      },
+    } as PayswapProviderSubmitOutcome);
+    const { port, plans } = portWith(fake, plan(), {
+      deliverCustomerAction: (action) => {
+        // 投递时派发事实必须**已在册**（durable 绑定先于可选投递 —— 顺序法则）。
+        dispatchAtDelivery.push(plans.dispatch(KEY));
+        delivered.push(action);
+      },
+    });
+    const outcome = await port.submitLeg(leg());
+    expect(outcome).toEqual({ kind: "submitted", providerRef: "tr_1" });
+    expect(delivered).toHaveLength(1);
+    expect(dispatchAtDelivery[0]).toMatchObject({ providerRef: { providerObjectId: "tr_1" } });
+  });
+
+  it("a throwing sink never degrades the acknowledged outcome — the dispatch record stays and the delivery fault is contained", async () => {
+    const fake = adapter({
+      ...SUBMITTED,
+      customerAction: {
+        kind: "provider_checkout",
+        origin: "provider_response",
+        provider: "stripe",
+        environment: "sandbox",
+        url: "https://checkout.stripe.com/c/pay/cs_1",
+        destination: { scheme: "https", host: "checkout.stripe.com" },
+        operationRef: { idempotencyKey: KEY, operationId: "stripe:transfers.create:leg_1", legId: "leg_1" },
+        actionId: "123e4567-e89b-42d3-a456-426614174000",
+        instruction: "open_and_authorize",
+        createdAt: "2026-12-08T09:00:02Z",
+      },
+    } as PayswapProviderSubmitOutcome);
+    const { port, plans } = portWith(fake, plan(), {
+      deliverCustomerAction: () => {
+        throw new Error("checkout action insert failed");
+      },
+    });
+    const outcome = await port.submitLeg(leg());
+    // 结局保持 submitted（provider 已收悉 —— unknown 会锁死读回并诱发重放）。
+    expect(outcome).toEqual({ kind: "submitted", providerRef: "tr_1" });
+    // 派发事实已入册：重启后读回桥据此定位同一对象（authenticated GET）。
+    expect(plans.dispatch(KEY)).toMatchObject({ providerRef: { providerObjectId: "tr_1" } });
+  });
+
+  it("an outcome without an attached customer action never invokes the delivery half", async () => {
+    let called = 0;
+    const fake = adapter(SUBMITTED);
+    const { port } = portWith(fake, plan(), {
+      deliverCustomerAction: () => { called += 1; },
+    });
+    const outcome = await port.submitLeg(leg());
+    expect(outcome).toEqual({ kind: "submitted", providerRef: "tr_1" });
+    expect(called).toBe(0);
   });
 });
 

@@ -81,6 +81,8 @@ type LegSubmittedRecord = Extract<PayswapEvidenceEventRecord, { kind: "leg-submi
 type VerdictRecord = Extract<PayswapEvidenceEventRecord, { kind: "reconciliation-verdict" }>;
 
 export async function reconcilePayswapExecution(params: {
+  /** 单次恢复不得触达其它工作区的开放操作。启动对账仍可扫描全部。 */
+  readonly onlyKey?: string;
   readonly evidence: PayswapExecutionEvidenceLedger;
   readonly readBack: PayswapExecutionReadBackPort;
   readonly now: string;
@@ -112,6 +114,7 @@ export async function reconcilePayswapExecution(params: {
   const openKeys: string[] = [];
   for (const record of records) {
     if (record.kind !== "leg-submitted") continue;
+    if (params.onlyKey !== undefined && params.onlyKey !== record.idempotencyKey) continue;
     if (closedKeys.has(record.idempotencyKey)) continue;
     if (!openKeys.includes(record.idempotencyKey)) openKeys.push(record.idempotencyKey);
   }

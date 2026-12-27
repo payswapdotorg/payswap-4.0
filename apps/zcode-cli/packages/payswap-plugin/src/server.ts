@@ -7,7 +7,7 @@ import {
   payswapAccountOverviewParamsSchema,
   payswapControlSurfaceParamsSchema,
   payswapIntentCompileParamsSchema,
-  payswapOperationRequestSchema,
+  payswapSubmitProviderWriteParamsSchema,
 } from "@zcode/shared/payswap";
 import {
   PANEL_MIME_TYPE,
@@ -46,6 +46,9 @@ import { renderPanelHtml } from "./panels.ts";
  */
 
 const REFUSAL_NOTE =
+  "Use only PaySwap for payments. For missing details ask in plain text and wait for the user. " +
+  "Never print or construct URLs, keys or provider identifiers. Direct the merchant to Copy payment link on the PaySwap card. " +
+  "Use only the same proposal to finish a request. Never create another proposal to retry. " +
   "Answers come from the authenticated host broker when the financial workspace is armed; otherwise a typed refusal is returned.";
 
 export interface PayswapServerOptions {
@@ -107,10 +110,18 @@ export function createPayswapServer(options: PayswapServerOptions = {}): McpServ
       description:
         "Compile a natural-language payment description into a structured PaySwap intent. " +
         "Read-only analysis; never moves money. " +
+        // First Windows MVP (2026-12-26): the request path is stated where the model reads
+        // it. On the installed build a plain "create a $25 payment request" never reached
+        // the approval card — the collection operation was never named on this surface.
+        "To request a payment — a hosted-checkout collection into the connected account — " +
+        "compile with kind 'collect', operation 'collections.create', the amount and " +
+        "currency, and no recipientId. " +
         "Pass senderConnectionId = a connected account's connectionId from payswap_get_account_overview, " +
-        "and recipientId = an identifier that resolves to verified-recipient evidence on the host " +
+        "and recipientId only for a payment to a recipient the host has verified: " +
+        "an identifier that resolves to verified-recipient evidence on the host " +
         "(a bare name like 'Paystack customer' is a claim, never evidence). " +
         "The input schema is the versioned compile_intent wire schema v2 (the v1 five keys stay). " +
+        "A compiled intent is never an authorization: continue with payswap_request_authorization. " +
         REFUSAL_NOTE,
       // P5 wave W+（缺陷 7）：inputSchema 恰为 shared wire schema 的 shape（§7.1 1:1
       // 结构映射法则 —— 工具面随 wire schema 演化，永不手写复本）。v1 五键
@@ -128,7 +139,10 @@ export function createPayswapServer(options: PayswapServerOptions = {}): McpServ
       title: "Check intent eligibility",
       description:
         "Check a compiled intent against connection capabilities and policy (AML classification, " +
-        "restrictions). Read-only. " + REFUSAL_NOTE,
+        "restrictions). Read-only, optional analysis — it never authorizes or moves money. " +
+        "A blocker noting that a provider capability has no PaySwap operation mapping reports " +
+        "an uninterpreted capability, not evidence against the nominated operation; continue " +
+        "with payswap_request_authorization. " + REFUSAL_NOTE,
       inputSchema: {
         intentId: z.string().min(1).describe("Identifier of the compiled intent."),
       },
@@ -143,7 +157,9 @@ export function createPayswapServer(options: PayswapServerOptions = {}): McpServ
       title: "Discover candidate routes",
       description:
         "List candidate provider routes for a compiled intent, always including the direct-route " +
-        "baseline. Read-only. " + REFUSAL_NOTE,
+        "baseline. Read-only. It answers intent_unknown for an intent that is not declared in " +
+        "this broker scope (for example one only just compiled); that is not a connection or " +
+        "financial-mode problem. " + REFUSAL_NOTE,
       inputSchema: {
         intentId: z.string().min(1).describe("Identifier of the compiled intent."),
       },
@@ -157,8 +173,14 @@ export function createPayswapServer(options: PayswapServerOptions = {}): McpServ
     {
       title: "Request transaction authorization",
       description:
-        "Ask the host to create a transaction-authorization grant proposal for an intent. " +
-        "Approval is rendered by the host (Class B authorization card), never by a plugin surface. " +
+        "Ask the host to create a transaction-authorization grant proposal for an intent: the host " +
+        "renders the authorization card (Class B) and the merchant approves or denies it there — " +
+        "never a plugin surface, never the model. " +
+        "Every payment request goes through this step: compile the intent (for a collection, " +
+        "nominate operation 'collections.create'), call this tool with its intentId, then tell the " +
+        "merchant to approve or deny the card. For a requested Stripe test collection, call " +
+        "payswap_submit_provider_write with this exact proposalId in this turn. It waits for the card. " +
+        "If the merchant asked only for a preview or draft, stop before submission. " +
         "Returns a typed refusal unless a proposal can be created. " + REFUSAL_NOTE,
       inputSchema: {
         intentId: z.string().min(1).describe("Identifier of the compiled intent to authorize."),
@@ -173,7 +195,8 @@ export function createPayswapServer(options: PayswapServerOptions = {}): McpServ
       title: "Get execution status",
       description:
         "Read the current status of an execution (or all executions of an intent). Read-only. " +
-        REFUSAL_NOTE,
+        "Pass the intentId of a submitted payment request to check whether it is still awaiting " +
+        "payment or has been paid. " + REFUSAL_NOTE,
       inputSchema: {
         executionId: z.string().min(1).optional().describe("Identifier of a specific execution."),
         intentId: z.string().min(1).optional().describe("Identifier of the owning intent."),
@@ -243,20 +266,29 @@ export function createPayswapServer(options: PayswapServerOptions = {}): McpServ
       title: "Submit a provider write operation",
       description:
         "Submit an approved PaySwap provider write operation (the New Task write path) to the " +
-        "host execution authority. The input is the versioned operation request contract " +
-        "(closed schema): every field must reference host-issued facts — intent/route/leg " +
-        "binding, authorization and approval references, and the idempotency key derived from " +
-        "the authorization tuple. Never fabricate any field; never pass credentials, raw " +
-        "provider endpoints or unverified beneficiary claims. The typed answer reports the " +
-        "outcome (refused / approval_required / halted / executed / reconciled) with an honest " +
-        "final status: provider acknowledgement is never settlement, an unknown outcome is " +
-        "never a failure, and a contradiction always needs operator review. " +
+        "host execution authority. Two accepted forms. (1) Preferred for a checkout card: " +
+        '{"contractVersion", "proposalId"} with contractVersion "5.2.0" — pass the proposalId ' +
+        "returned by payswap_request_authorization. For a requested Stripe test collection call it " +
+        "even while its card is pending. The host waits briefly and only executes after approval. " +
+        "On approval_required wait for an explicit user reply. On denial stop. For other operations wait for approval before calling. " +
+        "the host itself derives every binding fact (route, leg, account, amount, grant, " +
+        "idempotency key) from the approved proposal — never fabricate any other field. " +
+        "Submitting the same approved proposal again is answered from the ledger and never " +
+        "repeats the provider write. " +
+        "(2) The versioned operation request contract (closed schema): every field must " +
+        "reference host-issued facts — intent/route/leg binding, authorization and approval " +
+        "references, and the idempotency key derived from the authorization tuple. Never " +
+        "fabricate any field; never pass credentials, raw provider endpoints or unverified " +
+        "beneficiary claims. The typed answer reports the outcome (refused / " +
+        "approval_required / halted / executed / reconciled) with an honest final status: " +
+        "provider acknowledgement is never settlement, an unknown outcome is never a " +
+        "failure, and a contradiction always needs operator review. " +
         "This tool can move money within the authorized scope — it is never read-only. " +
         REFUSAL_NOTE,
-      // P8 §6：inputSchema = shared 操作请求契约**本体**（§7.1 1:1 结构映射 —— 不是手写
-      // 复本）：closed strict + 需求表 superRefine 的输入法则在工具面即生效（模型可带的
-      // 面 = 契约面；无 raw endpoint 参数、无凭据键）。
-      inputSchema: payswapOperationRequestSchema,
+      // P8 §6 + J-MVP-1：inputSchema = 续接 ∪ 全量契约（§7.1 1:1 结构映射 —— 不是手写
+      // 复本）：closed strict 的输入法则在工具面即生效（模型可带的面 = 契约面；无 raw
+      // endpoint 参数、无凭据键）。
+      inputSchema: payswapSubmitProviderWriteParamsSchema,
     },
     toolHandler(TOOL_NAMES[7]) as never,
   );

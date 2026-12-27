@@ -63,6 +63,19 @@ export function createDesktopPlatform(options: {
     payswapConnectionRpc: (request) =>
       window.zcode.payswapConnectionRpc?.(request) ??
       Promise.reject(new Error("unavailable")),
+    // J-MVP-3/14（Fix D/E + 挂载拉取）：customer 动作卡的推送订阅 + 拉取 +
+    // open/copy —— preload 桥的结构化透传；允许表校验在 desktop main 侧执法。
+    onPayswapCustomerAction: (handler) =>
+      window.zcode.onPayswapCustomerAction?.(handler) ?? (() => {}),
+    payswapListCustomerActions: async (view) =>
+      (await window.zcode.payswapListCustomerActions?.(view)) ?? { ok: false, payloads: [] },
+    payswapOpenCheckoutLink: (actionId, view) =>
+      window.zcode.payswapOpenCheckoutLink?.(actionId, view) ?? Promise.resolve({ ok: false }),
+    payswapCopyCheckoutLink: (actionId, view) =>
+      window.zcode.payswapCopyCheckoutLink?.(actionId, view) ?? Promise.resolve({ ok: false }),
+    // handoff 2026-12-21 §2C：显式支付查询 —— 对账在 desktop main 侧执法（单飞收敛）。
+    payswapCheckCustomerPayment: (actionId, view) =>
+      window.zcode.payswapCheckCustomerPayment?.(actionId, view) ?? Promise.resolve({ ok: false }),
     disposeRemoteSession: (sessionId) => window.zcode.disposeRemoteSession(sessionId),
     isDockerAvailable: () => window.zcode.isDockerAvailable(),
     listWSLDistros: () => window.zcode.listWSLDistros(),

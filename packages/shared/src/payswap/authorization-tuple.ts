@@ -22,6 +22,7 @@
 
 import { createHash } from "node:crypto";
 import { z } from "zod";
+import { payswapCheckoutTermsSchema } from "./checkout-terms.js";
 import { canonicalJsonStringify } from "./canonical-json.js";
 
 /** 精确十进制（无符号、无指数；minor unit 语义由 provider 适配层换算）。 */
@@ -75,6 +76,7 @@ export const payswapAuthorizationTupleSchema = z
     amount: z.object({ value: exactDecimalSchema, currency: iso4217Schema }).strict(),
     purpose: z.string().min(1),
     route: z.object({ legs: z.array(legSchema).min(1) }).strict(),
+    checkout: payswapCheckoutTermsSchema.optional(),
     fees: z.object({ maxTotalFees: exactDecimalSchema }).strict(),
     fx: fxSchema.optional(),
     /** P7 wave A (handoff sec.7): intent binding {intentId, intentRevision, factsDigest} -
@@ -115,6 +117,7 @@ const TUPLE_BINDING_FIELDS = [
   "intent",
   "route",
   "fees",
+  "checkout",
   "fx",
   "expiresAt",
 ] as const satisfies readonly (keyof PayswapAuthorizationTuple)[];

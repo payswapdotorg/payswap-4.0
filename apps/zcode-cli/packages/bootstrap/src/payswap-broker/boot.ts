@@ -61,6 +61,8 @@ import type {
   PayswapLiveStateReader,
   PayswapOpportunityDiscovery,
   PayswapProviderWriteExecutor,
+  PayswapRequestAuthorizationExecutor,
+  PayswapExecutionStatusReader,
   PayswapRouteDiscovery,
   PayswapWorkspaceOverviewReader,
   PayswapControlSurfaceReader,
@@ -137,6 +139,8 @@ export interface PayswapBrokerBootOptions {
    * options；见 dispatch.ts。缺省 → 写 op 无执行路径（三码终态拒绝，诚实 fail-closed）。
    */
   providerWriteExecutor?: PayswapProviderWriteExecutor;
+  requestAuthorizationExecutor?: PayswapRequestAuthorizationExecutor;
+  executionStatusReader?: PayswapExecutionStatusReader;
   /** §8.1 会话 resolver（Step 5；缺省 → fail-closed session_unresolvable，见 server.ts）。 */
   sessionScopeResolver?: PayswapSessionScopeResolver;
   /** §8.3 实体工作区 resolver（Step 5；Wave 2 生产不接线，§13）。 */
@@ -321,6 +325,8 @@ export async function bootPayswapBroker(options: PayswapBrokerBootOptions): Prom
     workspaceOverviewReader: options.workspaceOverviewReader,
     controlSurfaceReader: options.controlSurfaceReader,
     providerWriteExecutor: options.providerWriteExecutor,
+    requestAuthorizationExecutor: options.requestAuthorizationExecutor,
+    executionStatusReader: options.executionStatusReader,
     sessionScopeResolver: options.sessionScopeResolver,
     entityWorkspaceResolver: options.entityWorkspaceResolver,
     seenRecords: options.seenRecords,

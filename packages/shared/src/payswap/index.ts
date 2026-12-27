@@ -62,6 +62,8 @@ export * from "./intent-codes.js";
 export * from "./eligibility-query.js";
 export * from "./eligibility-answer.js";
 export * from "./account-reader-bridge.js";
+// J-FIX-19：服务端半拆分（800 行门）—— 服务端面从此处出（contract 与 serve 分域，无环）。
+export * from "./account-reader-bridge-server.js";
 export * from "./account-reader-bridge-client.js";
 export * from "./protocols/protocol-facts.js";
 export * from "./protocols/protocol-contract.js";
@@ -74,6 +76,7 @@ export * from "./protocols/x402-message-face.js";
 export * from "./protocols/protocol-faces.js";
 export * from "./surface-revocation.js";
 export * from "./approval-desktop.js";
+export * from "./customer-action-desktop.js";
 export * from "./parties.js";
 export * from "./route.js";
 export * from "./opportunity.js";
@@ -96,3 +99,7 @@ export * from "./write-outcome.js";
 export * from "./customer-next-action.js";
 // 金额最小单位换算（ISO 4217 指数表）—— 写适配层与读适配层共用的**唯一**实现。
 export * from "./money-units.js";
+// J-FIX-16（§4 首收款工作流的 host 落地面）：Checkout 托管页支付完成后的 app 落点
+// （scheme/模板/解析/静态页 —— 单一事实源；adapter 的 collectionSuccessUrl、desktop
+// 协议安装与电池共用）。
+export * from "./checkout-return.js";

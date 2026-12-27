@@ -99,11 +99,14 @@ export function discoverPayswapRoutes(
     input.recipientEvidence === null ||
     input.recipientEvidence.acceptances.length === 0
   ) {
+    // 无对手方的 collect（J-FIX-3 同源，contract 5.2.0）在此如实拒绝：多腿路由
+    // 发现以对手方为前提 —— 自收款不经发现面（写管道路径不触本面）。
+    const recipientLabel = intent.recipient?.recipientId ?? "<no counterparty — self-collection>";
     return {
       kind: "refused",
       refused: {
         code: "route_recipient_unverified",
-        message: `Recipient '${intent.recipient.recipientId}' has no verified evidence with accepted rails; route discovery cannot proceed.`,
+        message: `Recipient '${recipientLabel}' has no verified evidence with accepted rails; route discovery cannot proceed.`,
       },
     };
   }

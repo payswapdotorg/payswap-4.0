@@ -393,7 +393,7 @@ describe("P8 wave I-b：控制面面板 native journey（十一态呈现、拒�
     await clearAppData();
   });
 
-  it("真实设置启用 → durable 门拒绝 → not_connected → 两候选工作区种子 → 证据/候选行 → opt-out/revoke 整视图拒绝 → 重启存活", async function () {
+  it("真实设置启用（插件 + 金融旗）→ 旗开启即门解锁（opted-in 落账，J-MVP-8 法则）→ not_connected → 两候选工作区种子 → 证据/候选行 → opt-out/revoke 整视图拒绝 → 重启存活", async function () {
     // 面板草稿会话的 workspaceKey 由宿主解析（身份 → 路径 fallback）；本臂以两个
     // 真实候选工作区同时种入不同 intent identity，由渲染结果反推真实 key。
     const workspaceCandidates: readonly WorkspaceCandidate[] = [
@@ -426,10 +426,13 @@ describe("P8 wave I-b：控制面面板 native journey（十一态呈现、拒�
     await setFinancialWorkspaceThroughRealSwitch(true);
     await waitForWorkspacePanelRendered();
 
-    // --- 3) 首次读取：durable 受保护数据门 = never-opted-in → 整视图 typed 拒绝 ---
-    // 门先于任何投影（§7 读缝）：无披露/未 opt-in 时连意图行都不读。
+    // --- 3) 首次读取（J-MVP-8 法则，CI 修复 2026-12-20）：旗现读 active → 门
+    // never-opted-in 记录 "opted-in" 迁移（INSERT-only 审计链）→ 已 opt-in 无账户 =
+    // not_connected 整视图拒绝。wave I-b 原断言（旗开后再答 never_opted_in）与该
+    // 法则冲突 —— never-opted-in 的 fail-closed 覆盖由 p8i/p8h 单元电池持有（无披露
+    // = 门拒绝），披露种子（步骤 4）原样保留覆盖披露路径。
     await logDurableDiagnostics(workspaceCandidates, "门拒绝前");
-    await expectRefusal("protected_data_never_opted_in");
+    await expectRefusal("not_connected");
 
     // --- 4) 两候选工作区 opt-in 披露 + 迁移；零意图 → 聚合空 = not_connected ---
     for (const candidate of workspaceCandidates) {

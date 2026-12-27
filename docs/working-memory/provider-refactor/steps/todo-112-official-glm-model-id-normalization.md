@@ -83,6 +83,11 @@ session_input、闲时 Ticket、旧字段或时间戳。迁移 SQL 冻结常量�
 普通模板 `zai-standard-api` / `bigmodel-standard-api` 使用原宽目录；套餐模板 `zai-api` /
 `bigmodel-api` 仅保留 Todo111 确认的两款。非 GLM 成员保持原样；未知 GLM 不猜拼写。
 
+2026-12-25 追加登记 `GLM-5.4`（只登记官方名单，不改模板成员与冻结迁移）：Start Plan 余额开始下发
+`capabilities: ["model:glm-5.4"]`，名单缺这一项时按本节规则原样保留小写，计划端点对该拼写返回
+200 空完成，见 [Start Plan 规格](../../../zai-start-plan-provider.md#模型-id-的官方名单登记)。
+冻结的迁移 SQL 不随之修改；小写旧选择解析为 `model-not-found`。
+
 - [x] 先更新相关 spec，列出在范围内所有 GLM 的精确改名表和最终模板归属。
 - [x] 先补有区分力的测试，再实现名单／精确规则及 Start 名单入口改动；覆盖大小写变体、重复条目、未知型号、空名单与能力集合不扩大。
 - [x] 官方模板成员与精确规则对应，原有启停、能力、推理配置保持不变；第三方同名 GLM、自定义模型和非 GLM 不变。

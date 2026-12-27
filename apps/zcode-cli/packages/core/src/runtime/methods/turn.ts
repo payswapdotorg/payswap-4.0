@@ -1,3 +1,5 @@
+import { modelMessageContentToText } from "@zcode/contracts";
+import { isPaymentRequest, isPaymentContinuation, financialAccessGuidance } from "@zcode/shared/payswap-customer-action-desktop";
 import { beginLocalTurnPreparation, type LocalTtftDetail } from "@zcode/contracts";
 import { runtimeInputMetadata } from "../../agent/runtime-input-presentation.js";
 import { refreshWorkspaceTrustAdmission } from "./mcp.js";
@@ -16,6 +18,7 @@ import {
   createQueryId,
   createModelUsageSummaryFromEvents,
   createMessageId,
+  createPartId,
   createTurnId,
   runWithContextAsync,
   traceContextToLogContext,
@@ -64,6 +67,7 @@ import {
 import type { RegularTurnLoopState } from "./turn-loop-state.js";
 import { finishOutputTokenRecovery } from "./turn-output-token-continuation.js";
 import { recordTurnUsageFact } from "./usage-observability.js";
+import { emitModelStreamingEvent } from "./model-streaming-event.js";
 import { persistStableForkCompletionBoundary } from "./stable-fork-boundary.js";
 import {
   closeGoalStateChangeReminderDeferral,
@@ -166,6 +170,19 @@ export async function executeTurnCommand(
   const turnId = startReservation?.turnId ?? createTurnId();
   const queryId = options?.queryId ?? (options?.inputId as QueryId | undefined) ?? createQueryId();
   const displayInput = options?.displayInput ?? input;
+  let paymentTurn = isPaymentRequest(displayInput) || isPaymentRequest(input);
+  if (!paymentTurn && isPaymentContinuation(displayInput)) {
+    // 追问仍属上一笔付款。跳过同一串确认消息，遇到其它真实任务即停止。
+    const entries = this.messageHistory.borrowReadOnlyRuntimeEntries();
+    for (let i = entries.length - 1; i >= 0; i--) {
+      const entry = entries[i];
+      if (!entry || entry.kind === "attachment" || entry.message.role !== "user") continue;
+      const text = modelMessageContentToText(entry.message.content);
+      if (text.trimStart().startsWith("<system-reminder>")) continue;
+      paymentTurn = isPaymentRequest(text);
+      if (paymentTurn || !isPaymentContinuation(text)) break;
+    }
+  }
   const inputOrigin = telemetryInputOrigin(options?.intent, options?.traceContext?.attributes);
   const baseTurnTraceContext =
     startReservation?.traceContext ??
@@ -563,10 +580,15 @@ export async function executeTurnCommand(
       }
 
       try {
+        // 不允许插件关闭或撤销授权时把支付请求交给普通助手查找密钥。PaySwap 未开启时以开启说明
+        // 结束本轮：不调用模型、不运行任何工具，也不把它呈现为一次故障。
+        const payswapGuidance = paymentTurn ? financialAccessGuidance(this.readPayswapActive) : undefined;
         phaseStartedAt = startTurnPhase("user_prompt_hooks");
-        const userPromptHookResult: HookRunResult = options?.skipUserPromptSubmitHooks
-          ? { additionalContexts: [] }
-          : await this.runUserPromptSubmitHooks(
+        const userPromptHookResult: HookRunResult = payswapGuidance
+          ? { additionalContexts: [], preventContinuation: true, stopReason: payswapGuidance }
+          : paymentTurn || options?.skipUserPromptSubmitHooks
+            ? { additionalContexts: [] }
+            : await this.runUserPromptSubmitHooks(
               input,
               attachments,
               turnTraceContext,
@@ -576,6 +598,52 @@ export async function executeTurnCommand(
         if (userPromptHookResult.preventContinuation) {
           const response =
             userPromptHookResult.stopReason ?? "Prompt blocked by UserPromptSubmit hook.";
+          if (payswapGuidance && options?.skipInputRecord !== true) {
+            // Record what the merchant asked and what they were told, as any other turn does. Without
+            // this the task stays empty and shows neither the request nor the direction.
+            const created = Date.now();
+            const guidanceMessageId = createMessageId();
+            await this.persistUserPrompt(
+              userMessageId,
+              displayInput,
+              undefined,
+              turnTraceContext,
+              { intent: options?.intent, inputPresentation: options?.inputPresentation },
+            );
+            await this.persistAssistantMessage(
+              guidanceMessageId,
+              userMessageId,
+              created,
+              { completed: created, finish: "stop" },
+              turnTraceContext,
+            );
+            await this.persistPart(
+              {
+                id: createPartId(),
+                sessionID: this.sessionId,
+                messageID: guidanceMessageId,
+                type: "text",
+                text: payswapGuidance,
+                time: { start: created, end: created },
+              },
+              turnTraceContext,
+            );
+            // The conversation view is built from events, not from the message table. Deliver the
+            // guidance as the same three text events a model reply produces, carrying its message.
+            for (const kind of ["text_start", "text_delta", "text_end"] as const) {
+              await emitModelStreamingEvent.call(
+                this,
+                {
+                  kind,
+                  delta: kind === "text_delta" ? payswapGuidance : "",
+                  done: false,
+                  assistantMessageId: guidanceMessageId,
+                },
+                turnTraceContext,
+                events,
+              );
+            }
+          }
           if (activeTurn) activeTurn.steerable = false;
           turnMachine = new TurnMachineImpl(turnMachine.complete(response, "success"));
           const turnUsage = createModelUsageSummaryFromEvents(events);
@@ -825,6 +893,7 @@ export async function executeTurnCommand(
         );
         loopState = {
           activeTurn,
+          paymentTurn,
           ...(options?.automationId ? { automationId: options.automationId } : {}),
           // 闲时派发轮的身份进入 loop state，供工具执行边界 deny OffPeakCreate。
           ...(options?.offPeakTaskId ? { offPeakTaskId: options.offPeakTaskId } : {}),

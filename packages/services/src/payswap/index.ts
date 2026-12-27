@@ -160,6 +160,7 @@ export {
   type PayswapIntentRuntimeDependencies,
   type PayswapIntentScopeResolution,
 } from "./intent/intentRuntime.js";
+export { buildPayswapDirectOperationCandidate } from "./intent/directOperationDecision.js";
 export {
   createPayswapAccountReadBackRouter,
   type PayswapAccountReadBackRouterDependencies,

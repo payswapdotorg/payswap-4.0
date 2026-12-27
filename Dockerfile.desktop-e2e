@@ -1,9 +1,12 @@
-# syntax=docker/dockerfile:1.7
-
 # Desktop Electron E2E demo image.
 #
 # Build and run with:
 #   bash scripts/test-desktop-e2e-container.sh
+#
+# CI 修复（run 49902306392）：曾带 `# syntax=docker/dockerfile:1.7` —— BuildKit 每次构建
+# 都要从 Docker Hub 拉 frontend 镜像；runner 守护进程的陈旧凭据使其 401/429（锁定）。
+# 本文件只用到 built-in frontend 已稳定支持的特性（`RUN --mount=type=cache`）—— 去掉
+# syntax 指令，构建不再依赖 Docker Hub 的 frontend 拉：run 频率与凭据状态脱钩。
 
 FROM node:24.14.0-bookworm
 

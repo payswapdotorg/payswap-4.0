@@ -1,3 +1,5 @@
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -25,12 +27,13 @@ import {
 } from "../src/payswap/execution/p8ProviderLegPort.js";
 import { createPayswapProviderReadBackPort } from "../src/payswap/execution/p8ReadBackPort.js";
 import { createPayswapExecutionEvidenceLedger } from "../src/payswap/execution/evidenceLedger.js";
+import { createStripeWriteAdapter } from "../src/payswap/providers/stripe/writeOperations.js";
 
 const NOW = "2026-12-08T12:00:00.000Z";
 
 function plan(overrides: Partial<PayswapProviderSubmission> = {}): PayswapProviderSubmission {
   return {
-    contractVersion: "5.1.0",
+    contractVersion: "5.2.0",
     operation: "transfers.create",
     provider: "stripe",
     environment: "sandbox",
@@ -39,6 +42,7 @@ function plan(overrides: Partial<PayswapProviderSubmission> = {}): PayswapProvid
     connectedAccountId: "conn_stripe_1",
     providerAccountId: "acct_1Sandbox",
     principalId: "prn_alpha",
+    workspaceId: "ws_alpha",
     legId: "leg_1",
     operationId: "stripe:transfers.create:leg_1",
     authorizationId: "auth_1",
@@ -299,4 +303,211 @@ describe("P8 §2C — leg port and read-back bridge over the durable store", () 
     );
     void _inMemoryUnused;
   });
+});
+
+/**
+ * P8 Windows TL handoff 2026-12-21 §2A —— **崩溃窗口电池**（真实 Stripe adapter +
+ * 模拟 transport + 一次性数据库）。
+ *
+ * 复现 review 的三个受控故障并在真实装配（durable 规划存储 + 腿端口 + 读回桥）里
+ * 验证要求的不变量：已收悉的授权尝试在**可选的动作存储/窗口通知之前**被 durable
+ * 绑定到原规划；重启后读回桥按派发事实以 authenticated GET 取回**同一个**
+ * Session；全程恰一次 create。单独包住通知的 try/catch 不算修复 —— durable 绑定
+ * 必须先于投递。
+ */
+describe("P8 §2A crash window — the acknowledged Checkout Session survives action/notification/process faults", () => {
+  const CS_KEY = "idem_0123456789abcdef0123456789abcdef";
+
+  function checkoutPlan(): PayswapProviderSubmission {
+    return plan({
+      operation: "collections.create",
+      operationId: "stripe:collections.create:leg_1",
+      captureMethod: "automatic",
+      amount: { value: "25.00", currency: "USD" },
+      beneficiary: null,
+      providerAccountId: "acct_TestMerchant",
+    });
+  }
+
+  function checkoutLeg() {
+    return {
+      legId: "leg_1",
+      idempotencyKey: CS_KEY,
+      payerPrincipalId: "prn_alpha",
+      payeeRef: "acct_TestMerchant",
+      providerOperation: "collections.create",
+      amount: { value: "25.00", currency: "USD" },
+      authorizationId: "auth_1",
+      operationId: "stripe:collections.create:leg_1",
+    };
+  }
+
+  /** 模拟 Stripe transport：恰一次成功的 create；其后全部是 Session GET（open）。 */
+  function checkoutTransport() {
+    const captured: Array<{ readonly url: string; readonly method: string }> = [];
+    const openSession = {
+      id: "cs_test_1", object: "checkout.session", mode: "payment", livemode: false,
+      metadata: {
+        operation_id: "stripe:collections.create:leg_1",
+        authorization_id: "auth_1", leg_id: "leg_1", idempotency_key: CS_KEY,
+      },
+      status: "open", payment_status: "unpaid",
+      url: "https://checkout.stripe.com/c/pay/cs_test_1",
+      payment_intent: null, expires_at: 1893456000, currency: "usd", amount_total: 2500,
+    };
+    const client = {
+      async request(input: string | URL, init?: unknown): Promise<Response> {
+        const method = ((init ?? {}) as { method?: string }).method ?? "GET";
+        captured.push({ url: String(input), method });
+        return new Response(JSON.stringify(openSession), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      },
+    };
+    return { client, captured, openSession };
+  }
+
+  function stripeAdapter(
+    client: unknown,
+    options: { readonly sinkThrows?: string },
+  ) {
+    const adapter = createStripeWriteAdapter({
+      apiClient: client as never,
+      resolveCredential: async () => ["sk", "test", "fixture", "0".repeat(24)].join("_"),
+      timeoutMs: 1000,
+      collectionSuccessUrl: "https://return.example.test/complete",
+      resolveAccount: (idempotencyKey: string) => ({
+        connectedAccountId: "conn_stripe_1",
+        providerAccountId: "acct_TestMerchant",
+        environment: "sandbox" as const,
+        ...(idempotencyKey === CS_KEY
+          ? {
+              checkout: {
+                approvedAmount: checkoutPlan().amount,
+                idempotency_key: CS_KEY,
+                operation_id: "stripe:collections.create:leg_1",
+                leg_id: "leg_1",
+                authorization_id: "auth_1",
+              },
+            }
+          : {}),
+      }),
+      ...(options.sinkThrows === undefined
+        ? {}
+        : {
+            customerActionSink: () => {
+              throw new Error(options.sinkThrows);
+            },
+          }),
+    });
+    const registry = createPayswapProviderAdapterRegistry();
+    registry.register(adapter);
+    return { adapter, registry };
+  }
+
+  function legPortFor(
+    adapter: ReturnType<typeof createStripeWriteAdapter>,
+    plans: ReturnType<typeof createPayswapDurablePlannedOperationStoreAdapter>,
+    deliverCustomerAction?: () => void,
+  ) {
+    return createPayswapProviderLegPort({
+      adapter,
+      plans,
+      ...(deliverCustomerAction === undefined ? {} : { deliverCustomerAction: deliverCustomerAction as never }),
+    });
+  }
+
+  function reopenedStores(path: string) {
+    const reopened = trackStore(createPayswapDurableStateStore({ databasePath: path }));
+    const reopenedPlans = createPayswapDurablePlannedOperationStoreAdapter({
+      faces: reopened,
+      now: () => NOW,
+    });
+    return { reopened, reopenedPlans };
+  }
+
+  it("fault: the action insert fails — the outcome stays submitted, the dispatch record commits, and a restart retrieves the same open Session by authenticated GET (one create in total)", async () => {
+    const { store, path } = freshDb();
+    const plans = createPayswapDurablePlannedOperationStoreAdapter({ faces: store, now: () => NOW });
+    const { client, captured } = checkoutTransport();
+    // 生产故障形状：adapter 依赖里的 sink 投递半在插入瞬间抛错（durable DB 故障）。
+    const { adapter, registry } = stripeAdapter(client, { sinkThrows: "checkout action insert failed" });
+    const legPort = legPortFor(adapter, plans, () => {
+      throw new Error("checkout action insert failed");
+    });
+    plans.put(checkoutPlan());
+    const legOutcome = await legPort.submitLeg(checkoutLeg());
+    // 已收悉结局不被动作故障放大（unknown 会锁死读回并诱发第二次 create）。
+    expect(legOutcome).toEqual({ kind: "submitted", providerRef: "cs_test_1" });
+    expect(captured.filter((row) => row.method === "POST")).toHaveLength(1);
+    expect(plans.dispatch(CS_KEY)).toMatchObject({
+      providerRef: { canonicalKind: "collection", providerObjectId: "cs_test_1" },
+    });
+
+    // 重启：全新 store 实例 + 读回桥 —— 同一 Session、authenticated GET（带账户头）。
+    const { reopened, reopenedPlans } = reopenedStores(path);
+    const bridge = createPayswapProviderReadBackPort({
+      adapters: registry,
+      plans: reopenedPlans,
+      evidence: createPayswapExecutionEvidenceLedger(),
+    });
+    const outcome = await bridge.readBackLeg({ idempotencyKey: CS_KEY });
+    expect(outcome).toMatchObject({ kind: "pending", note: "open:unpaid" });
+    const gets = captured.filter((row) => row.method === "GET");
+    expect(gets).toHaveLength(1);
+    expect(gets[0]!.url).toBe("https://api.stripe.com/v1/checkout/sessions/cs_test_1?expand[0]=payment_intent");
+    // 全程恰一次 create —— 恢复只读回，绝不重投。
+    expect(captured.filter((row) => row.method === "POST")).toHaveLength(1);
+    reopened.close();
+  });
+
+  it("recovers one acknowledged Session after the writer exits before delivery", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "payswap-crash-"));
+    dirs.push(dir);
+    const path = join(dir, "state.sqlite");
+    // 在真实派发事务提交后的第一个投递回调直接终止独立进程，不运行 close 或清理逻辑。
+    // 子进程只使用合成应答，不读取商户凭据，父进程第一次打开该文件时只能 GET 原会话。
+    const root = new URL("../src/payswap/", import.meta.url);
+    const writer = `
+      import { createPayswapDurableStateStore } from "${new URL("durableState.ts", root).href}";
+      import { createPayswapDurablePlannedOperationStoreAdapter } from "${new URL("durableStatePlannedOperations.ts", root).href}";
+      import { createPayswapProviderLegPort } from "${new URL("execution/p8ProviderLegPort.ts", root).href}";
+      import { createStripeWriteAdapter } from "${new URL("providers/stripe/writeOperations.ts", root).href}";
+      const [path, plan, leg, response] = JSON.parse(process.argv[1]);
+      const store = createPayswapDurableStateStore({databasePath: path});
+      const plans = createPayswapDurablePlannedOperationStoreAdapter({faces: store, now: () => new Date().toISOString()});
+      plans.put(plan);
+      let creates = 0;
+      const adapter = createStripeWriteAdapter({
+        apiClient: {request: async (_, init) => {
+          if (init.method !== "POST" || ++creates !== 1) process.exit(71);
+          return Response.json(response);
+        }},
+        collectionSuccessUrl: "https://return.example.test/complete",
+        resolveCredential: async () => ["sk", "test", "fixture", "0".repeat(24)].join("_"),
+      });
+      const port = createPayswapProviderLegPort({plans, adapter,
+        deliverCustomerAction: () => process.exit(creates === 1 ? 73 : 72)});
+      await port.submitLeg(leg);
+      process.exit(74);
+    `;
+    const { client, captured, openSession } = checkoutTransport();
+    const args = JSON.stringify([path, checkoutPlan(), checkoutLeg(), openSession]);
+    const code = await promisify(execFile)(process.execPath,
+      ["--import", "tsx", "--input-type=module", "--eval", writer, args],
+      { timeout: 25_000 }).then(() => 0, (error: NodeJS.ErrnoException & { stderr?: string }) => {
+        if (Number(error.code) !== 73) throw new Error(error.stderr || error.message);
+        return Number(error.code);
+      });
+    expect(code).toBe(73);
+    const { reopenedPlans } = reopenedStores(path);
+    const { registry } = stripeAdapter(client, {});
+    const bridge = createPayswapProviderReadBackPort({
+      adapters: registry, plans: reopenedPlans, evidence: createPayswapExecutionEvidenceLedger(),
+    });
+    expect(await bridge.readBackLeg({ idempotencyKey: CS_KEY })).toMatchObject({ kind: "pending" });
+    expect(captured).toEqual([{ method: "GET",
+      url: "https://api.stripe.com/v1/checkout/sessions/cs_test_1?expand[0]=payment_intent" }]);
+  }, 30_000);
 });

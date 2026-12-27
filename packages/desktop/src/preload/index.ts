@@ -106,6 +106,11 @@ import {
   PAYSWAP_DESKTOP_APPROVAL_IPC_CHANNEL,
   PAYSWAP_DESKTOP_CARD_CHANNEL,
   PAYSWAP_DESKTOP_CONNECTION_IPC_CHANNEL,
+  PAYSWAP_DESKTOP_CUSTOMER_ACTION_CHANNEL,
+  PAYSWAP_DESKTOP_CUSTOMER_ACTION_CHECK_CHANNEL,
+  PAYSWAP_DESKTOP_CUSTOMER_ACTION_LIST_CHANNEL,
+  PAYSWAP_DESKTOP_CUSTOMER_ACTION_COPY_CHANNEL,
+  PAYSWAP_DESKTOP_CUSTOMER_ACTION_OPEN_CHANNEL,
 } from "@zcode/shared/payswap";
 import { createOAuthCallbackHandler } from "./oauthCallbackBridge.js";
 
@@ -327,6 +332,26 @@ contextBridge.exposeInMainWorld("zcode", {
     ipcRenderer.on(PAYSWAP_DESKTOP_CARD_CHANNEL, handler);
     return () => ipcRenderer.removeListener(PAYSWAP_DESKTOP_CARD_CHANNEL, handler);
   },
+  /**
+   * J-MVP-3（Fix D/E）：customer 动作推送订阅（main → renderer：awaiting_payment /
+   * paid 卡）。通知不带 URL，open/copy 只传动作标识，由 main 重新
+   * 走允许表校验 —— preload 结构化透传，不持有任何判定。
+   */
+  onPayswapCustomerAction: (callback: (event: unknown) => void): (() => void) => {
+    const handler = (_event: unknown, payload: unknown) => callback(payload);
+    ipcRenderer.on(PAYSWAP_DESKTOP_CUSTOMER_ACTION_CHANNEL, handler);
+    return () => ipcRenderer.removeListener(PAYSWAP_DESKTOP_CUSTOMER_ACTION_CHANNEL, handler);
+  },
+  payswapListCustomerActions: (view?: "history"): Promise<unknown> =>
+    ipcRenderer.invoke(PAYSWAP_DESKTOP_CUSTOMER_ACTION_LIST_CHANNEL, view),
+  payswapOpenCheckoutLink: (actionId: string, view?: "history"): Promise<unknown> =>
+    ipcRenderer.invoke(PAYSWAP_DESKTOP_CUSTOMER_ACTION_OPEN_CHANNEL, actionId, view),
+  payswapCopyCheckoutLink: (actionId: string, view?: "history"): Promise<unknown> =>
+    ipcRenderer.invoke(PAYSWAP_DESKTOP_CUSTOMER_ACTION_COPY_CHANNEL, actionId, view),
+  // handoff 2026-12-21 §2C：显式支付查询（结构化透传 —— 属主三检/作用域对账在
+  // desktop main 侧执法；preload 不持有任何判定）。
+  payswapCheckCustomerPayment: (actionId: string, view?: "history"): Promise<unknown> =>
+    ipcRenderer.invoke(PAYSWAP_DESKTOP_CUSTOMER_ACTION_CHECK_CHANNEL, actionId, view),
   /**
    * PaySwap P2.2 账户连接 RPC（ADR-P2-2 Decision 4）：结构化透传 —— 三检/闭集
    * 法则在 desktop main 侧执法；preload 不持有任何判定。operatorSecret 只在

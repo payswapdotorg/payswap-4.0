@@ -60,6 +60,8 @@ import type {
   PayswapRouteDiscovery,
   PayswapWorkspaceOverviewReader,
   PayswapControlSurfaceReader,
+  PayswapRequestAuthorizationExecutor,
+  PayswapExecutionStatusReader,
 } from "./dispatch.js";
 import type {
   PayswapEntityWorkspaceResolver,
@@ -135,6 +137,20 @@ export interface PayswapBrokerCoordinatorOptions {
    * 诚实 fail-closed）。生产绑定经 reader 桥客户端到 desktop main 的写宿主链。
    */
   providerWriteExecutor?: PayswapProviderWriteExecutor;
+  /**
+   * J-FIX-20（handoff 2026-12-17 §1）：授权请求 seam —— request_authorization 的宿主
+   * 发卡面（host 派生 direct 决策并经既有 approval host 发卡 —— D12.6 生产发卡路径），
+   * 经 boot/server 同名缝转发到 dispatch 自有准入臂（三码门之内）。缺省 → 授权 op 无
+   * 数据路径（恒答三码终态拒绝，诚实 fail-closed）。生产绑定经入口面 reader bridge
+   * 客户端到 desktop main 的授权 face。
+   */
+  requestAuthorizationExecutor?: PayswapRequestAuthorizationExecutor;
+  /**
+   * J-FIX-20（handoff 2026-12-17 §1）：执行状态读 seam —— get_execution_status 的
+   * durable 证据投影面（read-only 恰一：零写入、零 provider 触达、零授权副作用），
+   * 转发纪律同上。缺省 → 状态 op 无数据路径（恒答三码终态拒绝，诚实 fail-closed）。
+   */
+  executionStatusReader?: PayswapExecutionStatusReader;
   /**
    * intent-compiler seam（P5 wave A）：compile_intent 的宿主数据面，经 boot/server 同名缝
    * 转发到 dispatch 数据路径（仍在三码门之内）。缺省 → compile 无数据路径（三码拒答，
@@ -290,6 +306,15 @@ export function createPayswapBrokerCoordinator(
         ...(options.providerWriteExecutor !== undefined
           ? { providerWriteExecutor: options.providerWriteExecutor }
           : {}),
+        // J-FIX-20（handoff 2026-12-17 §1）：授权请求 + 执行状态读 seam 同款条件展开转发
+        // （漏转发 = request_authorization / get_execution_status 恒答三码终态拒绝 ——
+        // W9 同类缺陷不再发生）。
+        ...(options.requestAuthorizationExecutor !== undefined
+          ? { requestAuthorizationExecutor: options.requestAuthorizationExecutor }
+          : {}),
+        ...(options.executionStatusReader !== undefined
+          ? { executionStatusReader: options.executionStatusReader }
+          : {}),
         sessionScopeResolver: sessionScopeFacade,
         ...(options.entityWorkspaceResolver !== undefined
           ? { entityWorkspaceResolver: options.entityWorkspaceResolver }
@@ -307,7 +332,7 @@ export function createPayswapBrokerCoordinator(
   /** per-(server, workspace) 的 get-or-mint；实例非 live（tombstone/未知）→ 铸新。 */
   function tupleFor(serverName: string, workspaceKey: string): PayswapBrokerCredentialTuple | null {
     if (bootState === null || handle === null) return null;
-    const scopeKey = `${serverName} ${workspaceKey}`;
+    const scopeKey = `${serverName}\u0000${workspaceKey}`;
     const existingId = mintByScope.get(scopeKey);
     if (existingId !== undefined) {
       const record = minted.get(existingId);

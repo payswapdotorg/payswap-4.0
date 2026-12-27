@@ -50,6 +50,7 @@ import { discoverPayswapRoutes } from "../route/routeDiscovery.js";
 import { evaluatePayswapRoutes } from "../route/routeEvaluation.js";
 import type { PayswapRouteFxConversionEvidence } from "../route/routeEvaluation.js";
 import { discoverPayswapOpportunities } from "../opportunity/opportunityEngine.js";
+import { buildPayswapDirectOperationCandidate } from "./directOperationDecision.js";
 import type { PayswapCapabilityRecord } from "../capability/capabilityRegistry.js";
 import {
   payswapIntentUnknown,
@@ -158,6 +159,16 @@ export interface PayswapIntentRuntime {
     sessionId: string,
     resolvedScope?: PayswapIntentScopeResolution,
   ): Promise<PayswapOpportunityDiscoveryWireData>;
+  /**
+   * J-FIX-15（handoff 2026-12-15 §4 —— **A 类：直连 PSP 操作决策**）：单腿 direct
+   * 决策 —— 编译好的 intent 在其发送方连接上直接建立可信可执行决策，不经机会
+   * 发现（B/C 类语境不同，汇聚于同一 binding/grant/P7 权威栈）。P6 锁不变。
+   */
+  directOperationDecision(
+    intentId: string,
+    sessionId: string,
+    resolvedScope?: PayswapIntentScopeResolution,
+  ): Promise<PayswapOpportunityDiscoveryWireData>;
 }
 
 /** no-secrets 投影（法则 3）：意图的 wire 摘要 —— 宿主内部标识永不外溢。 */
@@ -167,7 +178,7 @@ function projectIntentSummary(intent: PayswapFinancialIntent): PayswapIntentComp
     amount: { value: intent.amount.value, currency: intent.amount.currency },
     purpose: intent.purpose.code,
     operation: intent.operation,
-    recipientId: intent.recipient.recipientId,
+    recipientId: intent.recipient?.recipientId ?? null,
     sender: { providerId: intent.sender.providerId, connectionId: intent.sender.connectionId },
     ...(intent.rail !== undefined
       ? {
@@ -330,7 +341,10 @@ export function createPayswapIntentRuntime(
       return record;
     };
     const senderRecord = await recordFor(entry.query.connectionId);
-    const recipientEvidence = dependencies.resolveRecipientEvidence(entry.intent.recipient.recipientId);
+    // 无对手方的 collect（J-FIX-3 同源）：无 recipient 可解析 —— 诚实 null。
+    const recipientEvidence = entry.intent.recipient
+      ? dependencies.resolveRecipientEvidence(entry.intent.recipient.recipientId)
+      : null;
     const participants = dependencies.resolveParticipants?.() ?? [];
     const discovery = discoverPayswapRoutes({
       intent: entry.intent,
@@ -462,9 +476,10 @@ export function createPayswapIntentRuntime(
     const allOffers = [];
     for (const candidate of discoveryEntries) {
       const senderRecord = await recordFor(candidate.query.connectionId);
-      const recipientEvidence = dependencies.resolveRecipientEvidence(
-        candidate.intent.recipient.recipientId,
-      );
+      // send 意图恒有对手方（编译器法则）；防御臂：无 recipient 时诚实 null。
+      const recipientEvidence = candidate.intent.recipient
+        ? dependencies.resolveRecipientEvidence(candidate.intent.recipient.recipientId)
+        : null;
       const discovery = discoverPayswapRoutes({
         intent: candidate.intent,
         senderRecord,
@@ -556,5 +571,39 @@ export function createPayswapIntentRuntime(
     };
   }
 
-  return { compile, checkEligibility, discoverRoutes, discoverOpportunities };
+  async function directOperationDecision(
+    intentId: string,
+    sessionId: string,
+    resolvedScope?: PayswapIntentScopeResolution,
+  ): Promise<PayswapOpportunityDiscoveryWireData> {
+    const entry = entries.get(intentId);
+    if (entry === undefined) {
+      return payswapIntentUnknown();
+    }
+    const scope = resolvedScope ?? dependencies.resolvePrincipal(sessionId);
+    if (
+      scope === null ||
+      scope.principalId !== entry.scope.principalId ||
+      scope.workspaceKey !== entry.scope.workspaceKey
+    ) {
+      return payswapIntentUnknown();
+    }
+    const senderRecord = await dependencies.resolveSenderCapability(entry.query.connectionId);
+    if (senderRecord === null) {
+      return payswapIntentUnknown();
+    }
+    const candidate = buildPayswapDirectOperationCandidate({
+      intent: entry.intent,
+      senderRecord,
+      ...(dependencies.stalenessMs !== undefined ? { stalenessMs: dependencies.stalenessMs } : {}),
+    });
+    return {
+      kind: "opportunities",
+      primaryIntentId: intentId,
+      consideredIntentIds: [intentId],
+      opportunities: [candidate],
+    };
+  }
+
+  return { compile, checkEligibility, discoverRoutes, discoverOpportunities, directOperationDecision };
 }

@@ -1,3 +1,5 @@
+import { modelMessageContentToText } from "@zcode/contracts";
+import { isPaymentRequest, requireFinancialAccess } from "@zcode/shared/payswap-customer-action-desktop";
 import type { AgentRuntimeInternal } from "../internal.js";
 import type { RegularTurnLoopState } from "./turn-loop-state.js";
 import { applySubmissionExecutionState, sameModelSelection } from "./turn-model.js";
@@ -27,6 +29,13 @@ export async function drainInlineGuideForNextRequest(
   });
   if (!drained || drained.pendingInputIds.length === 0) return false;
 
+  for (const entry of drained.runtimeEntries ?? []) {
+    if (entry.kind !== "attachment" && entry.message.role === "user" &&
+        isPaymentRequest(modelMessageContentToText(entry.message.content))) {
+      state.paymentTurn = true;
+      requireFinancialAccess(runtime.readPayswapActive);
+    }
+  }
   state.drainedSteerForNextRequest = drained;
   appendTurnRequestEntries(state.turnRequestState, drained.runtimeEntries ?? []);
   // 固定执行模型只禁止切模，不应连带丢弃 Guide 的权限／Plan 意图。

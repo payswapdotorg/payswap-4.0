@@ -13,6 +13,7 @@ import {
   getE2EAppDataPaths,
   waitForDefaultWorkspaceReady,
 } from "./helpers/desktop-app.js";
+import { exerciseEarlierRequest } from "./helpers/payswap-checkout-recovery.js";
 import { sel } from "./helpers/selectors.js";
 import { custodianSlotBlobPath } from "./helpers/payswap-custodian-slots.js";
 import { skipOccupationOnboardingIfPresent } from "./helpers/occupation-onboarding.js";
@@ -242,6 +243,12 @@ describe("P2.2 连接流 desktop Browser E2E 臂（ADR-P2-2 Decision 4 + Gate E2
     const malformed = await invokeFromRenderer({ totally: "not-a-connection-request" });
     expect(malformed.ok).toBe(false);
     expect(malformed.code).toBe("malformed_request");
+  });
+
+  it("keeps earlier requests in Settings, reports a failed copy and retires an expired link", async function () {
+    this.timeout(60_000);
+    await openPayswapSettingsSection();
+    await exerciseEarlierRequest();
   });
 
   it("validation_failed 按 code 呈现；秘密单发清空；列表零行", async () => {

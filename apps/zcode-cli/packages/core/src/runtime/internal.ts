@@ -74,6 +74,7 @@ export interface AgentRuntimeInternal
   eventReducer: EventReducer;
   eventStore: SessionEventStorePort;
   rootTraceContext: TraceContext;
+  readPayswapActive?: AgentRuntimeDeps["readPayswapActive"];
   appVersion: string;
   logger?: Logger;
   eventSinks: Set<SessionEventSink>;

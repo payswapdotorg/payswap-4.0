@@ -1224,6 +1224,10 @@ modules:
       # Node-free；经 @zcode/shared/payswap-control-surface 子路径被页面打包，
       # 以同一份 strict wire 法则校验控制面工具回答。
       - packages/shared/src/payswap/control-surface.ts
+      # 浏览器安全入口（J-MVP-3/14 customer 动作卡）：与 approval-card 同族，
+      # Node-free（zod + 纯形状法则）；经 @zcode/shared/payswap-customer-action-desktop
+      # 子路径被页面直接打包 —— host 以同一份 strict payload 法则校验推送/拉取。
+      - packages/shared/src/payswap/customer-action-desktop.ts
     layers:
       app: .
     owner: plugin

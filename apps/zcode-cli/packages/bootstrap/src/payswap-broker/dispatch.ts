@@ -190,6 +190,21 @@ export type PayswapProviderWriteExecutor = (
 ) => Promise<PayswapWriteOutcomeWire>;
 
 /**
+ * J-FIX-19（handoff 2026-12-16 §1）：授权请求 seam —— host 派生 direct 决策并经既有
+ * approval host 发卡（D12.6）；调用方永不自供绑定字段。context = §8 hint 透传。
+ */
+export type PayswapRequestAuthorizationExecutor = (
+  intentId: string,
+  context: PayswapRequestContext,
+) => Promise<unknown>;
+
+/** J-FIX-19：执行状态读 seam —— durable 证据投影（read-only 恰一）。 */
+export type PayswapExecutionStatusReader = (
+  params: { executionId?: string; intentId?: string },
+  context: PayswapRequestContext,
+) => Promise<unknown>;
+
+/**
  * P5 wave A：context.sessionId 是 §8 已解析 hint 的透传 —— scope 裁决住 host
  * 装配侧（intent runtime），broker 只透传（解析-not-声明纪律）。
  */
@@ -272,6 +287,14 @@ export interface PayswapBrokerDispatchOptions {
    * fail-closed）。仅当三码法则已判定 enabled + opted-in 且状态**实读**时被咨询。
    */
   providerWriteExecutor?: PayswapProviderWriteExecutor;
+  /**
+   * J-FIX-19（handoff 2026-12-16 §1）：授权请求 seam —— host 派生 direct 决策并经既有
+   * approval host 发卡（D12.6 生产发卡路径）；调用方永不自供绑定字段。缺省 = 三码
+   * 终态拒绝（诚实 fail-closed —— 与写 seam 同门）。
+   */
+  requestAuthorizationExecutor?: PayswapRequestAuthorizationExecutor;
+  /** J-FIX-19：执行状态读 seam —— durable 证据投影（read-only 恰一）。缺省 = 三码拒绝。 */
+  executionStatusReader?: PayswapExecutionStatusReader;
 }
 
 export interface PayswapBrokerDispatch {
@@ -302,6 +325,8 @@ export function createPayswapBrokerDispatch(
   const workspaceOverviewReader = options.workspaceOverviewReader;
   const controlSurfaceReader = options.controlSurfaceReader;
   const providerWriteExecutor = options.providerWriteExecutor;
+  const requestAuthorizationExecutor = options.requestAuthorizationExecutor;
+  const executionStatusReader = options.executionStatusReader;
   return {
     async resolveRequest(request, context) {
       const schema = PAYSWAP_OPERATION_PARAMS_SCHEMAS[request.op as PayswapBrokerOp];
@@ -363,6 +388,72 @@ export function createPayswapBrokerDispatch(
           });
         } catch {
           // 写 seam 故障 = 未预期的 host 侧失败：typed internal_error，无细节外泄（§6.3）。
+          return { kind: "refused", code: "internal_error", retryable: false };
+        }
+        return {
+          kind: "dispatched",
+          body: { ok: true, seq: request.seq, data },
+        };
+      }
+      // J-FIX-19（handoff 2026-12-16 §1）：`request_authorization` 臂 —— 与写 seam
+      // 同门（三码法则原样 + seam 在位 + §8 解析 outcome；scope 裁决在 host）。host
+      // 在**呈现卡片之前**派生 direct 决策/route/leg/账户/material terms/digest/
+      // 稳定操作键，再经既有 approval host 发 proposal 并推卡 —— 调用方永不自供
+      // 绑定字段（§1 checkpoint 的「caller-computed binding fields」禁止项）。
+      if (request.op === "request_authorization") {
+        if (
+          code !== "not_connected" ||
+          !stateWasRead ||
+          requestAuthorizationExecutor === undefined ||
+          request.workspaceKey === undefined
+        ) {
+          return {
+            kind: "dispatched",
+            body: { ok: true, seq: request.seq, data: payswapBusinessRefusal(code) },
+          };
+        }
+        let data: unknown;
+        try {
+          data = await requestAuthorizationExecutor(
+            (params.data as { intentId: string }).intentId,
+            {
+              sessionId: request.sessionId,
+              workspaceKey: request.workspaceKey,
+            },
+          );
+        } catch {
+          // 授权 seam 故障 = 未预期的 host 侧失败：typed internal_error，无细节外泄。
+          return { kind: "refused", code: "internal_error", retryable: false };
+        }
+        return {
+          kind: "dispatched",
+          body: { ok: true, seq: request.seq, data },
+        };
+      }
+      // J-FIX-19：`get_execution_status` 臂 —— durable 证据投影（read-only 恰一：
+      // 零写入、零 provider 触达、零授权副作用）；同门准入。
+      if (request.op === "get_execution_status") {
+        if (
+          code !== "not_connected" ||
+          !stateWasRead ||
+          executionStatusReader === undefined ||
+          request.workspaceKey === undefined
+        ) {
+          return {
+            kind: "dispatched",
+            body: { ok: true, seq: request.seq, data: payswapBusinessRefusal(code) },
+          };
+        }
+        let data: unknown;
+        try {
+          data = await executionStatusReader(
+            params.data as { executionId?: string; intentId?: string },
+            {
+              sessionId: request.sessionId,
+              workspaceKey: request.workspaceKey,
+            },
+          );
+        } catch {
           return { kind: "refused", code: "internal_error", retryable: false };
         }
         return {

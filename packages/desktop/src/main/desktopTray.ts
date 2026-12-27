@@ -66,7 +66,11 @@ export function createDesktopTray(options: {
       });
   };
   const rebuildContextMenu = () => {
-    desktopTray?.setToolTip(getLabel(desktopMenuMessageIds.trayTooltip));
+    // Preview 与正式版可以同时驻留，避免商家退出错误的进程。
+    const title = platform === "win32" && ZCODE_PRODUCT_FLAVOR !== "production"
+      ? app.getName()
+      : getLabel(desktopMenuMessageIds.trayTooltip);
+    desktopTray?.setToolTip(title);
     desktopTray?.setContextMenu(
       Menu.buildFromTemplate([
         {

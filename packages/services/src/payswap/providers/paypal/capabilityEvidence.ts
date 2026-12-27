@@ -38,7 +38,13 @@ function paypalApiBase(mode: "test" | "live"): string {
 }
 
 /** P-5：payouts 的 scope URI（唯一映射到 P8 写操作的 PayPal scope）。 */
-const PAYOUTS_SCOPE = "https://uri.paypal.com/services/payments/payouts";
+/** P-5：payouts 的 scope URI（两种已记载/在野形式 —— LIVE 实证 2026-12-13：真实
+ *  sandbox app 的 token 应答携带**短形式** `.../payments/payouts`，文档 scope 表
+ *  是**长形式** `.../services/payments/payouts`；两形式同义，都映射）。 */
+const PAYOUTS_SCOPES = [
+  "https://uri.paypal.com/services/payments/payouts",
+  "https://uri.paypal.com/payments/payouts",
+] as const;
 
 export interface PayswapPaypalCapabilityEvidenceDependencies {
   /** v1.2 token 铸造代理（Basic 从两槽现读；应答体 = 官方 token JSON）。 */
@@ -161,7 +167,7 @@ export function createPaypalCapabilityEvidencePort(
         detail: `The PayPal token-exchange proxy failed: ${error instanceof Error ? error.message : String(error)}`,
       };
     }
-    const payoutScopePresent = scopeList.includes(PAYOUTS_SCOPE);
+    const payoutScopePresent = PAYOUTS_SCOPES.some((scope) => scopeList.includes(scope));
 
     // ---- 补充面：balances 币种锚（P-7，v1.3 代理 —— token 零出托管）----
     let currencyAllow: string[] | undefined;
@@ -184,14 +190,15 @@ export function createPaypalCapabilityEvidencePort(
       // 同上：补充面失败不拖垮主面。
     }
 
-    // ---- 补充面：身份（P-10，v1.3 代理）----
+    // ---- 补充面：身份（P-10，v1.3 代理）—— LIVE 实证 2026-12-13：`?schema=openid`
+    // 查询参数必需（参考页的样例调用形态）；缺参时端点不产 user_id。
     let providerAccountId: string | null = null;
     try {
       const userinfo = await dependencies.tokenGet(
         `${base}/v1/oauth2/token`,
         input.clientIdSlot,
         input.clientSecretSlot,
-        `${base}/v1/identity/openidconnect/userinfo`,
+        `${base}/v1/identity/openidconnect/userinfo?schema=openid`,
       );
       if (userinfo.status === 200) {
         const parsed = parseJsonBody(userinfo.body);
@@ -215,7 +222,7 @@ export function createPaypalCapabilityEvidencePort(
             operation: "payouts.create" as const,
             status: "enabled" as const,
             reason:
-              "documented provider scope (https://uri.paypal.com/services/payments/payouts — developer.paypal.com/apps-scopes-and-credentials, accessed 2026-12-13)",
+              "documented provider scope (payments/payouts — the docs scope table's services/payments/payouts form and the in-the-wild payments/payouts short form, developer.paypal.com/apps-scopes-and-credentials, accessed 2026-12-13)",
             ...(currencyAllow !== undefined ? { currencyAllow } : {}),
           },
         ]

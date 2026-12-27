@@ -20,6 +20,7 @@
  */
 
 import { z } from "zod";
+import { payswapCheckoutTermsSchema } from "./checkout-terms.js";
 import type { PayswapAuthorizationTuple } from "./authorization-tuple.js";
 
 /** 展示投影域（§1.6.0 列举的展示值 —— 与 tuple 字段结构相同但独立声明：这是渲染面）。 */
@@ -64,6 +65,7 @@ export const payswapAuthorizationCardPayloadSchema = z
         amount: z.object({ value: z.string().min(1), currency: z.string().min(1) }).strict(),
         purpose: z.string().min(1),
         route: z.object({ legs: z.array(displayLegSchema).min(1) }).strict(),
+        checkout: payswapCheckoutTermsSchema.optional(),
         fees: z.object({ maxTotalFees: z.string().min(1) }).strict(),
         fx: displayFxSchema.optional(),
         expiresAt: z.number().int().positive(),
@@ -95,6 +97,7 @@ export function payswapTupleDisplayProjection(tuple: PayswapAuthorizationTuple) 
     route: {
       legs: tuple.route.legs.map((leg) => ({ ...leg })),
     },
+    ...(tuple.checkout ? { checkout: { ...tuple.checkout } } : {}),
     fees: { ...tuple.fees },
     ...(tuple.fx !== undefined ? { fx: { ...tuple.fx } } : {}),
     expiresAt: tuple.expiresAt,
@@ -103,6 +106,7 @@ export function payswapTupleDisplayProjection(tuple: PayswapAuthorizationTuple) 
 
 /** host 计算的摘要行（无用户/模型可控内容 —— 纯 tuple 派生）。 */
 function computeSummary(tuple: PayswapAuthorizationTuple): string {
+  if (tuple.checkout) return `Receive ${tuple.amount.currency} ${tuple.amount.value}`;
   return `Authorize ${tuple.amount.value} ${tuple.amount.currency} to ${tuple.recipient.recipientId} (${tuple.purpose})`;
 }
 

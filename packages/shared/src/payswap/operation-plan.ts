@@ -287,6 +287,10 @@ function buildSubmission(
     connectedAccountId: host.account.connectionId,
     providerAccountId: host.account.providerAccountId,
     principalId: host.principal.principalId,
+    // J-FIX-20（handoff 2026-12-17 §2）：durable 属主证据 —— 批准 grant 的工作区
+    //（host 权威派生；规划门已先验 request.principal.workspaceId === host 值 ——
+    // 请求无权选择属主）。执行状态投影据此圈定可见范围。
+    workspaceId: host.principal.workspaceId,
     legId: request.intent.legId,
     operationId: `${request.provider}:${request.operation}:${request.intent.legId}`,
     authorizationId: request.authorization.authorizationId,

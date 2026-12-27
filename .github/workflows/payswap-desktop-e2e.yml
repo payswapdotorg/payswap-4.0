@@ -105,6 +105,15 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # CI 修复（run 49902306392，两腿同灭于 401→429）：runner 守护进程的 docker
+      # config 携带陈旧的 Docker Hub 凭据 —— 匿名可拉的公共镜像（node 基镜像）也被
+      # 连带 401，反复重试触发 Docker Hub 按 IP 的失败登录锁定（429）。本仓库的
+      # 镜像构建全程只用公共镜像、无需任何 registry 凭据 —— 清掉凭据回退匿名拉。
+      # （run 内 `docker logout`；若 runner 是共享自托管机，根因修复在其 docker
+      # config 上 —— 本步保证 CI 不再依赖那台机器的凭据状态。）
+      - name: Clear stale Docker Hub credential (anonymous pulls suffice; public images only)
+        run: docker logout docker.io || true
+
       # 修复原因（先例：test-desktop-e2e-container.sh 的驱动卷纪律）：chromedriver 必须由
       # 仓库自己的 preflight 解析（与容器内 Chromium 精确版本配对），不能依赖 runner 预装。
       # 镜像构建 + 驱动预取 + 回放隔离运行全部由该脚本串起；退出码即 docker run 的退出码。

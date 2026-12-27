@@ -2,7 +2,7 @@
 
 **First task** — deliver the [first Windows MVP](../p0/10-roadmap.md#first-windows-mvp). Use one request, one eligible provider or test rail and the real installed app. Return to the last customer-visible step after every fix. If a first build already exists, replay it and address the next shortest supported journey. Never start a new payment to recover a lost reply.
 
-Use this page from a clean machine. The [canonical register](../p0/10-roadmap.md#live-delivery-status--single-authoritative-register) is the only status owner. Follow its current row over any dated example. Read [architecture and security](../p0/11-architecture-addendum.md), the [implementation playbook](../IMPLEMENTATION-PLAYBOOK.md), [root instructions](../../../AGENTS.md), [operation matrix](provider-matrix.md) and [Windows procedure](windows-payment-journeys.md). Use GitHub evidence and the checked-out code. No previous conversation is needed.
+Continue on the current Windows PC. Preserve its profile, payment history and custodian. The [canonical register](../p0/10-roadmap.md#live-delivery-status--single-authoritative-register) is the only status owner. Follow its current row over any dated example. Read [architecture and security](../p0/11-architecture-addendum.md), the [implementation playbook](../IMPLEMENTATION-PLAYBOOK.md), [root instructions](../../../AGENTS.md), [operation matrix](provider-matrix.md) and [Windows procedure](windows-payment-journeys.md). Use GitHub evidence and the checked-out code. No previous conversation is needed.
 
 ## Recover the correct working tree
 
@@ -98,7 +98,7 @@ pnpm verify:pre-push
 pnpm bundle:desktop -- --os win --arch x64
 ```
 
-Choose the target machine’s actual architecture. Confirm the built installer contains the intended CLI, service and plugin. Install and launch the built artifact on an isolated fresh profile. Record version, SHA and installer hash. Verify the installed service identity. Enable Settings → Plugins → PaySwap → Financial workspace. Test with HOME absent as well as the configured profile. Development Electron, a renderer replay, a directly invoked adapter and a simulated transport each cover a smaller boundary.
+Choose the target machine’s actual architecture. Confirm the built installer contains the intended CLI, service and plugin. Use the successful Windows preview job for clean install and registration. Follow the [in-place upgrade procedure](windows-payment-journeys.md#fresh-windows-x64-setup) on the existing PC for the signed-in run. Record version, SHA and installer hash. Verify the installed service identity. Enable Settings → Plugins → PaySwap → Financial workspace. Test with HOME absent as well as the configured profile. Development Electron, a renderer replay, a directly invoked adapter and a simulated transport each cover a smaller boundary.
 
 ## Test access and proof
 
@@ -114,7 +114,7 @@ Run an individually reviewed suite with `pnpm exec vitest run --project engineer
 
 ## Deliver the build
 
-Use the installed artifact you tested. Keep it in approved access-controlled artifact storage with no credentials, local profiles or customer data. Verify the downloaded file with `Get-FileHash -Algorithm SHA256 -LiteralPath <installer-path>` and record the digest, download location and expiry. Supply short install, opt-in, test account connection, payment, reopen and uninstall instructions. Repeat the scenario from a clean profile. State the exact supported action and disabled features. No production activation or new paid hosting. Give the user the working build and record evidence in the P8 register. Continue the remaining full-P8 operations in the order that removes the most immediate blocker.
+Use the installed artifact you tested. Keep it in approved access-controlled artifact storage with no credentials, local profiles or customer data. Verify the downloaded file with `Get-FileHash -Algorithm SHA256 -LiteralPath <installer-path>` and record the digest, download location and expiry. Supply short install, opt-in, test account connection, payment, reopen and uninstall instructions. Report clean provisioning and signed-in upgrade results separately. Track a first-time signed-in replay as follow-up. State the exact supported action and disabled features. No production activation or new paid hosting. Give the user the working build and record evidence in the P8 register. Continue the remaining full-P8 operations in the order that removes the most immediate blocker.
 
 ## Leave a checkpoint another machine can use
 

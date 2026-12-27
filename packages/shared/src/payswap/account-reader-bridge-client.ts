@@ -10,7 +10,7 @@ import type { PayswapAccountOverviewDetail } from "./account-data.js";
 import type { PayswapOpportunityDiscoveryWireData } from "./opportunity.js";
 import type { PayswapWorkspaceOverviewWire } from "./workspace-overview.js";
 import type { PayswapControlSurfaceAssembleResultWire } from "./control-surface.js";
-import type { PayswapOperationRequest } from "./operation-contract.js";
+import type { PayswapSubmitProviderWriteParams } from "./operation-contract.js";
 import type { PayswapWriteOutcomeWire } from "./write-outcome.js";
 import type {
   PayswapIntentCheckData,
@@ -101,10 +101,25 @@ export interface PayswapReaderBridgeClient {
    * 五臂 schema（再校一次）。
    */
   submitProviderWrite(
-    request: PayswapOperationRequest,
+    request: PayswapSubmitProviderWriteParams,
     sessionId: string,
     resolvedScope: PayswapResolvedIntentScope,
   ): Promise<PayswapWriteOutcomeWire>;
+  /**
+   * J-FIX-19（handoff §1）：request_authorization 的桥形态 —— host 派生 direct 决策
+   * 并发卡（D12.6 生产发卡路径）；wire 零凭据（proposal_issued 三面 / typed refused）。
+   */
+  requestAuthorization(
+    intentId: string,
+    sessionId: string,
+    resolvedScope: PayswapResolvedIntentScope,
+  ): Promise<unknown>;
+  /** J-FIX-19：get_execution_status 的桥形态 —— durable 证据投影（read-only 恰一）。 */
+  getExecutionStatus(
+    params: { executionId?: string; intentId?: string },
+    sessionId: string,
+    resolvedScope: PayswapResolvedIntentScope,
+  ): Promise<unknown>;
   /** 端口终结：全部挂起 port_closed、退订、后续呼叫立即拒绝。 */
   dispose(): void;
 }
@@ -169,7 +184,12 @@ export function createPayswapReaderBridgeClient(
             : request.op === "compile_intent" ||
                 request.op === "check_intent_eligibility" ||
                 request.op === "discover_routes" ||
-                request.op === "discover_opportunities"
+                request.op === "discover_opportunities" ||
+                // J-MVP-10（live 2026-12-19 首收款阻断）：request_authorization 在
+                // 呈卡前做 live provider IO（验证读 + 写能力证据 ≤ 50s 最坏情形），
+                // 15s 缺省预算在真实安装应用上把发卡面打成 internal_error（现场：
+                // 面工作 26.4s 后桥超时）。与意图面同预算（60s）。
+                request.op === "request_authorization"
               ? PAYSWAP_READER_BRIDGE_DEFAULT_INTENT_TIMEOUT_MS
               : PAYSWAP_READER_BRIDGE_DEFAULT_TIMEOUT_MS);
     const promise = new Promise<T>((resolve, reject) => {
@@ -290,6 +310,27 @@ export function createPayswapReaderBridgeClient(
         sessionId,
         resolvedScope,
         request,
+      }),
+    // J-FIX-19（handoff §1）：授权请求桥形态 —— host 派生 + 发卡；wire 零凭据。
+    requestAuthorization: (intentId, sessionId, resolvedScope) =>
+      call<unknown>({
+        kind: PAYSWAP_READER_BRIDGE_REQUEST_KIND,
+        callId: mintCallId(),
+        op: "request_authorization",
+        sessionId,
+        resolvedScope,
+        intentId,
+      }),
+    // J-FIX-19：执行状态读桥形态 —— durable 证据投影（read-only 恰一）。
+    getExecutionStatus: (params, sessionId, resolvedScope) =>
+      call<unknown>({
+        kind: PAYSWAP_READER_BRIDGE_REQUEST_KIND,
+        callId: mintCallId(),
+        op: "get_execution_status",
+        sessionId,
+        resolvedScope,
+        ...(params.executionId === undefined ? {} : { executionId: params.executionId }),
+        ...(params.intentId === undefined ? {} : { intentId: params.intentId }),
       }),
     dispose() {
       disposed = true;

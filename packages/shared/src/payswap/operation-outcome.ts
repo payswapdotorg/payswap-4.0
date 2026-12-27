@@ -14,6 +14,7 @@
  */
 
 import type { PayswapProviderObjectRef } from "./operation-contract.js";
+import type { PayswapCustomerNextAction } from "./customer-next-action.js";
 import type { PayswapMoney } from "./parties.js";
 
 /** provider 提交的四种结局（declined 与 failed 分开：前者是 provider 拒绝，后者是本侧失败）。 */
@@ -27,6 +28,13 @@ export type PayswapProviderSubmitOutcome =
       /** provider 自己的状态字符串，原样保留用于展示与对账，不参与判定。 */
       readonly providerStatus: string;
       readonly acknowledgedAt: string;
+      /**
+       * P8 Windows TL handoff 2026-12-21 §2A —— 已 validate 的客户动作**附着在已
+       * 收悉结局上**（不再由 adapter 在 submit 内直投 sink）。腿端口先把派发事实
+       * 入册（durable 绑定），随后才投递本动作 —— 动作存储/通知的任何故障都不
+       * 能改写已收悉结局，也不能丢掉 provider 引用（读回半可再提取）。
+       */
+      readonly customerAction?: PayswapCustomerNextAction;
     }
   | {
       readonly kind: "declined";

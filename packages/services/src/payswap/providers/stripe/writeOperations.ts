@@ -33,11 +33,20 @@
  * 绝不把「已划入连接账户余额」呈现成「已到银行卡」。
  */
 
+import {
+  READ_BACK_PATHS,
+  checkoutMetadataProblem,
+  classifyReadBack,
+  prepareCheckoutCustomerAction,
+  readBackCheckoutSession,
+  type StripeCheckoutBinding,
+  readString,
+} from "./stripeReadBackFaces.js";
+import type { PayswapCustomerNextAction } from "@zcode/shared/payswap";
 import type { ApiClient, ApiRequestInit } from "@zcode/shared";
 import {
   PAYSWAP_STRIPE_AUTH_SPEC,
   derivePayswapSecretKeyMode,
-  payswapFromMinorUnits,
   payswapToMinorUnits,
 } from "@zcode/shared/payswap";
 import type {
@@ -75,11 +84,15 @@ export const PAYSWAP_STRIPE_WRITE_REFUSAL_CODES = [
   "beneficiary_destination_missing",
   "object_reference_missing",
   "provider_reference_kind_mismatch",
+  // J-FIX-13（§8 机制选择）：automatic 捕获的客户托管页路径需要 host 决策的
+  // 支付成功落地面 —— 缺席即 typed 拒绝（绝不发明 URL）。
+  "customer_checkout_landing_unprovisioned",
 ] as const;
 export type PayswapStripeWriteRefusalCode = (typeof PAYSWAP_STRIPE_WRITE_REFUSAL_CODES)[number];
 
 /** 凭据槽标识：适配层只需要「哪个连接账户、哪个环境」。 */
 export interface PayswapStripeCredentialSlot {
+  readonly checkout?: StripeCheckoutBinding;
   readonly connectedAccountId: string;
   readonly providerAccountId: string;
   readonly environment: PayswapOperationEnvironment;
@@ -101,6 +114,21 @@ export interface PayswapStripeWriteDependencies {
    * Stripe 必须知道 `Stripe-Account` 才能查对账户。缺省 = 不知道 = 读回 `unknown`。
    */
   readonly resolveAccount?: (idempotencyKey: string) => PayswapStripeCredentialSlot | null;
+  /**
+   * J-FIX-13（§8 机制选择）：`collections.create`（automatic 捕获）把客户路由到
+   * Stripe Checkout 托管页 —— 支付完成后客户浏览器落地的 `success_url` 是 **host
+   * 决策**（应用侧回跳面）。缺席 = 该路径 typed 拒绝（`customer_checkout_landing_
+   * unprovisioned`，零网络）—— 绝不发明 URL。manual 捕获路径不受影响。
+   */
+  readonly collectionSuccessUrl?: string;
+  /**
+   * J-FIX-17（handoff §2 —— **客户动作 host 持久化半的注入面**）：checkout 会话
+   * 应答/读回携带的托管页 URL，经提取半 + `validatePayswapCustomerNextAction`
+   * 校验后交给本 sink（desktop host 的 durable 持久化 —— 按 idempotencyKey 锚定，
+   * 重启可恢复）。缺席 = 动作不持久化（提交照常；session 读回可再提取 —— 恢复路
+   * 径原样）。校验拒绝的动作**绝不**入 sink（fail-closed —— 绝不呈现未校验动作）。
+   */
+  readonly customerActionSink?: (action: PayswapCustomerNextAction) => void | Promise<void>;
 }
 
 interface StripeHttpRequest {
@@ -189,8 +217,17 @@ function requireObject(
   return { ok: true, id: command.object.providerObjectId };
 }
 
-/** 契约操作 → 一次 Stripe POST（纯函数；网络前完成全部拒绝判定）。 */
-function buildRequest(command: PayswapProviderSubmission): BuildResult {
+
+/** 契约操作 → 一次 Stripe POST（纯函数；网络前完成全部拒绝判定）。
+ *  J-FIX-13（§8 机制选择）：`collections.create` + automatic 捕获走 **Checkout
+ *  Session** 托管页（§2 客户交互面 —— PaymentIntent 无支付完成不是结算；§8 一机制
+ *  原则）。`success_url` = 客户支付后浏览器落地面 —— **host 决策**，经 adapter 依赖
+ *  注入；缺席 = typed 拒绝（绝不发明 URL）。manual 捕获照旧走 PaymentIntent 路径
+ * （既有 confirm/capture 操作面不变）。*/
+function buildRequest(
+  command: PayswapProviderSubmission,
+  collectionSuccessUrl: string | undefined,
+): BuildResult {
   if (!(PAYSWAP_STRIPE_WRITE_OPERATIONS as readonly string[]).includes(command.operation)) {
     return { ok: false, code: "adapter_operation_not_supported", detail: command.operation };
   }
@@ -211,6 +248,37 @@ function buildRequest(command: PayswapProviderSubmission): BuildResult {
       }
       const minor = minorUnitsFor(command.amount);
       if (!minor.ok) return { ok: false, code: minor.code, detail: command.amount.value };
+      if (command.captureMethod === "automatic") {
+        if (!collectionSuccessUrl?.startsWith("https://")) {
+          return {
+            ok: false,
+            code: "customer_checkout_landing_unprovisioned",
+            detail:
+              "collections.create (automatic capture) routes the customer to a Stripe Checkout hosted page; the host has not provisioned the payment-success landing URL — the conversational collection cannot be provisioned without it",
+          };
+        }
+        return {
+          ok: true,
+          request: {
+            method: "POST",
+            path: "/v1/checkout/sessions",
+            body: formBody({
+              mode: "payment",
+              "line_items[0][quantity]": "1",
+              "line_items[0][price_data][currency]": command.amount.currency.toLowerCase(),
+              "line_items[0][price_data][unit_amount]": String(minor.value),
+              "line_items[0][price_data][product_data][name]": "PaySwap payment request",
+              success_url: collectionSuccessUrl,
+              "metadata[operation_id]": command.operationId,
+              "metadata[leg_id]": command.legId,
+              "metadata[idempotency_key]": command.idempotencyKey,
+              "metadata[authorization_id]": command.authorizationId,
+              "expand[0]": "payment_intent",
+            }),
+            onConnectedAccount,
+          },
+        };
+      }
       return {
         ok: true,
         request: {
@@ -464,7 +532,7 @@ export function createStripeWriteAdapter(
     supportedOperations: Object.freeze([...PAYSWAP_STRIPE_WRITE_OPERATIONS]),
 
     async submit(command: PayswapProviderSubmission): Promise<PayswapProviderSubmitOutcome> {
-      const built = buildRequest(command);
+      const built = buildRequest(command, dependencies.collectionSuccessUrl);
       if (!built.ok) {
         return refusal(built.code, built.detail);
       }
@@ -510,6 +578,41 @@ export function createStripeWriteAdapter(
           };
         }
         const kind = command.operation as (typeof PAYSWAP_STRIPE_WRITE_OPERATIONS)[number];
+        // J-FIX-17（handoff 2026-12-16 §2 —— 延迟 PI 法则修正）：Stripe Checkout 的
+        // create 合法应答就是 open Session（url + payment_intent 可为 null —— deferred
+        // PaymentIntent 是官方默认）。**session 是持久权威对象**（独立 retrieve 面
+        // 读回；重定向永不关闭支付）—— providerRef 锚定 session id；缺 PI 绝不当
+        // unknown。客户 checkout 动作（url 三面）经注入 sink 交给 host 持久化半
+        //（origin=provider_response；validate 半单一校验点；sink 缺席 = 动作不持久化，
+        // session 读回可恢复提取）。
+        const isCheckoutSession = built.request.path === "/v1/checkout/sessions";
+        if (isCheckoutSession && (!/^cs_[A-Za-z0-9_]+$/.test(objectId) ||
+            readString(body, "object") !== "checkout.session")) {
+          return { kind: "unknown", note: "Stripe did not return a Checkout Session reference" };
+        }
+        // Retain the genuine Session reference for reconciliation even if the
+        // response cannot yet establish ownership of its payer URL.
+        // P8 Windows TL handoff 2026-12-21 §2A：已 validate 的动作**附着在结局上**，
+        // 绝不在 submit 内直投 sink —— 动作存储/窗口通知是可选半，其故障（插入失败 /
+        // 抛错 / 进程死亡）不能改写已收悉结局，更不能丢掉唯一能定位本次收款的
+        // Session 引用。腿端口在派发事实 durable 入册**之后**才投递；动作缺席时
+        // 读回恢复半（§2B）可再提取。A catch around the notification alone leaves
+        // the crash window open —— durable 绑定必须先于投递。
+        let customerAction: PayswapCustomerNextAction | undefined;
+        const binding: StripeCheckoutBinding = {
+          approvedAmount: command.amount,
+          idempotency_key: command.idempotencyKey,
+          operation_id: command.operationId,
+          leg_id: command.legId,
+          authorization_id: command.authorizationId,
+        };
+        if (isCheckoutSession && readString(body, "mode") === "payment" &&
+            (body as { livemode?: unknown }).livemode === (command.environment === "live") &&
+            checkoutMetadataProblem(body, binding) === null) {
+          customerAction = prepareCheckoutCustomerAction({
+            responseBody: body, environment: command.environment, binding,
+          }) ?? undefined;
+        }
         return {
           kind: "submitted",
           providerRef: {
@@ -518,6 +621,7 @@ export function createStripeWriteAdapter(
           },
           providerStatus: readString(body, "status") ?? "created",
           acknowledgedAt: new Date().toISOString(),
+          ...(customerAction === undefined ? {} : { customerAction }),
         };
       }
 
@@ -579,7 +683,15 @@ export function createStripeWriteAdapter(
             "reconcile from the connected account's activity before any resubmission.",
         };
       }
-      const path = READ_BACK_PATHS[ref.providerRef.canonicalKind];
+      // J-FIX-17：checkout 会话引用（cs_ 前缀 —— create 应答锚定的持久权威对象）
+      // 走 **Session retrieve 面**（独立于重定向的权威读回），并按需展开
+      // payment_intent（三态引用的关联面）。其余 canonicalKind 照旧。
+      const isCheckoutRef =
+        /^cs_[A-Za-z0-9_]+$/.test(ref.providerRef.providerObjectId) &&
+        ref.providerRef.canonicalKind === "collection";
+      const path = isCheckoutRef
+        ? "/v1/checkout/sessions/{id}"
+        : READ_BACK_PATHS[ref.providerRef.canonicalKind];
       if (path === undefined) {
         return { kind: "unknown", note: `no Stripe read path for '${ref.providerRef.canonicalKind}'` };
       }
@@ -594,18 +706,31 @@ export function createStripeWriteAdapter(
             "resolvable for this idempotency key (Stripe needs Stripe-Account to reach the right account).",
         };
       }
+      if ((slot.checkout || ref.providerRef.providerObjectId.startsWith("cs_")) && !isCheckoutRef) {
+        return { kind: "unknown", note: "Expected the original Checkout Session reference" };
+      }
       const credential = await credentialFor(slot);
       if (!credential.ok) {
         return { kind: "unknown", note: credential.reason.message ?? "no credential for read-back" };
       }
 
+      // 读回沿用创建时的同一账户和规划元数据，不能只按对象前缀认领支付。
+      const checkout = slot.checkout;
+      if (isCheckoutRef && (!slot.providerAccountId || checkout?.idempotency_key !== ref.idempotencyKey)) {
+        return { kind: "unknown", note: "Missing Checkout account or operation binding" };
+      }
+      const headers = {
+        Authorization: `Bearer ${credential.secret}`,
+        ...(isCheckoutRef ? { "Stripe-Account": slot.providerAccountId } : {}),
+      };
       let response: Response;
       try {
+        const suffix = isCheckoutRef ? "?expand[0]=payment_intent" : "";
         response = await apiClient.request(
-          `${apiBase}${path.replace("{id}", encodeURIComponent(ref.providerRef.providerObjectId))}`,
+          `${apiBase}${path.replace("{id}", encodeURIComponent(ref.providerRef.providerObjectId))}${suffix}`,
           {
             method: "GET",
-            headers: { Authorization: `Bearer ${credential.secret}` },
+            headers,
             timeoutMs,
           },
         );
@@ -629,124 +754,37 @@ export function createStripeWriteAdapter(
       } catch {
         return { kind: "unknown", note: "stripe read-back answered with a non-JSON payload" };
       }
+      if (isCheckoutRef && checkout) {
+        // J-FIX-17：session 读回 = 权威分类面（重定向永不关闭支付 —— 结算/在途/
+        // 过期只由本读回答）。J-MVP-17（架构裁定 2026-12-20）：paid 主张再过
+        // Session → PaymentIntent → Charge 全链验证。§2B 恢复半：已验证、仍开放的
+        // Session 在权威 GET 上重新铸发受保护动作（同一 validate 半；host sink 的
+        // 同键幂等半负责去重；恢复故障被容器接住 —— 法则全文住 stripeReadBackFaces
+        // 的 readBackCheckoutSession，本切片仅为 max-file-lines 门）。
+        return readBackCheckoutSession({
+          body,
+          ref: ref.providerRef,
+          environment: slot.environment,
+          binding: checkout,
+          getObject: async (path) => {
+            const r = await apiClient.request(`${apiBase}${path}`, {
+              method: "GET",
+              headers,
+              timeoutMs,
+            });
+            if (!r.ok) return { ok: false, body: null };
+            try {
+              return { ok: true, body: await r.json() };
+            } catch {
+              return { ok: false, body: null };
+            }
+          },
+          restoreSink: dependencies.customerActionSink ?? null,
+        });
+      }
       return classifyReadBack(ref.providerRef.canonicalKind, body, ref.providerRef);
     },
   };
 }
 
-const READ_BACK_PATHS: Readonly<Record<PayswapProviderObjectRef["canonicalKind"], string>> = {
-  collection: "/v1/payment_intents/{id}",
-  charge: "/v1/charges/{id}",
-  refund: "/v1/refunds/{id}",
-  transfer: "/v1/transfers/{id}",
-  payout: "/v1/payouts/{id}",
-};
 
-/**
- * 读回载荷 → 类型化结局。`settled` 只在**该对象自身**表明资金已动时给出：
- * PaymentIntent `succeeded`、Charge `captured`、Refund `succeeded`、Transfer 存在
- * （Stripe 的 transfer 无状态字段，见 provider facts）、Payout `paid`。
- *
- * `settledAt` 是**观测时刻**，不是 provider 的结算时刻 —— 这些对象不带结算时间戳，
- * 把 `created` 当结算法时刻会伪造证据。需要真实结算时间的场合由账本时刻与读回时刻对齐。
- */
-function classifyReadBack(
-  kind: PayswapProviderObjectRef["canonicalKind"],
-  body: unknown,
-  ref: PayswapProviderObjectRef,
-): PayswapReadBackOutcome {
-  const status = readString(body, "status") ?? "";
-  const currency = readString(body, "currency");
-
-  const settledFrom = (field: string): PayswapReadBackOutcome => {
-    const minor = readIntegerString(body, field);
-    if (minor === null || currency === null) {
-      return { kind: "unknown", note: `read-back lacks '${field}'/'currency' for settlement` };
-    }
-    const money = payswapFromMinorUnits(minor, currency.toUpperCase());
-    if (!money.ok) {
-      return { kind: "unknown", note: `cannot express '${field}' in ${currency}: ${money.code}` };
-    }
-    return {
-      kind: "settled",
-      providerRef: ref,
-      providerStatus: status,
-      settledAt: new Date().toISOString(),
-      settledAmount: { value: money.value, currency: currency.toUpperCase() },
-    };
-  };
-
-  if (kind === "collection") {
-    if (status === "succeeded") return settledFrom("amount_received");
-    if (status === "requires_capture" || status === "processing") {
-      return { kind: "pending", providerStatus: status };
-    }
-    if (status === "canceled" || status === "requires_payment_method") {
-      return { kind: "failed", reason: `provider_status:${status}`, providerStatus: status };
-    }
-    return { kind: "unknown", note: `unmapped payment intent status '${status}'` };
-  }
-
-  if (kind === "charge") {
-    if (status === "succeeded" && readBoolean(body, "captured") !== false) {
-      return settledFrom("amount_captured");
-    }
-    if (status === "pending") return { kind: "pending", providerStatus: status };
-    if (status === "failed") {
-      return { kind: "failed", reason: "provider_status:failed", providerStatus: status };
-    }
-    return { kind: "unknown", note: `unmapped charge status '${status}'` };
-  }
-
-  if (kind === "refund") {
-    if (status === "succeeded") return settledFrom("amount");
-    if (status === "pending" || status === "requires_action") {
-      return { kind: "pending", providerStatus: status };
-    }
-    if (status === "failed" || status === "canceled") {
-      return { kind: "failed", reason: `provider_status:${status}`, providerStatus: status };
-    }
-    return { kind: "unknown", note: `unmapped refund status '${status}'` };
-  }
-
-  if (kind === "transfer") {
-    // Stripe 的 transfer 响应没有 status 字段（provider facts 2026-12-08）：
-    // 存在即已从平台余额划出；`reversed` 表示资金被退回。
-    if (readBoolean(body, "reversed") === true) {
-      return { kind: "failed", reason: "transfer_reversed", providerStatus: "reversed" };
-    }
-    return settledFrom("amount");
-  }
-
-  // payout
-  if (status === "paid") return settledFrom("amount");
-  if (status === "pending" || status === "in_transit") {
-    return { kind: "pending", providerStatus: status };
-  }
-  if (status === "failed" || status === "canceled") {
-    return { kind: "failed", reason: `provider_status:${status}`, providerStatus: status };
-  }
-  return { kind: "unknown", note: `unmapped payout status '${status}'` };
-}
-
-function readString(body: unknown, key: string): string | null {
-  if (typeof body !== "object" || body === null) return null;
-  const value = (body as Record<string, unknown>)[key];
-  if (typeof value === "string" && value.length > 0) return value;
-  if (typeof value === "number" && Number.isFinite(value)) return String(value);
-  return null;
-}
-
-function readIntegerString(body: unknown, key: string): string | null {
-  if (typeof body !== "object" || body === null) return null;
-  const value = (body as Record<string, unknown>)[key];
-  if (typeof value === "number" && Number.isSafeInteger(value)) return String(value);
-  if (typeof value === "string" && /^\d+$/.test(value)) return value;
-  return null;
-}
-
-function readBoolean(body: unknown, key: string): boolean | null {
-  if (typeof body !== "object" || body === null) return null;
-  const value = (body as Record<string, unknown>)[key];
-  return typeof value === "boolean" ? value : null;
-}

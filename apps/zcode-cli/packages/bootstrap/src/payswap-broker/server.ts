@@ -134,6 +134,8 @@ export function createPayswapBrokerServer(options: PayswapBrokerServerOptions): 
     workspaceOverviewReader,
     controlSurfaceReader,
     providerWriteExecutor,
+    requestAuthorizationExecutor,
+    executionStatusReader,
     sessionScopeResolver,
     entityWorkspaceResolver,
     seenRecords,
@@ -158,6 +160,10 @@ export function createPayswapBrokerServer(options: PayswapBrokerServerOptions): 
     controlSurfaceReader,
     // P8 §6：provider 写 seam 同名透传（漏传 = 写 op 恒答三码终态拒绝 —— W9 同类缺陷不再发生）。
     providerWriteExecutor,
+    // J-FIX-20（handoff 2026-12-17 §1）：授权请求 + 执行状态读 seam 同名透传（漏传 =
+    // request_authorization / get_execution_status 恒答三码终态拒绝，诚实 fail-closed）。
+    requestAuthorizationExecutor,
+    executionStatusReader,
   });
   // §9 seen-record 引擎（Step 6，ADR-9）：per-broker 实例（连接无关，§9.2）；同步纯内存
   // —— accept 判定+插入与退役解析各自是事件循环内不可交错的一步（§9.3(4) 原子性）。

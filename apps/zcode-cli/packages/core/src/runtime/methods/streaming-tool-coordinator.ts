@@ -125,7 +125,8 @@ export function createStreamingToolCoordinator(
       if (normalizedToolCall.providerExecuted) return;
       const admission = admit(normalizedToolCall);
       const acceptedCall = admission.call;
-      if (admission.error || !shouldExecuteToolDuringStream(runtime, acceptedCall)) return;
+      if (state.paymentTurn || acceptedCall.name.startsWith("mcp__plugin_payswap_gateway__") ||
+          admission.error || !shouldExecuteToolDuringStream(runtime, acceptedCall)) return;
       if (handles.has(normalizedToolCall.id)) return;
       const promise = executeDuringStream(runtime, state, {
         abortSignal: abortController.signal,

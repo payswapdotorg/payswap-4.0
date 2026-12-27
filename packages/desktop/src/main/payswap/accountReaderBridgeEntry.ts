@@ -1,3 +1,4 @@
+import type { PayswapWindowChannel } from "./paymentWindows.js";
 /**
  * PaySwap P2.2（ADR-P2-2 Addendum B —— 桥入口接线的 desktop main 侧半）—— reader 桥
  * 端口铸造：每窗口 host 一个 `MessageChannelMain` —— port1 适配为
@@ -74,18 +75,18 @@ export function adaptMessagePortMainToPayswapReaderBridgePort(
  */
 export function createPayswapReaderBridgePortMinter(
   runtime: Pick<PayswapDesktopAccountRuntime, "serve">,
-): () => MessagePortMain | null;
+): (owner?: PayswapWindowChannel) => MessagePortMain | null;
 export function createPayswapReaderBridgePortMinter<
   TPort2 extends PayswapReaderBridgeMessagePortFace,
 >(
   runtime: Pick<PayswapDesktopAccountRuntime, "serve">,
   createChannel: () => { port1: PayswapReaderBridgeServePortFace; port2: TPort2 },
-): () => TPort2 | null;
+): (owner?: PayswapWindowChannel) => TPort2 | null;
 export function createPayswapReaderBridgePortMinter(
   runtime: Pick<PayswapDesktopAccountRuntime, "serve">,
   createChannel?: () => PayswapReaderBridgeChannelPair,
-): () => PayswapReaderBridgeMessagePortFace | null {
-  return () => {
+): (owner?: PayswapWindowChannel) => PayswapReaderBridgeMessagePortFace | null {
+  return (owner) => {
     let pair: PayswapReaderBridgeChannelPair;
     try {
       pair = (createChannel ?? (() => new MessageChannelMain()))();
@@ -93,7 +94,7 @@ export function createPayswapReaderBridgePortMinter(
       // fail-safe：铸造失败 = 本次不转移（桥缺席语义），spawn 照常。
       return null;
     }
-    const server = runtime.serve(adaptMessagePortMainToPayswapReaderBridgePort(pair.port1));
+    const server = runtime.serve(adaptMessagePortMainToPayswapReaderBridgePort(pair.port1), owner);
     pair.port1.start();
     pair.port1.once("close", () => server.stop());
     return pair.port2;

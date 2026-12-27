@@ -30,12 +30,14 @@ import { z } from "zod";
 import { payswapMoneySchema } from "./parties.js";
 import { payswapRouteCandidateSchema } from "./route.js";
 
-/** 机会 kind 闭集 v1（覆盖 handoff §3 WP-B 全部四类）。 */
+/** 机会 kind 闭集 v1（覆盖 handoff §3 WP-B 全部四类）+ J-FIX-15 的 `direct`
+ *  （§4 直接决策路径 —— 单腿直连 PSP 操作，同一 binding/P7 权威栈裁决）。 */
 export const payswapOpportunityKindCodes = [
   "bilateral_netting",
   "cycle_clearing",
   "participant_assisted",
   "conditional",
+  "direct",
 ] as const;
 export type PayswapOpportunityKind = (typeof payswapOpportunityKindCodes)[number];
 
@@ -175,9 +177,9 @@ export const payswapOpportunityCandidateSchema = z
     /** P6 只发现与评估 —— 任何机会（尤其条件机会）均不可标为可执行。 */
     executable: z.literal(false),
     settlementMode: z.enum(["route_legs", "full_offset_zero_transfer"]),
-    obligations: z.array(payswapObligationRefSchema).min(2),
+    obligations: z.array(payswapObligationRefSchema).min(1),
     /** 每个受影响主体的原义务/净结算/同意与无损拒绝权投影。 */
-    partyOutcomes: z.array(payswapOpportunityPartyOutcomeSchema).min(2),
+    partyOutcomes: z.array(payswapOpportunityPartyOutcomeSchema).min(1),
     /** 显式失败后果声明（不静默回滚、不动用拒绝方资金、原义务不变）。 */
     failureConsequences: z.array(z.string().min(1)).min(1),
     /** 显式区分估费与实费的契约标记。 */

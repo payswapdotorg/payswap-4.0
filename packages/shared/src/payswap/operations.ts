@@ -32,7 +32,7 @@ import type { PayswapAccountOverviewDetail } from "./account-data.js";
 import type { PayswapBrokerOp } from "./envelope.js";
 import { PAYSWAP_BROKER_OPS } from "./envelope.js";
 import { PAYSWAP_RETIRED_SEQS_MAX } from "./replay.js";
-import { payswapOperationRequestSchema } from "./operation-contract.js";
+import { payswapSubmitProviderWriteParamsSchema } from "./operation-contract.js";
 import { payswapControlSurfaceParamsSchema } from "./control-surface.js";
 import {
   payswapIsoDateTimeSchema,
@@ -52,11 +52,17 @@ import type { PayswapWorkspaceOverviewWire } from "./workspace-overview.js";
 
 const compileIntentParams = z
   .object({
-    description: z.string().min(1),
-    amount: z.string().optional(),
-    currency: z.string().optional(),
-    recipient: z.string().optional(),
-    reference: z.string().optional(),
+    description: z
+      .string()
+      .min(1)
+      .describe("What the merchant asked for, in plain language (for example 'Collect 25.00 USD into my Stripe account through hosted checkout')."),
+    amount: z.string().optional().describe("Amount as a decimal string, for example '25.00'."),
+    currency: z.string().optional().describe("Three-letter ISO currency code, for example 'USD'."),
+    recipient: z
+      .string()
+      .optional()
+      .describe("Free-text note about the payer or recipient; never evidence (recipientId carries verified evidence)."),
+    reference: z.string().optional().describe("Merchant reference for this request."),
   })
   .strict();
 
@@ -69,20 +75,52 @@ const compileIntentParams = z
  * `payswapIntentCompileParamsSchema` —— dispatch compile seam 与 reader 桥的
  * 意图 op 以本 schema 为输入形状单一事实源（schema 演化即类型演化，永不手写复本）。
  */
+// First Windows MVP (2026-12-26): the v2 fields carry descriptions. On the installed
+// build the model saw bare field names, so a merchant's plain "create a $25 payment
+// request" never reached the approval card: the nomination was guessed, refused without
+// naming an evidenced operation, and dropped — the intent then compiled to the read-half
+// operation, which cannot execute. Descriptions are additive (no key, gate or shape
+// changes) and state only contract facts: the closed kind set, the hosted-checkout
+// collection operation, and that a self-collection has no recipient.
 export const payswapIntentCompileParamsSchema = compileIntentParams
   .extend({
-    kind: z.string().optional(),
-    senderConnectionId: z.string().optional(),
-    recipientId: z.string().optional(),
-    rail: payswapPaymentRailRefSchema.optional(),
-    operation: z.string().min(1).optional(),
-    purpose: payswapPurposeCodeSchema.optional(),
-    deadline: payswapIsoDateTimeSchema.optional(),
-    maxTotalCost: payswapMoneyNonNegativeSchema.optional(),
-    privacy: z.enum(["standard", "minimize_disclosure"]).optional(),
-    allowPartial: z.boolean().optional(),
-    fxToleranceBps: z.number().int().nonnegative().optional(),
-    minimumReliability: z.number().min(0).max(1).optional(),
+    kind: z
+      .string()
+      .optional()
+      .describe(
+        "Closed set: send, collect, refund, convert, sweep, review. A payment request or collection into the connected account is 'collect'.",
+      ),
+    senderConnectionId: z
+      .string()
+      .optional()
+      .describe(
+        "connectionId of the connected account the money is collected into or sent from (take it from payswap_get_account_overview).",
+      ),
+    recipientId: z
+      .string()
+      .optional()
+      .describe(
+        "Only for a payment to a recipient the host has verified. Omit it for a collection into the connected account — a hosted-checkout payment request has no verified-recipient counterparty.",
+      ),
+    rail: payswapPaymentRailRefSchema
+      .optional()
+      .describe("Optional preferred payment rail; honoured only when the sender's capability record evidences it for the operation."),
+    operation: z
+      .string()
+      .min(1)
+      .optional()
+      .describe(
+        "Provider operation to execute. For a payment request or hosted-checkout collection nominate 'collections.create' — without a nomination the intent maps to its read-half operation and cannot be executed. The nomination must be evidenced by the sender's capability record; a refusal names the operations that are evidenced.",
+      ),
+    purpose: payswapPurposeCodeSchema
+      .optional()
+      .describe("Purpose code from the closed set (business_payment, supplier_payment, payroll, family_support, tax, education, medical, other) plus optional freeText."),
+    deadline: payswapIsoDateTimeSchema.optional().describe("Optional ISO date-time after which the request should no longer be paid."),
+    maxTotalCost: payswapMoneyNonNegativeSchema.optional().describe("Optional ceiling on total cost."),
+    privacy: z.enum(["standard", "minimize_disclosure"]).optional().describe("Optional disclosure preference."),
+    allowPartial: z.boolean().optional().describe("Optional: whether a partial amount is acceptable."),
+    fxToleranceBps: z.number().int().nonnegative().optional().describe("Optional FX tolerance in basis points."),
+    minimumReliability: z.number().min(0).max(1).optional().describe("Optional minimum route reliability."),
   })
   .strict();
 
@@ -151,7 +189,8 @@ export const PAYSWAP_OPERATION_PARAMS_SCHEMAS: Readonly<Record<PayswapBrokerOp, 
   get_account_overview: payswapAccountOverviewParamsSchema,
   /** P8 §6 —— 写路径唯一准入/派发 op：wire 形状 = P8 请求契约本体（closed
    *  strict schema；模型可带的面 = 契约面，无 raw endpoint 参数）。 */
-  submit_provider_write: payswapOperationRequestSchema,
+  // J-MVP-1：工具面参数 = 提案引用续接 ∪ 全量请求契约（host 侧展开续接）。
+  submit_provider_write: payswapSubmitProviderWriteParamsSchema,
   /** P8 wave I-b —— 版本化闭契约读操作（统一资金移动控制面投影；params 单一事实源
    *  = shared control-surface.ts；read-only 恰一法则：零写入、零 provider 触达、
    *  零授权副作用）。 */
@@ -327,7 +366,9 @@ export interface PayswapIntentCompiledSummary {
   readonly amount: { readonly value: string; readonly currency: string };
   readonly purpose: string;
   readonly operation: string;
-  readonly recipientId: string;
+  /** 无对手方的 collect（J-FIX-3 同源，contract 5.2.0）：自收款的对手方 = 发送方
+   *  记录自身 —— 摘要投影携带 null 而非编造 id。 */
+  readonly recipientId: string | null;
   readonly sender: { readonly providerId: string; readonly connectionId: string };
   readonly rail?: string;
   readonly deadline?: string;

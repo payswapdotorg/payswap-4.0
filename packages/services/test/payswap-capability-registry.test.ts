@@ -169,7 +169,10 @@ describe("payswap capability registry (P4 wave 1) — the evidence-derivation la
       "payouts",
       "transfers",
     ]);
+    // J-MVP-7（Fix A）：card_payments active = 托管收款创建的 provider 侧证据 ——
+    // 该旗同时映射写操作 collections.create（首收款资格的证据半）。
     expect([...PAYSWAP_CAPABILITY_OPERATION_VOCABULARY.card_payments]).toEqual([
+      "collections.create",
       "collections.read",
       "payment_objects.read",
     ]);
