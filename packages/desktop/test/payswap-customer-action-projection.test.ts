@@ -1,11 +1,15 @@
-import { createPaymentWindows } from "../src/main/payswap/paymentWindows.js";
-import { describe, expect, it } from "vitest";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createPaymentWindows, storedIssuingTask } from "../src/main/payswap/paymentWindows.js";
+import { afterEach, describe, expect, it } from "vitest";
 import {
   buildPayswapCustomerActionCardPayload,
   buildPayswapCustomerActionReceiptPayload,
   payswapCustomerActionLinkAllowed,
 } from "@zcode/shared/payswap";
 import { projectPayswapCustomerActionStartupBanners } from "../src/main/payswap/customerActionPush.js";
+import { createPayswapDurableStateProduction } from "../../services/src/payswap/durableStateProduction.js";
 
 /**
  * J-MVP-3（Fix D/E）—— customer 动作受信投影的法则电池：
@@ -622,5 +626,96 @@ describe("payment actions stay on the issuing host bridge", () => {
     expect(owners.home(key, plan, null)).toBe(3);
     expect(owners.home(key, plan)).toBe(3);
     expect(owners.home(key, plan, "s9")).toBeNull();
+  });
+});
+
+describe("a request follows the task stored with it, through the production durable state", () => {
+  // What the host does when a window asks for its banners: the request's plan is offered only when
+  // the request is at home in that window (main entry, actionsFor). Run against the production
+  // durable state the host opens, so the task a restarted app reads back is the one really stored.
+  const REQUEST_KEY = "idem_test_key_0000000000000001";
+  const PLAN = {
+    provider: "stripe", environment: "sandbox", amount: AMOUNT, route: { intentId: "intent-1" },
+    idempotencyKey: REQUEST_KEY, operationId: "op-1", legId: "L",
+  };
+  const SCOPE = { workspaceKey: "books", sessionId: "s9" };
+  type State = ReturnType<typeof createPayswapDurableStateProduction>;
+  type Owners = ReturnType<typeof createPaymentWindows>;
+  function bannersFor(state: State, owners: Owners, windowId: number) {
+    return projectPayswapCustomerActionStartupBanners({
+      evidenceRecords: [{ kind: "leg-submitted", idempotencyKey: REQUEST_KEY }] as never,
+      lookupPlan: (key) => {
+        if (key !== REQUEST_KEY) return null;
+        const issuedIn = storedIssuingTask(state.customerActions.list(key));
+        return owners.home(key, { principalId: "me", workspaceId: "books" }, issuedIn) === windowId ? PLAN : null;
+      },
+      lookupDispatch: () => ({ canonicalKind: "collection", providerObjectId: "cs_test_123" }),
+      listActions: (key) => state.customerActions.list(key) as never,
+      buildPayload: buildPayswapCustomerActionCardPayload,
+      buildReceiptPayload: buildPayswapCustomerActionReceiptPayload,
+      mintReceiptId: () => "923e4567-e89b-42d3-a456-426614174999",
+    });
+  }
+  const dirs: string[] = [];
+  const states: State[] = [];
+  function freshRoot(): string {
+    const dir = mkdtempSync(join(tmpdir(), "payswap-request-home-"));
+    dirs.push(dir);
+    return dir;
+  }
+  function open(dataRoot: string): State {
+    const state = createPayswapDurableStateProduction({ dataRoot });
+    states.push(state);
+    return state;
+  }
+  afterEach(() => {
+    // Windows 文件锁：先关全部连接再删目录（WAL/SHM 句柄不释放则 rmSync EPERM）。
+    for (const state of states.splice(0)) state.close();
+    for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("is shown on the task that made it, within one run and after a restart, and on no other task", () => {
+    const root = freshRoot();
+    let sessionId: string | null = "s9";
+    // Run 1: the merchant makes the request in task s9 and the host stores it as it arrives.
+    const owners = createPaymentWindows(
+      () => [{ id: 9, sessionId, workspaces: new Set(["books"]) }], () => true, "me");
+    owners.attach(9).issued(SCOPE, REQUEST_KEY, "proposal");
+    const state = open(root);
+    const issuingSessionId = owners.sessionOf(REQUEST_KEY);
+    state.customerActions.put({
+      action: VALID_ACTION, createdAt: VALID_ACTION.createdAt,
+      ...(issuingSessionId === null ? {} : { issuingSessionId }),
+    });
+    expect(bannersFor(state, owners, 9).map((banner) => banner.status)).toEqual(["awaiting_payment"]);
+    sessionId = "s7";
+    expect(bannersFor(state, owners, 9)).toEqual([]);
+    state.close();
+    // Run 2: a restart remembers nothing; the window opens on another task first.
+    let again: string | null = "s7";
+    const restarted = createPaymentWindows(
+      () => [{ id: 9, sessionId: again, workspaces: new Set(["books"]) }], () => true, "me");
+    restarted.attach(9);
+    const reopened = open(root);
+    expect(bannersFor(reopened, restarted, 9)).toEqual([]);
+    again = "s9";
+    expect(bannersFor(reopened, restarted, 9).map((banner) => banner.status)).toEqual(["awaiting_payment"]);
+  });
+
+  it("a request stored before its task was recorded keeps the earlier rule after a restart", () => {
+    const root = freshRoot();
+    const first = open(root);
+    first.customerActions.put({ action: VALID_ACTION, createdAt: VALID_ACTION.createdAt });
+    first.close();
+    let sessionId: string | null = "s7";
+    const restarted = createPaymentWindows(
+      () => [{ id: 9, sessionId, workspaces: new Set(["books"]) }], () => true, "me");
+    restarted.attach(9);
+    const reopened = open(root);
+    // The one window on the workspace, whichever task is open.
+    sessionId = "s7";
+    expect(bannersFor(reopened, restarted, 9)).toHaveLength(1);
+    sessionId = "s9";
+    expect(bannersFor(reopened, restarted, 9)).toHaveLength(1);
   });
 });

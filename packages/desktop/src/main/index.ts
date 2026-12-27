@@ -56,7 +56,7 @@ import type { UtilityProcess as ElectronUtilityProcess } from "electron";
 import { spawn } from "node:child_process";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { createPaymentWindows } from "./payswap/paymentWindows.js";
+import { createPaymentWindows, storedIssuingTask } from "./payswap/paymentWindows.js";
 import { homedir, hostname } from "node:os";
 import {
   createCredentialService,
@@ -2372,7 +2372,7 @@ app.whenReady().then(async () => {
         // returns to it. The approval that allowed the request stays revoked by a navigation.
         // After a restart the task stored with the request is what the banner follows.
         if (plan === null) return null;
-        const issuedIn = state.customerActions.list(key).at(-1)?.issuingSessionId ?? null;
+        const issuedIn = storedIssuingTask(state.customerActions.list(key));
         return owners.home(key, plan, issuedIn) === sender.id ? plan : null;
       },
       lookupDispatch: (key) => state.plannedOperations.dispatch(key)?.providerRef ?? null,

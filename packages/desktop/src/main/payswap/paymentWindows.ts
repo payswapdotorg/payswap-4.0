@@ -162,3 +162,13 @@ export function createPaymentWindows(
 
   return { attach, bind, detach, target, home, sessionOf, invalidateStale };
 }
+
+/**
+ * The task stored with a request's newest action, or null when none was recorded. A request made
+ * before tasks were recorded stores none, and its banner keeps the earlier rule.
+ */
+export function storedIssuingTask(
+  actions: readonly { readonly issuingSessionId: string | null }[],
+): string | null {
+  return actions.at(-1)?.issuingSessionId ?? null;
+}
