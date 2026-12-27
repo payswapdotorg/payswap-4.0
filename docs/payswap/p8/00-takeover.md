@@ -2,6 +2,8 @@
 
 **First task** — deliver the [first Windows MVP](../p0/10-roadmap.md#first-windows-mvp). Use one request, one eligible provider or test rail and the real installed app. Return to the last customer-visible step after every fix. If a first build already exists, replay it and address the next shortest supported journey. Never start a new payment to recover a lost reply.
 
+**Order after the first release (27 December 2026, product direction).** Follow the fixed dependency in the [cohort order](../p0/10-roadmap.md#completing-the-cohort-after-the-first-release): build and prove the user adapter workflow (P8.3) first, then deliver the PayPal and Paystack definitions (P8.4) through it. [Provider admission](../p9/provider-admission.md) is the implementation reference. Pause unrelated expansion. Keep the PR #201 candidate checks and their release evidence separate.
+
 Continue on the current Windows PC. Preserve its profile, payment history and custodian. The [canonical register](../p0/10-roadmap.md#live-delivery-status--single-authoritative-register) is the only status owner. Follow its current row over any dated example. Read [architecture and security](../p0/11-architecture-addendum.md), the [implementation playbook](../IMPLEMENTATION-PLAYBOOK.md), [root instructions](../../../AGENTS.md), [operation matrix](provider-matrix.md) and [Windows procedure](windows-payment-journeys.md). Use GitHub evidence and the checked-out code. No previous conversation is needed.
 
 ## Recover the correct working tree
