@@ -4,6 +4,7 @@ import {
   PAYSWAP_DESKTOP_CUSTOMER_ACTION_COPY_CHANNEL,
   PAYSWAP_DESKTOP_CUSTOMER_ACTION_OPEN_CHANNEL,
   installPayswapCustomerActionIpc,
+  writeVerifiedCheckoutLink,
 } from "../src/main/payswap/customerActionIpc.js";
 
 /**
@@ -32,6 +33,22 @@ function fakeIpcMain() {
 const EVENT = { sender: { id: 9 }, senderFrame: {} };
 
 describe("customer action IPC — click-time expiry recheck (trusted host law)", () => {
+  it("awaits clipboard writes and reads, rejecting stale contents and inaccessible clipboards", async () => {
+    let value = "earlier";
+    const port = {
+      writeText: async (text: string) => { await Promise.resolve(); value = text; },
+      readText: async () => value,
+    };
+    await expect(writeVerifiedCheckoutLink(port, ALLOWED_URL)).resolves.toBeUndefined();
+    expect(value).toBe(ALLOWED_URL);
+    await expect(writeVerifiedCheckoutLink({ ...port, writeText: async () => false }, ALLOWED_URL))
+      .rejects.toThrow("customer_action_copy_failed");
+    await expect(writeVerifiedCheckoutLink({ ...port, readText: async () => "earlier" }, ALLOWED_URL))
+      .rejects.toThrow("customer_action_copy_failed");
+    await expect(writeVerifiedCheckoutLink({ ...port, readText: async () => { throw Error("denied"); } }, ALLOWED_URL))
+      .rejects.toThrow("denied");
+  });
+
   it("keeps history actions separate, catches clipboard failures and rechecks access after a read", async () => {
     const ipc = fakeIpcMain();
     let allowed = true;
@@ -40,13 +57,13 @@ describe("customer action IPC — click-time expiry recheck (trusted host law)",
       resolveUrl: (_event, _id, view) => view === "history"
         ? { ok: true, url: ALLOWED_URL } : { ok: false, code: "customer_action_url_not_allowed" },
       openExternal: async () => {},
-      writeClipboard: () => { throw new Error(ALLOWED_URL); },
+      writeClipboard: async () => { throw new Error(ALLOWED_URL); },
       resolveCheckKey: (_event, _id, view) => allowed && view === "history" ? "key" : null,
       resolveCheck: async () => { allowed = false; return { ok: true, status: "paid" }; },
     });
     const copy = ipc.handlers.get(PAYSWAP_DESKTOP_CUSTOMER_ACTION_COPY_CHANNEL)!;
-    expect(copy(EVENT, "old")).toEqual({ ok: false, code: "customer_action_url_not_allowed" });
-    expect(copy(EVENT, "old", "history")).toEqual({ ok: false, code: "customer_action_copy_failed" });
+    expect(await copy(EVENT, "old")).toEqual({ ok: false, code: "customer_action_url_not_allowed" });
+    expect(await copy(EVENT, "old", "history")).toEqual({ ok: false, code: "customer_action_copy_failed" });
     const open = ipc.handlers.get(PAYSWAP_DESKTOP_CUSTOMER_ACTION_OPEN_CHANNEL)!;
     expect(await open(EVENT, "old", "history")).toEqual({ ok: true });
     const check = ipc.handlers.get(PAYSWAP_DESKTOP_CUSTOMER_ACTION_CHECK_CHANNEL)!;
@@ -68,7 +85,7 @@ describe("customer action IPC — click-time expiry recheck (trusted host law)",
     const open = ipc.handlers.get(PAYSWAP_DESKTOP_CUSTOMER_ACTION_OPEN_CHANNEL)!;
     const copy = ipc.handlers.get(PAYSWAP_DESKTOP_CUSTOMER_ACTION_COPY_CHANNEL)!;
     expect(await open(EVENT, "action-1")).toEqual({ ok: false, code: "customer_action_expired" });
-    expect(copy(EVENT, "action-1")).toEqual({ ok: false, code: "customer_action_expired" });
+    expect(await copy(EVENT, "action-1")).toEqual({ ok: false, code: "customer_action_expired" });
     expect(opened).toBe(0);
     expect(copied).toBe(0);
   });
@@ -88,7 +105,7 @@ describe("customer action IPC — click-time expiry recheck (trusted host law)",
     const copy = ipc.handlers.get(PAYSWAP_DESKTOP_CUSTOMER_ACTION_COPY_CHANNEL)!;
     expect(await open(EVENT, "action-1")).toEqual({ ok: true });
     expect(openedWith).toBe(ALLOWED_URL);
-    expect(copy(EVENT, "action-1")).toEqual({ ok: true });
+    expect(await copy(EVENT, "action-1")).toEqual({ ok: true });
     expect(copiedWith).toBe(ALLOWED_URL);
   });
 

@@ -45,7 +45,7 @@ export interface PayswapCustomerActionIpcOptions {
   readonly ipcMain: Pick<IpcMain, "handle" | "removeHandler">;
   readonly resolveUrl: (event: IpcMainInvokeEvent, actionId: string, view?: "history") => PayswapCustomerActionClickResolution;
   readonly openExternal: (url: string) => Promise<void>;
-  readonly writeClipboard: (text: string) => void;
+  readonly writeClipboard: (text: string) => void | Promise<void>;
   /** 显式 Check payment 的 main 侧实现（属主过滤 + 作用域对账；由装配注入）。 */
   readonly resolveCheckKey?: (event: IpcMainInvokeEvent, actionId: string, view?: "history") => string | null;
   readonly resolveCheck?: (key: string) => Promise<PayswapCustomerActionCheckResolution>;
@@ -98,13 +98,13 @@ export function installPayswapCustomerActionIpc(
   );
   options.ipcMain.handle(
     PAYSWAP_DESKTOP_CUSTOMER_ACTION_COPY_CHANNEL,
-    (event, actionId: unknown, view?: "history"): { ok: boolean; code?: string } => {
+    async (event, actionId: unknown, view?: "history"): Promise<{ ok: boolean; code?: string }> => {
       const verdict = adjudicate(
         typeof actionId === "string" ? options.resolveUrl(event, actionId, view) : { ok: false, code: "customer_action_url_not_allowed" },
       );
       if (!verdict.ok) return { ok: false, code: verdict.code };
       try {
-        options.writeClipboard(verdict.url);
+        await options.writeClipboard(verdict.url);
       } catch {
         return { ok: false, code: "customer_action_copy_failed" };
       }
@@ -146,12 +146,18 @@ export function installPayswapCustomerActionIpc(
   };
 }
 
+// Windows 剪贴板被占用时，写入可能无异常但仍保留上一次的链接。
+// Electron 异步读写必须按顺序完成，读取的内容绝不返回渲染器。
+export async function writeVerifiedCheckoutLink(
+  port: { writeText(text: string): unknown; readText(): Promise<string> },
+  text: string,
+): Promise<void> {
+  const written = await port.writeText(text);
+  if (written === false || (await port.readText()) !== text) throw new Error("customer_action_copy_failed");
+}
+
 /** 生产 open/copy 注入面（Electron shell/clipboard —— 测试注入其它实现）。 */
 export const payswapCustomerActionSystemPort = {
   openExternal: (url: string) => shell.openExternal(url),
-  writeClipboard: (text: string) => {
-    clipboard.writeText(text);
-    // Windows 剪贴板被占用时，写入可能无异常但仍保留上一次的链接。
-    if (clipboard.readText() !== text) throw new Error("customer_action_copy_failed");
-  },
+  writeClipboard: (text: string) => writeVerifiedCheckoutLink(clipboard, text),
 };
