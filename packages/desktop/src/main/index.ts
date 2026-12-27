@@ -2370,7 +2370,10 @@ app.whenReady().then(async () => {
         // These are banners for requests already submitted: copy a link, open a checkout, check a
         // payment. They authorise nothing, so they follow the issuing task when the merchant
         // returns to it. The approval that allowed the request stays revoked by a navigation.
-        return plan && owners.home(key, plan) === sender.id ? plan : null;
+        // After a restart the task stored with the request is what the banner follows.
+        if (plan === null) return null;
+        const issuedIn = state.customerActions.list(key).at(-1)?.issuingSessionId ?? null;
+        return owners.home(key, plan, issuedIn) === sender.id ? plan : null;
       },
       lookupDispatch: (key) => state.plannedOperations.dispatch(key)?.providerRef ?? null,
       listActions: (key) => state.customerActions.list(key),
@@ -2457,9 +2460,13 @@ app.whenReady().then(async () => {
     // 同键去重（INSERT-only 表 —— 重复读/重复投递绝不铸第二行动作）。
     const key = action.operationRef?.idempotencyKey;
     if (typeof key === "string" && state.customerActions.list(key).length > 0) return;
+    // The task that issued the request, as this run remembers it, so that after a restart the
+    // banner returns to that task and to no other. Unknown = left unset, never guessed.
+    const issuingSessionId = typeof key === "string" ? owners.sessionOf(key) : null;
     const put = state.customerActions.put({
       action,
       createdAt: new Date().toISOString(),
+      ...(issuingSessionId === null ? {} : { issuingSessionId }),
     });
     if (put.status !== "recorded") return;
     refreshPaymentWindows();

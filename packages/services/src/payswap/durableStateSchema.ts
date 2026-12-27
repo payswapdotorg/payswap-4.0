@@ -45,6 +45,8 @@ export const PAYSWAP_PLANNED_OPERATION_TABLES = [
 
 /** J-FIX-19/§2 —— customer 动作持久半的一表（0007 迁移的 touchedTables）。 */
 export const PAYSWAP_CUSTOMER_ACTION_TABLES = ["payswap_customer_actions"] as const;
+/** 0008 迁移的 touchedTables —— customer 动作发起任务的一表。 */
+export const PAYSWAP_CUSTOMER_ACTION_ORIGIN_TABLES = ["payswap_customer_action_origins"] as const;
 export const PAYSWAP_DURABLE_STATE_TABLES = [
   "payswap_intents",
   "payswap_verification_consumption",
@@ -282,6 +284,25 @@ export const PAYSWAP_DURABLE_STATE_MIGRATIONS: readonly PayswapDurableStateMigra
       );
       CREATE INDEX IF NOT EXISTS payswap_customer_actions_created_idx
         ON payswap_customer_actions (idempotency_key, created_at);
+    `,
+  },
+  {
+    // 2026-12-27（First Windows MVP 复审）：customer 动作的**发起任务**持久半。等待付款的
+    // 横幅（复制链接 / 查询付款的入口）只属于发起该请求的任务；重启后内存里没有这份
+    // 记忆。动作 record 是 closed record（customer-next-action.ts 键集法则），任务标识
+    // 不能入内，故另立一表、按 (idempotency_key, action_id) 锚定；只存任务 id，不存对话
+    // 内容。加性演进（CREATE IF NOT EXISTS）；旧行没有来源行 = 未知，维持既有裁决。
+    id: "0008_payswap_customer_action_origins",
+    appVersion: PAYSWAP_DURABLE_STATE_APP_VERSION,
+    touchedTables: PAYSWAP_CUSTOMER_ACTION_ORIGIN_TABLES,
+    sql: `
+      CREATE TABLE IF NOT EXISTS payswap_customer_action_origins (
+        idempotency_key TEXT    NOT NULL,
+        action_id       TEXT    NOT NULL,
+        session_id      TEXT    NOT NULL,
+        created_at      TEXT    NOT NULL,
+        PRIMARY KEY (idempotency_key, action_id)
+      );
     `,
   },
 ];

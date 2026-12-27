@@ -97,8 +97,13 @@ export function createPaymentWindows(
   // 已提交、等待付款的请求只用于显示横幅：商家复制链接和查询付款的入口。它不授权任何
   // 操作，所以随发起它的任务走 —— 商家离开任务会撤销批准并留下墓碑，但回到那个任务时
   // 必须再次看到自己的请求。批准本身不恢复；请求也不会改投另一个任务或另一扇窗口。
-  function home(key: string, plan: { principalId: string; workspaceId?: string }): number | null {
-    if (!issued.has(key)) return target(key, plan);
+  function home(
+    key: string,
+    plan: { principalId: string; workspaceId?: string },
+    issuedIn: string | null = null,
+  ): number | null {
+    // After a restart nothing is remembered: the task stored with the request decides instead.
+    if (!issued.has(key)) return issuedIn === null ? target(key, plan) : stored(plan, issuedIn);
     const workspace = plan.workspaceId;
     const owner = issued.get(key);
     if (owner) {
@@ -110,6 +115,26 @@ export function createPaymentWindows(
     // Only the window that issued the request, back on the task it was issued in.
     const win = windows().find((w) => w.id === from.windowId);
     return win && channels.has(win.id) && win.sessionId === from.sessionId ? win.id : null;
+  }
+
+  // The task that issued a request, for as long as this run remembers it. The host stores it with
+  // the request when the action arrives; after a restart it comes from that record instead.
+  function sessionOf(key: string): string | null {
+    const owner = issued.get(key);
+    return owner ? owner.sessionId : origin.get(key)?.sessionId ?? null;
+  }
+
+  // A restarted app shows a request on the task stored with it and on no other. A request that
+  // stored none was made before the task was recorded and keeps the earlier rule: the one window
+  // of its workspace, whichever task is open.
+  function stored(
+    plan: { principalId: string; workspaceId?: string },
+    issuedIn: string,
+  ): number | null {
+    const workspace = plan.workspaceId;
+    if (!workspace || plan.principalId !== principal || !allowed(workspace)) return null;
+    const win = windows().find((w) => channels.has(w.id) && w.workspaces.has(workspace) && w.sessionId === issuedIn);
+    return win?.id ?? null;
   }
 
   // 真实桌面刷新时复用 host 进程及其端口。撤销旧文档权限，在新会话同步前禁止发卡。
@@ -135,5 +160,5 @@ export function createPaymentWindows(
     return channel;
   }
 
-  return { attach, bind, detach, target, home, invalidateStale };
+  return { attach, bind, detach, target, home, sessionOf, invalidateStale };
 }

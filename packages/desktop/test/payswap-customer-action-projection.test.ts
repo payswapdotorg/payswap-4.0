@@ -577,4 +577,50 @@ describe("payment actions stay on the issuing host bridge", () => {
     expect(both.home(key, plan)).toBe(9);
     expect(both.target(key, plan)).toBeNull();
   });
+
+  it("names the task that issued a request for as long as the run remembers it", () => {
+    // The host stores this with the request when the action arrives, so that a later run can
+    // return the banner to the task that made the request. Leaving the task does not forget it.
+    let sessionId: string | null = "s9";
+    const owners = createPaymentWindows(
+      () => [{ id: 9, sessionId, workspaces: new Set(["books"]) }],
+      () => true,
+      "me",
+    );
+    const host = owners.attach(9);
+    expect(owners.sessionOf(key)).toBeNull();
+    host.issued(scope, key, "proposal");
+    expect(owners.sessionOf(key)).toBe("s9");
+    sessionId = "s7";
+    owners.invalidateStale();
+    expect(owners.sessionOf(key)).toBe("s9");
+    expect(owners.sessionOf("never-issued")).toBeNull();
+  });
+
+  it("after a restart, a request that stored its issuing task returns to that task and to no other", () => {
+    // A restart leaves the app with no memory of who issued a request, so the banner used to
+    // return to whichever task the window opened on. The task stored with the request now
+    // decides, exactly as memory does within one run.
+    let sessionId: string | null = "s7";
+    const windows = () => [{ id: 3, sessionId, workspaces: new Set(["books"]) }];
+    const owners = createPaymentWindows(windows, () => true, "me");
+    owners.attach(3);
+    expect(owners.home(key, plan, null)).toBe(3);
+    // Another task never receives it, even as the only task the window has open.
+    expect(owners.home(key, plan, "s9")).toBeNull();
+    sessionId = null;
+    expect(owners.home(key, plan, "s9")).toBeNull();
+    // Back on its own task it is shown again.
+    sessionId = "s9";
+    expect(owners.home(key, plan, "s9")).toBe(3);
+    // Never for another principal or workspace.
+    expect(owners.home(key, { ...plan, principalId: "other" }, "s9")).toBeNull();
+    expect(owners.home(key, { ...plan, workspaceId: "other" }, "s9")).toBeNull();
+    // A request stored before its task was recorded keeps the earlier rule: the one window on
+    // its workspace, whichever task is open.
+    sessionId = "s7";
+    expect(owners.home(key, plan, null)).toBe(3);
+    expect(owners.home(key, plan)).toBe(3);
+    expect(owners.home(key, plan, "s9")).toBeNull();
+  });
 });
