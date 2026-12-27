@@ -39,14 +39,14 @@ jobs:
       - uses: actions/download-artifact@v4
         if: matrix.scenario == 'installed-current'
         with:
-          name: payswap-windows-preview-7de7ed76d30e8bae66a3934ac996608fa4f0be47
-          run-id: 51079615158
+          name: payswap-windows-preview-099ba8fcf355a8811142ba347dfca381f293c014
+          run-id: 52107773074
           github-token: ${{ github.token }}
           path: ${{ runner.temp }}/current-preview
       - uses: actions/download-artifact@v4
         with:
-          name: payswap-windows-preview-099ba8fcf355a8811142ba347dfca381f293c014
-          run-id: 52107773074
+          name: payswap-windows-preview-d1e3f922d194a348a952edbbb5049bf659bf1c8f
+          run-id: 52126078463
           github-token: ${{ github.token }}
           path: ${{ runner.temp }}/candidate-preview
       - name: Upgrade the engineering build and running custodian
