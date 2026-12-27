@@ -1445,6 +1445,13 @@ const zhCN: Record<string, string> = {
     "仅批准一笔新 Stripe 测试请求。客户支付后 Stripe 将自动扣款。请使用复制付款链接分享。重试前请先检查原付款状态。",
   "payswap.card.fees": "费用上限",
   "settings.payswap.title": "支付连接",
+  "payswap.connections.firstUse": "登录 Preview，在设置 → 模型设置中确认套餐支持工具调用。已测试 GLM-5.3-Flash。请在新任务中核对已连接的 Stripe 测试账户、余额和近期收款，再请求收取订金。",
+  "payswap.connections.earlier": "早期请求",
+  "payswap.connections.earlierHide": "隐藏早期请求",
+  "payswap.connections.earlierHelp": "这里仅显示开始记录任务之前的请求和收据。较新的请求请在发起请求的任务中查看。",
+  "payswap.connections.earlierLoading": "正在加载早期请求…",
+  "payswap.connections.earlierEmpty": "此工作区暂无早期请求。",
+  "payswap.connections.earlierUnavailable": "请仅在一个窗口中打开单个工作区，并启用金融工作区以查看早期请求。",
   "payswap.connections.serviceIssue":
     "Windows 支付服务不可用。请从托盘退出 ZCode Preview，按照 Windows 设置指南安装或验证服务，再打开 Preview 连接。请保留现有付款数据。",
   "payswap.connections.registrationIssue":

@@ -1180,7 +1180,7 @@ export function App({
           无 pending 时不渲染任何东西（零布局影响）。 */}
       <div
         data-testid="payswap-payment-cards"
-        className="pointer-events-none fixed right-4 top-14 z-50 flex max-h-[min(54dvh,calc(100dvh-13rem))] w-[min(380px,calc(100vw-2rem))] flex-col gap-2 overflow-y-auto overscroll-contain empty:hidden"
+        className="pointer-events-auto fixed right-4 top-14 z-50 flex max-h-[clamp(7rem,calc(100dvh-14rem),54dvh)] w-[min(380px,calc(100vw-2rem))] flex-col gap-2 overflow-y-auto overscroll-contain empty:hidden"
       >
         <PayswapAuthorizationCardHost />
       {/* J-MVP-3（Fix D/E）：customer 动作投影 —— checkout 链接/等待支付/收据；

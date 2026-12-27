@@ -125,7 +125,7 @@ function PayswapAuthorizationCard({
   return (
     <section
       data-testid="payswap-authorization-card"
-      className="pointer-events-auto rounded-xl border border-border bg-surface p-4 shadow-lg"
+      className="pointer-events-auto min-w-0 [overflow-wrap:anywhere] rounded-xl border border-border bg-surface p-4 shadow-lg"
       aria-live="polite"
       aria-label={intl.formatMessage({ id: "payswap.card.title" })}
     >
@@ -138,7 +138,7 @@ function PayswapAuthorizationCard({
           ? intl.formatMessage({ id: "payswap.card.receive" }, { currency: amount.currency, value: amount.value })
           : payload.summary}
       </p>
-      <dl className="mt-3 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-ui-sm">
+      <dl className="mt-3 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 text-ui-sm">
         <dt className="text-foreground-subtle">{intl.formatMessage({ id: "payswap.card.amount" })}</dt>
         <dd data-testid="payswap-card-amount" className="font-semibold text-foreground">
           {payload.authorization.amount.value} {payload.authorization.amount.currency}
@@ -175,7 +175,7 @@ function PayswapAuthorizationCard({
           {intl.formatMessage({ id: "payswap.card.nextStep" })}
         </p>
       )}
-      <div className="mt-4 flex justify-end gap-2">
+      <div className="mt-4 flex flex-wrap justify-end gap-2">
         <Button
           type="button"
           variant="outline"

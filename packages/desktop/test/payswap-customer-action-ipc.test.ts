@@ -14,7 +14,7 @@ import {
 
 const ALLOWED_URL = "https://checkout.stripe.com/c/pay/cs_test_123";
 
-type Handler = (event: unknown, payload: unknown) => unknown;
+type Handler = (event: unknown, payload: unknown, view?: "history") => unknown;
 
 function fakeIpcMain() {
   const handlers = new Map<string, Handler>();
@@ -32,6 +32,28 @@ function fakeIpcMain() {
 const EVENT = { sender: { id: 9 }, senderFrame: {} };
 
 describe("customer action IPC — click-time expiry recheck (trusted host law)", () => {
+  it("keeps history actions separate, catches clipboard failures and rechecks access after a read", async () => {
+    const ipc = fakeIpcMain();
+    let allowed = true;
+    installPayswapCustomerActionIpc({
+      ipcMain: ipc,
+      resolveUrl: (_event, _id, view) => view === "history"
+        ? { ok: true, url: ALLOWED_URL } : { ok: false, code: "customer_action_url_not_allowed" },
+      openExternal: async () => {},
+      writeClipboard: () => { throw new Error(ALLOWED_URL); },
+      resolveCheckKey: (_event, _id, view) => allowed && view === "history" ? "key" : null,
+      resolveCheck: async () => { allowed = false; return { ok: true, status: "paid" }; },
+    });
+    const copy = ipc.handlers.get(PAYSWAP_DESKTOP_CUSTOMER_ACTION_COPY_CHANNEL)!;
+    expect(copy(EVENT, "old")).toEqual({ ok: false, code: "customer_action_url_not_allowed" });
+    expect(copy(EVENT, "old", "history")).toEqual({ ok: false, code: "customer_action_copy_failed" });
+    const open = ipc.handlers.get(PAYSWAP_DESKTOP_CUSTOMER_ACTION_OPEN_CHANNEL)!;
+    expect(await open(EVENT, "old", "history")).toEqual({ ok: true });
+    const check = ipc.handlers.get(PAYSWAP_DESKTOP_CUSTOMER_ACTION_CHECK_CHANNEL)!;
+    expect(await check(EVENT, "old", "history")).toEqual({ ok: false, code: "customer_action_owner_unresolved" });
+    expect(allowed).toBe(false);
+  });
+
   it("an expired Session refuses open and copy with customer_action_expired even though the URL itself is allowlisted", async () => {
     const ipc = fakeIpcMain();
     let opened = 0;

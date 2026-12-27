@@ -1582,6 +1582,13 @@ const enUS: Record<string, string> = {
   "payswap.customerAction.linkCopyFailed": "Link not copied. Do not paste from the clipboard — it may still hold an old link.",
   "payswap.customerAction.linkOpenFailed": "Could not open the checkout. Nothing was sent to the customer.",
   "settings.payswap.title": "Payment connections",
+  "payswap.connections.firstUse": "Sign in to Preview and check that your plan supports tools in Settings → Model settings. GLM-5.3-Flash was tested. In New Task, check the connected Stripe test account, balance and recent payments before requesting a deposit.",
+  "payswap.connections.earlier": "Earlier requests",
+  "payswap.connections.earlierHide": "Hide earlier requests",
+  "payswap.connections.earlierHelp": "These requests and receipts predate task tracking. For newer requests, reopen the task that created them.",
+  "payswap.connections.earlierLoading": "Loading earlier requests…",
+  "payswap.connections.earlierEmpty": "No earlier requests in this workspace.",
+  "payswap.connections.earlierUnavailable": "Open just one window with one workspace and enable Financial workspace to view earlier requests.",
   "payswap.connections.serviceIssue":
     "Windows payment service unavailable. Quit ZCode Preview from the tray. Follow the Windows setup guide to install or verify the service, then reopen Preview before connecting. Keep existing payment data.",
   "payswap.connections.registrationIssue":

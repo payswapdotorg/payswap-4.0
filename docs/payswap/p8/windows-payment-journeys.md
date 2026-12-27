@@ -1,5 +1,22 @@
 # New Task payment journeys on Windows
 
+### Before promoting the next Windows candidate
+
+- With PaySwap off, ask to collect a deposit for API work, send a guest a link to pay
+  and check a deposit. Each must return setup guidance before any model or tool runs.
+  A failed software build question must remain an ordinary task.
+- New requests follow their original task within a run and after a restart. Revoking the
+  workspace or switching principals hides both cards and actions. When an earlier request
+  has no issuing task, never guess one. With only its workspace open, choose **Settings →
+  Payment connections → Earlier requests** to see those requests and receipts. This view
+  must not restore an approval. Deny ambiguous ownership and keep checkout URLs in main.
+- In a short window, scroll to all actions without blocking the message box. On expiry
+  disable Open and Copy, leave Check payment available, and clear any stale copy success.
+  Confirm clipboard writes before showing success. Never paste an older link after failure.
+- Keep the paid USD 25 case closed. Check the existing USD 18 request before any new
+  checkout. The separate-phone test with Preview fully quit still needs a person with the
+  matching unexpired sandbox link. Confirm the paid receipt after two normal restarts.
+
 ### After Preview 3 — safe merchant walkthrough
 
 Keep GLM-5.4 frozen. Start with the shipped model picker and the merchant's authorised
@@ -41,7 +58,7 @@ GLM-5.3-Flash plan. Use a single Preview and never reopen a settled payment for 
 
 **Verified on the original PC on both builds.** One fresh USD 18 test request in a new task (Checkout Sessions 333 → 334): approved once, the card clear of the composer, no link in the conversation. Its banner is on its own task and on no other, within the run, after two tray-Quit restarts and again after the upgrade to `099ba8fc`, including when the app opens on another task first. Asked directly, the main process never hands the request to another task. Copy on its own task put that request's stored checkout link on the clipboard, and Check payment ran without error. A test against the production durable state covers the whole path and fails with the leak when the stored task is ignored.
 
-**Requests made before this change** store no task and keep the earlier rule: after a restart the banner shows on any task of its workspace, once a task of that workspace has been opened in the run. The request kept for the phone payment was one of these; it was paid on 27 December and its receipt was verified. The published pre-release has the old behaviour.
+**On `099ba8fc`, requests made before task tracking** store no task and keep the earlier rule: after a restart the banner shows on any task of its workspace, once a task of that workspace has been opened in the run. The request kept for the phone payment was one of these; it was paid on 27 December and its receipt was verified. The published pre-release has the old behaviour.
 
 > **First build.** Use the [first Windows MVP decision](../p0/10-roadmap.md#first-windows-mvp) and the [blocker procedure](00-takeover.md#when-progress-stops). Choose one eligible path. Prove the shared safeguards and that path through payment, reconciliation and restart. Refunds, payouts, additional providers and combined scenarios below guide full P8 work after delivery.
 

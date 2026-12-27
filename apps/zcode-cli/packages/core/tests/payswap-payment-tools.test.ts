@@ -122,5 +122,15 @@ describe("New Task financial tools", () => {
     expect(stream[1].delta).toContain("Financial workspace");
     const guidanceMessage = store.savedMessages.find((message) => message.role === "assistant");
     for (const payload of stream) expect(payload.assistantMessageId).toBe(guidanceMessage?.id);
+
+    for (const phrase of [
+      "Please collect $25 for the API work",
+      "Can you send the guest a link to pay?",
+      "What's the status of my $25 deposit?",
+    ]) {
+      const turn = await runtime.executeTurn(phrase);
+      expect(JSON.stringify(turn)).toContain("Financial workspace");
+    }
+    expect(requests).toHaveLength(0);
   });
 });

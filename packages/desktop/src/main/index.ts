@@ -2358,7 +2358,7 @@ app.whenReady().then(async () => {
   consentTimer.unref();
   app.once("will-quit", () => clearInterval(consentTimer));
 
-  function actionsFor(event: Electron.IpcMainInvokeEvent) {
+  function actionsFor(event: Electron.IpcMainInvokeEvent, view?: "history") {
     const sender = event.sender;
     if (sender.isDestroyed() || !event.senderFrame || event.senderFrame !== sender.mainFrame ||
         !paymentWindows().some((w) => w.id === sender.id) || !payswapFinancialMode().active) return [];
@@ -2373,7 +2373,8 @@ app.whenReady().then(async () => {
         // After a restart the task stored with the request is what the banner follows.
         if (plan === null) return null;
         const issuedIn = storedIssuingTask(state.customerActions.list(key));
-        return owners.home(key, plan, issuedIn) === sender.id ? plan : null;
+        const resolve = view === "history" ? owners.earlier : owners.home;
+        return resolve(key, plan, issuedIn) === sender.id ? plan : null;
       },
       lookupDispatch: (key) => state.plannedOperations.dispatch(key)?.providerRef ?? null,
       listActions: (key) => state.customerActions.list(key),
@@ -2382,9 +2383,9 @@ app.whenReady().then(async () => {
       mintReceiptId: mintPayswapReceiptId,
     });
   }
-  ipcMain.handle(PAYSWAP_DESKTOP_CUSTOMER_ACTION_LIST_CHANNEL, (event) => {
+  ipcMain.handle(PAYSWAP_DESKTOP_CUSTOMER_ACTION_LIST_CHANNEL, (event, view?: "history") => {
     try {
-      const payloads = actionsFor(event).map(({ openUrl: _privateUrl, ...card }) => card);
+      const payloads = actionsFor(event, view).map(({ openUrl: _privateUrl, ...card }) => card);
       const owner = event.senderFrame && !event.sender.isDestroyed() && event.senderFrame === event.sender.mainFrame
         ? paymentWindows().find((win) => win.id === event.sender.id)
         : undefined;
@@ -2394,6 +2395,9 @@ app.whenReady().then(async () => {
       const setupIssue = process.platform === "win32" && app.isPackaged &&
         event.senderFrame && event.senderFrame === event.sender.mainFrame &&
         custodianProvisioning.state === "inactive" ? custodianProvisioning.reason : null;
+      if (view === "history") {
+        return { ok: !!owner && owners.historyWorkspace(owner.id) !== null, payloads };
+      }
       return { ok: true, payloads, financialSessionId, setupIssue };
     } catch {
       return { ok: false, payloads: [] };
@@ -2404,8 +2408,8 @@ app.whenReady().then(async () => {
     // §2C：点击时刻裁决在受信 host 内执法 —— 属主过滤（actionsFor）、awaiting 态、
     // Session 过期（安装半对照注入时钟复核）与 HTTPS 允许表；renderer 的禁用按钮
     // 从来不是权威。找不到卡/非 awaiting 与旧语义一致答 not_allowed（不泄漏存在性）。
-    resolveUrl: (event, actionId) => {
-      const card = actionsFor(event).find((row) =>
+    resolveUrl: (event, actionId, view) => {
+      const card = actionsFor(event, view).find((row) =>
         row.actionId === actionId && row.status === "awaiting_payment");
       if (card === undefined || card.openUrl === undefined) {
         return { ok: false, code: "customer_action_url_not_allowed" };
@@ -2423,8 +2427,8 @@ app.whenReady().then(async () => {
     // 单飞收敛；查询零 provider 写（读回是 GET 面）。收据卡（无 durable 动作行）
     // 与他窗卡片一律 typed 拒绝。
     // 每个调用者在加入共享读回之前和返回之前都走当前属主、主框架和授权裁决。
-    resolveCheckKey: (event, actionId) => {
-      if (!actionsFor(event).some((card) => card.actionId === actionId)) return null;
+    resolveCheckKey: (event, actionId, view) => {
+      if (!actionsFor(event, view).some((card) => card.actionId === actionId)) return null;
       const state = payswapConnectionsInstallation.runtime.durableState;
       return state.customerActions.lookup(actionId)?.idempotencyKey ?? null;
     },

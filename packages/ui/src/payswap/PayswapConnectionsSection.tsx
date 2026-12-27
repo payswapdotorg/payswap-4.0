@@ -27,6 +27,7 @@ import type {
   PayswapConnectionRpcResponse,
   PayswapConnectionStatusProjection,
 } from "@zcode/shared/payswap";
+import { PayswapCustomerActionHost } from "./PayswapCustomerActionHost.js";
 import { Button } from "@/components/ui/button.js";
 import { Input } from "@/components/ui/input.js";
 import { useOptionalPlatform } from "@/hooks/usePlatform.js";
@@ -107,6 +108,7 @@ export function PayswapConnectionsSection(): React.ReactNode {
   const [mode, setMode] = useState<"test" | "live">("test");
   const [displayName, setDisplayName] = useState("");
   const [connecting, setConnecting] = useState(false);
+  const [showEarlier, setShowEarlier] = useState(false);
   const [setupIssue, setSetupIssue] = useState<"service" | "registration" | null>(null);
   useEffect(() => {
     let current = true;
@@ -230,12 +232,30 @@ export function PayswapConnectionsSection(): React.ReactNode {
       <p className="text-ui-sm text-foreground-subtle">
         {intl.formatMessage({ id: "payswap.connections.description" })}
       </p>
+      <p className="text-ui-sm text-foreground-subtle">
+        {intl.formatMessage({ id: "payswap.connections.firstUse" })}
+      </p>
       {setupIssue && (
         <p role="alert" className="rounded-lg border border-border p-3 text-ui-sm">
           {intl.formatMessage({ id: setupIssue === "registration"
             ? "payswap.connections.registrationIssue" : "payswap.connections.serviceIssue" })}
         </p>
       )}
+
+      <div className="space-y-2">
+        <Button type="button" variant="outline" aria-expanded={showEarlier}
+          data-testid="payswap-earlier-requests" onClick={() => setShowEarlier((open) => !open)}>
+          {intl.formatMessage({ id: showEarlier ? "payswap.connections.earlierHide" : "payswap.connections.earlier" })}
+        </Button>
+        {showEarlier && (
+          <>
+            <p className="text-ui-sm text-foreground-subtle">
+              {intl.formatMessage({ id: "payswap.connections.earlierHelp" })}
+            </p>
+            <PayswapCustomerActionHost view="history" />
+          </>
+        )}
+      </div>
 
       <SettingsGroupCard>
         <div className="border-b border-border px-4 py-3 text-ui-base font-semibold text-foreground">

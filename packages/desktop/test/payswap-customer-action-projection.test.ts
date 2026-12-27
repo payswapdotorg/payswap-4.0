@@ -609,7 +609,7 @@ describe("payment actions stay on the issuing host bridge", () => {
     const windows = () => [{ id: 3, sessionId, workspaces: new Set(["books"]) }];
     const owners = createPaymentWindows(windows, () => true, "me");
     owners.attach(3);
-    expect(owners.home(key, plan, null)).toBe(3);
+    expect(owners.home(key, plan, null)).toBeNull();
     // Another task never receives it, even as the only task the window has open.
     expect(owners.home(key, plan, "s9")).toBeNull();
     sessionId = null;
@@ -620,11 +620,14 @@ describe("payment actions stay on the issuing host bridge", () => {
     // Never for another principal or workspace.
     expect(owners.home(key, { ...plan, principalId: "other" }, "s9")).toBeNull();
     expect(owners.home(key, { ...plan, workspaceId: "other" }, "s9")).toBeNull();
-    // A request stored before its task was recorded keeps the earlier rule: the one window on
-    // its workspace, whichever task is open.
+    // 没有任务来源的旧请求只能在独立历史记录中恢复。
     sessionId = "s7";
-    expect(owners.home(key, plan, null)).toBe(3);
-    expect(owners.home(key, plan)).toBe(3);
+    expect(owners.home(key, plan, null)).toBeNull();
+    expect(owners.home(key, plan)).toBeNull();
+    expect(owners.earlier(key, plan, null)).toBe(3);
+    expect(owners.earlier(key, plan, "s9")).toBeNull();
+    expect(owners.earlier(key, { ...plan, principalId: "other" }, null)).toBeNull();
+    expect(owners.earlier(key, { ...plan, workspaceId: "other" }, null)).toBeNull();
     expect(owners.home(key, plan, "s9")).toBeNull();
   });
 });
@@ -641,13 +644,13 @@ describe("a request follows the task stored with it, through the production dura
   const SCOPE = { workspaceKey: "books", sessionId: "s9" };
   type State = ReturnType<typeof createPayswapDurableStateProduction>;
   type Owners = ReturnType<typeof createPaymentWindows>;
-  function bannersFor(state: State, owners: Owners, windowId: number) {
+  function bannersFor(state: State, owners: Owners, windowId: number, earlier = false) {
     return projectPayswapCustomerActionStartupBanners({
       evidenceRecords: [{ kind: "leg-submitted", idempotencyKey: REQUEST_KEY }] as never,
       lookupPlan: (key) => {
         if (key !== REQUEST_KEY) return null;
         const issuedIn = storedIssuingTask(state.customerActions.list(key));
-        return owners.home(key, { principalId: "me", workspaceId: "books" }, issuedIn) === windowId ? PLAN : null;
+        return (earlier ? owners.earlier : owners.home)(key, { principalId: "me", workspaceId: "books" }, issuedIn) === windowId ? PLAN : null;
       },
       lookupDispatch: () => ({ canonicalKind: "collection", providerObjectId: "cs_test_123" }),
       listActions: (key) => state.customerActions.list(key) as never,
@@ -702,7 +705,7 @@ describe("a request follows the task stored with it, through the production dura
     expect(bannersFor(reopened, restarted, 9).map((banner) => banner.status)).toEqual(["awaiting_payment"]);
   });
 
-  it("a request stored before its task was recorded keeps the earlier rule after a restart", () => {
+  it("a request with no task survives restart only in explicit history", () => {
     const root = freshRoot();
     const first = open(root);
     first.customerActions.put({ action: VALID_ACTION, createdAt: VALID_ACTION.createdAt });
@@ -712,10 +715,10 @@ describe("a request follows the task stored with it, through the production dura
       () => [{ id: 9, sessionId, workspaces: new Set(["books"]) }], () => true, "me");
     restarted.attach(9);
     const reopened = open(root);
-    // The one window on the workspace, whichever task is open.
-    sessionId = "s7";
-    expect(bannersFor(reopened, restarted, 9)).toHaveLength(1);
+    expect(bannersFor(reopened, restarted, 9)).toEqual([]);
+    expect(bannersFor(reopened, restarted, 9, true)).toHaveLength(1);
     sessionId = "s9";
-    expect(bannersFor(reopened, restarted, 9)).toHaveLength(1);
+    expect(bannersFor(reopened, restarted, 9)).toEqual([]);
+    expect(bannersFor(reopened, restarted, 9, true)).toHaveLength(1);
   });
 });

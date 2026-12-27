@@ -43,11 +43,11 @@ export type PayswapCustomerActionCheckResolution =
 
 export interface PayswapCustomerActionIpcOptions {
   readonly ipcMain: Pick<IpcMain, "handle" | "removeHandler">;
-  readonly resolveUrl: (event: IpcMainInvokeEvent, actionId: string) => PayswapCustomerActionClickResolution;
+  readonly resolveUrl: (event: IpcMainInvokeEvent, actionId: string, view?: "history") => PayswapCustomerActionClickResolution;
   readonly openExternal: (url: string) => Promise<void>;
   readonly writeClipboard: (text: string) => void;
   /** 显式 Check payment 的 main 侧实现（属主过滤 + 作用域对账；由装配注入）。 */
-  readonly resolveCheckKey?: (event: IpcMainInvokeEvent, actionId: string) => string | null;
+  readonly resolveCheckKey?: (event: IpcMainInvokeEvent, actionId: string, view?: "history") => string | null;
   readonly resolveCheck?: (key: string) => Promise<PayswapCustomerActionCheckResolution>;
   /** 注入时钟（默认 Date.now）—— 过期执法可测。 */
   readonly now?: () => number;
@@ -83,9 +83,9 @@ export function installPayswapCustomerActionIpc(
     // 吞掉且已先应答 `{ok:true}` —— 卡面无从得知浏览器根本没有打开。现在等待系统浏览器的
     // 启动结果：失败以 typed `customer_action_open_failed` 应答（卡面提示商家改用复制面）。
     // 原始 shell 错误照旧不进 renderer。
-    async (event, actionId: unknown): Promise<{ ok: boolean; code?: string }> => {
+    async (event, actionId: unknown, view?: "history"): Promise<{ ok: boolean; code?: string }> => {
       const verdict = adjudicate(
-        typeof actionId === "string" ? options.resolveUrl(event, actionId) : { ok: false, code: "customer_action_url_not_allowed" },
+        typeof actionId === "string" ? options.resolveUrl(event, actionId, view) : { ok: false, code: "customer_action_url_not_allowed" },
       );
       if (!verdict.ok) return { ok: false, code: verdict.code };
       try {
@@ -98,12 +98,16 @@ export function installPayswapCustomerActionIpc(
   );
   options.ipcMain.handle(
     PAYSWAP_DESKTOP_CUSTOMER_ACTION_COPY_CHANNEL,
-    (event, actionId: unknown): { ok: boolean; code?: string } => {
+    (event, actionId: unknown, view?: "history"): { ok: boolean; code?: string } => {
       const verdict = adjudicate(
-        typeof actionId === "string" ? options.resolveUrl(event, actionId) : { ok: false, code: "customer_action_url_not_allowed" },
+        typeof actionId === "string" ? options.resolveUrl(event, actionId, view) : { ok: false, code: "customer_action_url_not_allowed" },
       );
       if (!verdict.ok) return { ok: false, code: verdict.code };
-      options.writeClipboard(verdict.url);
+      try {
+        options.writeClipboard(verdict.url);
+      } catch {
+        return { ok: false, code: "customer_action_copy_failed" };
+      }
       return { ok: true };
     },
   );
@@ -111,7 +115,7 @@ export function installPayswapCustomerActionIpc(
   const inFlightChecks = new Map<string, Promise<PayswapCustomerActionCheckResolution>>();
   options.ipcMain.handle(
     PAYSWAP_DESKTOP_CUSTOMER_ACTION_CHECK_CHANNEL,
-    async (event, actionId: unknown): Promise<PayswapCustomerActionCheckResolution> => {
+    async (event, actionId: unknown, view?: "history"): Promise<PayswapCustomerActionCheckResolution> => {
       const { resolveCheckKey, resolveCheck } = options;
       if (!resolveCheckKey || !resolveCheck || typeof actionId !== "string" || !actionId) {
         return { ok: false, code: "customer_action_check_unavailable" };
@@ -119,7 +123,7 @@ export function installPayswapCustomerActionIpc(
       const denied = { ok: false, code: "customer_action_owner_unresolved" } as const;
       try {
         // 共享的是同一操作的读回，不是第一个调用者的权限。等待期间可能切窗、重载或撤销。
-        const key = resolveCheckKey(event, actionId);
+        const key = resolveCheckKey(event, actionId, view);
         if (!key) return denied;
         let pending = inFlightChecks.get(key);
         if (!pending) {
@@ -127,7 +131,7 @@ export function installPayswapCustomerActionIpc(
           inFlightChecks.set(key, pending);
         }
         const result = await pending;
-        return resolveCheckKey(event, actionId) === key ? result : denied;
+        return resolveCheckKey(event, actionId, view) === key ? result : denied;
       } catch {
         return { ok: false, code: "customer_action_check_failed" };
       }
@@ -145,5 +149,9 @@ export function installPayswapCustomerActionIpc(
 /** 生产 open/copy 注入面（Electron shell/clipboard —— 测试注入其它实现）。 */
 export const payswapCustomerActionSystemPort = {
   openExternal: (url: string) => shell.openExternal(url),
-  writeClipboard: (text: string) => clipboard.writeText(text),
+  writeClipboard: (text: string) => {
+    clipboard.writeText(text);
+    // Windows 剪贴板被占用时，写入可能无异常但仍保留上一次的链接。
+    if (clipboard.readText() !== text) throw new Error("customer_action_copy_failed");
+  },
 };

@@ -342,16 +342,16 @@ contextBridge.exposeInMainWorld("zcode", {
     ipcRenderer.on(PAYSWAP_DESKTOP_CUSTOMER_ACTION_CHANNEL, handler);
     return () => ipcRenderer.removeListener(PAYSWAP_DESKTOP_CUSTOMER_ACTION_CHANNEL, handler);
   },
-  payswapListCustomerActions: (): Promise<unknown> =>
-    ipcRenderer.invoke(PAYSWAP_DESKTOP_CUSTOMER_ACTION_LIST_CHANNEL),
-  payswapOpenCheckoutLink: (actionId: string): Promise<unknown> =>
-    ipcRenderer.invoke(PAYSWAP_DESKTOP_CUSTOMER_ACTION_OPEN_CHANNEL, actionId),
-  payswapCopyCheckoutLink: (actionId: string): Promise<unknown> =>
-    ipcRenderer.invoke(PAYSWAP_DESKTOP_CUSTOMER_ACTION_COPY_CHANNEL, actionId),
+  payswapListCustomerActions: (view?: "history"): Promise<unknown> =>
+    ipcRenderer.invoke(PAYSWAP_DESKTOP_CUSTOMER_ACTION_LIST_CHANNEL, view),
+  payswapOpenCheckoutLink: (actionId: string, view?: "history"): Promise<unknown> =>
+    ipcRenderer.invoke(PAYSWAP_DESKTOP_CUSTOMER_ACTION_OPEN_CHANNEL, actionId, view),
+  payswapCopyCheckoutLink: (actionId: string, view?: "history"): Promise<unknown> =>
+    ipcRenderer.invoke(PAYSWAP_DESKTOP_CUSTOMER_ACTION_COPY_CHANNEL, actionId, view),
   // handoff 2026-12-21 §2C：显式支付查询（结构化透传 —— 属主三检/作用域对账在
   // desktop main 侧执法；preload 不持有任何判定）。
-  payswapCheckCustomerPayment: (actionId: string): Promise<unknown> =>
-    ipcRenderer.invoke(PAYSWAP_DESKTOP_CUSTOMER_ACTION_CHECK_CHANNEL, actionId),
+  payswapCheckCustomerPayment: (actionId: string, view?: "history"): Promise<unknown> =>
+    ipcRenderer.invoke(PAYSWAP_DESKTOP_CUSTOMER_ACTION_CHECK_CHANNEL, actionId, view),
   /**
    * PaySwap P2.2 账户连接 RPC（ADR-P2-2 Decision 4）：结构化透传 —— 三检/闭集
    * 法则在 desktop main 侧执法；preload 不持有任何判定。operatorSecret 只在

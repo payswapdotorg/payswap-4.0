@@ -67,15 +67,15 @@ export function createDesktopPlatform(options: {
     // open/copy —— preload 桥的结构化透传；允许表校验在 desktop main 侧执法。
     onPayswapCustomerAction: (handler) =>
       window.zcode.onPayswapCustomerAction?.(handler) ?? (() => {}),
-    payswapListCustomerActions: async () =>
-      (await window.zcode.payswapListCustomerActions?.()) ?? { ok: false, payloads: [] },
-    payswapOpenCheckoutLink: (actionId) =>
-      window.zcode.payswapOpenCheckoutLink?.(actionId) ?? Promise.resolve({ ok: false }),
-    payswapCopyCheckoutLink: (actionId) =>
-      window.zcode.payswapCopyCheckoutLink?.(actionId) ?? Promise.resolve({ ok: false }),
+    payswapListCustomerActions: async (view) =>
+      (await window.zcode.payswapListCustomerActions?.(view)) ?? { ok: false, payloads: [] },
+    payswapOpenCheckoutLink: (actionId, view) =>
+      window.zcode.payswapOpenCheckoutLink?.(actionId, view) ?? Promise.resolve({ ok: false }),
+    payswapCopyCheckoutLink: (actionId, view) =>
+      window.zcode.payswapCopyCheckoutLink?.(actionId, view) ?? Promise.resolve({ ok: false }),
     // handoff 2026-12-21 §2C：显式支付查询 —— 对账在 desktop main 侧执法（单飞收敛）。
-    payswapCheckCustomerPayment: (actionId) =>
-      window.zcode.payswapCheckCustomerPayment?.(actionId) ?? Promise.resolve({ ok: false }),
+    payswapCheckCustomerPayment: (actionId, view) =>
+      window.zcode.payswapCheckCustomerPayment?.(actionId, view) ?? Promise.resolve({ ok: false }),
     disposeRemoteSession: (sessionId) => window.zcode.disposeRemoteSession(sessionId),
     isDockerAvailable: () => window.zcode.isDockerAvailable(),
     listWSLDistros: () => window.zcode.listWSLDistros(),

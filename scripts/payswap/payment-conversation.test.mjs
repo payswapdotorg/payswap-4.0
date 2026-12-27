@@ -32,6 +32,14 @@ test("payment intent cannot fall back to generic tools when the plugin or consen
 // words. The first list must reach the gateway; the second must keep the ordinary tools, because
 // a fresh profile starts with the Financial workspace off and a refusal there breaks ordinary use.
 const MERCHANT_REQUESTS = [
+  "Please collect $25 for the API work", "Can you send the guest a link to pay?",
+  "What's the status of my $25 deposit?", "Did the customer finish checkout?",
+  "Send John a link for the deposit", "Get me a link so Ama can pay the deposit",
+  "Get a link for a twenty-five dollar deposit", "Charge Ama twenty-five dollars",
+  "Could you collect twenty five dollars from my guest?", "Show me the payment status of my Stripe account",
+  "Has the deposit gone through?", "Check if my guest paid for the API integration",
+  "Collect twenty pounds for the design work", "Send my guest a link for payment",
+  "Can you check on the deposit?", "I need the status of the payment", "Is my invoice paid?",
   "Did the client pay?", "Has John paid?", "Did the customer pay the invoice?",
   "Set up payments", "Set up Stripe", "Set up my Stripe account", "Connect Stripe", "Configure PaySwap",
   "How do I get paid by customers?", "Start accepting payments", "Accept card payments on my site",
@@ -42,6 +50,11 @@ const MERCHANT_REQUESTS = [
   "Send an invoice for $50 to Jane", "Create a payment request for 25 dollars", "Create a test payment",
 ];
 const ORDINARY_REQUESTS = [
+  "Why did my build fail?", "Did the parcel arrive?", "Has the bus arrived?",
+  "Has the test failed?", "Did the deployment go through?", "Why did it fail?",
+  "Fix the payment status badge in the Stripe dashboard component",
+  "Why did my Stripe webhook fail?", "Explain how to collect $25 with the Stripe API in tests",
+  "Make a deposit calculator in Python", "Was the build successful?",
   "Create a transaction manager in Python", "How do database transactions work in Postgres?",
   "Fix the bug in my payment form validation", "Make a refund form in React", "Create an invoice template in HTML",
   "Write the refund policy page", "Check the balance of the tree", "Show me the charges in the physics simulation",
@@ -247,4 +260,36 @@ test("a submission can wait for its own test card, but waiting cannot grant appr
   ticks = 0;
   assert.equal(await run(() => {}), "recheck");
   assert.equal(ticks, 0);
+});
+
+test("older requests require explicit history in a unique trusted workspace, never a guessed task", async () => {
+  const { createPaymentWindows } = await import("../../packages/desktop/src/main/payswap/paymentWindows.ts");
+  const ws = new Set(["books"]);
+  const windows = [{ id: 1, sessionId: "mine", workspaces: ws }];
+  let allowed = true;
+  const owners = createPaymentWindows(() => windows, () => allowed, "me");
+  const channel = owners.attach(1);
+  const plan = { principalId: "me", workspaceId: "books" };
+  assert.equal(owners.home("old", plan), null);
+  assert.equal(owners.earlier("old", plan, null), 1);
+  assert.equal(owners.earlier("new", plan, "mine"), null);
+  assert.equal(owners.home("new", plan, "mine"), 1);
+  allowed = false;
+  assert.equal(owners.earlier("old", plan, null), null);
+  allowed = true;
+  ws.add("other");
+  assert.equal(owners.earlier("old", plan, null), null);
+  ws.delete("other");
+  windows.push({ ...windows[0], id: 2 });
+  owners.attach(2);
+  assert.equal(owners.earlier("old", plan, null), null);
+  assert.equal(owners.home("new", plan, "mine"), null);
+  windows.pop();
+  channel.issued({ workspaceKey: "books", sessionId: "mine" }, "live", "proposal");
+  ws.clear();
+  owners.invalidateStale();
+  assert.equal(owners.home("live", plan), null);
+  ws.add("books");
+  assert.equal(owners.home("live", plan), 1);
+  assert.equal(owners.earlier("live", plan, null), null);
 });

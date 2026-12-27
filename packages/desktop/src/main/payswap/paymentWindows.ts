@@ -103,7 +103,7 @@ export function createPaymentWindows(
     issuedIn: string | null = null,
   ): number | null {
     // After a restart nothing is remembered: the task stored with the request decides instead.
-    if (!issued.has(key)) return issuedIn === null ? target(key, plan) : stored(plan, issuedIn);
+    if (!issued.has(key)) return issuedIn === null ? null : stored(plan, issuedIn);
     const workspace = plan.workspaceId;
     const owner = issued.get(key);
     if (owner) {
@@ -114,7 +114,8 @@ export function createPaymentWindows(
     if (!from || workspace !== from.workspaceKey || plan.principalId !== principal || !allowed(workspace)) return null;
     // Only the window that issued the request, back on the task it was issued in.
     const win = windows().find((w) => w.id === from.windowId);
-    return win && channels.has(win.id) && win.sessionId === from.sessionId ? win.id : null;
+    return win && channels.has(win.id) && win.sessionId === from.sessionId &&
+      win.workspaces.has(from.workspaceKey) ? win.id : null;
   }
 
   // The task that issued a request, for as long as this run remembers it. The host stores it with
@@ -124,17 +125,35 @@ export function createPaymentWindows(
     return owner ? owner.sessionId : origin.get(key)?.sessionId ?? null;
   }
 
-  // A restarted app shows a request on the task stored with it and on no other. A request that
-  // stored none was made before the task was recorded and keeps the earlier rule: the one window
-  // of its workspace, whichever task is open.
+  // 无来源的旧请求不猜测任务。独立历史记录只接受唯一窗口内的唯一已授权工作区。
+  function historyWorkspace(id: number): string | null {
+    const open = windows().filter((win) => channels.has(win.id));
+    const win = open.find((w) => w.id === id);
+    if (!win || win.workspaces.size !== 1) return null;
+    const [workspace] = win.workspaces;
+    if (!workspace || !allowed(workspace) || open.some((w) => w.id !== id && w.workspaces.has(workspace))) return null;
+    return workspace;
+  }
+
+  function earlier(
+    key: string,
+    plan: { principalId: string; workspaceId?: string },
+    issuedIn: string | null,
+  ): number | null {
+    if (issuedIn !== null || issued.has(key)) return null;
+    const id = target(key, plan);
+    return id !== null && historyWorkspace(id) === plan.workspaceId ? id : null;
+  }
+
+  // 已知来源只恢复到唯一匹配的任务。
   function stored(
     plan: { principalId: string; workspaceId?: string },
     issuedIn: string,
   ): number | null {
     const workspace = plan.workspaceId;
     if (!workspace || plan.principalId !== principal || !allowed(workspace)) return null;
-    const win = windows().find((w) => channels.has(w.id) && w.workspaces.has(workspace) && w.sessionId === issuedIn);
-    return win?.id ?? null;
+    const matches = windows().filter((w) => channels.has(w.id) && w.workspaces.has(workspace) && w.sessionId === issuedIn);
+    return matches.length === 1 ? matches[0]!.id : null;
   }
 
   // 真实桌面刷新时复用 host 进程及其端口。撤销旧文档权限，在新会话同步前禁止发卡。
@@ -160,12 +179,12 @@ export function createPaymentWindows(
     return channel;
   }
 
-  return { attach, bind, detach, target, home, sessionOf, invalidateStale };
+  return { attach, bind, detach, target, home, earlier, historyWorkspace, sessionOf, invalidateStale };
 }
 
 /**
  * The task stored with a request's newest action, or null when none was recorded. A request made
- * before tasks were recorded stores none, and its banner keeps the earlier rule.
+ * before tasks were recorded belongs only in the separate history view.
  */
 export function storedIssuingTask(
   actions: readonly { readonly issuingSessionId: string | null }[],

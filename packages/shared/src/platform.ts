@@ -885,19 +885,19 @@ export interface IPlatformService {
   ): () => void;
 
   /** J-MVP-14：挂载时拉取现行 customer 动作卡（main 现算启动投影；payload 形状同推送事件）。 */
-  payswapListCustomerActions?(): Promise<unknown>;
+  payswapListCustomerActions?(view?: "history"): Promise<unknown>;
 
   /** J-MVP-3：按动作标识请求打开 checkout（main 侧复核属主和允许表）。 */
-  payswapOpenCheckoutLink?(actionId: string): Promise<unknown>;
+  payswapOpenCheckoutLink?(actionId: string, view?: "history"): Promise<unknown>;
 
   /** J-MVP-3：请求把 checkout 链接写入剪贴板（main 侧重新走允许表校验）。 */
-  payswapCopyCheckoutLink?(actionId: string): Promise<unknown>;
+  payswapCopyCheckoutLink?(actionId: string, view?: "history"): Promise<unknown>;
 
   /**
    * P8 Windows TL handoff 2026-12-21 §2C：显式支付查询（受信 host 内按幂等键作用域
    * 对账 —— 单飞收敛、零 provider 写；属主三检与 open/copy 同一法则）。仅桌面平台实现。
    */
-  payswapCheckCustomerPayment?(actionId: string): Promise<unknown>;
+  payswapCheckCustomerPayment?(actionId: string, view?: "history"): Promise<unknown>;
 
   /**
    * PaySwap P2.2 账户连接 RPC（ADR-P2-2 Decision 4）：connect/revoke/refresh/list 四
