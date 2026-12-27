@@ -205,6 +205,33 @@ describe("P8 §2A — P7 read-back bridge over P8 adapters", () => {
     });
   });
 
+  it("carries the plan's persisted transfer reference into the adapter read-back (2026-12-27 correction)", async () => {
+    // Paystack transfer reference 自更正起不可由幂等键重算 —— 桥把随规划入册的
+    // providerReference 交给 adapter 读回（提交时实际发送的那个值）。
+    const { adapter, readBackCalls } = probeAdapter({ kind: "pending", providerStatus: "pending" });
+    const evidence = createPayswapExecutionEvidenceLedger();
+    const plans = createPayswapPlannedOperationStore();
+    plans.put(plan({ providerReference: "psw-01234567-0123-4123-8123-0123456789ab" }));
+    plans.recordDispatch(KEY, {
+      providerRef: { canonicalKind: "transfer", providerObjectId: "TRF_1" },
+      providerStatus: "pending",
+      acknowledgedAt: NOW,
+    });
+    const bridge = createPayswapProviderReadBackPort({
+      adapters: registryWith(adapter),
+      plans,
+      evidence,
+    });
+    await bridge.readBackLeg({ idempotencyKey: KEY });
+    expect(readBackCalls).toEqual([
+      {
+        idempotencyKey: KEY,
+        providerRef: { canonicalKind: "transfer", providerObjectId: "TRF_1" },
+        providerReference: "psw-01234567-0123-4123-8123-0123456789ab",
+      },
+    ]);
+  });
+
   it("falls back to the evidence ObjectId + operation-family canonical kind when dispatch was not recorded", async () => {
     const { adapter, readBackCalls } = probeAdapter({ kind: "no-record" });
     const evidence = createPayswapExecutionEvidenceLedger();

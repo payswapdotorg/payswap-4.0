@@ -27,6 +27,7 @@ import {
 } from "../src/payswap/execution/p8ProviderLegPort.js";
 import { createPayswapProviderReadBackPort } from "../src/payswap/execution/p8ReadBackPort.js";
 import { createPayswapExecutionEvidenceLedger } from "../src/payswap/execution/evidenceLedger.js";
+import { createPaystackWriteAdapter } from "../src/payswap/providers/paystack/writeOperations.js";
 import { createStripeWriteAdapter } from "../src/payswap/providers/stripe/writeOperations.js";
 
 const NOW = "2026-12-08T12:00:00.000Z";
@@ -105,6 +106,132 @@ describe("P8 §2C — durable planned operations survive restart", () => {
     });
     expect(reopenedPlans.size()).toBe(1);
     reopened.close();
+  });
+
+  /**
+   * 2026-12-27 更正（facts paystack-write.md §6 trap 20）：Paystack transfer 的
+   * reference 在规划时铸出、随规划入册（put = **首发送前**的持久化点）、重启后逐字
+   * 复用 —— 绝不在恢复时另铸新值（新 reference = provider 视为**新**转账 → 双贷）。
+   */
+  it("a Paystack transfer reference persisted with the plan before the first send is the one used after the store reopens", () => {
+    const { store, path } = freshDb();
+    const plans = createPayswapDurablePlannedOperationStoreAdapter({
+      faces: store as unknown as Parameters<typeof createPayswapDurablePlannedOperationStoreAdapter>[0]["faces"],
+      now: () => NOW,
+    });
+    const reference = "psw-01234567-0123-4123-8123-0123456789ab";
+    const transfer = plan({
+      provider: "paystack",
+      connectedAccountId: "conn_paystack_1",
+      providerAccountId: "PS_integration_placeholder",
+      operationId: "paystack:transfers.create:leg_1",
+      providerReference: reference,
+    });
+    plans.put(transfer);
+
+    // 重启：同一 DB 文件、全新 store 实例 —— 入册的 reference 原样回来。
+    const reopened = trackStore(createPayswapDurableStateStore({ databasePath: path }));
+    const reopenedPlans = createPayswapDurablePlannedOperationStoreAdapter({
+      faces: reopened as unknown as Parameters<typeof createPayswapDurablePlannedOperationStoreAdapter>[0]["faces"],
+      now: () => NOW,
+    });
+    expect(reopenedPlans.lookup(transfer.idempotencyKey)?.providerReference).toBe(reference);
+    reopened.close();
+  });
+
+  it("re-dispatches a reopened Paystack transfer with exactly the reference persisted before the first send", async () => {
+    // 端到端 restart 证明（handoff §6）：入册（首发送前）→ 重启 → 腿端口经重开的
+    // 存储把**同一个** reference 交给 Paystack 适配层 → 上网请求体逐字携带它。
+    const { store, path } = freshDb();
+    const plans = createPayswapDurablePlannedOperationStoreAdapter({
+      faces: store as unknown as Parameters<typeof createPayswapDurablePlannedOperationStoreAdapter>[0]["faces"],
+      now: () => NOW,
+    });
+    const reference = "psw-01234567-0123-4123-8123-0123456789ab";
+    const transfer = plan({
+      provider: "paystack",
+      connectedAccountId: "conn_paystack_1",
+      providerAccountId: "PS_integration_placeholder",
+      operationId: "paystack:transfers.create:leg_1",
+      providerReference: reference,
+    });
+    plans.put(transfer);
+
+    const reopened = trackStore(createPayswapDurableStateStore({ databasePath: path }));
+    const reopenedPlans = createPayswapDurablePlannedOperationStoreAdapter({
+      faces: reopened as unknown as Parameters<typeof createPayswapDurablePlannedOperationStoreAdapter>[0]["faces"],
+      now: () => NOW,
+    });
+    const captured: string[] = [];
+    const paystack = createPaystackWriteAdapter({
+      apiClient: {
+        async request(_input: string | URL, init?: { method?: string; body?: string }) {
+          const body = JSON.parse(init?.body ?? "{}") as { reference?: string };
+          if (init?.method === "POST") captured.push(body.reference ?? "");
+          return new Response(
+            JSON.stringify({
+              status: true,
+              message: "Transfer created",
+              data: { transfer_code: "TRF_1", status: "pending" },
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        },
+      } as never,
+      resolveCredential: async () => ["sk", "test", "fixture", "0".repeat(24)].join("_"),
+    });
+    const port = createPayswapProviderLegPort({ adapter: paystack, plans: reopenedPlans });
+    const outcome = await port.submitLeg({
+      legId: transfer.legId,
+      idempotencyKey: transfer.idempotencyKey,
+      payerPrincipalId: transfer.principalId,
+      payeeRef: transfer.beneficiary?.beneficiaryId ?? "",
+      providerOperation: transfer.operation,
+      amount: transfer.amount ?? { value: "0", currency: "USD" },
+      authorizationId: transfer.authorizationId,
+      operationId: transfer.operationId,
+    });
+    expect(outcome).toMatchObject({ kind: "submitted" });
+    expect(captured).toEqual([reference]);
+    reopened.close();
+  });
+
+  it("a transfer reference recorded for one attempt is never reused by another attempt or replaced on re-declare", () => {
+    const { store } = freshDb();
+    const first = "psw-01234567-0123-4123-8123-0123456789ab";
+    // 首见入册。
+    expect(
+      store.declarePlannedOperation({
+        submission: plan({ providerReference: first }),
+        fingerprint: "fp-ref-first",
+        declaredAt: NOW,
+      }),
+    ).toEqual({ status: "declared" });
+    // 同键、另铸新 reference 的重声明 = 重放拒绝（首见 reference 不被顶掉）。
+    expect(
+      store.declarePlannedOperation({
+        submission: plan({ providerReference: "psw-ffffffff-ffff-4fff-8fff-ffffffffffff" }),
+        fingerprint: "fp-ref-fresh",
+        declaredAt: NOW,
+      }),
+    ).toEqual({ status: "refused", code: "plan_replayed" });
+    expect(store.lookupPlannedOperation(plan().idempotencyKey)?.submission.providerReference).toBe(first);
+
+    // 另一笔尝试（另一幂等键）铸自己的 reference —— 永不复用第一笔的。
+    const secondReference = "psw-ffffffff-ffff-4fff-8fff-ffffffffffff";
+    const secondKey = plan({
+      idempotencyKey: "idem_other_0123456789abcdef01234567",
+      legId: "leg_2",
+      providerReference: secondReference,
+    });
+    expect(
+      store.declarePlannedOperation({
+        submission: secondKey,
+        fingerprint: "fp-ref-second",
+        declaredAt: NOW,
+      }),
+    ).toEqual({ status: "declared" });
+    expect(store.lookupPlannedOperation(secondKey.idempotencyKey)?.submission.providerReference).toBe(secondReference);
   });
 
   it("same key + same fingerprint re-declare is idempotent; a different fingerprint is a typed replay refusal", () => {

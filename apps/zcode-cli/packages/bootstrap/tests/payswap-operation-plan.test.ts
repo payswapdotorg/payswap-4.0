@@ -7,6 +7,7 @@ import {
 } from "@zcode/shared/payswap";
 import {
   ACCOUNT,
+  BASE_TUPLE,
   PRINCIPAL,
   adapterRegistry,
   baseRequest,
@@ -269,5 +270,71 @@ describe("write planning — idempotency and adapters", () => {
     const registry = adapterRegistry({ supported: declared });
     declared.push("payouts.create");
     expect(registry.supports("stripe", "payouts.create")).toBe(false);
+  });
+});
+
+/**
+ * 2026-12-27 更正（facts paystack-write.md §6 trap 20 / shared CONTRACT「P8 §5 provider
+ * lane」）：Paystack v2 指南约束 transfer reference 为 16–50 字符，既有 68 字符派生超
+ * 上限。自本更正：`transfers.create` × `paystack` 的规划在**铸出时**带
+ * `providerReference`（psw- + UUID，40 字符）—— 规划纯函数（确定性哈希、无随机），
+ * 随规划入册（put 先于首发送）、恢复逐字复用。交易初始化不携带（transfer 上限绝不
+ * 施加于交易）、其它 provider 不携带。
+ */
+describe("write planning — Paystack transfer reference is minted at plan time", () => {
+  /** Paystack 版请求/host/适配器（provider 换名 + 幂等键按同派生法则重算）。 */
+  function paystackTransferPlan() {
+    const key = deriveIdempotencyKeyFor({ ...BASE_TUPLE, provider: "paystack" });
+    const request = requestWith((current) => ({
+      ...current,
+      provider: "paystack",
+      account: {
+        connectionId: "conn_paystack_1",
+        providerAccountId: "PS_integration_placeholder",
+        capabilityRevision: 3,
+      },
+      idempotency: { key, derivationVersion: 1 },
+    }));
+    return plan({
+      request,
+      host: hostContext({
+        account: {
+          connectionId: "conn_paystack_1",
+          providerAccountId: "PS_integration_placeholder",
+          capabilityRevision: 3,
+        },
+        capability: capabilityRecord({
+          providerId: "paystack",
+          connectionId: "conn_paystack_1",
+        }),
+      }),
+      adapters: adapterRegistry({ provider: "paystack", supported: ["transfers.create"] }),
+    });
+  }
+
+  it("mints a psw- + UUID reference of exactly 40 characters into the Paystack transfer submission", () => {
+    const result = paystackTransferPlan();
+    expect(result.kind).toBe("planned");
+    if (result.kind !== "planned") return;
+    const reference = result.submission.providerReference;
+    expect(reference).toMatch(/^psw-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+    expect(reference).toHaveLength(40);
+    expect(reference).toBe(shared.mintPayswapPaystackTransferReference(result.submission.idempotencyKey));
+  });
+
+  it("mints the same reference when the same operation is planned again (recovery-safe fingerprint)", () => {
+    const first = paystackTransferPlan();
+    const second = paystackTransferPlan();
+    expect(first.kind).toBe("planned");
+    expect(second.kind).toBe("planned");
+    if (first.kind !== "planned" || second.kind !== "planned") return;
+    expect(second.submission.providerReference).toBe(first.submission.providerReference);
+  });
+
+  it("carries no provider reference for a Stripe transfer (Paystack-only vocabulary stays out of other providers)", () => {
+    const result = plan();
+    expect(result.kind).toBe("planned");
+    if (result.kind !== "planned") return;
+    expect(result.submission.providerReference).toBeUndefined();
   });
 });

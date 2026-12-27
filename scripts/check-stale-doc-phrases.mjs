@@ -27,6 +27,11 @@ const STALE_PHRASES = [
     pattern: /\*\*no scope or permission model\*\*/,
     rule: "Paystack 有受限密钥（rk_，resource:read / resource:write）；见 docs/payswap/p8/provider-matrix.md §5 与 provider-facts/paystack-write.md §9（2026-12-27 更正）",
   },
+  {
+    // 只匹配「68 字符派生仍是现行规则」的现在时陈述；历史记录（过去时/括号转述）不受影响。
+    pattern: /psw-`?\s*\+\s*64 hex\s*=\s*68|derivePaystackReference`? derives `?psw-|The adapter derives 68/i,
+    rule: "Paystack transfer reference 已更正：新转账在规划时铸出 psw- + UUID（40 字符）、随规划入册、恢复逐字复用；68 字符派生值只作 legacy lookup，新发送一律拒绝；见 docs/payswap/provider-facts/paystack-write.md §6 与 docs/payswap/p8/provider-matrix.md §5（2026-12-27 更正）",
+  },
 ];
 
 async function listMarkdownFiles(dir) {
