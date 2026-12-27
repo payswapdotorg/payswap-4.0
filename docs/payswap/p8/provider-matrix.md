@@ -110,7 +110,9 @@ had already recorded restricted keys. A secret key (`sk_`) "calls every endpoint
 and stays the highest-blast-radius credential in the cohort. A restricted key (`rk_`, `rk_test_` in
 test mode) carries only the permissions chosen for it, as `resource:read` or `resource:write`, and
 write includes read. Connect with a restricted test key holding the smallest scopes for the selected
-operations. Never select a PSP from a key prefix, try a key on another service, or fall back to a
+operations. The test business used for the journeys did not yet offer restricted keys in its dashboard
+(2026-12-27; facts §9), so this stays the target until Paystack enables it there. Never select a PSP
+from a key prefix, try a key on another service, or fall back to a
 full secret key. `disputes_refunds:write` also permits dispute responses: disclose that and deny any
 unwanted operation inside PaySwap. The exact scope each endpoint requires, and the separate answers
 for an invalid or expired key (401), a missing scope (403) and a product restriction, are tested per

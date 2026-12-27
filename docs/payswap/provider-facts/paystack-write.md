@@ -285,6 +285,8 @@ Sources: https://paystack.com/docs/api/authentication/, https://paystack.com/doc
 
 **Consequence for PaySwap (2026-12-27).** The matrix's §5 statement that Paystack has no permission model was wrong and is corrected. Prefer a restricted test key per connection with the smallest scopes for the selected operations, and never fall back to a full secret key. A refund key can also answer disputes: disclose that and refuse unwanted operations inside PaySwap. The exact scope each endpoint requires, and the separate answers for an invalid or expired key (401), a missing scope (403) and a product restriction, are tested per operation before P8.4 enables it; they are **NOT STATED** per endpoint here.
 
+**Observed in the dashboard 2026-12-27 (test mode, one Ghanaian starter business whose compliance review was still open).** The API Configuration page offered a secret key, a public key, callback and webhook URLs and an IP whitelist. It offered no restricted-key creation. Whether that depends on the business type, a completed review or a staged rollout is **NOT STATED**. Until the account offers restricted keys, a missing-scope refusal (403) cannot be observed live on it, and `rk_` handling in custody rests on tests.
+
 ## 10. Countries, currencies and limits
 
 Sources: https://paystack.com/docs/api/, https://paystack.com/docs/llms.txt, https://paystack.com/docs/payments/payment-channels/, https://paystack.com/docs/api/errors/transaction/ (accessed 2026-12-08)
