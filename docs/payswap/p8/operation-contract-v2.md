@@ -242,6 +242,18 @@ and the eligibility battery had each been self-consistent in isolation and never
 Adapters map submissions and outcomes and never read gate verdicts, so no adapter code changed; the
 adapter batteries re-run against the bumped contract version as the conformance re-check.
 
+**6.0.0 (2026-12-27)** — the `provider` field of the write request widens from the three built-in ids
+to any well-formed provider id: a built-in id, or a namespaced id `<publisher>.<name>` under the frozen
+identity law in `p9/provider-admission.md`. The meaning changed, because a provider is no longer
+necessarily a built-in PSP, which makes this a major version under the rule above. A namespaced id is
+untrusted text until the current signed release policy resolves it to an approved release; until then
+every consumer refuses it as an unknown provider and nothing falls back to a built-in adapter. The
+customer next action record and the desktop card payload widen the same field in the same change, and
+the official checkout host table stays keyed by the three built-ins. Stored plans written under
+`5.2.0` are read unchanged. Adapters map submissions and outcomes and never read the provider domain,
+so no adapter code changed; the three adapter batteries re-run against the bumped contract version as
+the conformance re-check.
+
 **Known gap, stated rather than implied:** the JSON Schema emitter from the first draft did not move
 into the repository, so there is no `check:schema` gate yet and the schema is not CI-guarded. Until
 that lands, the source of truth for shape is the zod schema in `operation-contract.ts` plus these

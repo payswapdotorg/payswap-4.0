@@ -2071,3 +2071,12 @@ storedBindingJson }`（交还**原始**绑定供裁决，绝不发新授权）�
 - **typed 拒绝面**：`{ kind: "invalid", issues }`，每个 issue = 闭集码 + 字段路径（`requestedOperations[2].inputFields[4]`，根为空串）+ 固定说明（+ 字节偏移，结构问题为 null）；**绝不回显输入值**（仅当该值本身是合规短标识符且未触发内容法则时，才允许出现在说明里；不合规的键在路径里记作 `<key>`、在说明里记作 `(name withheld)`）；报告序 = 首个字节级故障 → 内容问题（文档序）→ 结构问题（文档序），总数上限 32；非字节输入（类型误用）= `definition_invalid_input`。任何 issue 在场即整体拒绝（永无「部分合法」的定义）。
 - **边界不变**：解析器不注册适配器、不触碰注册表 / 桌面装配 / broker / 凭据；无第二词表、无第二份 schema（规范表 = provider-admission，类型与常量 = 本模块）；live gate 操作员单独控制。
 - **有界代价**：解析代价与输入长度成线性，形状检测不得使用会二次回溯的模式（JWT 形状走有界扫描；实测无界正则在 150 KB 的 `eyJ` 长串上耗时 7.5 s，有界扫描 36 ms）。
+
+**P8.3 —— provider 身份法则（provider identity）：内置三家封闭不变 + 命名空间扩展身份不可信直至解析（规范全文 = `docs/payswap/p9/provider-admission.md`「Frozen identity law」；2026-12-27 立法；RED 电池先行；操作契约随之升 `6.0.0`，变更记录 = `docs/payswap/p8/operation-contract-v2.md` §10）。** 法则（normative）：
+- **内置封闭不变**：`PAYSWAP_PSP_PROVIDERS`（stripe / paypal / paystack）恒为三项；历史读者与既有 ledger 字节不变。
+- **命名空间 id**：`<publisher>.<name>` —— 与 provider definition 的 `providerId` 同一文法（`isPayswapDefinitionProviderId`，无第二份文法）。`parsePayswapProviderId` 只判形状，产出 `{ kind: "core" | "extension", providerId, publisher?, name? }`；非合规输入 = null（永不抛）。类型层：`PayswapProviderId = PayswapPspProvider | \`${string}.${string}\``。
+- **不可信直至解析**：wire / 提案 / 规划 / 连接记录里的命名空间 id 只是「待解析的请求」；可用性只来自当前已签名 release policy 把它解析到唯一已批准 release。解析面存在之前，每个消费方对它答自己既有的「未知 provider」typed 拒绝；任何消费方不得按前缀 / 名字 / 子串猜 PSP（`stripe-labs.example-pay` 不是 Stripe）。
+- **注册表按 provider id 键控**：跨两类每个 id 恰一个 adapter（单写者法则不变）；命名空间 adapter 必须携带其编译自的 release 绑定 `PayswapExtensionReleaseRef`（`providerId` / `version` / `definitionDigest` / `policyRevision`），缺席、形状不合或绑定到别的 id = 注册拒绝；内置 adapter 不得携带 release。
+- **历史字节不变**：存量 plan / grant / 证据 / 收据保留写入时的 id 与契约版本，读者原样接受；不重写任何存量记录（durable 规划半只要求 `contractVersion` 为非空串）。
+- **checkout 目的地暂闭**：官方 checkout host 允许表只按内置三家键控；命名空间 provider 无表项 → 其 checkout 动作在 release policy 提供批准目的地之前一律 `customer_action_destination_refused`（fail-closed）。
+- **边界不变**：本模块不解析 release policy、不读存储、不触网络；release 绑定的**裁决**（签名、策略新鲜度、撤销代）在 release policy 面。
