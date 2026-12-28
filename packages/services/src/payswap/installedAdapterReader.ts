@@ -27,6 +27,7 @@
  */
 
 import {
+  PAYSWAP_PAYMENT_LOOKUP,
   PAYSWAP_WRITE_OPERATION_VERBS,
   compilePayswapInstalledRelease,
   parsePayswapProviderId,
@@ -35,7 +36,8 @@ import {
   type PayswapAdapterDestination,
   type PayswapCompiledAdapter,
   type PayswapCompiledOperation,
-  type PayswapOperationId,
+  type PayswapInstalledReadRefusalCode,
+  type PayswapInstalledReadResult,
   type PayswapProviderProfileId,
 } from "@zcode/shared/payswap";
 import type {
@@ -95,33 +97,8 @@ export interface PayswapInstalledAdapterReaderDependencies {
   };
 }
 
-export const PAYSWAP_INSTALLED_READ_REFUSAL_CODES = [
-  /** Not a namespaced provider id: this reader serves installed adapters only. */
-  "provider_not_extension",
-  "extension_absent",
-  "extension_paused",
-  "extension_revoked",
-  "extension_removed",
-  /** Installed and not stopped by the user, but it no longer verifies: policy expired, anchor withdrawn, platform changed, store tampered. */
-  "extension_unverifiable",
-  /** It verifies, but compiles against no host destination, profile or permitted operation. */
-  "adapter_unavailable",
-  "operation_not_permitted",
-  /** Permitted and requested, but it moves money: a read never serves it. */
-  "write_not_served",
-  "input_not_permitted",
-  "input_invalid",
-  "account_not_connected",
-  /** More than one account is connected to this provider and the request did not name one. */
-  "account_ambiguous",
-  "account_mode_mismatch",
-  "account_not_consented",
-  "transport_unavailable",
-  "provider_read_failed",
-  /** The provider's answer did not satisfy the release's field limits; nothing of it is returned. */
-  "result_not_permitted",
-] as const;
-export type PayswapInstalledReadRefusalCode = (typeof PAYSWAP_INSTALLED_READ_REFUSAL_CODES)[number];
+// The refusal vocabulary and the shape of a read are the wire law, shared with the New Task
+// face: `adapter-read.ts` in shared. Nothing here widens either.
 
 export interface PayswapInstalledReadInput {
   readonly providerId: string;
@@ -131,34 +108,27 @@ export interface PayswapInstalledReadInput {
   readonly connectionId?: string;
 }
 
-export type PayswapInstalledReadResult =
-  | {
-      readonly kind: "read";
-      readonly adapter: {
-        readonly providerId: string;
-        readonly version: string;
-        readonly revision: number;
-        readonly policyDigest: string;
-        readonly simulated: boolean;
-      };
-      readonly connectionId: string;
-      readonly operation: PayswapOperationId;
-      readonly profile: PayswapProviderProfileId;
-      /** Exactly the fields the release requests, in catalogue order. */
-      readonly fields: Readonly<Record<string, string>>;
-    }
-  | {
-      readonly kind: "refused";
-      readonly code: PayswapInstalledReadRefusalCode;
-      /** Operator-readable. Never carries credential material. */
-      readonly detail: string;
-    };
+/** A payment looked up by reference. The catalogue fixes the operation; there is nothing else to choose. */
+export interface PayswapInstalledLookupInput {
+  readonly providerId: string;
+  readonly paymentReference: string;
+  /** Name the account when the provider has more than one. */
+  readonly connectionId?: string;
+}
 
 export interface PayswapInstalledAdapterReader {
   readonly read: (input: PayswapInstalledReadInput) => Promise<PayswapInstalledReadResult>;
+  /**
+   * The same read under the catalogue's own lookup profile, with the reference as its one
+   * input. The same three decisions, the same narrowing, the same refusals.
+   */
+  readonly lookup: (input: PayswapInstalledLookupInput) => Promise<PayswapInstalledReadResult>;
 }
 
-const refused = (code: PayswapInstalledReadRefusalCode, detail: string): PayswapInstalledReadResult => ({
+const refused = (
+  code: PayswapInstalledReadRefusalCode,
+  detail: string,
+): PayswapInstalledReadResult => ({
   kind: "refused",
   code,
   detail,
@@ -282,5 +252,15 @@ export function createPayswapInstalledAdapterReader(
     };
   }
 
-  return { read };
+  /** The catalogue's own lookup: the operation and the one input are the profile's, never a caller's. */
+  function lookup(input: PayswapInstalledLookupInput): Promise<PayswapInstalledReadResult> {
+    return read({
+      providerId: input.providerId,
+      operation: PAYSWAP_PAYMENT_LOOKUP.operation,
+      fields: { [PAYSWAP_PAYMENT_LOOKUP.input]: input.paymentReference },
+      ...(input.connectionId === undefined ? {} : { connectionId: input.connectionId }),
+    });
+  }
+
+  return { read, lookup };
 }

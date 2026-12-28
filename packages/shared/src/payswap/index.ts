@@ -124,3 +124,6 @@ export * from "./adapter-compile.js";
 // P8.3（用户适配器工作流）：账户对一个已安装 adapter 的许可 —— 独立于安装的决定；按操作、
 // 按精确字段记录；收窄沿用、扩张需重新同意；只属于一个连接。纯函数。
 export * from "./adapter-consent.js";
+// P8.3（用户适配器工作流）：一个读经已安装 adapter 执行的 wire 法则 —— 拒绝码闭集与每码一句话、
+// 只带 release 所请求的字段、按引用查支付的 profile 由目录固定；行为不在此（reader 住 services）。
+export * from "./adapter-read.js";

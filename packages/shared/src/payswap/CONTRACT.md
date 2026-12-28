@@ -54,6 +54,18 @@ carries `enabledOperations` in place of a secret for an installed adapter. A
 built-in provider's connection still requires its secret. The refusal
 vocabulary gains `adapter_not_running`.
 
+## P8.3 · The wire law of a read
+
+A read through an installed adapter has one shape and one refusal vocabulary,
+kept in `adapter-read.ts` and shared by the desktop host and the New Task
+face. A read names the release that answered, says whether it is simulated,
+and carries exactly the output fields the release requests. Every refusal is
+one of the closed codes, reaches no account and no transport, and has one
+sentence that is true for every release. A payment looked up by reference is
+the catalogue's own profile and operation: a caller names a provider and a
+reference and chooses nothing else. The module declares and never decides; the
+reader in services does.
+
 PaySwap broker 协议的**唯一共享实现**（w2-01 §6.4(5)）：canonical JSON（RFC 8785）、签名
 响应信封（Ed25519, RFC 8032）、请求行摘要（SHA-256, FIPS 180-4）、五键凭据组、per-boot
 身份铸造、append-only 实例注册表、六操作 per-op params schema + §6.1 请求 schema +

@@ -26,11 +26,17 @@
  *    路由，宿主进程不持明文）；按连接现取 typed 证据或 null，永不写连接状态
  *    （单一写者不变）。写半的证据必须走本面：在宿主另起 fetch 会绕开托管通道。
  *    尚无证据模块的 provider（PayPal / Paystack）= 写半无证据（null，不猜）。
+ * 7. **已安装 adapter 的账户路径经本运行时装配（P8.3）**：`installedAdapters` 在位时
+ *    恰一个 `createPayswapInstalledAdapterAccounts` 绑到**同一个**连接记录 store 与
+ *    账户服务（单一写者不变 —— namespaced provider 的连接/许可/证据刷新经账户服务），
+ *    reader 面绑到同一账户半。缺席 = 路径不装配：reader 为 null、连接答 typed 拒绝
+ *    —— 不发明账户、不发明 transport（发行版不注册 simulated 条目）。
  */
 
 import type { ApiClient } from "@zcode/shared";
 import type {
   PayswapAccountOverviewDetail,
+  PayswapAdapterDestination,
   PayswapConnectionStatusProjection,
   PayswapResolvedTransaction,
 } from "@zcode/shared/payswap";
@@ -49,7 +55,18 @@ import {
   type PayswapCustodianBridge,
 } from "./accounts/accountService.js";
 import { createPayswapConnectionRecordStore } from "./accounts/connectionRecordStore.js";
+import {
+  createPayswapInstalledAdapterAccounts,
+  type PayswapInstalledServiceAccounts,
+} from "./accounts/installedAdapterAccounts.js";
 import { createPayswapWriteCapabilityEvidenceReader } from "./accounts/writeCapabilityEvidenceReader.js";
+import type { PayswapAdapterConsentStore } from "./adapterConsentStore.js";
+import {
+  createPayswapInstalledAdapterReader,
+  type PayswapInstalledAdapterReader,
+  type PayswapProfileReadTransport,
+} from "./installedAdapterReader.js";
+import type { PayswapInstalledReleaseStore } from "./installedReleaseStore.js";
 import type { PayswapWriteCapabilityEvidence } from "./capability/writeCapabilityEvidence.js";
 import { createPaystackAccountReadBackPort } from "./providers/paystack/readBackAccount.js";
 import {
@@ -96,6 +113,11 @@ export interface PayswapAccountRuntimeDependencies {
    *   桥在位 → custodian 端口（push=save、load=标记、delete=legacy 清理）。
    */
   credentialCustody?: "legacy" | "custodian-required";
+  /**
+   * P8.3：已安装 adapter 的账户路径（法则 7）。在位 = 账户服务认识 namespaced provider，
+   * 且 reader 面装配；缺席 = 路径不装配（reader 为 null，连接答 typed 拒绝）。
+   */
+  installedAdapters?: PayswapInstalledAdapterAssembly;
 }
 
 /**
@@ -105,6 +127,22 @@ export interface PayswapAccountRuntimeDependencies {
  * 法则与标记常量住 accountService.js（单一事实源），此处类型转发。
  */
 export type { PayswapCustodianBridge } from "./accounts/accountService.js";
+
+/**
+ * P8.3：已安装 adapter 的账户路径的宿主供给半。durable（installedReleases /
+ * adapterConsents）、目录、服务账户与 transport 全部由宿主装配交付 —— 发行版不注册
+ * simulated transport，也不发明任何服务账户。
+ */
+export interface PayswapInstalledAdapterAssembly {
+  readonly installedReleases: Pick<PayswapInstalledReleaseStore, "resolve">;
+  /** The host's catalogue. An installed release compiles only against it. */
+  readonly catalogue: readonly PayswapAdapterDestination[];
+  /** One per service whose accounts this host can hold. */
+  readonly services: readonly PayswapInstalledServiceAccounts[];
+  readonly consents: PayswapAdapterConsentStore;
+  /** One per service and profile this host can serve. */
+  readonly transports: readonly PayswapProfileReadTransport[];
+}
 
 export interface PayswapAccountRuntime {
   /** 账户服务（连接/撤销/证据刷新/概览 —— 唯一写者实例）。 */
@@ -132,6 +170,11 @@ export interface PayswapAccountRuntime {
     readonly canonicalKind: "charge" | "collection";
     readonly providerObjectId: string;
   }) => Promise<PayswapResolvedTransaction | null>;
+  /**
+   * P8.3：经已安装 adapter 的读面（`installedAdapters` 在位 = 装配；缺席 = null）。
+   * read-only：三项决定每次现问，永不写连接状态（单一写者不变）。
+   */
+  readonly installedAdapterReader: PayswapInstalledAdapterReader | null;
 }
 
 /**
@@ -283,6 +326,21 @@ export function createPayswapAccountRuntime(
       }),
     },
   });
+  // P8.3（法则 7）：已安装 adapter 的账户半 —— 绑到同一个连接记录 store；账户服务
+  // 经它认识 namespaced provider。缺席 = 不装配（下方不传，行为与此前一字不变）。
+  const assembly = dependencies.installedAdapters;
+  const installedAccounts =
+    assembly === undefined
+      ? undefined
+      : createPayswapInstalledAdapterAccounts({
+          installedReleases: assembly.installedReleases,
+          catalogue: assembly.catalogue,
+          services: assembly.services,
+          connectionStore,
+          consents: assembly.consents,
+          ...(dependencies.now ? { now: dependencies.now } : {}),
+          ...(dependencies.mintConnectionId ? { mintConnectionId: dependencies.mintConnectionId } : {}),
+        });
   const accountService = createPayswapAccountService({
     credentialPort: custodianCredentialPort,
     // P3 provider half：Paystack + PayPal authSpec 注册（官方证据 pin 在 shared；
@@ -297,7 +355,18 @@ export function createPayswapAccountRuntime(
     readAccountData,
     now: dependencies.now,
     mintConnectionId: dependencies.mintConnectionId,
+    ...(installedAccounts === undefined ? {} : { installedAccounts }),
   });
+  // P8.3：reader 面 —— 绑到上面的同一个账户半；transport 与目录只来自宿主供给。
+  const installedAdapterReader =
+    assembly === undefined || installedAccounts === undefined
+      ? null
+      : createPayswapInstalledAdapterReader({
+          installedReleases: assembly.installedReleases,
+          catalogue: assembly.catalogue,
+          transports: assembly.transports,
+          accounts: installedAccounts.accounts,
+        });
   // P8 wave J GAP-1（法则 6）：写能力证据读取半 —— 与读回端口同一凭据端口
   // （custodianCredentialPort）与同一 transport（apiClient —— 托管下为标记路由
   // wrapper）。Stripe 落地；未注册的 provider 答 null（写半无证据，不猜）。
@@ -408,5 +477,6 @@ export function createPayswapAccountRuntime(
     accountDetailReader: (connectionId: string) => accountService.getOverviewData({ connectionId }),
     writeCapabilityEvidence: writeCapabilityEvidenceDispatch,
     transactionEvidence,
+    installedAdapterReader,
   };
 }

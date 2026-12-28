@@ -27,6 +27,11 @@ No refusal reaches an account or a transport. Never throw; a transport that
 throws is `provider_read_failed`. Secrets stay with the transport. Name the
 account with `connectionId` when the provider has more than one: without a
 name, one connected account is used and several are `account_ambiguous`.
+The refusal vocabulary and the shape of a read are the wire law, kept in
+shared `adapter-read.ts`; the host and the New Task face answer with the same
+codes and neither widens them. `lookup` is the same read under the catalogue's
+own profile for a payment by reference: the caller names a provider and a
+reference and never chooses an operation, a profile, a field or a destination.
 
 ## P8.3 · Account consent
 
@@ -46,6 +51,15 @@ appended and never rewritten; the latest row of a connection is its consent.
 Validate a decision with the shared law before writing. Refuse the whole read
 when a row no longer matches its digest, and let a refused read never count as
 consent. Never throw for any input.
+
+## P8.3 · The account runtime
+
+`createPayswapAccountRuntime` assembles the installed-adapter path only when
+the host supplies it. Bind exactly one `createPayswapInstalledAdapterAccounts`
+to the same connection record store as the account service, and the reader to
+that same account half. Without the path the reader is null and a namespaced
+provider is refused; invent no account, no service and no transport. The
+reader face reads and never writes a connection status.
 
 PaySwap P2.2 的账户服务模块（deliverable 06 §2.2「PSP account & credential
 management」；deliverable 05 §5 认证面的 host-service 半）。法则（schema/模板/
