@@ -74,15 +74,19 @@ export function PayswapAdapterAccountForm({
   }
 
   async function connect() {
-    const request = payswapAdapterConnectRequest(entry.providerId, enabled);
+    // The row's release sequence rides on the request: the host refuses a grant against another release.
+    const request = payswapAdapterConnectRequest(entry.providerId, enabled, entry.sequence);
     if (!request || busy) return;
     setBusy(true);
     try {
-      const selection = { enabledOperations: [...request.enabledOperations], expectedSequence: entry.sequence };
+      const selection = {
+        enabledOperations: [...request.enabledOperations],
+        ...(request.expectedSequence !== undefined ? { expectedSequence: request.expectedSequence } : {}),
+      };
       const response = await rpc(
         account
           ? { op: "consent", connectionId: account.connectionId, ...selection }
-          : { ...request, ...selection },
+          : { ...request, enabledOperations: [...request.enabledOperations] },
       );
       const result = response.ok ? response.result : null;
       const connected =
@@ -139,7 +143,7 @@ export function PayswapAdapterAccountForm({
           disabled={busy || enabled.length === 0}
           onClick={() => void connect()}
         >
-          {t(busy ? "working" : account ? "savePermissions" : "accountConnect")}
+          {t(busy ? (account ? "saving" : "accountConnecting") : account ? "savePermissions" : "accountConnect")}
         </Button>
         <Button type="button" variant="outline" data-testid="adapter-account-cancel" disabled={busy} onClick={onCancel}>
           {t("cancel")}
