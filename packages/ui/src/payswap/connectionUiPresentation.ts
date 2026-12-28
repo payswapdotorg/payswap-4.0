@@ -156,10 +156,13 @@ export function presentPayswapConnectResponse(
   response: PayswapConnectionRpcResponse,
 ): PayswapConnectionNotice {
   if (!response.ok) return channelNotice(response.code);
-  if (response.op !== "connect" || !isRecord(response.result)) return genericNotice();
+  if ((response.op !== "connect" && response.op !== "consent") || !isRecord(response.result)) return genericNotice();
   const result = response.result;
   if (result.kind === "connected") {
-    return { i18nKey: "payswap.connections.result.connected", tone: "positive" };
+    return {
+      i18nKey: response.op === "consent" ? "payswap.install.permissionsSaved" : "payswap.connections.result.connected",
+      tone: "positive",
+    };
   }
   if (result.kind === "refused") {
     return refusalNotice(result.refusal);
@@ -277,6 +280,11 @@ export const PAYSWAP_ADAPTER_ACCOUNT_STATIC_I18N_KEYS: readonly string[] = [
   "payswap.install.accountConnect",
   "payswap.install.accountConnected",
   "payswap.install.accountHeading",
+  "payswap.install.permissions",
+  "payswap.install.permissionsHint",
+  "payswap.install.permissionsSaved",
+  "payswap.install.savePermissions",
+  "payswap.install.inactive",
   "payswap.install.accountHint",
   "payswap.install.accountConnecting",
 ];

@@ -134,7 +134,10 @@ export function PayswapConnectionsSection(): React.ReactNode {
   const [rows, setRows] = useState<PayswapConnectionStatusProjection[] | null>(null);
   const [busyConnectionId, setBusyConnectionId] = useState<string | null>(null);
   // P8.3：正在为其连接账户的已安装 adapter 行（null = 表单关闭）。
-  const [accountEntry, setAccountEntry] = useState<PayswapInstalledAdapterRow | null>(null);
+  const [accountEntry, setAccountEntry] = useState<{
+    entry: PayswapInstalledAdapterRow;
+    account?: PayswapConnectionStatusProjection;
+  } | null>(null);
   const mountedRef = useRef(true);
 
   const selectedProvider = PAYSWAP_CONNECT_PROVIDERS.find(
@@ -212,6 +215,9 @@ export function PayswapConnectionsSection(): React.ReactNode {
             ? await rpc({ op: "refresh", connectionId })
             : await rpc({ op: "revoke", connectionId });
         if (!mountedRef.current) return;
+        if (response.ok && action === "revoke") {
+          setAccountEntry((current) => current?.account?.connectionId === connectionId ? null : current);
+        }
         setNotice(
           action === "refresh"
             ? presentPayswapRefreshResponse(response)
@@ -230,9 +236,7 @@ export function PayswapConnectionsSection(): React.ReactNode {
   );
 
   // P8.3：账户是否已连接只来自连接列表（法则 4 的投影行）—— 安装本身不说明任何事。
-  const connectedProviderIds = (rows ?? [])
-    .filter((row) => row.status === "connected")
-    .map((row) => row.providerId);
+  const connectedAccounts = (rows ?? []).filter((row) => row.status === "connected");
 
   // P8.3：已安装 adapter 的账户连接结果 —— 同一 notice 面；只有服务的 connected 才关表单。
   const handleAdapterAccountResult = useCallback(
@@ -273,16 +277,23 @@ export function PayswapConnectionsSection(): React.ReactNode {
         <PayswapAdapterInstaller
           rpc={platform.payswapAdapterRpc}
           format={(id) => intl.formatMessage({ id })}
-          connectedProviderIds={connectedProviderIds}
-          onConnectAccount={(entry) => {
+          accounts={connectedAccounts}
+          onChanged={async () => {
+            setAccountEntry(null);
             setNotice(null);
-            setAccountEntry(entry);
+            await refreshList();
+          }}
+          onConnectAccount={(entry, account) => {
+            setNotice(null);
+            setAccountEntry({ entry, account });
           }}
         />
       )}
       {accountEntry && (
         <PayswapAdapterAccountForm
-          entry={accountEntry}
+          key={accountEntry.entry.sequence + "/" + (accountEntry.account?.connectionId ?? "new")}
+          entry={accountEntry.entry}
+          account={accountEntry.account}
           rpc={rpc}
           format={(id) => intl.formatMessage({ id })}
           onResult={(notice, connected) => void handleAdapterAccountResult(notice, connected)}
@@ -478,7 +489,8 @@ export function PayswapConnectionsSection(): React.ReactNode {
               </thead>
               <tbody>
                 {rows.map((row) => {
-                  const statusTone = payswapConnectionStatusTone(row.status);
+                  const inactive = row.status === "connected" && row.adapterOperations?.length === 0;
+                  const statusTone = inactive ? "muted" : payswapConnectionStatusTone(row.status);
                   const rowBusy = busyConnectionId === row.connectionId;
                   return (
                     <tr
@@ -507,7 +519,9 @@ export function PayswapConnectionsSection(): React.ReactNode {
                           className="inline-flex items-center gap-1.5 text-foreground"
                         >
                           <StatusDot tone={STATUS_TONE_TO_DOT[statusTone]} />
-                          {intl.formatMessage({ id: payswapConnectionStatusI18nKey(row.status) })}
+                          {intl.formatMessage({
+                            id: inactive ? "payswap.install.inactive" : payswapConnectionStatusI18nKey(row.status),
+                          })}
                         </span>
                       </td>
                       <td className="py-1.5 text-right">

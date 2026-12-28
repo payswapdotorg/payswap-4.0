@@ -372,7 +372,7 @@ describe("stopped by the user", () => {
     expect(await h.ask()).toMatchObject({ kind: "refused", code: "extension_removed" });
     expect(h.examplePay.calls).toHaveLength(2);
     // A stopped adapter never reaches the account half either.
-    expect(h.asked).toEqual({ account: 2, consent: 2 });
+    expect(h.asked).toEqual({ account: 4, consent: 4 });
   });
 });
 
@@ -456,6 +456,63 @@ describe("the provider's answer", () => {
   });
 });
 
+describe("a merchant checking a specific payment", () => {
+  it("never confirms AC-43 from a provider response for settled AC-42", async () => {
+    const h = harness();
+    h.install(SECOND);
+    h.examplePay.leakNext({ reference: "AC-42", status: "settled" });
+    const answer = await h.look("AC-43");
+    expect(answer).toMatchObject({ kind: "refused", code: "result_not_permitted" });
+    expect(JSON.stringify(answer)).not.toContain("AC-42");
+  });
+
+  it("stops before dispatch if the merchant pauses during consent", async () => {
+    const h = harness();
+    h.install(SECOND);
+    h.rebuild({
+      accounts: {
+        connected: async () => ({ kind: "account", account: TEST_ACCOUNT }),
+        consents: async () => {
+          expect(h.releases.pause(PROVIDER).kind).toBe("changed");
+          return true;
+        },
+      },
+    });
+    expect(await h.look("AC-42")).toMatchObject({ kind: "refused", code: "extension_paused" });
+    expect(h.examplePay.calls).toHaveLength(0);
+  });
+
+  it("discards a reply if the release was replaced during the read", async () => {
+    const h = harness();
+    h.install(FIRST);
+    h.rebuild({
+      transports: [{
+        ...h.examplePay.transport,
+        read: async (request) => {
+          const answer = await h.examplePay.transport.read(request);
+          h.install(SECOND);
+          return answer;
+        },
+      }],
+    });
+    expect(await h.ask()).toMatchObject({ kind: "refused", code: "extension_unverifiable" });
+    expect(h.examplePay.calls).toHaveLength(1);
+  });
+
+  it("discards a reply when permission is withdrawn while the provider answers", async () => {
+    const h = harness();
+    h.install(FIRST);
+    h.rebuild({
+      accounts: {
+        connected: async () => ({ kind: "account", account: TEST_ACCOUNT }),
+        consents: async () => h.examplePay.calls.length === 0,
+      },
+    });
+    expect(await h.look()).toMatchObject({ kind: "refused", code: "account_not_consented" });
+    expect(h.examplePay.calls).toHaveLength(1);
+  });
+});
+
 describe("the lookup face", () => {
   it("is the catalogue's own read: the reference is its one input and the operation is the profile's", async () => {
     const h = harness();
@@ -467,7 +524,7 @@ describe("the lookup face", () => {
     expect(call.operation.operation).toBe(LOOKUP);
     expect(call.operation.profile).toBe("payment-lookup-v1");
     // Nothing was skipped on the way: both reads asked the account and its consent.
-    expect(h.asked).toEqual({ account: 2, consent: 2 });
+    expect(h.asked).toEqual({ account: 4, consent: 4 });
   });
 
   it("passes a named account through unchanged", async () => {
@@ -478,14 +535,14 @@ describe("the lookup face", () => {
       accounts: {
         connected: async (_providerId, connectionId) => {
           named.push(connectionId);
-          return { kind: "account", account: TEST_ACCOUNT };
+          return { kind: "account", account: { ...TEST_ACCOUNT, connectionId: connectionId ?? TEST_ACCOUNT.connectionId } };
         },
         consents: async () => true,
       },
     });
     expect((await h.look("AC-42", "conn-named")).kind).toBe("read");
     expect((await h.look("AC-42")).kind).toBe("read");
-    expect(named).toEqual(["conn-named", undefined]);
+    expect(named).toEqual(["conn-named", "conn-named", undefined, TEST_ACCOUNT.connectionId]);
   });
 
   it("serves a release that does not request the lookup with a refusal, before any account or provider", async () => {

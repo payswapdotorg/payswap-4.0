@@ -75,20 +75,28 @@ export interface PayswapInstalledAdapterAccountsDependencies {
 export interface PayswapInstalledAdapterAccounts {
   /** The account half the reader asks. */
   readonly accounts: PayswapInstalledAdapterReaderDependencies["accounts"];
+  readonly enabledOperations: (record: PayswapConnectionRecord) => string[];
   readonly connect: (input: {
     readonly providerId: string;
     readonly displayName?: string;
     readonly enabledOperations: readonly string[];
+    readonly expectedSequence?: number;
   }) => Promise<PayswapConnectResult>;
   readonly consent: (input: {
     readonly connectionId: string;
     readonly enabledOperations: readonly string[];
+    readonly expectedSequence?: number;
   }) => Promise<PayswapConnectResult>;
   readonly refreshEvidence: (record: PayswapConnectionRecord) => Promise<PayswapRefreshResult>;
 }
 
 type Running =
-  | { readonly kind: "compiled"; readonly adapter: PayswapCompiledAdapter }
+  | {
+      readonly kind: "compiled";
+      readonly adapter: PayswapCompiledAdapter;
+      readonly sequence: number;
+      readonly consentBarrier: number;
+    }
   | { readonly kind: "refused"; readonly code: PayswapAccountRefusalCode; readonly message: string };
 
 const refusedResult = (code: PayswapAccountRefusalCode, message: string): PayswapConnectResult => ({
@@ -150,7 +158,7 @@ export function createPayswapInstalledAdapterAccounts(
         message: `'${providerId}' is installed but cannot run on this host (${compiled.code}).`,
       };
     }
-    return { kind: "compiled", adapter: compiled.adapter };
+    return { kind: "compiled", adapter: compiled.adapter, sequence: resolved.sequence, consentBarrier: resolved.consentBarrier };
   }
 
   function serviceFor(adapter: PayswapCompiledAdapter): PayswapInstalledServiceAccounts | undefined {
@@ -171,15 +179,25 @@ export function createPayswapInstalledAdapterAccounts(
     }
   }
 
-  async function grant(
+  function activeGrant(connectionId: string, providerId: string, barrier: number) {
+    const current = consents.current(connectionId);
+    if (current.kind !== "consent" || current.consent.providerId !== providerId) return undefined;
+    return (current.consent.consentBarrier ?? 0) === barrier ? current.consent : undefined;
+  }
+
+  const stale = () => refusedResult("adapter_not_running", "The adapter changed. Review its current permissions again.");
+
+  function grant(
     adapter: PayswapCompiledAdapter,
     connectionId: string,
     operations: readonly PayswapAdapterConsentOperation[],
-  ): Promise<void> {
+    consentBarrier: number,
+  ): void {
     const result = consents.grant({
       connectionId,
       providerId: adapter.providerId,
       operations,
+      ...(consentBarrier > 0 ? { consentBarrier } : {}),
       policyDigest: adapter.policyDigest,
       policyRevision: adapter.release.policyRevision,
       grantedAt: now(),
@@ -192,6 +210,17 @@ export function createPayswapInstalledAdapterAccounts(
   }
 
   return {
+    enabledOperations(record) {
+      if (record.status !== "connected") return [];
+      const current = running(record.providerId);
+      if (current.kind !== "compiled") return [];
+      const decision = activeGrant(record.connectionId, record.providerId, current.consentBarrier);
+      if (!decision) return [];
+      return current.adapter.operations
+        .filter((operation) => coversPayswapAdapterConsent(decision, operation))
+        .map((operation) => operation.operation);
+    },
+
     accounts: {
       async connected(providerId, connectionId) {
         const records = await connectionStore.readAll();
@@ -211,16 +240,16 @@ export function createPayswapInstalledAdapterAccounts(
         return { kind: "account", account: { connectionId: only.connectionId, mode: only.mode } };
       },
       // A missing or tampered consent is no consent.
-      async consents({ account, adapter, operation }) {
-        const current = consents.current(account.connectionId);
-        if (current.kind !== "consent") return false;
-        return current.consent.providerId === adapter.providerId && coversPayswapAdapterConsent(current.consent, operation);
+      async consents({ account, adapter, operation, consentBarrier }) {
+        const decision = activeGrant(account.connectionId, adapter.providerId, consentBarrier);
+        return decision !== undefined && coversPayswapAdapterConsent(decision, operation);
       },
     },
 
     async connect(input) {
       const current = running(input.providerId);
       if (current.kind === "refused") return refusedResult(current.code, current.message);
+      if (input.expectedSequence !== undefined && input.expectedSequence !== current.sequence) return stale();
       const { adapter } = current;
       const service = serviceFor(adapter);
       if (service === undefined) {
@@ -255,14 +284,16 @@ export function createPayswapInstalledAdapterAccounts(
       if (verification.kind === "unavailable") {
         return refusedResult("read_back_unavailable", verification.detail);
       }
-      await grant(adapter, connectionId, selection.operations);
+      const latest = dependencies.installedReleases.resolve(adapter.providerId);
+      if (latest.kind !== "active" || latest.sequence !== current.sequence) return stale();
+      grant(adapter, connectionId, selection.operations, current.consentBarrier);
       await connectionStore.upsert(record);
       return { kind: "connected", connection: projectPayswapConnectionStatus(record) };
     },
 
     async consent(input) {
       const record = await connectionStore.find(input.connectionId);
-      if (record === null || record.status === "revoked") {
+      if (record === null || record.status !== "connected") {
         return refusedResult(
           "unknown_connection",
           `No PaySwap connection exists with id '${input.connectionId}'.`,
@@ -276,9 +307,10 @@ export function createPayswapInstalledAdapterAccounts(
       }
       const current = running(record.providerId);
       if (current.kind === "refused") return refusedResult(current.code, current.message);
+      if (input.expectedSequence !== undefined && input.expectedSequence !== current.sequence) return stale();
       const selection = selectPayswapAdapterConsent(current.adapter, input.enabledOperations);
       if (selection.kind === "refused") return refusedResult("validation_failed", selectionMessage(selection));
-      await grant(current.adapter, record.connectionId, selection.operations);
+      grant(current.adapter, record.connectionId, selection.operations, current.consentBarrier);
       return { kind: "connected", connection: projectPayswapConnectionStatus(record) };
     },
 

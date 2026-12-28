@@ -1,5 +1,7 @@
 # services-payswap
 
+Installed reads bind to one release sequence, one connected account and the requested payment reference. Check access again at dispatch and on return. A removal, revocation or policy revocation in the durable release log invalidates all earlier grants. Pause and resume preserve grants.
+
 ## P8.3 · Merchant installation
 
 Review through the installed-release verifier without appending an event.

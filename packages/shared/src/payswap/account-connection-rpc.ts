@@ -95,6 +95,7 @@ const connectRequest = z
     clientId: z.string().trim().min(1).max(200).optional(),
     mode: z.enum(["test", "live"]).optional(),
     enabledOperations: enabledOperations.optional(),
+    expectedSequence: z.number().int().positive().optional(),
   })
   .strict()
   .superRefine((request, context) => {
@@ -109,6 +110,9 @@ const connectRequest = z
         notEntitled("enabledOperations", "an installed adapter's account is connected for the operations the user enables");
       }
       return;
+    }
+    if (request.expectedSequence !== undefined) {
+      notEntitled("expectedSequence", "a built-in provider has no installed release");
     }
     if (request.operatorSecret === undefined) {
       notEntitled("operatorSecret", "a built-in provider's connection requires its secret");
@@ -143,6 +147,7 @@ export const payswapConnectionRpcRequestSchema = z.discriminatedUnion("op", [
       op: z.literal("consent"),
       connectionId: z.string().min(1),
       enabledOperations,
+      expectedSequence: z.number().int().positive().optional(),
     })
     .strict(),
 ]);
@@ -221,11 +226,16 @@ export interface PayswapConnectionRpcServiceFace {
     displayName?: string;
     /** P8.3：已安装 adapter 的账户许可 —— 恰为用户启用的操作。 */
     enabledOperations?: readonly string[];
+    expectedSequence?: number;
   }): Promise<PayswapConnectResult>;
   revoke(input: { connectionId: string }): Promise<PayswapRevokeResult>;
   refreshEvidence(input: { connectionId: string }): Promise<PayswapRefreshResult>;
   listConnections(): Promise<PayswapConnectionStatusProjection[]>;
-  consent(input: { connectionId: string; enabledOperations: readonly string[] }): Promise<PayswapConnectResult>;
+  consent(input: {
+    connectionId: string;
+    enabledOperations: readonly string[];
+    expectedSequence?: number;
+  }): Promise<PayswapConnectResult>;
 }
 
 export interface PayswapDesktopConnectionHostOptions {
@@ -306,6 +316,9 @@ export function createPayswapDesktopConnectionHost(
                 : {}),
               ...(request.data.clientId !== undefined ? { clientId: request.data.clientId } : {}),
               ...(request.data.mode !== undefined ? { mode: request.data.mode } : {}),
+              ...(request.data.expectedSequence !== undefined
+                ? { expectedSequence: request.data.expectedSequence }
+                : {}),
               ...(request.data.enabledOperations !== undefined
                 ? { enabledOperations: request.data.enabledOperations }
                 : {}),
@@ -326,6 +339,9 @@ export function createPayswapDesktopConnectionHost(
             result = await service.consent({
               connectionId: request.data.connectionId,
               enabledOperations: request.data.enabledOperations,
+              ...(request.data.expectedSequence !== undefined
+                ? { expectedSequence: request.data.expectedSequence }
+                : {}),
             });
             break;
         }

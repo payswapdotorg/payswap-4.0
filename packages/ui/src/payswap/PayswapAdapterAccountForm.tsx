@@ -22,6 +22,7 @@ import { useState } from "react";
 // 浏览器 chunk，与 PayswapConnectionsSection 同款纪律）。
 import type {
   PayswapConnectionRpcRequest,
+  PayswapConnectionStatusProjection,
   PayswapConnectionRpcResponse,
   PayswapInstalledAdapterRow,
 } from "@zcode/shared/payswap";
@@ -41,6 +42,7 @@ function operationLabel(format: BuilderText, operation: string): string {
 
 export function PayswapAdapterAccountForm({
   entry,
+  account,
   rpc,
   format,
   onResult,
@@ -48,6 +50,7 @@ export function PayswapAdapterAccountForm({
 }: {
   /** The installed adapter's row: its operations are what may be permitted. */
   entry: PayswapInstalledAdapterRow;
+  account?: PayswapConnectionStatusProjection;
   /** The connection channel — the one way an account is connected. */
   rpc: (request: PayswapConnectionRpcRequest) => Promise<PayswapConnectionRpcResponse>;
   format: BuilderText;
@@ -57,7 +60,9 @@ export function PayswapAdapterAccountForm({
 }) {
   const t: BuilderText = (key) => format("payswap.install." + key);
   const field: BuilderText = (key) => format("payswap.builder." + key);
-  const [enabled, setEnabled] = useState<readonly string[]>([]);
+  const [enabled, setEnabled] = useState<readonly string[]>(() =>
+    entry.operations.map((op) => op.operation).filter((name) => account?.adapterOperations?.includes(name)),
+  );
   const [busy, setBusy] = useState(false);
 
   function toggle(operation: string, checked: boolean) {
@@ -73,10 +78,16 @@ export function PayswapAdapterAccountForm({
     if (!request || busy) return;
     setBusy(true);
     try {
-      const response = await rpc({ ...request, enabledOperations: [...request.enabledOperations] });
+      const selection = { enabledOperations: [...request.enabledOperations], expectedSequence: entry.sequence };
+      const response = await rpc(
+        account
+          ? { op: "consent", connectionId: account.connectionId, ...selection }
+          : { ...request, ...selection },
+      );
       const result = response.ok ? response.result : null;
       const connected =
         response.ok &&
+        response.op === (account ? "consent" : "connect") &&
         typeof result === "object" &&
         result !== null &&
         (result as { kind?: unknown }).kind === "connected";
@@ -95,9 +106,9 @@ export function PayswapAdapterAccountForm({
       className="space-y-3 rounded-xl border border-border p-4 text-ui-base text-foreground"
     >
       <h4 className="font-medium">
-        {t("accountHeading")} · {entry.providerId} · {entry.version}
+        {account ? t("permissions") + " · " + account.displayName : t("accountHeading")} · {entry.providerId} · {entry.version}
       </h4>
-      <p className="text-ui-sm text-foreground-subtle">{t("accountHint")}</p>
+      <p className="text-ui-sm text-foreground-subtle">{t(account ? "permissionsHint" : "accountHint")}</p>
       <ul className="space-y-3">
         {entry.operations.map((operation) => (
           <li key={operation.operation} className="space-y-1" data-testid="adapter-account-operation-row">
@@ -128,7 +139,7 @@ export function PayswapAdapterAccountForm({
           disabled={busy || enabled.length === 0}
           onClick={() => void connect()}
         >
-          {t(busy ? "accountConnecting" : "accountConnect")}
+          {t(busy ? "working" : account ? "savePermissions" : "accountConnect")}
         </Button>
         <Button type="button" variant="outline" data-testid="adapter-account-cancel" disabled={busy} onClick={onCancel}>
           {t("cancel")}

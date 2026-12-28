@@ -5,6 +5,7 @@ import type {
   PayswapAdapterResponse,
   PayswapAdapterRpc,
   PayswapInstalledAdapterRow,
+  PayswapConnectionStatusProjection,
 } from "@zcode/shared/payswap";
 import { Button } from "@/components/ui/button.js";
 import type { BuilderText } from "./AdapterDefinitionForm.js";
@@ -54,15 +55,15 @@ function actions(entry: PayswapInstalledAdapterRow): PayswapAdapterAction[] {
 export function PayswapAdapterInstaller({
   rpc,
   format,
-  connectedProviderIds,
+  accounts = [],
+  onChanged,
   onConnectAccount,
 }: {
   rpc: PayswapAdapterRpc;
   format: BuilderText;
-  /** Providers with a connected account. Only the connection list says so — never the installation. */
-  connectedProviderIds?: readonly string[];
-  /** Asks the section that owns the connection channel to connect an account to a running adapter. */
-  onConnectAccount?: (entry: PayswapInstalledAdapterRow) => void;
+  accounts?: readonly PayswapConnectionStatusProjection[];
+  onChanged?: () => Promise<void>;
+  onConnectAccount?: (entry: PayswapInstalledAdapterRow, account?: PayswapConnectionStatusProjection) => void;
 }) {
   const t: BuilderText = (key) => format("payswap.install." + key);
   const picker = useRef<HTMLInputElement>(null);
@@ -124,7 +125,10 @@ export function PayswapAdapterInstaller({
       }
       active.current = null;
       if (result.kind === "refused") setError(hint(result.code));
-      if (result.kind === "changed") setNotice(success);
+      if (result.kind === "changed") {
+        setNotice(success);
+        await onChanged?.();
+      }
       if (result.kind === "cancelled") setNotice("cancelled");
       const list = result.kind === "list" ? result : await rpc({ op: "list" });
       if (run !== generation.current) return;
@@ -255,7 +259,9 @@ export function PayswapAdapterInstaller({
               </div>
               <p className="text-ui-sm text-foreground-subtle">
                 {entry.simulated ? t("simulation") : t("sandbox")} ·{" "}
-                {connectedProviderIds?.includes(entry.providerId) ? t("accountConnected") : t("separate")}
+                {accounts.some((a) => a.providerId === entry.providerId && a.adapterOperations?.length)
+                  ? t("accountConnected")
+                  : accounts.some((a) => a.providerId === entry.providerId) ? t("inactive") : t("separate")}
               </p>
               {confirm?.entry.providerId === entry.providerId ? (
                 <div className="space-y-2">
@@ -279,7 +285,7 @@ export function PayswapAdapterInstaller({
                   {onConnectAccount &&
                     entry.state === "active" &&
                     entry.operations.length > 0 &&
-                    !connectedProviderIds?.includes(entry.providerId) && (
+                    !accounts.some((a) => a.providerId === entry.providerId) && (
                       <Button
                         type="button"
                         data-testid="adapter-action-connect"
@@ -289,6 +295,19 @@ export function PayswapAdapterInstaller({
                         {t("accountConnect")}
                       </Button>
                     )}
+                  {onConnectAccount && entry.state === "active" && entry.operations.length > 0 &&
+                    accounts.filter((a) => a.providerId === entry.providerId).map((account) => (
+                      <Button
+                        key={account.connectionId}
+                        type="button"
+                        variant="outline"
+                        data-testid="adapter-action-permissions"
+                        disabled={busy || !!confirm}
+                        onClick={() => onConnectAccount(entry, account)}
+                      >
+                        {t("permissions")} · {account.displayName}
+                      </Button>
+                    ))}
                   {actions(entry).map((action) => (
                     <Button
                       key={action}

@@ -304,6 +304,7 @@ describe("connecting an account to an installed adapter", () => {
         providerId: PROVIDER,
         mode: "test",
         displayName: "example-labs 1.0.0 (test)",
+        adapterOperations: [LOOKUP],
         status: "connected",
       },
     ]);
@@ -452,7 +453,48 @@ describe("consent is per operation and bound to the account", () => {
   });
 });
 
+describe("the permission review belongs to one installed release", () => {
+  it("rejects both a stale connection form and a stale change of permissions", async () => {
+    const h = harness();
+    h.install(SECOND);
+    const id = await h.connect([LOOKUP]);
+    const reviewed = h.runtime.installedReleases.resolve(PROVIDER);
+    if (reviewed.kind !== "active") throw new Error("expected a running adapter");
+    const selection = { enabledOperations: [LOOKUP], expectedSequence: reviewed.sequence };
+    h.runtime.installedReleases.remove(PROVIDER);
+    h.install(SECOND);
+    expect(codeOf(await h.accountService.connect({ providerId: PROVIDER, ...selection }))).toBe("adapter_not_running");
+    expect(codeOf(await h.accountService.consent({ connectionId: id, ...selection }))).toBe("adapter_not_running");
+    expect(h.consentRows()).toBe(1);
+    expect(await h.connections()).toHaveLength(1);
+    expect(await h.ask()).toMatchObject({ kind: "refused", code: "account_not_consented" });
+    expect(h.examplePay.calls).toHaveLength(0);
+  });
+});
+
 describe("nothing lives only in memory", () => {
+  it.each(["remove", "revoke"] as const)("requires a new grant after %s and reinstall", async (action) => {
+    const h = harness();
+    // Revocation bars the same revision, so use the next narrower release for that case.
+    h.install(action === "revoke" ? FIRST : SECOND);
+    const id = await h.connect([LOOKUP]);
+    expect((await h.ask()).kind).toBe("read");
+    expect(h.runtime.installedReleases[action](PROVIDER).kind).toBe("changed");
+    h.restart();
+    h.install(SECOND);
+    expect(await h.ask()).toMatchObject({ kind: "refused", code: "account_not_consented" });
+    expect(h.examplePay.calls).toHaveLength(1);
+    expect(await h.connections()).toMatchObject([{ connectionId: id, adapterOperations: [] }]);
+    expect((await h.accountService.consent({ connectionId: id, enabledOperations: [LOOKUP] })).kind).toBe("connected");
+    h.restart();
+    expect(await h.connections()).toMatchObject([{ connectionId: id, adapterOperations: [LOOKUP] }]);
+    expect((await h.ask()).kind).toBe("read");
+    h.runtime.installedReleases.remove(PROVIDER);
+    h.install(SECOND);
+    expect(await h.ask()).toMatchObject({ kind: "refused", code: "account_not_consented" });
+    expect(h.examplePay.calls).toHaveLength(2);
+  });
+
   it("the account and its consent survive a restart", async () => {
     const h = harness();
     h.install(FIRST);
@@ -616,17 +658,19 @@ describe("the Settings channel", () => {
     expect(
       await host.handleConnectionRequest({
         ipcEvent: trustedEvent(),
-        payload: { op: "connect", providerId: PROVIDER, enabledOperations: [LOOKUP] },
+        payload: { op: "connect", providerId: PROVIDER, enabledOperations: [LOOKUP], expectedSequence: 7 },
       }),
     ).toEqual({ ok: true, op: "connect", result: { kind: "connected", connection: PROJECTION } });
-    expect(calls[0]).toEqual(["connect", { providerId: PROVIDER, enabledOperations: [LOOKUP] }]);
+    expect(calls[0]).toEqual(["connect", { providerId: PROVIDER, enabledOperations: [LOOKUP], expectedSequence: 7 }]);
     expect(
       await host.handleConnectionRequest({
         ipcEvent: trustedEvent(),
-        payload: { op: "consent", connectionId: "conn_1", enabledOperations: [LOOKUP, COLLECTION] },
+        payload: { op: "consent", connectionId: "conn_1", enabledOperations: [LOOKUP, COLLECTION], expectedSequence: 9 },
       }),
     ).toEqual({ ok: true, op: "consent", result: { kind: "connected", connection: PROJECTION } });
-    expect(calls[1]).toEqual(["consent", { connectionId: "conn_1", enabledOperations: [LOOKUP, COLLECTION] }]);
+    expect(calls[1]).toEqual([
+      "consent", { connectionId: "conn_1", enabledOperations: [LOOKUP, COLLECTION], expectedSequence: 9 },
+    ]);
   });
 
   it("refuses an incomplete, mixed or unknown request before the service is asked", async () => {

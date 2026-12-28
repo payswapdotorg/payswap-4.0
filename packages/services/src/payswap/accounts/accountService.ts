@@ -50,7 +50,6 @@ import {
   type PayswapAccountReadBackOutcome,
   type PayswapAccountReadBackPort,
   type PayswapAccountRefusal,
-  type PayswapClientCredentialsAuthSpec,
   type PayswapAccountOverviewDetail,
   type PayswapReadonlyCategoryResult,
   type PayswapAuthSpec,
@@ -217,11 +216,13 @@ export interface PayswapAccountService {
     displayName?: string;
     /** P8.3：已安装 adapter 的账户许可 —— 恰为用户启用的操作（命名空间 provider 必填）。 */
     enabledOperations?: readonly string[];
+    expectedSequence?: number;
   }): Promise<PayswapConnectResult>;
   /** P8.3：更新一个已连接账户对一个已安装 adapter 的许可（以最新的决定为准）。 */
   consent(input: {
     connectionId: string;
     enabledOperations: readonly string[];
+    expectedSequence?: number;
   }): Promise<PayswapConnectResult>;
   /** 撤销连接（delete-local-only；幂等，补清残留秘密）。 */
   revoke(input: { connectionId: string }): Promise<PayswapRevokeResult>;
@@ -318,6 +319,7 @@ export function createPayswapAccountService(
     providerId: string;
     displayName?: string;
     enabledOperations?: readonly string[];
+    expectedSequence?: number;
   }): Promise<PayswapConnectResult> =>
     installedAccounts === undefined
       ? Promise.resolve(
@@ -327,6 +329,7 @@ export function createPayswapAccountService(
           providerId: input.providerId,
           ...(input.displayName !== undefined ? { displayName: input.displayName } : {}),
           enabledOperations: input.enabledOperations ?? [],
+          ...(input.expectedSequence !== undefined ? { expectedSequence: input.expectedSequence } : {}),
         });
   const refreshInstalledAdapter = (record: PayswapConnectionRecord): Promise<PayswapRefreshResult> =>
     installedAccounts === undefined
@@ -393,7 +396,11 @@ export function createPayswapAccountService(
 
     async listConnections() {
       const records = await connectionStore.readAll();
-      return records.map(projectPayswapConnectionStatus);
+      return records.map((record) => {
+        const row = projectPayswapConnectionStatus(record);
+        if (!isPayswapExtensionProviderId(record.providerId) || record.status !== "connected") return row;
+        return { ...row, adapterOperations: installedAccounts?.enabledOperations(record) ?? [] };
+      });
     },
 
     // P8.3：已安装 adapter 的许可更新 —— 未装配该路径 = 未知连接（永不猜一个内置连接）。

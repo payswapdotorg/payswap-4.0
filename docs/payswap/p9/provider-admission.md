@@ -1,5 +1,9 @@
 # Adding a payment provider safely
 
+A payment lookup must return the exact reference the merchant asked for. Recheck access before contacting the provider and before displaying its answer. A change to the installed release during the request cancels the lookup.
+
+Removing or revoking an adapter ends its permissions, even after a restart and reinstall of the same version. The merchant can keep the account record and explicitly grant access again in Settings. Pausing only suspends access until resume.
+
 Implementation specification for the [canonical P9 scope](../p0/10-roadmap.md#p9--wider-payment-network-corridor-coverage-and-launch-readiness). Read the [plugin contract](../p0/05-provider-plugin-contract.md), [security addendum](../p0/11-architecture-addendum.md) and [Windows payment procedure](../p8/windows-payment-journeys.md) first. This design extends the existing capability authority. It grants no access by itself.
 
 ## Customer experience

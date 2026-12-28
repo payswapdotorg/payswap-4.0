@@ -97,7 +97,13 @@ export type PayswapLifecycleResult =
   | { readonly kind: "refused"; readonly issues: readonly PayswapInstalledReleaseIssue[] };
 
 export type PayswapResolveResult =
-  | { readonly kind: "active"; readonly release: PayswapResolvedRelease }
+  | {
+      readonly kind: "active";
+      readonly release: PayswapResolvedRelease;
+      readonly sequence: number;
+      /** Latest event that ended grants, independent of version and wall clock. */
+      readonly consentBarrier: number;
+    }
   | {
       readonly kind: "inactive";
       readonly state: PayswapInstalledReleaseState;
@@ -454,7 +460,17 @@ export function createPayswapInstalledReleaseStore(
       const bundle = latestInstallBundle(read.events);
       if (bundle === null) return { kind: "inactive", state: current, issues: STORE_TAMPERED.issues };
       const verification = verify(bundle);
-      if (verification.kind === "resolved") return { kind: "active", release: verification.release };
+      if (verification.kind === "resolved") {
+        const barrier = read.events.findLast(
+          ({ event }) => event === "remove" || event === "revoke" || event === "policy-revoked",
+        );
+        return {
+          kind: "active",
+          release: verification.release,
+          sequence: read.events.at(-1)!.seq,
+          consentBarrier: barrier?.seq ?? 0,
+        };
+      }
       if (verification.kind === "revoked") {
         // 存的是批准 bundle，现行策略却已是撤销：与 revoked 同一条拒绝。
         return { kind: "inactive", state: current, issues: [issue("release_revoked", "", "the provider's release was revoked")] };

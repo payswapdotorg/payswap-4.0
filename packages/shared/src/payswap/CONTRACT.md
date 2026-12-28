@@ -1,5 +1,9 @@
 # shared-payswap
 
+Settings includes the reviewed release sequence in custom connect and consent requests. The host refuses a stale review before granting any operation. Built-in connections reject the sequence field.
+
+An installed adapter grant may record the release log sequence of the latest removal or revocation. A legacy grant predates any such event. Connection projections may carry the currently usable operation identifiers of a custom adapter. An empty list indicates inactive access.
+
 ## P8.3 · Review and install in Settings
 
 One desktop-only request surface accepts a signed bundle for review, returns a

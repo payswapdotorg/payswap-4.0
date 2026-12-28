@@ -415,6 +415,10 @@ describe("P8.3 已安装 adapter 的账户许可请求 —— 恰为所选、无
       tone: "positive",
       i18nKey: "payswap.connections.result.connected",
     });
+    expect(presentPayswapConnectResponse({ ok: true, op: "consent", result: { kind: "connected", connection } })).toMatchObject({
+      tone: "positive",
+      i18nKey: "payswap.install.permissionsSaved",
+    });
     const stopped = presentPayswapConnectResponse(
       refusalResponse("adapter_not_running"),
     );

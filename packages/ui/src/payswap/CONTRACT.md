@@ -1,5 +1,7 @@
 # ui-payswap
 
+Settings distinguishes retained accounts with inactive access from usable connections. Merchants can review and change permissions for an installed adapter. Only current grants may start selected. A reinstall after removal requires a new choice.
+
 ## P8.3 · Reviewed adapters
 
 Keep signed package review separate from the volatile editor. The merchant
@@ -19,8 +21,10 @@ names, never a secret, a client id or a mode. The answer goes through the one
 presentation law, so a refusal keeps its code — `adapter_not_running` says so
 and is never shown as connected — and only the service's own `connected`
 closes the form. Which adapters have an account is read from the connection
-list alone. Changing the permission of an account that is already connected
-has no control yet.
+list alone. Manage permissions opens the same review for the selected account.
+Only currently permitted operations start checked. Saving replaces that account's
+selection. Both actions carry the reviewed release sequence and a changed
+release requires another review.
 
 ## P8.3 · Offline provider authoring in Payment connections
 
