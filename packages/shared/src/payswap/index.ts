@@ -117,3 +117,7 @@ export * from "./provider-profiles.js";
 // 信任只来自宿主供给的 release 信任锚，空集拒绝一切 bundle。
 export * from "./release-policy-document.js";
 export * from "./release-policy.js";
+export * from "./adapter-install.js";
+// P8.3（用户适配器工作流）：编译器 —— 一个已验证的 release 按宿主目录编译成执行可用的形状。
+// Settings 的评审投影与执行用同一函数；可达性（service / destinations / simulated）只来自宿主目录。
+export * from "./adapter-compile.js";

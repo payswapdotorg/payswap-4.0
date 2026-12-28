@@ -129,6 +129,8 @@ declare global {
       payswapConnectionRpc?(
         request: import("@zcode/shared/payswap").PayswapConnectionRpcRequest,
       ): Promise<import("@zcode/shared/payswap").PayswapConnectionRpcResponse>;
+      /** Signed adapter review is independent of account permissions. */
+      payswapAdapterRpc?: import("@zcode/shared/payswap").PayswapAdapterRpc;
       /** 释放当前窗口里的远程 session */
       disposeRemoteSession(sessionId: string): Promise<void>;
       /** 检查本机 Docker daemon 是否可用 */

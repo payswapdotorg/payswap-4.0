@@ -1,5 +1,31 @@
 # services-payswap
 
+## P8.3 · Merchant installation
+
+Review through the installed-release verifier without appending an event.
+Pin service and destinations by provider and binding digest in the host. Keep
+the original bytes privately for five minutes at most per review. Consume
+the review once, check the provider event sequence, and reverify against the
+same durable store immediately before installation. Re-read state after restart.
+Management can narrow authority without a new package. A new revision needs
+a fresh review. No credentials, payment calls or second installation ledger.
+
+## P8.3 · Reads through an installed release
+
+`createPayswapInstalledAdapterReader` serves one read through an installed
+release. Resolve the release from the durable store and verify it again on
+every call before anything else; absent, paused, revoked, removed and no
+longer verifiable are typed refusals. Ask three decisions separately and infer
+none from another: the installed release, an account connected to that
+provider, and that account's consent to this operation for this exact release.
+Refuse an operation or input the release does not request. Choose the
+transport by the compiled service and profile, matching the simulated mark;
+the host assembles it and nothing executable comes from the release. Return
+only the requested output fields. Never run a write through a read. Run a
+sandbox release only against a test account. Say when a result is simulated.
+No refusal reaches an account or a transport. Never throw; a transport that
+throws is `provider_read_failed`. Secrets stay with the transport.
+
 PaySwap P2.2 的账户服务模块（deliverable 06 §2.2「PSP account & credential
 management」；deliverable 05 §5 认证面的 host-service 半）。法则（schema/模板/
 投影/authSpec/typed refusal）住 `@zcode/shared/payswap` 的 `account-connection.ts`

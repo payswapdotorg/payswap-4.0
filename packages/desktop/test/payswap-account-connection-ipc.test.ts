@@ -26,6 +26,9 @@ import { join } from "node:path";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import type { IpcMain, IpcMainInvokeEvent } from "electron";
 import { setDataBaseDir } from "@zcode/services/node";
+import { PAYSWAP_ADAPTER_INSTALL_CHANNEL } from "@zcode/shared/payswap";
+import { EventEmitter } from "node:events";
+import { createPayswapReleaseFixture, sha256Hex } from "../../services/test/helpers/payswapReleaseFixture.js";
 import type { ApiClient, ApiRequestInit } from "@zcode/shared";
 import type {
   PayswapConnectionRpcResponse,
@@ -219,6 +222,72 @@ async function assembleConnections(
 }
 
 describe("payswap desktop connections installation (ADR-P2-2 Decision 4, slice 7) — the full chain", () => {
+  it("installs using host trust only and discards a review when the Settings window navigates", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "payswap-install-ipc-"));
+    createdDirs.push(dir);
+    setDataBaseDir(dir);
+    const fixture = createPayswapReleaseFixture();
+    const bytes = fixture.bundle({ policyOverrides: {
+      issuedAt: new Date(Date.now()-60000).toISOString(),
+      expiresAt: new Date(Date.now()+3600000).toISOString(),
+    } });
+    const ipcMain = fakeIpcMain();
+    const options = { getMainWindowFrameUrl: () => TRUSTED_URL, ipcMain };
+    const adapterCatalogue = {
+      trustAnchors: [fixture.anchor],
+      bindings: [{ providerId: "example-labs.example-pay", bindingDigest: sha256Hex(fixture.binding),
+        service: "Example Pay", domains: [], destinations: ["Local test profile"], simulated: true }],
+    };
+    const event = mainFrameEvent(TRUSTED_URL);
+    const sender = Object.assign(new EventEmitter(), event.sender);
+    const call = (payload: unknown) => ipcMain.handlers.get(PAYSWAP_ADAPTER_INSTALL_CHANNEL)?.(
+      { ...event, sender } as IpcMainInvokeEvent, payload,
+    ) as Promise<import("@zcode/shared/payswap").PayswapAdapterResponse>;
+    const start = (withTrust: boolean) => installDesktopPayswapConnections({
+      ...options, ...(withTrust ? { adapterCatalogue } : {}),
+    });
+    const shutdown = (instance: ReturnType<typeof start>) => {
+      instance.registration.unregister();
+      instance.runtime.dispose();
+    };
+    let instance = start(false);
+    try {
+      expect(await call({ op:"review",bytes })).toMatchObject({kind:"refused",code:"release_key_unknown"});
+      shutdown(instance);
+      instance = start(true);
+      const first = await call({ op:"review",bytes });
+      if (first.kind !== "review") throw Error(JSON.stringify(first));
+      sender.emit("did-start-navigation");
+      expect(await call({op:"install",reviewId:first.reviewId})).toMatchObject({kind:"refused"});
+      const second = await call({op:"review",bytes});
+      if(second.kind !== "review") throw Error(JSON.stringify(second));
+      expect(await call({op:"install",reviewId:second.reviewId})).toEqual({kind:"changed"});
+      shutdown(instance);
+      instance = start(true);
+      expect(await call({ op:"list" })).toMatchObject({kind:"list",entries:[{state:"active",version:"1.0.0"}]});
+    } finally {
+      shutdown(instance);
+    }
+  });
+
+  it("restricts installation to the main Settings frame and rejects unsigned drafts", async () => {
+    const { installation, ipcMain } = await assembleConnections();
+    const rpc = ipcMain.handlers.get(PAYSWAP_ADAPTER_INSTALL_CHANNEL);
+    if (!rpc) throw new Error("Adapter channel is missing");
+    try {
+      for (const event of [subFrameEvent(TRUSTED_URL), mainFrameEvent("https://other.invalid/"), mainFrameEvent("http://localhost:5173/guest.html")]) {
+        expect(await rpc(event, { op: "list" })).toEqual({ kind: "refused", code: "unauthorized_origin" });
+      }
+      const invokeAdapter = (request: unknown) => rpc(mainFrameEvent(TRUSTED_URL), request);
+      expect(await invokeAdapter({ op: "review", bytes: new TextEncoder().encode("{}") })).toMatchObject({ kind: "refused" });
+      expect(await invokeAdapter({ op: "list" })).toEqual({ kind: "list", entries: [] });
+    } finally {
+      installation.registration.unregister();
+      installation.runtime.dispose();
+    }
+    expect(ipcMain.handlers.has(PAYSWAP_ADAPTER_INSTALL_CHANNEL)).toBe(false);
+  });
+
   it("connect over the channel lands at-rest ciphertext and lists the projection (zero transport calls)", async () => {
     const { installation, ipcMain, dir, apiClient } = await assembleConnections();
     const connected = await invoke(ipcMain, mainFrameEvent(TRUSTED_URL), {

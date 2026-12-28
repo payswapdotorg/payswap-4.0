@@ -1,0 +1,110 @@
+/** Renderer-safe unsigned drafts. Nothing here resolves accounts or dispatches operations. */
+import {
+  parsePayswapProviderDefinition,
+  type PayswapProviderDefinition,
+} from "./provider-definition.js";
+import {
+  checkPayswapDefinitionProfiles,
+  projectPayswapProfileFields,
+  type PayswapProfileRequest,
+} from "./provider-profiles.js";
+
+export { PAYSWAP_PROVIDER_DEFINITION_LIMITS } from "./provider-definition.js";
+export type {
+  PayswapProviderDefinition,
+  PayswapProviderDefinitionOperation,
+} from "./provider-definition.js";
+export { PAYSWAP_PROVIDER_PROFILES } from "./provider-profiles.js";
+export type { PayswapProviderProfile } from "./provider-profiles.js";
+
+/** The two explicitly chosen requests must never grow when the host adds a profile. */
+export function examplePayDefinition(): PayswapProviderDefinition {
+  return {
+    schemaVersion: 1,
+    publisher: "example-labs",
+    providerId: "example-labs.example-pay",
+    version: "1.0.0",
+    requestedOperations: [
+      {
+        operation: "payment_objects.read",
+        environment: "sandbox",
+        profile: "payment-lookup-v1",
+        inputFields: ["paymentReference"],
+        outputFields: ["reference", "amountMinor", "currency", "status"],
+      },
+      {
+        operation: "collections.create",
+        environment: "sandbox",
+        profile: "hosted-collection-v1",
+        inputFields: ["amountMinor", "currency", "payerContactRef"],
+        outputFields: ["reference", "status", "checkoutActionUrl"],
+      },
+    ],
+  };
+}
+
+export function encodeProviderDraft(definition: PayswapProviderDefinition): Uint8Array {
+  return new TextEncoder().encode(JSON.stringify(definition, null, 2) + "\n");
+}
+
+export function inspectProviderDraft(bytes: Uint8Array) {
+  const parsed = parsePayswapProviderDefinition(bytes);
+  if (parsed.kind === "invalid") {
+    const { code, path } = parsed.issues[0] ?? { code: "definition_invalid_input", path: "" };
+    // Even a syntax error can carry arbitrary object keys in its location.
+    // Keep indices for corrections, but only echo names defined by our schema.
+    const known =
+      /^(schemaVersion|publisher|providerId|version|requestedOperations|operation|environment|profile|inputFields|outputFields)(\[\d+\])*$/;
+    const location = path.split(".").every((part) => known.test(part)) ? path : "";
+    return { kind: "invalid", issue: { code, path: location } } as const;
+  }
+  const { definition } = parsed;
+  const result = checkPayswapDefinitionProfiles(definition);
+  if (result.kind === "compatible") {
+    return { kind: "ready", definition, requests: result.requests } as const;
+  }
+  // Review-only export is reserved for a new profile, never a broken known mapping.
+  const issue = result.issues.find((item) => item.code !== "profile_unknown");
+  if (issue) return { kind: "incompatible", issue } as const;
+  return { kind: "review", definition, missing: result.issues.map((item) => item.path) } as const;
+}
+
+type Ready = Extract<ReturnType<typeof inspectProviderDraft>, { kind: "ready" }>;
+type ExampleFields = Readonly<Record<string, string | null>>;
+export interface ProviderDraftExample {
+  operation: PayswapProfileRequest["operation"];
+  inputs: ExampleFields;
+  outputs: ExampleFields;
+}
+
+function projectExample(request: PayswapProfileRequest, side: "inputs" | "outputs") {
+  const { profile } = request;
+  const result = projectPayswapProfileFields({
+    profile,
+    side,
+    selectedFields: side === "inputs" ? request.inputFields : request.outputFields,
+    values: profile.example[side],
+  });
+  if (result.kind === "refused") return result;
+  // A null value tells the presentation layer to render its localized protected-action label.
+  const fields: Record<string, string | null> = {};
+  for (const field of profile[side]) {
+    const value = result.fields[field.name];
+    if (value !== undefined && Object.hasOwn(result.fields, field.name)) {
+      fields[field.name] = field.kind === "httpsUrl" ? null : value;
+    }
+  }
+  return { kind: "projected", fields } as const;
+}
+
+export function previewProviderDraft(draft: Ready) {
+  const examples: ProviderDraftExample[] = [];
+  for (const request of draft.requests) {
+    const inputs = projectExample(request, "inputs");
+    if (inputs.kind === "refused") return inputs;
+    const outputs = projectExample(request, "outputs");
+    if (outputs.kind === "refused") return outputs;
+    examples.push({ operation: request.operation, inputs: inputs.fields, outputs: outputs.fields });
+  }
+  return { kind: "preview", examples } as const;
+}

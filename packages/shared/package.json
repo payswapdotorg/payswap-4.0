@@ -13,6 +13,7 @@
     "./payswap": "./src/payswap/index.ts",
     "./payswap-approval-card": "./src/payswap/approval-card.ts",
     "./payswap-customer-action-desktop": "./src/payswap/customer-action-desktop.ts",
+    "./payswap-provider-draft": "./src/payswap/provider-draft.ts",
     "./payswap-workspace-overview": "./src/payswap/workspace-overview.ts",
     "./payswap-control-surface": "./src/payswap/control-surface.ts",
     "./runtime-tool-runtime": "./src/runtime-tool-runtime.ts",
