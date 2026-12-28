@@ -10,6 +10,11 @@ same durable store immediately before installation. Re-read state after restart.
 Management can narrow authority without a new package. A new revision needs
 a fresh review. No credentials, payment calls or second installation ledger.
 
+The list answers each installed release with its compiled operations, the same
+projection its review showed, and none for a release that no longer compiles
+here. The row carries nothing of the policy, the key or the binding beyond
+that projection.
+
 ## P8.3 · Reads through an installed release
 
 `createPayswapInstalledAdapterReader` serves one read through an installed

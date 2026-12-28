@@ -10,6 +10,17 @@ export interface PayswapAdapterDestination {
   readonly simulated: boolean;
 }
 
+/**
+ * One operation as the compile projects it. The review shows it and the installed row
+ * carries it again, so the account permission is chosen from exactly what can run.
+ */
+export interface PayswapAdapterOperationProjection {
+  operation: string;
+  profile: string;
+  inputs: readonly string[];
+  outputs: readonly string[];
+}
+
 export interface PayswapAdapterReview extends PayswapAdapterDestination {
   publisher: string;
   version: string;
@@ -20,12 +31,7 @@ export interface PayswapAdapterReview extends PayswapAdapterDestination {
   regions: readonly string[];
   scopes: readonly string[];
   maxAmountMinor: string | null;
-  operations: readonly {
-    operation: string;
-    profile: string;
-    inputs: readonly string[];
-    outputs: readonly string[];
-  }[];
+  operations: readonly PayswapAdapterOperationProjection[];
 }
 
 export interface PayswapInstalledAdapterRow {
@@ -35,6 +41,8 @@ export interface PayswapInstalledAdapterRow {
   sequence: number;
   state: "active" | "paused" | "revoked" | "unavailable";
   simulated: boolean;
+  /** The compile of the installed release, as its review showed it. Empty when it does not compile here. */
+  operations: readonly PayswapAdapterOperationProjection[];
 }
 
 export type PayswapAdapterAction = "pause" | "resume" | "revoke" | "remove";

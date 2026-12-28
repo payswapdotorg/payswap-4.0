@@ -131,6 +131,8 @@ export function createPayswapAdapterInstaller({
         sequence: info.sequence,
         simulated: details?.simulated ?? false,
         state: state.kind === "active" && !details ? "unavailable" : state.kind,
+        // The same projection the review showed: the account permission is chosen from what can run.
+        operations: details?.operations ?? [],
       });
     }
     return { kind: "list", entries };

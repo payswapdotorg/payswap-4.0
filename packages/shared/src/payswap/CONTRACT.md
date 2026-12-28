@@ -9,6 +9,12 @@ operations and projected fields, host-pinned service identity and destinations,
 limits, regions, expiry and the prior version. Never expose binding bytes,
 signing material, account data or links. Installation grants no account access.
 
+An installed row carries the compile's own operations again — the operation,
+its profile and the exact fields it sends and receives — field for field as its
+review showed them, so that the account permission is chosen from what can run
+and never from a caller's claim. A release that no longer compiles here is
+listed with none.
+
 ## P8.3 · Browser-safe offline draft checks
 
 `@zcode/shared/payswap-provider-draft` exposes only the pure definition,
