@@ -495,8 +495,30 @@ describe("a merchant checking a specific payment", () => {
         },
       }],
     });
-    expect(await h.ask()).toMatchObject({ kind: "refused", code: "extension_unverifiable" });
+    expect(await h.ask()).toMatchObject({ kind: "refused", code: "extension_changed" });
     expect(h.examplePay.calls).toHaveLength(1);
+  });
+
+  it("says the adapter changed — not that it stopped, not that it fails to verify — when it was paused and resumed during the read", async () => {
+    const h = harness();
+    h.install(FIRST);
+    let interfered = false;
+    h.rebuild({
+      transports: [{
+        ...h.examplePay.transport,
+        read: async (request) => {
+          const answer = await h.examplePay.transport.read(request);
+          if (interfered) return answer;
+          interfered = true;
+          expect(h.releases.pause(PROVIDER).kind).toBe("changed");
+          expect(h.releases.resume(PROVIDER).kind).toBe("changed");
+          return answer;
+        },
+      }],
+    });
+    expect(await h.ask()).toMatchObject({ kind: "refused", code: "extension_changed" });
+    // It is installed and verifiable throughout: the next read answers.
+    expect((await h.ask()).kind).toBe("read");
   });
 
   it("discards a reply when permission is withdrawn while the provider answers", async () => {
@@ -593,6 +615,10 @@ describe("the wire law of a read", () => {
       expect(PAYSWAP_INSTALLED_READ_REFUSAL_MESSAGES[code], code).toMatch(/^[A-Z].+\.$/);
     }
     expect(Object.keys(PAYSWAP_INSTALLED_READ_REFUSAL_MESSAGES)).toHaveLength(PAYSWAP_INSTALLED_READ_REFUSAL_CODES.length);
+    // A changed adapter asks again; one that no longer verifies asks for a reinstall. Never swapped.
+    expect(PAYSWAP_INSTALLED_READ_REFUSAL_MESSAGES.extension_changed).toMatch(/[Aa]sk again\.$/);
+    expect(PAYSWAP_INSTALLED_READ_REFUSAL_MESSAGES.extension_changed).not.toMatch(/reinstall/i);
+    expect(PAYSWAP_INSTALLED_READ_REFUSAL_MESSAGES.extension_unverifiable).toMatch(/reinstall/i);
   });
 
   it("fixes the lookup to one row of the catalogue: its profile, its operation and its one input", () => {

@@ -24,6 +24,11 @@
  * 6. **Honest about simulation.** A simulated result says so.
  * 7. **No secrets, no throws.** The transport holds the account; this module holds
  *    its id. A transport that throws is `provider_read_failed`.
+ * 8. **The answer is about what was asked, and still allowed.** A reply is returned
+ *    only if its reference is the one asked for, and only if the release, the account
+ *    and the account's permission are unchanged at dispatch and on return. A release
+ *    that changed while the request ran is `extension_changed` — it verifies, and
+ *    nothing is wrong with it; a reply about another payment is `result_not_permitted`.
  */
 
 import {
@@ -220,7 +225,7 @@ export function createPayswapInstalledAdapterReader(
       }
       return current.sequence === sequence
         ? undefined
-        : refused("extension_unverifiable", "The adapter changed during this request. Try again.");
+        : refused("extension_changed", "The adapter changed during this request.");
     }
     const requestedAccount = input.connectionId;
     const resolvedAccount = await dependencies.accounts.connected(adapter.providerId, requestedAccount);

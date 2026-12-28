@@ -201,12 +201,13 @@ An installed release is a record. Before it can do anything the host compiles it
 |---|---|
 | `extension_absent`, `extension_paused`, `extension_revoked`, `extension_removed` | Stopped by the user, or never installed. Resume it, install a later revision, or ask about another provider. |
 | `extension_unverifiable` | Installed, but it no longer verifies: the policy expired, the host withdrew its anchor or the platform changed. Ask the publisher for a later release. |
+| `extension_changed` | Installed and verifiable throughout, but updated — or paused and resumed — while the request ran. Nothing was answered. Ask again. |
 | `adapter_unavailable` | It verifies, but the host catalogue no longer carries its binding or profile. Update the host catalogue. |
 | `operation_not_permitted`, `write_not_served` | The release does not request this operation, or it moves money and is not a read. |
 | `input_not_permitted`, `input_invalid` | The request carries an input the release does not request, or lacks one it does. |
 | `account_not_connected`, `account_mode_mismatch`, `account_not_consented` | Connect an account, use a test account, or permit this operation for this release. |
 | `transport_unavailable`, `provider_read_failed` | This host cannot reach the service, or the provider did not answer. Retry, or use another provider. |
-| `result_not_permitted` | The provider's answer did not satisfy the release's field limits. Nothing of it is returned. |
+| `result_not_permitted` | The provider's answer did not satisfy the release's field limits, or was about a payment other than the one asked for. Nothing of it is returned. |
 
 **Absent fields.** A truthful provider omits what it does not know: a pending payment has no settlement time and a missing record has no amount. An absent optional field is omitted and never invented. A mandatory output and a host-bound material input must be present; their absence is `profile_field_value_invalid`, as is any present but malformed value.
 

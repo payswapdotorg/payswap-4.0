@@ -35,6 +35,8 @@ export const PAYSWAP_INSTALLED_READ_REFUSAL_CODES = [
   "extension_removed",
   /** Installed and not stopped by the user, but it no longer verifies: policy expired, anchor withdrawn, platform changed, store tampered. */
   "extension_unverifiable",
+  /** Installed and verifiable throughout, but it changed — updated, or paused and resumed — while the request ran. Nothing was answered. */
+  "extension_changed",
   /** It verifies, but compiles against no host destination, profile or permitted operation. */
   "adapter_unavailable",
   "operation_not_permitted",
@@ -70,6 +72,8 @@ export const PAYSWAP_INSTALLED_READ_REFUSAL_MESSAGES: Readonly<
   extension_removed: "This adapter was removed. Reinstall it in PaySwap Settings before asking again.",
   extension_unverifiable:
     "This adapter is installed, but this device can no longer verify its release. Reinstall a current release before asking again.",
+  extension_changed:
+    "This adapter changed while the request was running, so nothing was answered. Ask again.",
   adapter_unavailable:
     "This adapter is installed but cannot run on this device: its definition no longer fits the reviewed profiles.",
   operation_not_permitted: "This adapter's release does not permit looking up a payment by reference.",
