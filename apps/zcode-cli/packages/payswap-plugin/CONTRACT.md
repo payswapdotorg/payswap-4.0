@@ -60,6 +60,15 @@ v1 connectionId 键不动 + additive workspace 视图键（{connectionIds?}）�
 行是 typed 的（refused/unavailable/failed 不是零或空）；无跨连接合计、无汇率换算；
 expired/revoked 行无数据。readOnlyHint 原样。
 
+P8.3 增补（2026-12-28；shared CONTRACT「P8.3 · The wire law of a read」）：同一 inputSchema
+本体新增 additive **lookup 视图键**（{providerId, paymentReference, connectionId?}；法则单一
+事实源 = shared payswapAdapterLookupInputSchema；与 connectionId / workspace 三者互斥）——
+闭集不扩：工具集仍是官方八工具，查支付是既有 op 的臂，不是 provider 自有工具（provider-
+admission「Trusted entry」）。工具描述明示 lookup 的读法：何时用它（“Did booking AC-42
+get paid?”）、答案只带该 adapter 的 release 所请求的字段并声明是否 simulated、refused 的
+refusal.code 照实报告（点名 extension_paused / extension_removed / account_not_connected）
+—— 永不当作支付状态。readOnlyHint 原样。
+
 **P8 wave A3 —— 工作区面板数据管线（2026-12-04；正式 TL1 交接 §3 P8-A2 余项：panel）。** 法则（normative）：
 - **单一数据源**：页面只调 `payswap_get_account_overview` 的 `workspace` 视图
   （`WORKSPACE_TOOL_NAME`/`WORKSPACE_TOOL_ARGUMENTS` = 页面与测试的单一事实源；

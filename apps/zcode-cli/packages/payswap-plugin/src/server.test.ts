@@ -376,13 +376,14 @@ describe("P8 wave A2 — the account overview tool advertises the workspace view
     return { client, tool: (await client.listTools()).tools.find((entry) => entry.name === "payswap_get_account_overview") };
   }
 
-  it("A2-T1: the inputSchema advertises exactly {connectionId, workspace} with workspace = {connectionIds}, both closed (additionalProperties:false)", async () => {
+  it("A2-T1: the inputSchema advertises exactly {connectionId, lookup, workspace} with workspace = {connectionIds}, both closed (additionalProperties:false)", async () => {
+    // P8.3：第三视图 `lookup` 加入顶层键集（闭集：恰三视图 —— 第四个视图在工具面不可表达）。
     const { tool } = await overviewTool();
     const schema = tool?.inputSchema as {
       properties?: Record<string, unknown>;
       additionalProperties?: boolean;
     };
-    expect(Object.keys(schema?.properties ?? {}).sort()).toEqual(["connectionId", "workspace"]);
+    expect(Object.keys(schema?.properties ?? {}).sort()).toEqual(["connectionId", "lookup", "workspace"]);
     expect(schema?.additionalProperties).toBe(false);
     const workspace = schema?.properties?.workspace as
       | {
@@ -422,6 +423,15 @@ describe("P8 wave A2 — the account overview tool advertises the workspace view
       { workspace: { connectionIds: [""] } },
       { workspace: { principalId: "p-1" } },
       { workspace: {}, workspaceKey: "ws-other" },
+      // P8.3：lookup 与另两视图互斥；lookup 的三键之外任何键（操作 / profile / 字段 / scope）
+      // 都不是调用方可选的；空引用不是引用。
+      { connectionId: "conn-a", lookup: { providerId: "example-labs.example-pay", paymentReference: "AC-42" } },
+      { workspace: {}, lookup: { providerId: "example-labs.example-pay", paymentReference: "AC-42" } },
+      { lookup: { providerId: "example-labs.example-pay", paymentReference: "AC-42", operation: "payouts.read" } },
+      { lookup: { providerId: "example-labs.example-pay", paymentReference: "AC-42", profile: "payment-lookup-v1" } },
+      { lookup: { providerId: "example-labs.example-pay", paymentReference: "AC-42", workspaceKey: "ws-other" } },
+      { lookup: { providerId: "example-labs.example-pay", paymentReference: "" } },
+      { lookup: { providerId: "example-labs.example-pay" } },
     ]) {
       const outcome = await client
         .callTool({ name: "payswap_get_account_overview", arguments: arguments_ })
@@ -445,5 +455,59 @@ describe("P8 wave A2 — the account overview tool advertises the workspace view
         refusal: { code: "not_connected", message: expect.any(String) },
       });
     }
+  });
+
+  // -------------------------------------------------------------------------
+  // P8.3（shared CONTRACT「P8.3 · The wire law of a read」）：lookup 视图 —— 按引用查一笔
+  // 支付（经已安装 adapter）。工具的 inputSchema 仍是 shared per-op params schema 本体：
+  // lookup 的输入法则 = `payswapAdapterLookupInputSchema` 三键（provider + reference +
+  // 可选账户 —— 模型永不选择操作 / profile / 字段 / 目的地），在工具面即生效。
+  // -------------------------------------------------------------------------
+
+  it("P83-T1: the lookup view advertises exactly {providerId, paymentReference, connectionId}, closed — an operation, a profile or a field is not the model's to choose", async () => {
+    const { tool } = await overviewTool();
+    const schema = tool?.inputSchema as { properties?: Record<string, unknown> };
+    const lookup = schema?.properties?.lookup as
+      | {
+          anyOf?: Array<{ properties?: Record<string, unknown>; additionalProperties?: boolean }>;
+          properties?: Record<string, unknown>;
+          additionalProperties?: boolean;
+        }
+      | undefined;
+    expect(lookup).toBeDefined();
+    const lookupObject = lookup?.anyOf?.find((arm) => arm.properties !== undefined) ?? lookup;
+    expect(Object.keys(lookupObject?.properties ?? {})).toEqual(["providerId", "paymentReference", "connectionId"]);
+    expect(lookupObject?.additionalProperties).toBe(false);
+  });
+
+  it("P83-T2: the description teaches the lookup — when to use it, that the answer carries only the release's fields, and that a refusal is reported as given", async () => {
+    const { tool } = await overviewTool();
+    const description = tool?.description ?? "";
+    expect(description).toMatch(/`lookup` view instead/);
+    expect(description).toMatch(/Did booking AC-42 get paid\?/);
+    expect(description).toMatch(/only the fields that adapter's release requests/);
+    expect(description).toMatch(/whether it is simulated/);
+    // 停掉的 adapter 答不了新请求 —— 描述点名这两个码，并教模型把它照实报告。
+    expect(description).toMatch(/`extension_paused` or `extension_removed`/);
+    expect(description).toMatch(/`account_not_connected`/);
+    expect(description).toMatch(/never as a payment status/);
+    // 三视图互斥在描述里可读；既有读法教学原样保留。
+    expect(description).toMatch(/Read-only\./);
+    expect(description).toMatch(/`refused` or `unavailable` was not read — never report it as zero or empty/);
+  });
+
+  it("P83-T3 (preservation pin): a valid lookup request reaches the handler and answers the typed state refusal, never a protocol error", async () => {
+    // S2（已 opt-in、无桥 / 无账户）→ not_connected（该视图的三码终态；桥缺席 = reader 缺席）。
+    const { client } = await overviewTool({ [FINANCIAL_WORKSPACE_ENV]: "true" });
+    const result = await client.callTool({
+      name: "payswap_get_account_overview",
+      arguments: { lookup: { providerId: "example-labs.example-pay", paymentReference: "AC-42" } },
+    });
+    expect(result.isError).toBeFalsy();
+    const text = (result.content as Array<{ type: string; text?: string }>).find((entry) => entry.type === "text")?.text;
+    expect(JSON.parse(text as string)).toEqual({
+      kind: "refused",
+      refusal: { code: expect.stringMatching(/^not_connected$|^not_opted_in$/), message: expect.any(String) },
+    });
   });
 });

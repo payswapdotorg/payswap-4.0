@@ -54,9 +54,15 @@ function actions(entry: PayswapInstalledAdapterRow): PayswapAdapterAction[] {
 export function PayswapAdapterInstaller({
   rpc,
   format,
+  connectedProviderIds,
+  onConnectAccount,
 }: {
   rpc: PayswapAdapterRpc;
   format: BuilderText;
+  /** Providers with a connected account. Only the connection list says so — never the installation. */
+  connectedProviderIds?: readonly string[];
+  /** Asks the section that owns the connection channel to connect an account to a running adapter. */
+  onConnectAccount?: (entry: PayswapInstalledAdapterRow) => void;
 }) {
   const t: BuilderText = (key) => format("payswap.install." + key);
   const picker = useRef<HTMLInputElement>(null);
@@ -248,7 +254,8 @@ export function PayswapAdapterInstaller({
                 </span>
               </div>
               <p className="text-ui-sm text-foreground-subtle">
-                {entry.simulated ? t("simulation") : t("sandbox")} · {t("separate")}
+                {entry.simulated ? t("simulation") : t("sandbox")} ·{" "}
+                {connectedProviderIds?.includes(entry.providerId) ? t("accountConnected") : t("separate")}
               </p>
               {confirm?.entry.providerId === entry.providerId ? (
                 <div className="space-y-2">
@@ -269,6 +276,19 @@ export function PayswapAdapterInstaller({
                 </div>
               ) : (
                 <div className="flex flex-wrap gap-2">
+                  {onConnectAccount &&
+                    entry.state === "active" &&
+                    entry.operations.length > 0 &&
+                    !connectedProviderIds?.includes(entry.providerId) && (
+                      <Button
+                        type="button"
+                        data-testid="adapter-action-connect"
+                        disabled={busy || !!confirm}
+                        onClick={() => onConnectAccount(entry)}
+                      >
+                        {t("accountConnect")}
+                      </Button>
+                    )}
                   {actions(entry).map((action) => (
                     <Button
                       key={action}

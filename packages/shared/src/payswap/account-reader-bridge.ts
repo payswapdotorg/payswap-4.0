@@ -65,9 +65,19 @@
  * （shared write-outcome.ts 五臂）。写面可选：缺席时对已过形状校验的写请求答诚实
  * `reader_error`（法则 4 同款 —— 配置事实，不伪装 timeout）。桥不裁决写路径的任何业务门
  * （三码/审批/规划）—— 它们住 dispatch 与 desktop host 链；桥只做形状校验与值透传。
+ *
+ * P8.3（用户适配器，2026-12-28）：`adapter_lookup` 以同一法则与同一条桥触达 desktop main 的
+ * 已安装 adapter 读面 —— 按引用查一笔支付。请求携带 host 解析 scope（属主门在 face）；
+ * 输入法则 = `payswapAdapterLookupInputSchema`（provider + reference + 可选账户 —— 调用方永不
+ * 选择操作 / profile / 字段 / 目的地）；值法则 = `payswapAdapterLookupValueSchema`
+ * （read / refused 两臂，都是 typed 值 —— reader 的拒绝永不是 reader_error）。
  */
 
 import { z } from "zod";
+import {
+  payswapAdapterLookupInputSchema,
+  payswapAdapterLookupValueSchema,
+} from "./adapter-read.js";
 import {
   payswapConnectionStatusProjectionSchema,
   type PayswapConnectionStatusProjection,
@@ -131,6 +141,8 @@ const opSchema = z.enum([
   // per-op params 已在 shared operations.ts 的 PAYSWAP_OPERATION_PARAMS_SCHEMAS）。
   "request_authorization",
   "get_execution_status",
+  // P8.3：经已安装 adapter 按引用查一笔支付（additive 读 op —— workspace_overview 同款）。
+  "adapter_lookup",
 ]);
 const sessionIdSchema = z.string().min(1);
 
@@ -263,6 +275,21 @@ export type PayswapReaderBridgeRequest =
       readonly resolvedScope: PayswapResolvedIntentScope;
       readonly executionId?: string;
       readonly intentId?: string;
+    }
+  /**
+   * P8.3：经已安装 adapter 按引用查一笔支付 —— provider + reference（+ 可选账户）恰为
+   * shared `payswapAdapterLookupInputSchema` 的三键；sessionId hint 透传 + host 解析 scope
+   * 跨桥（属主门在 desktop face）。法则全文住 adapter-read.ts。
+   */
+  | {
+      readonly kind: typeof PAYSWAP_READER_BRIDGE_REQUEST_KIND;
+      readonly callId: string;
+      readonly op: "adapter_lookup";
+      readonly sessionId: string;
+      readonly resolvedScope: PayswapResolvedIntentScope;
+      readonly providerId: string;
+      readonly paymentReference: string;
+      readonly connectionId?: string;
     };
 
 /** 响应信封携带的 op 闭集（与请求 op 同集 —— 中继不读，两端各校）。 */
@@ -277,7 +304,8 @@ type PayswapReaderBridgeOp =
   | "control_surface"
   | "submit_provider_write"
   | "request_authorization"
-  | "get_execution_status";
+  | "get_execution_status"
+  | "adapter_lookup";
 
 export type PayswapReaderBridgeResponse =
   | {
@@ -450,6 +478,20 @@ export const payswapReaderBridgeRequestSchema = z.discriminatedUnion("op", [
       intentId: z.string().min(1).optional(),
     })
     .strict(),
+  // P8.3：查支付的输入键 = shared 输入法则的三键原样内嵌（单一事实源；调用方永不可携
+  // 操作 / profile / 字段 / scope —— strict 拒绝 → 服务端静默忽略，法则 4 同款）。
+  z
+    .object({
+      kind: z.literal(PAYSWAP_READER_BRIDGE_REQUEST_KIND),
+      callId: callIdSchema,
+      op: z.literal("adapter_lookup"),
+      sessionId: sessionIdSchema,
+      resolvedScope: payswapResolvedIntentScopeSchema,
+      providerId: payswapAdapterLookupInputSchema.shape.providerId,
+      paymentReference: payswapAdapterLookupInputSchema.shape.paymentReference,
+      connectionId: payswapAdapterLookupInputSchema.shape.connectionId,
+    })
+    .strict(),
 ]);
 
 /**
@@ -572,6 +614,13 @@ export const PAYSWAP_READER_BRIDGE_DEFAULT_CONTROL_SURFACE_TIMEOUT_MS = 60_000;
  */
 export const PAYSWAP_READER_BRIDGE_DEFAULT_WRITE_TIMEOUT_MS = 300_000;
 
+/**
+ * 查支付面的缩放缺省（ms；P8.3）—— 该面 = release 现验 + 一次 provider 读（adapter 时限
+ * ≤10 s 量级）。60 s 与 detail 面同一文档化最坏情形；更慢的读以诚实 `timeout` 收场（只读、
+ * 幂等 —— 调用方可重问），永不挂死。
+ */
+export const PAYSWAP_READER_BRIDGE_DEFAULT_ADAPTER_LOOKUP_TIMEOUT_MS = 60_000;
+
 export function payswapReaderBridgeValueSchemaFor(op: PayswapReaderBridgeRequest["op"]): z.ZodType {
   switch (op) {
     case "overview":
@@ -600,6 +649,9 @@ export function payswapReaderBridgeValueSchemaFor(op: PayswapReaderBridgeRequest
     case "get_execution_status":
       // J-FIX-19：值法则 = durable 证据投影（read-only 恰一）。
       return payswapReaderBridgeExecutionStatusValueSchema;
+    case "adapter_lookup":
+      // P8.3：值法则 = 查支付 wire（read / refused 两臂 typed 值；两端口各校一次）。
+      return payswapAdapterLookupValueSchema;
   }
 }
 

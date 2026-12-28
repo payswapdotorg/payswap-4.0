@@ -1494,6 +1494,11 @@ const zhCN: Record<string, string> = {
   "payswap.install.cancelled": "已取消审核，未进行安装。",
   "payswap.install.installed": "已安装。未授予账户权限，未批准支付。",
   "payswap.install.separate": "需单独授权账户",
+  "payswap.install.accountConnect": "连接账户",
+  "payswap.install.accountConnected": "账户已连接",
+  "payswap.install.accountHeading": "为此适配器连接账户",
+  "payswap.install.accountHint": "选择此账户可以执行的操作。只有您勾选的操作会被允许，且仅限列出的字段。默认不勾选任何操作。",
+  "payswap.install.accountConnecting": "连接中…",
   "payswap.install.active": "已安装",
   "payswap.install.paused": "已暂停",
   "payswap.install.revoked": "已撤销",
@@ -1632,6 +1637,7 @@ const zhCN: Record<string, string> = {
   "payswap.connections.refusal.unsupported_provider": "暂不支持该服务商。",
   "payswap.connections.refusal.unknown_connection": "该连接已不存在。",
   "payswap.connections.refusal.read_back_unavailable": "无法访问服务商完成凭据验证，连接状态保持不变。",
+  "payswap.connections.refusal.adapter_not_running": "该适配器未在运行。请恢复或重新安装后再连接账户。",
   "payswap.connections.refusal.secure_storage_unavailable":
     "本设备的安全凭据存储不可用，无法存储任何支付密钥。请启用系统钥匙串（safeStorage）后重试。",
   "payswap.connections.refusal.custodian_unavailable":

@@ -76,6 +76,11 @@ import {
   createPayswapDurableInstalledReleaseFaces,
   type PayswapDurableInstalledReleaseFaces,
 } from "./durableStateInstalledReleases.js";
+// P8.3（2026-12-28）：adapter 账户许可的 durable 持久化半（0010 迁移 —— INSERT-only）。
+import {
+  createPayswapDurableAdapterConsentFaces,
+  type PayswapDurableAdapterConsentFaces,
+} from "./durableStateAdapterConsents.js";
 
 /** 连接忙等上限（毫秒）：WAL 多连接（含电池的第二裸连接）互不即败。 */
 const PAYSWAP_DURABLE_STATE_BUSY_TIMEOUT_MS = 10_000;
@@ -157,6 +162,13 @@ export interface PayswapDurableStateStore {
   readonly appendReleaseEvent: PayswapDurableInstalledReleaseFaces["appendReleaseEvent"];
   readonly listReleaseEvents: PayswapDurableInstalledReleaseFaces["listReleaseEvents"];
   readonly listReleaseProviders: PayswapDurableInstalledReleaseFaces["listReleaseProviders"];
+  /**
+   * P8.3（2026-12-28）—— adapter 账户许可的持久化面（0010 迁移）：一个账户对一个已安装
+   * adapter 的决定（INSERT-only；现行许可 = 该连接的最后一行）。覆盖裁决在 shared
+   * adapter-consent.ts，此处只保证记下与读出一致。
+   */
+  readonly appendAdapterConsentEvent: PayswapDurableAdapterConsentFaces["appendAdapterConsentEvent"];
+  readonly listAdapterConsentEvents: PayswapDurableAdapterConsentFaces["listAdapterConsentEvents"];
 }
 
 interface EvidenceRow {
@@ -307,6 +319,7 @@ export function createPayswapDurableStateStore(options: { databasePath: string }
   const plannedOperationFaces = createPayswapDurablePlannedOperationFaces({ db, transaction, assertOpen });
   const customerActionFaces = createPayswapDurableCustomerActionFaces({ db, transaction, assertOpen });
   const installedReleaseFaces = createPayswapDurableInstalledReleaseFaces({ db, transaction, assertOpen });
+  const adapterConsentFaces = createPayswapDurableAdapterConsentFaces({ db, transaction, assertOpen });
   const operationReservations = createPayswapDurableOperationReservations({
     db,
     transaction,
@@ -326,6 +339,7 @@ export function createPayswapDurableStateStore(options: { databasePath: string }
     ...plannedOperationFaces,
     ...customerActionFaces,
     ...installedReleaseFaces,
+    ...adapterConsentFaces,
     claimOperationReservation: operationReservations.claim,
     releaseOperationReservation: operationReservations.release,
     listOperationReservationHoldings: operationReservations.holdings,

@@ -9,6 +9,12 @@ operations and projected fields, host-pinned service identity and destinations,
 limits, regions, expiry and the prior version. Never expose binding bytes,
 signing material, account data or links. Installation grants no account access.
 
+An installed row carries the compile's own operations again — the operation,
+its profile and the exact fields it sends and receives — field for field as its
+review showed them, so that the account permission is chosen from what can run
+and never from a caller's claim. A release that no longer compiles here is
+listed with none.
+
 ## P8.3 · Browser-safe offline draft checks
 
 `@zcode/shared/payswap-provider-draft` exposes only the pure definition,
@@ -33,6 +39,59 @@ sides. The result is frozen. The function is pure and never throws.
 
 An absent optional field is omitted, never invented; a mandatory output or a
 host-bound material input must be present.
+
+## P8.3 · Account consent
+
+Installation permits nothing on its own. Connecting an account to an
+installed adapter is a separate decision, made per operation. What is
+recorded for each enabled operation is the compiled adapter's own input and
+output fields, never anything a caller claims. A later release runs under an
+existing consent only where each of its operations requests a subset of what
+was consented; an added field or operation needs a fresh decision. Consent
+belongs to one connection. The selection and coverage rules are pure and never
+throw.
+
+A connection record names at least one secret kind for a built-in provider.
+For a namespaced provider the list may be empty: an installed adapter whose
+service keeps no secret keeps none.
+
+The connection channel gains a fifth operation, `consent`, and `connect`
+carries `enabledOperations` in place of a secret for an installed adapter. A
+built-in provider's connection still requires its secret. The refusal
+vocabulary gains `adapter_not_running`.
+
+## P8.3 · The wire law of a read
+
+A read through an installed adapter has one shape and one refusal vocabulary,
+kept in `adapter-read.ts` and shared by the desktop host and the New Task
+face. A read names the release that answered, says whether it is simulated,
+and carries exactly the output fields the release requests. Every refusal is
+one of the closed codes, reaches no account and no transport, and has one
+sentence that is true for every release. A payment looked up by reference is
+the catalogue's own profile and operation: a caller names a provider and a
+reference and chooses nothing else. The module declares and never decides; the
+reader in services does.
+
+The lookup crosses the reader bridge as `adapter_lookup`, under the bridge's
+law and no other. A request is a provider, a reference, an optional account and
+the host-resolved scope, and nothing else may ride on it. A read and a refusal
+are both typed values; a refusal from the reader is never a reader error. An
+unwired face is an honest reader error, a value that breaks the lookup's wire
+never leaves the host, and the budget is sixty seconds.
+
+The broker asks for it through the third view of `get_account_overview`,
+`lookup`, and the tool description teaches it. The view's law is
+`payswapAdapterLookupInputSchema` alone: a provider, a reference, an optional
+account, and nothing that chooses an operation, a profile, a field or a
+destination — the catalogue fixes those, so a model cannot widen what runs.
+It is mutually exclusive with `connectionId` and `workspace`; a request that
+names two views is malformed before any reader is consulted. What crosses back
+is `payswapAdapterLookupData`: a read under the catalogue's own literals, or a
+refusal under the closed codes with the one sentence the reader keeps for it.
+The refusal reaches the model as given — never one of the three codes, never an
+error, never the operator's detail — so that a paused or removed adapter, or an
+account that never permitted the operation, is reported as that reason and
+never mistaken for a payment status.
 
 PaySwap broker 协议的**唯一共享实现**（w2-01 §6.4(5)）：canonical JSON（RFC 8785）、签名
 响应信封（Ed25519, RFC 8032）、请求行摘要（SHA-256, FIPS 180-4）、五键凭据组、per-boot

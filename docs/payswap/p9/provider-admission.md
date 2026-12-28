@@ -208,7 +208,45 @@ An installed release is a record. Before it can do anything the host compiles it
 
 **The controlled provider.** The conformance proofs run against an in-memory ledger with no network, account or money (`packages/services/test/helpers/payswapControlledExamplePay.ts`). It is test support. An installed simulated release compiles, but finds no transport on a host that registers only real ones, so the distributable build cannot run it.
 
-**Not decided here.** How the registration loop consumes the active set; how an account is connected to a user-created provider and where its consent is kept durably; the New Task face of a lookup by payment reference; real transports for the catalogue profiles; how the credentials of a revoked provider's connections are purged.
+**Not decided here.** How the registration loop consumes the active set; real transports for the catalogue profiles; how the credentials of a revoked provider's connections are purged. How an account is connected to a user-created provider, and how New Task asks about one payment, are decided below.
+
+#### Account consent for an installed adapter · 28 December 2026
+
+Connecting an account is the second decision, and it is separate from installation. A release that is installed permits nothing until an account is connected to it, and the account permits only what its user enabled. The laws are `adapter-consent.ts` in `packages/shared/src/payswap/` and `adapterConsentStore.ts` and `accounts/installedAdapterAccounts.ts` in `packages/services/src/payswap/`, legislated in the `CONTRACT.md` files of both modules. The account is an ordinary connection in the one connection ledger, written only through the account service. No second ledger exists.
+
+**Only a running adapter gets an account.** The release is resolved and compiled again at every step. Absent, paused, revoked, removed or no longer verifiable is `adapter_not_running`, and nothing is written.
+
+**The provider confirms the account.** As for a built-in provider, a connection is `connected` only when the service that serves the adapter confirms it. Which services can hold accounts, and how each confirms one, is the host's table; a simulated service answers from the controlled provider. A connection the provider later refuses becomes `expired` and returns only on the provider's word. A sandbox release holds test accounts only.
+
+**No secret is kept for a simulated account.** The connection record's list of secret kinds is empty for an installed adapter whose service keeps none, and only for one. A built-in provider still names at least one secret kind. A service with real credentials authenticates through its reviewed host profile.
+
+**Consent is per operation, with exact fields.** The user enables operations. For each, what is recorded is the compiled adapter's own input and output fields, so the record is what the user saw and never what a caller claims. The record is an event: appended, never rewritten, and the latest decision for a connection is its consent. A row that no longer matches its digest refuses the whole read, and a refused read is no consent.
+
+**Narrowing carries, expansion does not.** A later release runs under an existing consent only where each of its operations requests a subset of what was consented. An added field or operation answers `account_not_consented` until the user decides again.
+
+**Bound to the account.** Consent belongs to one connection. A revoked connection leaves nothing that counts, and a new connection starts from a new decision. When two accounts are connected and a request names none, the answer is `account_ambiguous`, never a guess.
+
+**Order of writing.** Consent before the connection record: a consent without its connection counts for nothing, and a connection without its consent would be a grant nobody made.
+
+**The Settings channel and its control.** For an installed adapter `connect` carries `enabledOperations` instead of a secret, and a fifth operation, `consent`, updates an account's permission. The control is on the installed adapter's row: the row carries the compile's operations again, each with the fields it sends and receives, as the review showed them, and the merchant chooses among them with nothing selected by default. Which adapters have an account is read from the connection list alone — the installation says nothing about it. A control for changing the permission of an account that is already connected is not built yet; the channel's `consent` operation is.
+
+**Not decided here.** How an account of a real service is authenticated through its host profile; how the registration loop consumes the active set; how the credentials of a revoked provider's connections are purged.
+
+#### The New Task face of a lookup · 28 December 2026
+
+The third decision is asked by New Task, in plain words: *did booking AC-42 get paid?* The answer comes from the controlled provider or the real one, through the release the merchant installed, and from nowhere else. The laws are `PAYSWAP_PAYMENT_LOOKUP`, `payswapAdapterLookupInputSchema` and `payswapAdapterLookupData(…)` in `packages/shared/src/payswap/adapter-read.ts`, the `lookup` arm of `dispatch.ts` in the broker, `adapter_lookup` on the reader bridge, the `adapterLookupReader` face of `accountRuntimeWiring.ts` in the desktop host, and the `lookup` view of the reader in `installedAdapterReader.ts`, legislated in the `CONTRACT.md` files of those modules.
+
+**One existing tool, a third view.** No provider gets a tool of its own. The question is asked through `payswap_get_account_overview` with `lookup: { providerId, paymentReference }`, plus `connectionId` when the provider has more than one account. The view is mutually exclusive with the `connectionId` and `workspace` views: a request naming two is `request_invalid` before any reader is consulted. The tool description teaches when to use the view and how to read its answer.
+
+**The catalogue fixes the operation.** Catalogue v1 binds `payment-lookup-v1` to `payment_objects.read` and names `paymentReference` as its one input. The caller names a provider and a reference and chooses nothing else — no operation, profile, field or destination can ride on a lookup, so a model cannot widen what runs. The reader proves it: a result that is not under the catalogue's own literals is `adapter_unavailable` and does not leave the host as a lookup.
+
+**The three codes come first.** Opt-in, the financial mode and a state that was actually read are decided before the view is reached, exactly as for every other read; the view adds no code and changes none. It is reachable only with the host-resolved scope in hand, never from a scope carried in the request.
+
+**Only the approved fields, and whether they are simulated.** The answer is the release's own requested outputs under the profile's field rules — an amount, a status, a time, each only if the release asked for it and the provider knows it — and it names the release and says whether it is simulated. What the provider said beyond the request is dropped, as for every read.
+
+**A stopped adapter cannot answer.** A refusal reaches New Task as given, in `refusal.code`, with one sentence that is true for every release and never the operator's detail. Paused is `extension_paused`; removed is `extension_removed`; an account that never permitted this operation for this release is `account_not_consented`. Each reaches no account and no transport, and none is a payment status: the description tells the model to report the reason and never to read a refusal as unpaid.
+
+**Not decided here.** The Settings face of a lookup; a real transport for `payment-lookup-v1`.
 
 ## Work in the existing code
 

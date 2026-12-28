@@ -24,6 +24,10 @@
  *    （编译期擦除 —— 桶内 node:crypto 模块不进浏览器 chunk，与授权卡的
  *    `import type { PayswapDesktopCardEvent }` 同款纪律）；notice 至多携带
  *    code（refusal/通道码，E2E 断言面）与非秘密证据摘要（providerAccountId）。
+ * 7. **已安装 adapter 的账户许可请求恰为所选（P8.3）**：`connect` 对命名空间 provider
+ *    恰携 providerId 与用户勾选的操作名 —— 永不携带 operatorSecret / clientId / mode
+ *    （通道法则对已安装 adapter 拒绝这三者）；空选择不是请求；默认不勾选任何操作
+ *    （最小用户所选范围）。呈现模块只构造请求形状，选择本身住组件状态。
  */
 
 import type {
@@ -48,7 +52,7 @@ export interface PayswapConnectionNotice {
 // i18n key 映射（法则 1/3）
 // ---------------------------------------------------------------------------
 
-/** typed refusal 闭集六码 → 专属 i18n key（Record 全集性 = typecheck 证明）。 */
+/** typed refusal 闭集七码 → 专属 i18n key（Record 全集性 = typecheck 证明）。 */
 export const PAYSWAP_CONNECTION_REFUSAL_I18N_KEYS: Readonly<
   Record<PayswapAccountRefusalCode, string>
 > = {
@@ -56,6 +60,7 @@ export const PAYSWAP_CONNECTION_REFUSAL_I18N_KEYS: Readonly<
   unsupported_provider: "payswap.connections.refusal.unsupported_provider",
   unknown_connection: "payswap.connections.refusal.unknown_connection",
   read_back_unavailable: "payswap.connections.refusal.read_back_unavailable",
+  adapter_not_running: "payswap.connections.refusal.adapter_not_running",
   PAYSWAP_PSP_SECURE_STORAGE_UNAVAILABLE:
     "payswap.connections.refusal.secure_storage_unavailable",
   custodian_unavailable: "payswap.connections.refusal.custodian_unavailable",
@@ -205,6 +210,32 @@ export function presentPayswapRevokeResponse(
 }
 
 // ---------------------------------------------------------------------------
+// 已安装 adapter 的账户许可请求（法则 7）
+// ---------------------------------------------------------------------------
+
+/**
+ * 已安装 adapter 的 connect 请求：恰携 provider 与用户勾选的操作名 —— 结构上无秘密位
+ * （operatorSecret / clientId / mode 不在类型上；通道法则对命名空间 provider 亦拒绝）。
+ */
+export type PayswapAdapterConnectRequest = {
+  readonly op: "connect";
+  readonly providerId: string;
+  readonly enabledOperations: readonly string[];
+};
+
+/**
+ * 法则 7：空 provider 或空选择不是请求（null）。选择顺序照搬（恰为所选；服务侧以 release
+ * 自身的字段记录）。
+ */
+export function payswapAdapterConnectRequest(
+  providerId: string,
+  enabledOperations: readonly string[],
+): PayswapAdapterConnectRequest | null {
+  if (providerId.length === 0 || enabledOperations.length === 0) return null;
+  return { op: "connect", providerId, enabledOperations: [...enabledOperations] };
+}
+
+// ---------------------------------------------------------------------------
 // 分区静态文案 key 清单（法则 4 的电池断言面 —— 与组件字面 key 单一来源）
 // ---------------------------------------------------------------------------
 
@@ -239,4 +270,13 @@ export const PAYSWAP_CONNECTIONS_STATIC_I18N_KEYS: readonly string[] = [
   "payswap.connections.columnActions",
   "payswap.connections.actionRefresh",
   "payswap.connections.actionRevoke",
+];
+
+/** 已安装 adapter 账户许可表单的静态文案 key（法则 4 的电池断言面；复用 install 词汇的 sends/receives/simulation/cancel）。 */
+export const PAYSWAP_ADAPTER_ACCOUNT_STATIC_I18N_KEYS: readonly string[] = [
+  "payswap.install.accountConnect",
+  "payswap.install.accountConnected",
+  "payswap.install.accountHeading",
+  "payswap.install.accountHint",
+  "payswap.install.accountConnecting",
 ];

@@ -5,6 +5,7 @@ import { afterEach, expect, it } from "vitest";
 import { createPayswapInstalledReleaseStore } from "../src/payswap/installedReleaseStore.js";
 import { createPayswapDurableStateStore } from "../src/payswap/durableState.js";
 import { createPayswapAdapterInstaller } from "../src/payswap/adapterInstaller.js";
+import type { PayswapAdapterDestination } from "@zcode/shared/payswap";
 import {
   RELEASE_FIXTURE_NOW,
   RELEASE_FIXTURE_PROVIDER_ID as id,
@@ -29,11 +30,11 @@ afterEach(() => {
   while (cleanup.length) cleanup.pop()?.();
 });
 
-function open() {
+function open(catalogue: readonly PayswapAdapterDestination[] = bindings) {
   const dir = mkdtempSync(join(tmpdir(), "ps-review-"));
   cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
   let now = RELEASE_FIXTURE_NOW;
-  function start() {
+  function start(catalogue: readonly PayswapAdapterDestination[] = bindings) {
     const store = createPayswapDurableStateStore({ databasePath: join(dir, "state.sqlite") });
     const installedReleases = createPayswapInstalledReleaseStore({
       faces: store,
@@ -44,7 +45,7 @@ function open() {
     const api = createPayswapAdapterInstaller({
       store,
       installedReleases,
-      bindings,
+      bindings: catalogue,
       now: () => now,
     });
     const run = (payload: unknown, windowId = 1) => api.handle(windowId, payload);
@@ -63,9 +64,9 @@ function open() {
   }
   return {
     ...start(),
-    restart() {
+    restart(next: readonly PayswapAdapterDestination[] = catalogue) {
       cleanup.pop()?.();
-      return start();
+      return start(next);
     },
     advance(ms: number) {
       now += ms;
@@ -177,4 +178,30 @@ it("compares updates and rejects stale decisions, including a pause in another w
   expect(manage("remove").kind).toBe("changed");
   expect(db.run({ op: "review", bytes: update }).kind).toBe("refused");
   expect(db.restart().run({ op: "list" })).toEqual({ kind: "list", entries: [] });
+});
+
+it("lists an installed release with the operations its compile projects, field for field as the review showed them", () => {
+  const db = open();
+  const shown = db.review().current;
+  expect(db.run({ op: "install", reviewId: db.review().reviewId }).kind).toBe("changed");
+  const listed = db.run({ op: "list" });
+  expect(listed.kind).toBe("list");
+  if (listed.kind !== "list") throw Error("missing list");
+  const [row] = listed.entries;
+  expect(row?.operations).toEqual(shown.operations);
+  expect(row?.operations.map((operation) => operation.operation)).toContain("payment_objects.read");
+  // Nothing of the policy, the key or the binding rides on the row beyond what the review shows.
+  expect(Object.keys(row ?? {}).sort()).toEqual(
+    ["operations", "providerId", "revision", "sequence", "simulated", "state", "version"],
+  );
+});
+
+it("lists no operations for a release that no longer compiles here, and still lists it", () => {
+  const db = open();
+  expect(db.run({ op: "install", reviewId: db.review().reviewId }).kind).toBe("changed");
+  const listed = db.restart([]).run({ op: "list" });
+  expect(listed).toMatchObject({
+    kind: "list",
+    entries: [{ providerId: id, state: "unavailable", simulated: false, operations: [] }],
+  });
 });

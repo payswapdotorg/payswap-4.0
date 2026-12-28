@@ -132,6 +132,7 @@ export function createPayswapBrokerServer(options: PayswapBrokerServerOptions): 
     routeDiscovery,
     opportunityDiscovery,
     workspaceOverviewReader,
+    adapterLookupReader,
     controlSurfaceReader,
     providerWriteExecutor,
     requestAuthorizationExecutor,
@@ -156,6 +157,8 @@ export function createPayswapBrokerServer(options: PayswapBrokerServerOptions): 
     opportunityDiscovery,
     // P8 wave A2：workspace-overview seam 同名透传（漏传 = workspace 臂恒答三码终态拒绝）。
     workspaceOverviewReader,
+    // P8.3：adapter-lookup seam 同名透传（漏传 = lookup 臂恒答三码终态拒绝）。
+    adapterLookupReader,
     // P8 wave I-b：control-surface seam 同名透传（漏传 = 三码终态拒绝，诚实 fail-closed）。
     controlSurfaceReader,
     // P8 §6：provider 写 seam 同名透传（漏传 = 写 op 恒答三码终态拒绝 —— W9 同类缺陷不再发生）。

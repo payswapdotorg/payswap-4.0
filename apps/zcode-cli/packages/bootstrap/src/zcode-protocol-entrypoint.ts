@@ -354,6 +354,14 @@ export async function runZCodeProtocolAgent(
               context.workspaceKey === undefined
                 ? Promise.reject(new Error("payswap workspace overview: the host resolved no workspace scope"))
                 : activePayswapReaderBridgeClient.workspaceOverview(input.connectionIds, context.sessionId, { principalId: PAYSWAP_LOCAL_DESKTOP_PRINCIPAL_ID, workspaceKey: context.workspaceKey }),
+            // P8.3（shared CONTRACT「P8.3 · The wire law of a read」的 agent host 半）：查支付
+            // 的桥形绑定 —— 同上：host 解析、结果跨桥（属主门在 desktop face）。dispatch 在
+            // workspaceKey 缺席时已先行拒绝（lookup 臂不可达），此处的 reject 是皮带扣
+            //（永不在无 scope 时发桥请求）。read / refused 都是 typed 值透传。
+            adapterLookupReader: (input, context) =>
+              context.workspaceKey === undefined
+                ? Promise.reject(new Error("payswap adapter lookup: the host resolved no workspace scope"))
+                : activePayswapReaderBridgeClient.adapterLookup(input, context.sessionId, { principalId: PAYSWAP_LOCAL_DESKTOP_PRINCIPAL_ID, workspaceKey: context.workspaceKey }),
             // P8 wave I-b（shared CONTRACT「P8 wave I-b」scope 法则的 agent host 半）：
             // 控制面读缝的桥形绑定 —— 同上：host 解析、结果跨桥。dispatch 在
             // workspaceKey 缺席时已先行拒绝（三码终态），此处的 reject 是皮带扣（永不

@@ -15,6 +15,7 @@ import type {
 import type {
   PayswapAccountDetailReader,
   PayswapAccountOverviewReader,
+  PayswapAdapterLookupReader,
   PayswapControlSurfaceReader,
   PayswapIntentCompiler,
   PayswapOpportunityDiscovery,
@@ -113,6 +114,8 @@ export interface PayswapBrokerServerOptions {
   opportunityDiscovery?: PayswapOpportunityDiscovery;
   /** workspace-overview seam（P8 wave A2；boot 同名透传；见 dispatch.ts）。 */
   workspaceOverviewReader?: PayswapWorkspaceOverviewReader;
+  /** adapter-lookup seam（P8.3；boot 同名透传；见 dispatch.ts）。缺省 → lookup 臂无数据路径。 */
+  adapterLookupReader?: PayswapAdapterLookupReader;
   /**
    * control-surface seam（P8 wave I-b）：`get_control_surface` 的 host 侧数据源，
    * boot 同名透传；见 dispatch.ts。缺省 → 三码终态拒绝（诚实 fail-closed）。

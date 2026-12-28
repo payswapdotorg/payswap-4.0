@@ -62,6 +62,15 @@ import { recordedPayswapOutcomes } from "./recordedOutcome.js";
  *    **原值上网**（typed 权威答案，永不吞成 reader_error）；face 时钟 = 运行时时钟
  *    （intentRuntimeOptions.now 原样）。投影自身永不重算 eligibility、永不排名、永不
  *    发明 grant、永不执行转账、永不宣告 settlement（wave I-a 法则原样）。
+ * 10. **已安装 adapter 的账户路径与查支付面恰经本运行时（P8.3）**：宿主供给
+ *    `installedAdapters`（目录 bindings + 服务账户 + transport）时，ensureRuntime() 把
+ *    **同一** durable 装配的 installedReleases / adapterConsents 连同它们交给 services
+ *    账户运行时（法则 7 of runtime.ts —— 恰一个账户半绑到同一连接 store；首次请求才
+ *    解析 dataRoot，D3 惰性时序不变）；缺席 = 路径不装配（reader 为 null，连接照旧
+ *    typed 拒绝 —— 不发明账户 / 服务 / transport）。桥的 `adapter_lookup` face = 法则 8
+ *    属主门**原样**（非属主在触达任何 store / provider 之前抛出）→ 现行运行时的
+ *    `installedAdapterReader.lookup`（三项决定每次现问）；read / refused 都是 typed 值
+ *    原值上网 —— reader 的拒绝永不被吞成 reader_error；路径未装配 = 诚实 reader_error。
  */
 
 import {
@@ -71,6 +80,8 @@ import {
   type PayswapReaderBridgeServer,
 } from "@zcode/shared/payswap";
 import type {
+  PayswapAdapterDestination,
+  PayswapAdapterLookupInput,
   PayswapControlSurfaceAssembleResultWire,
   PayswapProtocolTrustContext,
   PayswapResolvedIntentScope,
@@ -92,6 +103,8 @@ import {
   type PayswapAccountRuntimeDependencies,
   type PayswapCapabilityRecord,
   type PayswapDurableStateProduction,
+  type PayswapInstalledServiceAccounts,
+  type PayswapProfileReadTransport,
   type PayswapProtocolRuntime,
   type PayswapRouteFxConversionEvidence,
   getZCodeDataRootDir,
@@ -252,6 +265,24 @@ export interface PayswapDesktopAccountRuntimeOptions {
   resolveCardTarget?: (
     input: { sessionId: string; workspaceKey: string },
   ) => number | null | Promise<number | null>;
+  /**
+   * P8.3（法则 10）：已安装 adapter 的账户路径的宿主供给半 —— 目录 bindings（与安装面
+   * 同一来源）、服务账户、transport。在位 → ensureRuntime() 把**同一** durable 装配的
+   * installedReleases / adapterConsents 连同它们交给 services 账户运行时，并接线桥的
+   * `adapterLookupReader` face；缺席 = 路径不装配（reader 为 null，连接照旧 typed 拒绝 ——
+   * 不发明账户 / 服务 / transport）。
+   */
+  installedAdapters?: PayswapDesktopInstalledAdapters;
+}
+
+/** P8.3：已安装 adapter 的账户路径的宿主供给半（durable 半由受监督运行时自己补上）。 */
+export interface PayswapDesktopInstalledAdapters {
+  /** The host's catalogue. An installed release compiles only against it. */
+  readonly catalogue: readonly PayswapAdapterDestination[];
+  /** One per service whose accounts this host can hold. None are invented. */
+  readonly services?: readonly PayswapInstalledServiceAccounts[];
+  /** One per service and profile this host can serve. The distributable build registers none simulated. */
+  readonly transports?: readonly PayswapProfileReadTransport[];
 }
 
 export interface PayswapDesktopAccountRuntime {
@@ -391,6 +422,19 @@ export function createPayswapDesktopAccountRuntime(
         runtime: createPayswapAccountRuntime({
           ...options.runtimeDependencies,
           env: { ...warm.env },
+          ...(options.installedAdapters === undefined
+            ? {}
+            : {
+                // 法则 10：durable 半取自本受监督运行时的同一装配（此刻才解析 dataRoot ——
+                // D3 惰性时序不变：首请求/预热才触达，安装仍无 boot 副作用）。
+                installedAdapters: {
+                  installedReleases: getDurableState().installedReleases,
+                  catalogue: options.installedAdapters.catalogue,
+                  services: options.installedAdapters.services ?? [],
+                  consents: getDurableState().adapterConsents,
+                  transports: options.installedAdapters.transports ?? [],
+                },
+              }),
         }),
         keyAvailable: warm.keyAvailable,
       };
@@ -444,6 +488,22 @@ export function createPayswapDesktopAccountRuntime(
             readOverview: (connectionId) => runtime.accountDetailReader(connectionId),
             now: accountNow ?? (() => new Date().toISOString()),
           }).overview(input);
+        },
+        // 法则 10（P8.3）：查支付 face —— 属主门原样（非属主在触达任何 store / provider 之前
+        // 抛出）→ 现行运行时的 reader（三项决定每次现问；路径未装配 = 诚实 reader_error
+        // —— 配置事实）。read / refused 都是 typed 值原值上网（reader 的拒绝永不 reader_error）。
+        adapterLookupReader: async (input: PayswapAdapterLookupInput, context) => {
+          if (context.resolvedScope.principalId !== PAYSWAP_LOCAL_DESKTOP_PRINCIPAL_ID) {
+            throw new Error(
+              "payswap adapter lookup: the resolved principal does not own the desktop connection store",
+            );
+          }
+          const runtime = await ensureRuntime();
+          const reader = runtime.installedAdapterReader;
+          if (reader === null) {
+            throw new Error("payswap adapter lookup: the installed-adapter path is not assembled on this host");
+          }
+          return reader.lookup(input);
         },
         // 法则 9（P8 wave I-b-1）：控制面 face —— 属主门原样（非属主在触达任何
         // store/凭据之前抛出）→ 现行 durable 装配的控制面组装（services 组装半），

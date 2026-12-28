@@ -9,6 +9,19 @@ Cancel discards the review. Refresh the list from the host after changes and
 on reopen. Explain that the account still needs separate consent. Never infer
 connected status or payment success from an installed release.
 
+The consent is given in `PayswapAdapterAccountForm`, opened from a running
+adapter's row, and it follows five rules. The operations offered are exactly
+the row's own compile, each with the fields it sends and receives; the form
+invents, infers and accepts nothing else. Nothing is selected by default, and
+an empty selection is no request. The request is built by
+`payswapAdapterConnectRequest` and carries the provider and the selected
+names, never a secret, a client id or a mode. The answer goes through the one
+presentation law, so a refusal keeps its code — `adapter_not_running` says so
+and is never shown as connected — and only the service's own `connected`
+closes the form. Which adapters have an account is read from the connection
+list alone. Changing the permission of an account that is already connected
+has no control yet.
+
 ## P8.3 · Offline provider authoring in Payment connections
 
 The local builder owns one volatile draft. Form and JSON are two views of it.

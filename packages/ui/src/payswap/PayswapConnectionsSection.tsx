@@ -18,6 +18,10 @@
  *    mode/displayName/status —— doc 05 §5「only opaque connection status」）。
  * 5. **无桥不渲染**：仅桌面平台有 payswapConnectionRpc（preload 桥）；无桥 =
  *    不可用说明（web/远控无连接面），不渲染表单。
+ * 6. **已安装 adapter 的账户走同一通道、同一呈现（P8.3）**：行为 active 的已安装
+ *    adapter 行上的「连接账户」打开 PayswapAdapterAccountForm；请求/呈现法则住该组件
+ *    与呈现法则 7；账户是否已连接只来自连接列表（法则 4 的投影行）—— 安装本身不说明
+ *    任何事，行上的「已连接账户」永不来自行状态。
  */
 
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -26,8 +30,10 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type {
   PayswapConnectionRpcResponse,
   PayswapConnectionStatusProjection,
+  PayswapInstalledAdapterRow,
 } from "@zcode/shared/payswap";
 import { PayswapCustomerActionHost } from "./PayswapCustomerActionHost.js";
+import { PayswapAdapterAccountForm } from "./PayswapAdapterAccountForm.js";
 import { PayswapAdapterBuilder } from "./PayswapAdapterBuilder.js";
 import { PayswapAdapterInstaller } from "./PayswapAdapterInstaller.js";
 import { Button } from "@/components/ui/button.js";
@@ -127,6 +133,8 @@ export function PayswapConnectionsSection(): React.ReactNode {
   const [notice, setNotice] = useState<PayswapConnectionNotice | null>(null);
   const [rows, setRows] = useState<PayswapConnectionStatusProjection[] | null>(null);
   const [busyConnectionId, setBusyConnectionId] = useState<string | null>(null);
+  // P8.3：正在为其连接账户的已安装 adapter 行（null = 表单关闭）。
+  const [accountEntry, setAccountEntry] = useState<PayswapInstalledAdapterRow | null>(null);
   const mountedRef = useRef(true);
 
   const selectedProvider = PAYSWAP_CONNECT_PROVIDERS.find(
@@ -221,6 +229,22 @@ export function PayswapConnectionsSection(): React.ReactNode {
     [rpc, busyConnectionId, refreshList],
   );
 
+  // P8.3：账户是否已连接只来自连接列表（法则 4 的投影行）—— 安装本身不说明任何事。
+  const connectedProviderIds = (rows ?? [])
+    .filter((row) => row.status === "connected")
+    .map((row) => row.providerId);
+
+  // P8.3：已安装 adapter 的账户连接结果 —— 同一 notice 面；只有服务的 connected 才关表单。
+  const handleAdapterAccountResult = useCallback(
+    async (notice: PayswapConnectionNotice, connected: boolean) => {
+      if (!mountedRef.current) return;
+      setNotice(notice);
+      if (connected) setAccountEntry(null);
+      await refreshList();
+    },
+    [refreshList],
+  );
+
   if (!rpc) {
     return (
       <div data-testid="payswap-connections-unavailable" className="text-ui-sm text-foreground-subtle">
@@ -246,7 +270,24 @@ export function PayswapConnectionsSection(): React.ReactNode {
 
       <PayswapAdapterBuilder format={(id) => intl.formatMessage({ id })} />
       {platform?.payswapAdapterRpc && (
-        <PayswapAdapterInstaller rpc={platform.payswapAdapterRpc} format={(id) => intl.formatMessage({ id })} />
+        <PayswapAdapterInstaller
+          rpc={platform.payswapAdapterRpc}
+          format={(id) => intl.formatMessage({ id })}
+          connectedProviderIds={connectedProviderIds}
+          onConnectAccount={(entry) => {
+            setNotice(null);
+            setAccountEntry(entry);
+          }}
+        />
+      )}
+      {accountEntry && (
+        <PayswapAdapterAccountForm
+          entry={accountEntry}
+          rpc={rpc}
+          format={(id) => intl.formatMessage({ id })}
+          onResult={(notice, connected) => void handleAdapterAccountResult(notice, connected)}
+          onCancel={() => setAccountEntry(null)}
+        />
       )}
 
       <div className="space-y-2">

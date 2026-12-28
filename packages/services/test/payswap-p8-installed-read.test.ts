@@ -29,8 +29,16 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
+  PAYSWAP_INSTALLED_READ_REFUSAL_CODES,
+  PAYSWAP_INSTALLED_READ_REFUSAL_MESSAGES,
+  PAYSWAP_PAYMENT_LOOKUP,
   compilePayswapInstalledRelease,
+  payswapAdapterLookupInputSchema,
+  payswapAdapterLookupValueSchema,
+  payswapInstalledReadResultSchema,
+  resolvePayswapProviderProfile,
   type PayswapAdapterDestination,
+  type PayswapInstalledReadResult,
   type PayswapReleaseTrustAnchor,
 } from "@zcode/shared/payswap";
 import { encodeProviderDraft, examplePayDefinition } from "@zcode/shared/payswap-provider-draft";
@@ -41,7 +49,6 @@ import {
   type PayswapInstalledAdapterAccount,
   type PayswapInstalledAdapterReader,
   type PayswapInstalledAdapterReaderDependencies,
-  type PayswapInstalledReadResult,
   type PayswapProfileReadTransport,
 } from "../src/payswap/installedAdapterReader.js";
 import { createPayswapInstalledReleaseStore } from "../src/payswap/installedReleaseStore.js";
@@ -83,6 +90,21 @@ const SECOND = signer.bundle({
     scopes: ["payments.read"],
     operations: [{ operation: LOOKUP, profile: "payment-lookup-v1" }],
     limits: null,
+  },
+});
+/** 1.3.0 · checkout only: nothing a lookup may serve. */
+const COLLECTION_ONLY = signer.bundle({
+  definition: encodeProviderDraft({
+    ...examplePayDefinition(),
+    version: "1.3.0",
+    requestedOperations: [examplePayDefinition().requestedOperations[1]!],
+  }),
+  policyOverrides: {
+    ...policy,
+    version: "1.3.0",
+    revision: 4,
+    scopes: ["checkouts.create"],
+    operations: [{ operation: "collections.create", profile: "hosted-collection-v1" }],
   },
 });
 
@@ -130,7 +152,7 @@ function harness(options: HarnessOptions = {}) {
   const accounts: PayswapInstalledAdapterReaderDependencies["accounts"] = {
     connected: async () => {
       asked.account += 1;
-      return account;
+      return account === null ? { kind: "none" } : { kind: "account", account };
     },
     consents: async ({ operation }) => {
       asked.consent += 1;
@@ -177,6 +199,14 @@ function harness(options: HarnessOptions = {}) {
       providerId: string = PROVIDER,
     ): Promise<PayswapInstalledReadResult> {
       return current.reader.read({ providerId, operation, fields: { paymentReference: reference, ...extra } });
+    },
+    /** The New Task face's read: a provider and a reference, and nothing else to choose. */
+    look(reference = "AC-42", connectionId?: string): Promise<PayswapInstalledReadResult> {
+      return current.reader.lookup({
+        providerId: PROVIDER,
+        paymentReference: reference,
+        ...(connectionId === undefined ? {} : { connectionId }),
+      });
     },
     install(bytes: Uint8Array) {
       const result = current.installedReleases.install(bytes);
@@ -423,6 +453,120 @@ describe("the provider's answer", () => {
     h.examplePay.failNext();
     expect(await h.ask()).toMatchObject({ kind: "refused", code: "provider_read_failed" });
     expect((await h.ask()).kind).toBe("read");
+  });
+});
+
+describe("the lookup face", () => {
+  it("is the catalogue's own read: the reference is its one input and the operation is the profile's", async () => {
+    const h = harness();
+    h.install(FIRST);
+    expect(await h.look("AC-42")).toEqual(await h.ask("AC-42"));
+    expect(h.examplePay.calls).toHaveLength(2);
+    const call = h.examplePay.calls[1]!;
+    expect(call.inputs).toEqual({ paymentReference: "AC-42" });
+    expect(call.operation.operation).toBe(LOOKUP);
+    expect(call.operation.profile).toBe("payment-lookup-v1");
+    // Nothing was skipped on the way: both reads asked the account and its consent.
+    expect(h.asked).toEqual({ account: 2, consent: 2 });
+  });
+
+  it("passes a named account through unchanged", async () => {
+    const h = harness();
+    h.install(FIRST);
+    const named: (string | undefined)[] = [];
+    h.rebuild({
+      accounts: {
+        connected: async (_providerId, connectionId) => {
+          named.push(connectionId);
+          return { kind: "account", account: TEST_ACCOUNT };
+        },
+        consents: async () => true,
+      },
+    });
+    expect((await h.look("AC-42", "conn-named")).kind).toBe("read");
+    expect((await h.look("AC-42")).kind).toBe("read");
+    expect(named).toEqual(["conn-named", undefined]);
+  });
+
+  it("serves a release that does not request the lookup with a refusal, before any account or provider", async () => {
+    const h = harness();
+    h.install(COLLECTION_ONLY);
+    expect(await h.look()).toMatchObject({ kind: "refused", code: "operation_not_permitted" });
+    expect(h.asked).toEqual({ account: 0, consent: 0 });
+    expect(h.examplePay.calls).toHaveLength(0);
+  });
+
+  it("is stopped by a paused or removed adapter like any other read", async () => {
+    const h = harness();
+    h.install(FIRST);
+    expect((await h.look()).kind).toBe("read");
+    h.releases.pause(PROVIDER);
+    expect(await h.look()).toMatchObject({ kind: "refused", code: "extension_paused" });
+    h.releases.remove(PROVIDER);
+    expect(await h.look()).toMatchObject({ kind: "refused", code: "extension_removed" });
+    expect(h.examplePay.calls).toHaveLength(1);
+  });
+});
+
+describe("the wire law of a read", () => {
+  const read = {
+    kind: "read",
+    adapter: { providerId: PROVIDER, version: "1.0.0", revision: 1, policyDigest: "a".repeat(64), simulated: true },
+    connectionId: "conn-controlled-1",
+    operation: LOOKUP,
+    profile: "payment-lookup-v1",
+    fields: { reference: "AC-42", status: "settled" },
+  };
+
+  it("carries exactly a read and a typed refusal, and nothing wider", () => {
+    expect(payswapInstalledReadResultSchema.safeParse(read).success).toBe(true);
+    for (const code of PAYSWAP_INSTALLED_READ_REFUSAL_CODES) {
+      expect(payswapInstalledReadResultSchema.safeParse({ kind: "refused", code, detail: "why" }).success).toBe(true);
+    }
+    // A code outside the closed set, a field the wire never named, a profile the catalogue does not have.
+    expect(payswapInstalledReadResultSchema.safeParse({ kind: "refused", code: "paused", detail: "why" }).success).toBe(
+      false,
+    );
+    expect(payswapInstalledReadResultSchema.safeParse({ ...read, binding: "never on the wire" }).success).toBe(false);
+    expect(payswapInstalledReadResultSchema.safeParse({ ...read, profile: "made-up-v1" }).success).toBe(false);
+  });
+
+  it("says one true sentence for every refusal", () => {
+    for (const code of PAYSWAP_INSTALLED_READ_REFUSAL_CODES) {
+      expect(PAYSWAP_INSTALLED_READ_REFUSAL_MESSAGES[code], code).toMatch(/^[A-Z].+\.$/);
+    }
+    expect(Object.keys(PAYSWAP_INSTALLED_READ_REFUSAL_MESSAGES)).toHaveLength(PAYSWAP_INSTALLED_READ_REFUSAL_CODES.length);
+  });
+
+  it("fixes the lookup to one row of the catalogue: its profile, its operation and its one input", () => {
+    const profile = resolvePayswapProviderProfile(PAYSWAP_PAYMENT_LOOKUP.profile);
+    expect(profile?.operation).toBe(PAYSWAP_PAYMENT_LOOKUP.operation);
+    expect(profile?.inputs.map((field) => field.name)).toEqual([PAYSWAP_PAYMENT_LOOKUP.input]);
+    // The lookup's own wire admits that operation and profile, and no other.
+    const narrowed = { ...read, operation: PAYSWAP_PAYMENT_LOOKUP.operation, profile: PAYSWAP_PAYMENT_LOOKUP.profile };
+    expect(payswapAdapterLookupValueSchema.safeParse(narrowed).success).toBe(true);
+    expect(payswapAdapterLookupValueSchema.safeParse({ ...narrowed, operation: "payouts.read" }).success).toBe(false);
+    expect(
+      payswapAdapterLookupValueSchema.safeParse({ kind: "refused", code: "extension_paused", detail: "why" }).success,
+    ).toBe(true);
+  });
+
+  it("lets a caller name a provider, a reference and an account, and nothing else", () => {
+    const named = { providerId: PROVIDER, paymentReference: "AC-42", connectionId: "conn-1" };
+    expect(payswapAdapterLookupInputSchema.safeParse(named).success).toBe(true);
+    expect(payswapAdapterLookupInputSchema.safeParse({ providerId: PROVIDER, paymentReference: "AC-42" }).success).toBe(
+      true,
+    );
+    // An operation, a profile, fields, a scope or an empty reference are not the caller's to choose.
+    for (const notTheirs of [
+      { operation: LOOKUP },
+      { profile: PAYSWAP_PAYMENT_LOOKUP.profile },
+      { fields: { paymentReference: "AC-42" } },
+      { workspace: "w1" },
+      { paymentReference: "" },
+    ]) {
+      expect(payswapAdapterLookupInputSchema.safeParse({ ...named, ...notTheirs }).success).toBe(false);
+    }
   });
 });
 

@@ -27,6 +27,7 @@
  */
 
 import {
+  PAYSWAP_PAYMENT_LOOKUP,
   PAYSWAP_WRITE_OPERATION_VERBS,
   compilePayswapInstalledRelease,
   parsePayswapProviderId,
@@ -35,7 +36,8 @@ import {
   type PayswapAdapterDestination,
   type PayswapCompiledAdapter,
   type PayswapCompiledOperation,
-  type PayswapOperationId,
+  type PayswapInstalledReadRefusalCode,
+  type PayswapInstalledReadResult,
   type PayswapProviderProfileId,
 } from "@zcode/shared/payswap";
 import type {
@@ -48,6 +50,12 @@ export interface PayswapInstalledAdapterAccount {
   readonly connectionId: string;
   readonly mode: "test" | "live";
 }
+
+/** What the account half answers when asked for the account of a provider. */
+export type PayswapInstalledAccountResolution =
+  | { readonly kind: "account"; readonly account: PayswapInstalledAdapterAccount }
+  | { readonly kind: "none" }
+  | { readonly kind: "ambiguous"; readonly count: number };
 
 /** What the host transport receives: the compiled adapter, the one operation, its projected inputs, the account. */
 export interface PayswapProfileReadRequest {
@@ -75,8 +83,11 @@ export interface PayswapInstalledAdapterReaderDependencies {
   /** Supplied by the host assembly: one per service and profile it can serve. */
   readonly transports: readonly PayswapProfileReadTransport[];
   readonly accounts: {
-    /** The account connected to this provider, or null when none is. */
-    readonly connected: (providerId: string) => Promise<PayswapInstalledAdapterAccount | null>;
+    /** The connected account of this provider: the one named, or the only one. */
+    readonly connected: (
+      providerId: string,
+      connectionId?: string,
+    ) => Promise<PayswapInstalledAccountResolution>;
     /** Whether that account's own decision permits this operation for this exact release. */
     readonly consents: (input: {
       readonly account: PayswapInstalledAdapterAccount;
@@ -86,66 +97,49 @@ export interface PayswapInstalledAdapterReaderDependencies {
   };
 }
 
-export const PAYSWAP_INSTALLED_READ_REFUSAL_CODES = [
-  /** Not a namespaced provider id: this reader serves installed adapters only. */
-  "provider_not_extension",
-  "extension_absent",
-  "extension_paused",
-  "extension_revoked",
-  "extension_removed",
-  /** Installed and not stopped by the user, but it no longer verifies: policy expired, anchor withdrawn, platform changed, store tampered. */
-  "extension_unverifiable",
-  /** It verifies, but compiles against no host destination, profile or permitted operation. */
-  "adapter_unavailable",
-  "operation_not_permitted",
-  /** Permitted and requested, but it moves money: a read never serves it. */
-  "write_not_served",
-  "input_not_permitted",
-  "input_invalid",
-  "account_not_connected",
-  "account_mode_mismatch",
-  "account_not_consented",
-  "transport_unavailable",
-  "provider_read_failed",
-  /** The provider's answer did not satisfy the release's field limits; nothing of it is returned. */
-  "result_not_permitted",
-] as const;
-export type PayswapInstalledReadRefusalCode = (typeof PAYSWAP_INSTALLED_READ_REFUSAL_CODES)[number];
+// The refusal vocabulary and the shape of a read are the wire law, shared with the New Task
+// face: `adapter-read.ts` in shared. Nothing here widens either.
 
 export interface PayswapInstalledReadInput {
   readonly providerId: string;
   readonly operation: string;
   readonly fields: Readonly<Record<string, unknown>>;
+  /** Name the account when the provider has more than one. */
+  readonly connectionId?: string;
 }
 
-export type PayswapInstalledReadResult =
-  | {
-      readonly kind: "read";
-      readonly adapter: {
-        readonly providerId: string;
-        readonly version: string;
-        readonly revision: number;
-        readonly policyDigest: string;
-        readonly simulated: boolean;
-      };
-      readonly connectionId: string;
-      readonly operation: PayswapOperationId;
-      readonly profile: PayswapProviderProfileId;
-      /** Exactly the fields the release requests, in catalogue order. */
-      readonly fields: Readonly<Record<string, string>>;
-    }
-  | {
-      readonly kind: "refused";
-      readonly code: PayswapInstalledReadRefusalCode;
-      /** Operator-readable. Never carries credential material. */
-      readonly detail: string;
-    };
+/** A payment looked up by reference. The catalogue fixes the operation; there is nothing else to choose. */
+export interface PayswapInstalledLookupInput {
+  readonly providerId: string;
+  readonly paymentReference: string;
+  /** Name the account when the provider has more than one. */
+  readonly connectionId?: string;
+}
+
+/**
+ * The answer to a lookup: the read under the catalogue's own operation and profile, or a
+ * refusal. Narrower than a read on purpose — it is what may cross the bridge as a lookup.
+ */
+export type PayswapInstalledLookupResult =
+  | (Extract<PayswapInstalledReadResult, { readonly kind: "read" }> & {
+      readonly operation: typeof PAYSWAP_PAYMENT_LOOKUP.operation;
+      readonly profile: typeof PAYSWAP_PAYMENT_LOOKUP.profile;
+    })
+  | Extract<PayswapInstalledReadResult, { readonly kind: "refused" }>;
 
 export interface PayswapInstalledAdapterReader {
   readonly read: (input: PayswapInstalledReadInput) => Promise<PayswapInstalledReadResult>;
+  /**
+   * The same read under the catalogue's own lookup profile, with the reference as its one
+   * input. The same three decisions, the same narrowing, the same refusals.
+   */
+  readonly lookup: (input: PayswapInstalledLookupInput) => Promise<PayswapInstalledLookupResult>;
 }
 
-const refused = (code: PayswapInstalledReadRefusalCode, detail: string): PayswapInstalledReadResult => ({
+const refused = (
+  code: PayswapInstalledReadRefusalCode,
+  detail: string,
+): Extract<PayswapInstalledReadResult, { readonly kind: "refused" }> => ({
   kind: "refused",
   code,
   detail,
@@ -211,10 +205,17 @@ export function createPayswapInstalledAdapterReader(
     if (projectedInputs.kind === "refused") {
       return refused("input_invalid", projectedInputs.issue.detail);
     }
-    const account = await dependencies.accounts.connected(adapter.providerId);
-    if (account === null) {
-      return refused("account_not_connected", `no account is connected to ${providerId}`);
+    const resolvedAccount = await dependencies.accounts.connected(adapter.providerId, input.connectionId);
+    if (resolvedAccount.kind === "none") {
+      return refused("account_not_connected", `no connected account of ${providerId} answers to this request`);
     }
+    if (resolvedAccount.kind === "ambiguous") {
+      return refused(
+        "account_ambiguous",
+        `${providerId} has ${resolvedAccount.count} connected accounts; name the account to use`,
+      );
+    }
+    const account = resolvedAccount.account;
     if (adapter.mode === "sandbox" && account.mode !== "test") {
       return refused("account_mode_mismatch", `${providerId} is a sandbox release and runs only against a test account`);
     }
@@ -262,5 +263,29 @@ export function createPayswapInstalledAdapterReader(
     };
   }
 
-  return { read };
+  /** The catalogue's own lookup: the operation and the one input are the profile's, never a caller's. */
+  async function lookup(input: PayswapInstalledLookupInput): Promise<PayswapInstalledLookupResult> {
+    const result = await read({
+      providerId: input.providerId,
+      operation: PAYSWAP_PAYMENT_LOOKUP.operation,
+      fields: { [PAYSWAP_PAYMENT_LOOKUP.input]: input.paymentReference },
+      ...(input.connectionId === undefined ? {} : { connectionId: input.connectionId }),
+    });
+    if (result.kind === "refused") return result;
+    // The catalogue binds one operation to one profile, so this cannot happen while it does.
+    // It is proved, never cast: anything else is not a lookup and does not leave as one.
+    if (result.operation !== PAYSWAP_PAYMENT_LOOKUP.operation || result.profile !== PAYSWAP_PAYMENT_LOOKUP.profile) {
+      return refused("adapter_unavailable", `${result.operation} under ${result.profile} is not the catalogue's lookup`);
+    }
+    return {
+      kind: "read",
+      adapter: result.adapter,
+      connectionId: result.connectionId,
+      operation: result.operation,
+      profile: result.profile,
+      fields: result.fields,
+    };
+  }
+
+  return { read, lookup };
 }

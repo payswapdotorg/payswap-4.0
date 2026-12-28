@@ -10,6 +10,11 @@ same durable store immediately before installation. Re-read state after restart.
 Management can narrow authority without a new package. A new revision needs
 a fresh review. No credentials, payment calls or second installation ledger.
 
+The list answers each installed release with its compiled operations, the same
+projection its review showed, and none for a release that no longer compiles
+here. The row carries nothing of the policy, the key or the binding beyond
+that projection.
+
 ## P8.3 · Reads through an installed release
 
 `createPayswapInstalledAdapterReader` serves one read through an installed
@@ -24,7 +29,42 @@ the host assembles it and nothing executable comes from the release. Return
 only the requested output fields. Never run a write through a read. Run a
 sandbox release only against a test account. Say when a result is simulated.
 No refusal reaches an account or a transport. Never throw; a transport that
-throws is `provider_read_failed`. Secrets stay with the transport.
+throws is `provider_read_failed`. Secrets stay with the transport. Name the
+account with `connectionId` when the provider has more than one: without a
+name, one connected account is used and several are `account_ambiguous`.
+The refusal vocabulary and the shape of a read are the wire law, kept in
+shared `adapter-read.ts`; the host and the New Task face answer with the same
+codes and neither widens them. `lookup` is the same read under the catalogue's
+own profile for a payment by reference: the caller names a provider and a
+reference and never chooses an operation, a profile, a field or a destination.
+
+## P8.3 · Account consent
+
+`createPayswapInstalledAdapterAccounts` is the account half for installed
+adapters. It is reached only through `createPayswapAccountService`, which
+stays the single writer of connection records. Resolve and compile the release
+again at every step: an adapter that is not running answers
+`adapter_not_running` and writes nothing. Connect only after the service
+confirms the account, as a test account, with no secret, and for exactly the
+operations the user enabled. Write the consent before the connection record.
+Refuse a consent for an unknown or built-in connection. Confirm an expired
+account again only on the provider's word; an adapter that is not running says
+nothing about its account and changes no status.
+
+`createPayswapAdapterConsentStore` keeps each decision as a row that is
+appended and never rewritten; the latest row of a connection is its consent.
+Validate a decision with the shared law before writing. Refuse the whole read
+when a row no longer matches its digest, and let a refused read never count as
+consent. Never throw for any input.
+
+## P8.3 · The account runtime
+
+`createPayswapAccountRuntime` assembles the installed-adapter path only when
+the host supplies it. Bind exactly one `createPayswapInstalledAdapterAccounts`
+to the same connection record store as the account service, and the reader to
+that same account half. Without the path the reader is null and a namespaced
+provider is refused; invent no account, no service and no transport. The
+reader face reads and never writes a connection status.
 
 PaySwap P2.2 的账户服务模块（deliverable 06 §2.2「PSP account & credential
 management」；deliverable 05 §5 认证面的 host-service 半）。法则（schema/模板/

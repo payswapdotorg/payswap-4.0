@@ -65,6 +65,8 @@ import type { PayswapProtocolTrustContext } from "@zcode/shared/payswap";
 import type {
   PayswapAccountRuntimeDependencies,
   PayswapDurableStateProduction,
+  PayswapInstalledServiceAccounts,
+  PayswapProfileReadTransport,
 } from "@zcode/services/node";
 
 /** E2E 观察桥的进程内挂点（仅 shouldEnableE2ETestBridge 为真时存在）。 */
@@ -153,6 +155,12 @@ export interface InstallDesktopPayswapConnectionsOptions {
   adapterCatalogue?: {
     trustAnchors: readonly PayswapReleaseTrustAnchor[];
     bindings: readonly PayswapAdapterDestination[];
+    /**
+     * P8.3：已安装 adapter 的服务账户与 transport（宿主供给；发行版两者皆无 —— 不发明）。
+     * bindings 在位即账户路径装配：能安装 adapter 的宿主也能持有其账户（法则 10）。
+     */
+    services?: readonly PayswapInstalledServiceAccounts[];
+    transports?: readonly PayswapProfileReadTransport[];
   };
   /** 主窗口 URL 的现读来源（生产受信 origin；空/无窗口 = fail-closed 全拒）。 */
   getMainWindowFrameUrl: () => string;
@@ -301,6 +309,21 @@ export function installDesktopPayswapConnections(
     ...(options.resolveCardTarget !== undefined
       ? { resolveCardTarget: options.resolveCardTarget }
       : {}),
+    // P8.3（accountRuntimeWiring 法则 10）：目录 bindings 在位 = 已安装 adapter 的账户路径
+    // 装配（服务账户与 transport 同源转发；durable 半由受监督运行时自己补上）。
+    ...(options.adapterCatalogue === undefined
+      ? {}
+      : {
+          installedAdapters: {
+            catalogue: options.adapterCatalogue.bindings,
+            ...(options.adapterCatalogue.services !== undefined
+              ? { services: options.adapterCatalogue.services }
+              : {}),
+            ...(options.adapterCatalogue.transports !== undefined
+              ? { transports: options.adapterCatalogue.transports }
+              : {}),
+          },
+        }),
   });
   const registration = installPayswapDesktopConnectionIpc({
     ipcMain: options.ipcMain ?? ipcMain,

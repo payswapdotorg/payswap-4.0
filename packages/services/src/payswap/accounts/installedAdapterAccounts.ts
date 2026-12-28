@@ -1,0 +1,317 @@
+/**
+ * PaySwap P8.3 — an account connected to an installed adapter.
+ *
+ * Spec: docs/payswap/p9/provider-admission.md "Account consent for an installed adapter".
+ * Law: CONTRACT.md "P8.3 · Account consent". Violating any rule below is an
+ * implementation defect.
+ *
+ * 1. **Only a running adapter gets an account.** The release is resolved from the
+ *    durable store and compiled again at every step: absent, paused, revoked,
+ *    removed or no longer verifiable answers `adapter_not_running` and writes nothing.
+ * 2. **Installation grants nothing.** Connecting is its own decision, made per
+ *    operation. What is recorded is the compiled adapter's own fields for the
+ *    operations the user enabled, never anything a caller claims about fields.
+ * 3. **The provider confirms the account.** As for a built-in provider, a connection
+ *    is `connected` only when the service verifies it. For a simulated service that is
+ *    the controlled provider's own answer.
+ * 4. **Consent before record.** A consent without its connection counts for nothing;
+ *    a connection without its consent would be a grant nobody made.
+ * 5. **Sandbox means test.** A sandbox release holds test accounts only.
+ * 6. **No secrets here.** This arm stores no credential. A real service authenticates
+ *    through its reviewed host profile, not through this module.
+ * 7. Refusals use the account service's closed vocabulary and never write.
+ */
+
+import {
+  compilePayswapInstalledRelease,
+  coversPayswapAdapterConsent,
+  isPayswapExtensionProviderId,
+  mintPayswapConnectionId,
+  payswapConnectionRecordSchema,
+  projectPayswapConnectionStatus,
+  selectPayswapAdapterConsent,
+  type PayswapAccountRefusalCode,
+  type PayswapAdapterConsentOperation,
+  type PayswapAdapterDestination,
+  type PayswapCompiledAdapter,
+  type PayswapConnectResult,
+  type PayswapConnectionRecord,
+  type PayswapRefreshResult,
+} from "@zcode/shared/payswap";
+import type { PayswapAdapterConsentStore } from "../adapterConsentStore.js";
+import type { PayswapInstalledAdapterReaderDependencies } from "../installedAdapterReader.js";
+import type { PayswapInstalledReleaseStore, PayswapResolveResult } from "../installedReleaseStore.js";
+import type { PayswapConnectionRecordStore } from "./connectionRecordStore.js";
+
+/** How the provider confirms an account of this service. */
+export type PayswapInstalledServiceVerification =
+  | { readonly kind: "verified"; readonly providerAccountId: string }
+  | { readonly kind: "auth-failed" }
+  | { readonly kind: "unavailable"; readonly detail: string };
+
+/** What the host can do for one service: hold its accounts and confirm them. Assembled by the host. */
+export interface PayswapInstalledServiceAccounts {
+  readonly service: string;
+  readonly simulated: boolean;
+  readonly verify: (account: {
+    readonly connectionId: string;
+    readonly mode: "test" | "live";
+  }) => Promise<PayswapInstalledServiceVerification>;
+}
+
+export interface PayswapInstalledAdapterAccountsDependencies {
+  readonly installedReleases: Pick<PayswapInstalledReleaseStore, "resolve">;
+  /** Supplied by the host assembly. An installed release compiles only against it. */
+  readonly catalogue: readonly PayswapAdapterDestination[];
+  /** Supplied by the host assembly: one per service whose accounts it can hold. */
+  readonly services: readonly PayswapInstalledServiceAccounts[];
+  /** The one connection ledger. This arm is a writer of it only through the account service. */
+  readonly connectionStore: PayswapConnectionRecordStore;
+  readonly consents: PayswapAdapterConsentStore;
+  readonly now?: () => string;
+  readonly mintConnectionId?: () => string;
+}
+
+export interface PayswapInstalledAdapterAccounts {
+  /** The account half the reader asks. */
+  readonly accounts: PayswapInstalledAdapterReaderDependencies["accounts"];
+  readonly connect: (input: {
+    readonly providerId: string;
+    readonly displayName?: string;
+    readonly enabledOperations: readonly string[];
+  }) => Promise<PayswapConnectResult>;
+  readonly consent: (input: {
+    readonly connectionId: string;
+    readonly enabledOperations: readonly string[];
+  }) => Promise<PayswapConnectResult>;
+  readonly refreshEvidence: (record: PayswapConnectionRecord) => Promise<PayswapRefreshResult>;
+}
+
+type Running =
+  | { readonly kind: "compiled"; readonly adapter: PayswapCompiledAdapter }
+  | { readonly kind: "refused"; readonly code: PayswapAccountRefusalCode; readonly message: string };
+
+const refusedResult = (code: PayswapAccountRefusalCode, message: string): PayswapConnectResult => ({
+  kind: "refused",
+  refusal: { code, message },
+});
+
+const selectionMessage = (selection: { readonly code: string; readonly operation?: string }): string =>
+  selection.code === "empty"
+    ? "Enable at least one operation for this account."
+    : selection.code === "duplicate_operation"
+      ? `'${selection.operation ?? ""}' was enabled more than once.`
+      : `'${selection.operation ?? ""}' is not an operation this release requests.`;
+
+/**
+ * Why the adapter is not running, in its own terms. `resolve` keeps an installed release `active`
+ * even when this host can no longer verify it, so the state alone would there say the opposite of
+ * the truth: the lifecycle states explain themselves, everything else is explained by its issues.
+ */
+function notRunningMessage(providerId: string, resolved: Extract<PayswapResolveResult, { kind: "inactive" }>): string {
+  const id = `'${providerId}'`;
+  const reasons = resolved.issues.map((issue) => issue.detail).join("; ");
+  switch (resolved.state.kind) {
+    case "absent":
+      return `${id} is not running because ${reasons}.`;
+    case "paused":
+      return `${id} is not running because it is paused. Resume it first.`;
+    case "revoked":
+      return resolved.state.by === "user"
+        ? `${id} is not running because you revoked it. Reinstall it first.`
+        : `${id} is not running because its release was revoked by policy. Reinstall it first.`;
+    case "removed":
+      return `${id} is not running because it is removed. Reinstall it first.`;
+    case "active":
+      return `${id} is installed but cannot run here: ${reasons}.`;
+  }
+}
+
+export function createPayswapInstalledAdapterAccounts(
+  dependencies: PayswapInstalledAdapterAccountsDependencies,
+): PayswapInstalledAdapterAccounts {
+  const { connectionStore, consents } = dependencies;
+  const catalogue = [...dependencies.catalogue];
+  const services = [...dependencies.services];
+  const now = dependencies.now ?? (() => new Date().toISOString());
+  const mintConnectionId = dependencies.mintConnectionId ?? mintPayswapConnectionId;
+
+  /** Resolve and compile again, as for every use: only a running adapter has accounts. */
+  function running(providerId: string): Running {
+    const resolved = dependencies.installedReleases.resolve(providerId);
+    if (resolved.kind !== "active") {
+      return { kind: "refused", code: "adapter_not_running", message: notRunningMessage(providerId, resolved) };
+    }
+    const compiled = compilePayswapInstalledRelease(resolved.release, catalogue);
+    if (compiled.kind === "refused") {
+      return {
+        kind: "refused",
+        code: "unsupported_provider",
+        message: `'${providerId}' is installed but cannot run on this host (${compiled.code}).`,
+      };
+    }
+    return { kind: "compiled", adapter: compiled.adapter };
+  }
+
+  function serviceFor(adapter: PayswapCompiledAdapter): PayswapInstalledServiceAccounts | undefined {
+    return services.find(
+      (candidate) => candidate.service === adapter.service && candidate.simulated === adapter.simulated,
+    );
+  }
+
+  /** Ask the provider; a throwing verification is an unavailable one, never a failure of the account. */
+  async function verify(
+    service: PayswapInstalledServiceAccounts,
+    account: { readonly connectionId: string; readonly mode: "test" | "live" },
+  ): Promise<PayswapInstalledServiceVerification> {
+    try {
+      return await service.verify(account);
+    } catch (error) {
+      return { kind: "unavailable", detail: (error as Error).message };
+    }
+  }
+
+  async function grant(
+    adapter: PayswapCompiledAdapter,
+    connectionId: string,
+    operations: readonly PayswapAdapterConsentOperation[],
+  ): Promise<void> {
+    const result = consents.grant({
+      connectionId,
+      providerId: adapter.providerId,
+      operations,
+      policyDigest: adapter.policyDigest,
+      policyRevision: adapter.release.policyRevision,
+      grantedAt: now(),
+    });
+    if (result.kind === "refused") {
+      throw new Error(
+        `the adapter consent store refused a decision that passed the law: ${result.issues.map((issue) => issue.code).join(", ")}`,
+      );
+    }
+  }
+
+  return {
+    accounts: {
+      async connected(providerId, connectionId) {
+        const records = await connectionStore.readAll();
+        if (connectionId !== undefined) {
+          const record = records.find((candidate) => candidate.connectionId === connectionId);
+          if (record === undefined || record.providerId !== providerId || record.status !== "connected") {
+            return { kind: "none" };
+          }
+          return { kind: "account", account: { connectionId: record.connectionId, mode: record.mode } };
+        }
+        const matches = records.filter(
+          (candidate) => candidate.providerId === providerId && candidate.status === "connected",
+        );
+        if (matches.length === 0) return { kind: "none" };
+        if (matches.length > 1) return { kind: "ambiguous", count: matches.length };
+        const only = matches[0]!;
+        return { kind: "account", account: { connectionId: only.connectionId, mode: only.mode } };
+      },
+      // A missing or tampered consent is no consent.
+      async consents({ account, adapter, operation }) {
+        const current = consents.current(account.connectionId);
+        if (current.kind !== "consent") return false;
+        return current.consent.providerId === adapter.providerId && coversPayswapAdapterConsent(current.consent, operation);
+      },
+    },
+
+    async connect(input) {
+      const current = running(input.providerId);
+      if (current.kind === "refused") return refusedResult(current.code, current.message);
+      const { adapter } = current;
+      const service = serviceFor(adapter);
+      if (service === undefined) {
+        return refusedResult(
+          "unsupported_provider",
+          `This host cannot hold accounts for ${adapter.service}.`,
+        );
+      }
+      const selection = selectPayswapAdapterConsent(adapter, input.enabledOperations);
+      if (selection.kind === "refused") return refusedResult("validation_failed", selectionMessage(selection));
+      const connectionId = mintConnectionId();
+      const at = now();
+      let record: PayswapConnectionRecord;
+      try {
+        record = payswapConnectionRecordSchema.parse({
+          connectionId,
+          providerId: adapter.providerId,
+          mode: "test",
+          displayName: input.displayName?.trim() || `${adapter.publisher} ${adapter.release.version} (test)`,
+          status: "connected",
+          secretKinds: [],
+          createdAt: at,
+          updatedAt: at,
+        });
+      } catch (error) {
+        return refusedResult("validation_failed", `The connection metadata is invalid: ${(error as Error).message}`);
+      }
+      const verification = await verify(service, { connectionId, mode: record.mode });
+      if (verification.kind === "auth-failed") {
+        return refusedResult("read_back_unavailable", `${adapter.service} did not confirm the account.`);
+      }
+      if (verification.kind === "unavailable") {
+        return refusedResult("read_back_unavailable", verification.detail);
+      }
+      await grant(adapter, connectionId, selection.operations);
+      await connectionStore.upsert(record);
+      return { kind: "connected", connection: projectPayswapConnectionStatus(record) };
+    },
+
+    async consent(input) {
+      const record = await connectionStore.find(input.connectionId);
+      if (record === null || record.status === "revoked") {
+        return refusedResult(
+          "unknown_connection",
+          `No PaySwap connection exists with id '${input.connectionId}'.`,
+        );
+      }
+      if (!isPayswapExtensionProviderId(record.providerId)) {
+        return refusedResult(
+          "validation_failed",
+          "This connection belongs to a built-in provider; its permission is not selectable.",
+        );
+      }
+      const current = running(record.providerId);
+      if (current.kind === "refused") return refusedResult(current.code, current.message);
+      const selection = selectPayswapAdapterConsent(current.adapter, input.enabledOperations);
+      if (selection.kind === "refused") return refusedResult("validation_failed", selectionMessage(selection));
+      await grant(current.adapter, record.connectionId, selection.operations);
+      return { kind: "connected", connection: projectPayswapConnectionStatus(record) };
+    },
+
+    async refreshEvidence(record) {
+      if (record.status === "revoked") {
+        return { kind: "revoked", connection: projectPayswapConnectionStatus(record) };
+      }
+      const current = running(record.providerId);
+      // An adapter that is not running says nothing about its account: unknown never flips a status.
+      if (current.kind === "refused") return { kind: "refused", refusal: { code: current.code, message: current.message } };
+      const service = serviceFor(current.adapter);
+      if (service === undefined) {
+        return {
+          kind: "refused",
+          refusal: { code: "read_back_unavailable", message: `This host cannot confirm accounts for ${current.adapter.service}.` },
+        };
+      }
+      const verification = await verify(service, { connectionId: record.connectionId, mode: record.mode });
+      if (verification.kind === "unavailable") {
+        return { kind: "refused", refusal: { code: "read_back_unavailable", message: verification.detail } };
+      }
+      if (verification.kind === "auth-failed") {
+        if (record.status === "expired") return { kind: "expired", connection: projectPayswapConnectionStatus(record) };
+        const expired = payswapConnectionRecordSchema.parse({ ...record, status: "expired", updatedAt: now() });
+        await connectionStore.upsert(expired);
+        return { kind: "expired", connection: projectPayswapConnectionStatus(expired) };
+      }
+      if (record.status === "expired") {
+        const restored = payswapConnectionRecordSchema.parse({ ...record, status: "connected", updatedAt: now() });
+        await connectionStore.upsert(restored);
+        return { kind: "verified", connection: projectPayswapConnectionStatus(restored), providerAccountId: verification.providerAccountId };
+      }
+      return { kind: "verified", connection: projectPayswapConnectionStatus(record), providerAccountId: verification.providerAccountId };
+    },
+  };
+}

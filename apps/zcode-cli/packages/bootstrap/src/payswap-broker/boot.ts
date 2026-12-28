@@ -65,6 +65,7 @@ import type {
   PayswapExecutionStatusReader,
   PayswapRouteDiscovery,
   PayswapWorkspaceOverviewReader,
+  PayswapAdapterLookupReader,
   PayswapControlSurfaceReader,
 } from "./dispatch.js";
 import type {
@@ -128,6 +129,12 @@ export interface PayswapBrokerBootOptions {
    * 拒绝，诚实 fail-closed）。
    */
   workspaceOverviewReader?: PayswapWorkspaceOverviewReader;
+  /**
+   * adapter-lookup seam（P8.3）：`get_account_overview` 的 lookup 臂的宿主数据面，同名
+   * 转发进 server options；见 dispatch.ts。缺省 → 无数据路径（三码终态拒绝，诚实
+   * fail-closed）。
+   */
+  adapterLookupReader?: PayswapAdapterLookupReader;
   /**
    * control-surface seam（P8 wave I-b）：`get_control_surface` 的宿主数据面，同名转发
    * 进 server options；见 dispatch.ts。缺省 → 无数据路径（三码终态拒绝，诚实
@@ -323,6 +330,7 @@ export async function bootPayswapBroker(options: PayswapBrokerBootOptions): Prom
     routeDiscovery: options.routeDiscovery,
     opportunityDiscovery: options.opportunityDiscovery,
     workspaceOverviewReader: options.workspaceOverviewReader,
+    adapterLookupReader: options.adapterLookupReader,
     controlSurfaceReader: options.controlSurfaceReader,
     providerWriteExecutor: options.providerWriteExecutor,
     requestAuthorizationExecutor: options.requestAuthorizationExecutor,

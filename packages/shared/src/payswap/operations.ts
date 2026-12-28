@@ -45,6 +45,7 @@ import type { PayswapEligibilityQuery } from "./eligibility-query.js";
 import type { PayswapIntentRefusalCode } from "./intent-codes.js";
 import { payswapWorkspaceConnectionIdsSchema } from "./workspace-overview.js";
 import type { PayswapWorkspaceOverviewWire } from "./workspace-overview.js";
+import { payswapAdapterLookupInputSchema } from "./adapter-read.js";
 
 // ---------------------------------------------------------------------------
 // per-op params schema（§6.1(3)/§7.1 —— Wave 1 工具面 1:1）
@@ -172,10 +173,22 @@ export const payswapAccountOverviewParamsSchema = z
         "Select the unified workspace overview: one typed row per connected account " +
           "(detail / expired / revoked / refused / failed). Mutually exclusive with connectionId.",
       ),
+    /**
+     * P8.3：按引用查一笔支付（经已安装 adapter）—— additive 第三视图。法则单一事实源 =
+     * `payswapAdapterLookupInputSchema`（provider + reference + 可选账户 —— 调用方永不选择
+     * 操作 / profile / 字段 / 目的地）；与 connectionId / workspace 互斥。
+     */
+    lookup: payswapAdapterLookupInputSchema
+      .optional()
+      .describe(
+        "Look up one payment by its reference through an installed adapter — for example to answer " +
+          "'Did booking AC-42 get paid?'. The answer carries only the fields that adapter's release " +
+          "requests. Mutually exclusive with connectionId and workspace.",
+      ),
   })
   .strict()
-  .refine((params) => !(params.connectionId !== undefined && params.workspace !== undefined), {
-    message: "connectionId and workspace are mutually exclusive",
+  .refine((params) => [params.connectionId, params.workspace, params.lookup].filter((view) => view !== undefined).length <= 1, {
+    message: "connectionId, workspace and lookup are mutually exclusive",
   });
 
 /** 闭集 dispatch 表的 per-op params（§7.1 六读操作 + P8 §6 写 op submit_provider_write

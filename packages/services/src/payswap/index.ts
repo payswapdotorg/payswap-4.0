@@ -419,19 +419,35 @@ export {
 export { createPayswapAdapterInstaller } from "./adapterInstaller.js";
 // P8.3：一个读经已安装 release 执行 —— 每次调用重验 release、三项决定分别询问
 //（安装 / 账户连接 / 账户对该 release 该操作的同意）、输入输出按 release 的字段极限裁剪、
-// transport 只来自宿主。拒绝码闭集；拒绝永不触达 transport。
+// transport 只来自宿主。拒绝码闭集与读的 wire 形状住 shared（adapter-read）；拒绝永不触达 transport。
 export {
   createPayswapInstalledAdapterReader,
-  PAYSWAP_INSTALLED_READ_REFUSAL_CODES,
+  type PayswapInstalledAccountResolution,
   type PayswapInstalledAdapterAccount,
   type PayswapInstalledAdapterReader,
   type PayswapInstalledAdapterReaderDependencies,
+  type PayswapInstalledLookupInput,
   type PayswapInstalledReadInput,
-  type PayswapInstalledReadRefusalCode,
-  type PayswapInstalledReadResult,
   type PayswapProfileReadRequest,
   type PayswapProfileReadTransport,
 } from "./installedAdapterReader.js";
+// P8.3：账户对一个已安装 adapter 的许可（durable，INSERT-only）与账户半 —— 只有运行中的
+// adapter 能得到账户；安装不授予任何东西；provider 确认账户后才 connected；许可先于记录。
+export {
+  createPayswapAdapterConsentStore,
+  type PayswapAdapterConsentCurrent,
+  type PayswapAdapterConsentGrantResult,
+  type PayswapAdapterConsentIssue,
+  type PayswapAdapterConsentIssueCode,
+  type PayswapAdapterConsentStore,
+} from "./adapterConsentStore.js";
+export {
+  createPayswapInstalledAdapterAccounts,
+  type PayswapInstalledAdapterAccounts,
+  type PayswapInstalledAdapterAccountsDependencies,
+  type PayswapInstalledServiceAccounts,
+  type PayswapInstalledServiceVerification,
+} from "./accounts/installedAdapterAccounts.js";
 export { PAYSWAP_DURABLE_STATE_TABLES } from "./durableStateSchema.js";
 // PaySwap P8 wave G（shared CONTRACT「P8 wave G」）：recipient/beneficiary registry
 // 持久化面 —— 声明修订 / 独立验证证据 / 撤销墓碑（三表 INSERT-only）；声明与验证
