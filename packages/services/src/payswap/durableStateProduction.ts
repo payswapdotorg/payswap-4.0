@@ -14,8 +14,13 @@
  *   前的诚实放行信号；非托管、非第二账本。
  */
 
-import type { PayswapGrantLedger, PayswapOperationReservationPort } from "@zcode/shared/payswap";
+import type {
+  PayswapGrantLedger,
+  PayswapOperationReservationPort,
+  PayswapReleaseTrustAnchor,
+} from "@zcode/shared/payswap";
 import type { PayswapExecutionAuthority } from "./authorization/executionAuthority.js";
+import { createPayswapInstalledReleaseStore, type PayswapInstalledReleaseStore } from "./installedReleaseStore.js";
 import {
   createPayswapDurableExecutionEvidenceLedger,
   type PayswapDurableExecutionEvidenceLedger,
@@ -85,6 +90,12 @@ export interface PayswapDurableStateProduction {
     readonly lookup: PayswapDurableCustomerActionFaces["lookupCustomerAction"];
   };
   readonly close: () => void;
+  /**
+   * P8.3 —— 已安装 release 的生命周期存储（0009 迁移）：install / pause / resume / revoke /
+   * remove 与重启恢复集，逐一在使用时重新验证。信任锚由宿主装配显式供给；**缺省为空** ——
+   * 可分发包因此不信任任何 release 授权方，用户添加的 provider 在其中没有可装的路径。
+   */
+  readonly installedReleases: PayswapInstalledReleaseStore;
 }
 
 /**
@@ -94,6 +105,8 @@ export interface PayswapDurableStateProduction {
  */
 export function createPayswapDurableStateProduction(options: {
   readonly dataRoot: string;
+  /** release 授权方的信任锚；缺省为空（fail-closed：不信任任何用户添加的 provider）。 */
+  readonly releaseTrustAnchors?: readonly PayswapReleaseTrustAnchor[];
 }): PayswapDurableStateProduction {
   const raw = options as unknown;
   if (typeof raw !== "object" || raw === null) {
@@ -135,6 +148,13 @@ export function createPayswapDurableStateProduction(options: {
         now: params.now,
       }),
     readEvidence: () => store.recordsEvidence(),
+    installedReleases: createPayswapInstalledReleaseStore({
+      faces: store,
+      // 缺省无锚；在场则原样交给存储的构造法则（形状不合即拒，绝不静默丢弃）。
+      trustAnchors: ((raw as { readonly releaseTrustAnchors?: unknown }).releaseTrustAnchors ?? []) as readonly PayswapReleaseTrustAnchor[],
+      platform: process.platform,
+      now: Date.now,
+    }),
     close: () => store.close(),
   };
 }

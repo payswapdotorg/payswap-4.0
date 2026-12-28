@@ -160,6 +160,31 @@ The binding is opaque to this law beyond its size and its digest. It describes h
 
 **Not decided here.** Who holds the release signing key and how it is custodied; how policies reach an installed host; the binding grammar; how the isolated conformance build receives its test anchor; and the enforcement of `regions`, `scopes` and `limits`, which belongs to the connection and execution steps.
 
+#### Installed releases · 27 December 2026
+
+A release that verifies is not yet installed. Installation is a durable record of what this host accepted, kept as events that are appended and never rewritten, from which the host rebuilds its adapters after a restart and which carries the user's own decisions to pause, revoke and remove. The law is `createPayswapInstalledReleaseStore(…)` in `packages/services/src/payswap/installedReleaseStore.ts` over the `payswap_release_events` table, legislated in `packages/shared/src/payswap/CONTRACT.md`.
+
+**The record.** One row per event: the provider id, the event, the time and, for the two events that carry a policy, the policy revision, the SHA-256 of the policy bytes, the exact bundle bytes and the SHA-256 of the bundle. The current state of a provider is derived by folding its events in order; nothing is stored twice. A row whose bundle no longer hashes to its digest makes the whole read refuse (`release_store_tampered`).
+
+**Events and states.** A provider is in exactly one state: absent, active, paused, revoked or removed.
+
+| Event | From | To | Rule |
+|---|---|---|---|
+| `install` | any | active | The bundle must verify under the release policy law. A revision the user has revoked cannot be installed again. |
+| `pause` | active | paused | Reversible. Nothing is forgotten. |
+| `resume` | paused | active | The stored bundle is verified again at the moment of resuming. |
+| `revoke` | active or paused | revoked, by the user | Terminal for that policy revision: only a later revision can be installed. |
+| `remove` | active, paused or revoked | removed | The provider is gone. Its history stays. |
+| `policy-revoked` | any | revoked, by the policy | A bundle whose policy is a revoke decision. |
+
+**Across restart.** Nothing lives only in memory. On restart the host asks the store for the active releases, and each stored bundle is verified again against the current trust anchors, the current time and the current platform before an adapter is compiled from it. A release whose policy has expired is still recorded and no longer runs. Resuming a paused release does the same verification.
+
+**Rollback survives every lifecycle action.** The store remembers the highest policy revision it has ever verified for a provider, across remove and reinstall, and hands it to the release law. A lower revision is refused as `release_rollback` whatever happened in between.
+
+**What removal never touches.** Receipts, evidence, planned operations, customer actions and recovery holds live in their own tables. No event here alters them. Removing a provider stops its new requests; it does not rewrite its past.
+
+**Not decided here.** How an adapter is compiled from a stored release; how the registration loop consumes the active set; how the credentials of a revoked provider's connections are purged.
+
 ## Work in the existing code
 
 Paths below are relative to the repository root. Check the latest symbols before changing a contract. Keep the original built-ins operational throughout migration.

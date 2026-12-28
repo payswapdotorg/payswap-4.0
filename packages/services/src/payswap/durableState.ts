@@ -71,6 +71,11 @@ import {
   createPayswapDurableCustomerActionFaces,
   type PayswapDurableCustomerActionFaces,
 } from "./durableStateCustomerActions.js";
+// P8.3（2026-12-27）：已安装 release 事件流的 durable 持久化半（0009 迁移 —— INSERT-only）。
+import {
+  createPayswapDurableInstalledReleaseFaces,
+  type PayswapDurableInstalledReleaseFaces,
+} from "./durableStateInstalledReleases.js";
 
 /** 连接忙等上限（毫秒）：WAL 多连接（含电池的第二裸连接）互不即败。 */
 const PAYSWAP_DURABLE_STATE_BUSY_TIMEOUT_MS = 10_000;
@@ -144,6 +149,14 @@ export interface PayswapDurableStateStore {
   readonly putCustomerAction: PayswapDurableCustomerActionFaces["putCustomerAction"];
   readonly listCustomerActions: PayswapDurableCustomerActionFaces["listCustomerActions"];
   readonly lookupCustomerAction: PayswapDurableCustomerActionFaces["lookupCustomerAction"];
+  /**
+   * P8.3（2026-12-27）—— 已安装 release 事件流的持久化面（0009 迁移）：用户添加 provider 的
+   * install / pause / resume / revoke / remove / policy-revoked 事件（INSERT-only；现行状态由
+   * 事件折叠派生）。生命周期裁决在 installedReleaseStore.ts，此处只保证记下与读出一致。
+   */
+  readonly appendReleaseEvent: PayswapDurableInstalledReleaseFaces["appendReleaseEvent"];
+  readonly listReleaseEvents: PayswapDurableInstalledReleaseFaces["listReleaseEvents"];
+  readonly listReleaseProviders: PayswapDurableInstalledReleaseFaces["listReleaseProviders"];
 }
 
 interface EvidenceRow {
@@ -293,6 +306,7 @@ export function createPayswapDurableStateStore(options: { databasePath: string }
   const protectedDataFaces = createPayswapDurableProtectedDataFaces({ db, transaction, assertOpen });
   const plannedOperationFaces = createPayswapDurablePlannedOperationFaces({ db, transaction, assertOpen });
   const customerActionFaces = createPayswapDurableCustomerActionFaces({ db, transaction, assertOpen });
+  const installedReleaseFaces = createPayswapDurableInstalledReleaseFaces({ db, transaction, assertOpen });
   const operationReservations = createPayswapDurableOperationReservations({
     db,
     transaction,
@@ -311,6 +325,7 @@ export function createPayswapDurableStateStore(options: { databasePath: string }
     }),
     ...plannedOperationFaces,
     ...customerActionFaces,
+    ...installedReleaseFaces,
     claimOperationReservation: operationReservations.claim,
     releaseOperationReservation: operationReservations.release,
     listOperationReservationHoldings: operationReservations.holdings,

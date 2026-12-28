@@ -207,6 +207,7 @@ describe("P8 wave G —— recipient/beneficiary registry durable faces（handof
     const { store } = freshStore();
     expect(Object.keys(store).sort()).toEqual([
       "appendEvidence",
+      "appendReleaseEvent",
       "assembleControlSurface",
       "claimOperationReservation",
       "close",
@@ -224,6 +225,8 @@ describe("P8 wave G —— recipient/beneficiary registry durable faces（handof
       "listOperationReservationHoldings",
       "listProtectedDataAudit",
       "listRecipientRevisions",
+      "listReleaseEvents",
+      "listReleaseProviders",
       "lookupCustomerAction",
       "lookupIntentByAdmission",
       "lookupPlannedOperation",

@@ -47,6 +47,8 @@ export const PAYSWAP_PLANNED_OPERATION_TABLES = [
 export const PAYSWAP_CUSTOMER_ACTION_TABLES = ["payswap_customer_actions"] as const;
 /** 0008 迁移的 touchedTables —— customer 动作发起任务的一表。 */
 export const PAYSWAP_CUSTOMER_ACTION_ORIGIN_TABLES = ["payswap_customer_action_origins"] as const;
+/** P8.3（2026-12-27）—— 已安装 release 事件流的一表（0009 迁移的 touchedTables）。 */
+export const PAYSWAP_INSTALLED_RELEASE_TABLES = ["payswap_release_events"] as const;
 export const PAYSWAP_DURABLE_STATE_TABLES = [
   "payswap_intents",
   "payswap_verification_consumption",
@@ -303,6 +305,33 @@ export const PAYSWAP_DURABLE_STATE_MIGRATIONS: readonly PayswapDurableStateMigra
         created_at      TEXT    NOT NULL,
         PRIMARY KEY (idempotency_key, action_id)
       );
+    `,
+  },
+  {
+    // 2026-12-27（P8.3 用户适配器工作流）：**已安装 release 的事件流** —— 宿主接受过的
+    // 用户添加 provider 的生命周期事实（install / pause / resume / revoke / remove /
+    // policy-revoked）。现行状态由同一 provider 的事件按 seq 折叠派生，同一事实不存两处；
+    // 携带策略的事件另存精确 bundle 字节与其摘要（读回逐行校验，不符 = 全读拒绝）。
+    // INSERT-only（无 UPDATE/DELETE 面）；旧行永不改写，历史（含最高 policy revision）
+    // 跨越 remove 与重装保留，故回滚在任何生命周期动作之后都被拒。已发布 SQL
+    // （0001–0008）一字不改。
+    id: "0009_payswap_installed_releases",
+    appVersion: PAYSWAP_DURABLE_STATE_APP_VERSION,
+    touchedTables: PAYSWAP_INSTALLED_RELEASE_TABLES,
+    sql: `
+      CREATE TABLE IF NOT EXISTS payswap_release_events (
+        seq             INTEGER PRIMARY KEY AUTOINCREMENT,
+        provider_id     TEXT    NOT NULL,
+        event           TEXT    NOT NULL,
+        at              TEXT    NOT NULL,
+        policy_revision INTEGER,
+        policy_digest   TEXT,
+        release_json    TEXT,
+        bundle          BLOB,
+        bundle_digest   TEXT
+      );
+      CREATE INDEX IF NOT EXISTS payswap_release_events_provider_idx
+        ON payswap_release_events (provider_id, seq);
     `,
   },
 ];

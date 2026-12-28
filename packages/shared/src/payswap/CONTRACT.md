@@ -2101,3 +2101,14 @@ storedBindingJson }`（交还**原始**绑定供裁决，绝不发新授权）�
 - **信任锚 = 唯一信任源**：`PayswapReleaseTrustAnchor{keyId, publicKeyBase64}` 由宿主装配供给；空集拒绝一切 bundle。可分发包在 owner 决定签名密钥保管之前不供给任何锚 —— 用户添加的 provider 在其中无任何路径可装。host 只持有公钥；签名密钥留在 release 授权方（插件与商户进程之外）。
 - **产出**：`{ kind: "refused", issues }`，或 `{ kind: "resolved" | "revoked", status: "new" | "unchanged", … }` —— `resolved` 带 `release`，其 `ref` 即既有的 `PayswapExtensionReleaseRef`（providerId / version / definitionDigest / policyRevision），并带 `bindingDigest`、`policyDigest`（策略字节串的 SHA-256）、冻结的策略与定义、以及对此法则不透明的 binding 原始字节（解码所得的独占副本）；`revoked` 带冻结的策略与 `policyDigest`。
 - **对任何输入不抛**：形状不合一律 typed refusal；代价有界（复用定义扫描器的线性字节法则）。
+
+**P8.3 —— installed releases（已安装 release 的 durable 存储与生命周期法则；规范全文 = `docs/payswap/p9/provider-admission.md`「Installed releases」；2026-12-27 立法；RED 电池先行）。** 法则（normative）：
+- **存储 = 事件流**：迁移 `0009_payswap_installed_releases` 的一表 `payswap_release_events`（provider_id / event / at，携带策略的事件另带 policy_revision / policy_digest / bundle / bundle_digest）。INSERT-only（无 UPDATE/DELETE 面）；现行状态由该 provider 的事件按 seq 折叠派生，同一事实不存两处。旧行永不改写，已发布 SQL（0001–0008）一字不改。
+- **持久面**（`durableStateInstalledReleases.ts`，经 store handle 的 `appendReleaseEvent` / `listReleaseEvents` 暴露）：写入先校验后事务（拒绝零副作用）；读取逐行校验 `sha256(bundle) === bundle_digest`，任一行不符 = **全读拒绝** `release_store_tampered`；读面返回新建拷贝。
+- **安装即验证**：`install(bundle)` 只在 `verifyPayswapReleaseBundle` 给出 resolved / revoked 时写行；refused 原样透传、零写入。验证所需的 `currentFor` 由本存储供给 —— 该 provider 迄今验证过的最高 policy revision 及其策略摘要，**跨越 remove 与重装保留**，故回滚在任何生命周期动作之后都被拒。
+- **状态闭集与迁移**：absent → (install) active ⇄ (pause / resume) paused；active|paused → (revoke) revoked-by-user；任意已装状态 → (remove) removed；任意 → (policy-revoked) revoked-by-policy。用户撤销对其 policy revision 终局：同 revision 再装 = `release_revision_revoked`，只有更高 revision 可装。remove 之后同一 bundle 可重装（全新安装）。
+- **使用时重验**：`resolve(providerId)` 与 `activeReleases()` 对现行 bundle 按当前的信任锚、当前时间、当前平台重新验证；过期（`release_expired`）、锚被撤、平台变更 —— 一律不运行，但记录不改写。`resume` 同样先重验，失败则维持 paused 并透传拒绝。
+- **时间与信任皆注入**：`now()` / `platform` / `trustAnchors` 由宿主装配供给；本模块不读时钟、不读环境。信任锚在场时逐个形状校验 —— 配置错误 = **构造失败**（绝不静默丢弃；与 release 法则「说不清自己的信任就什么都不验证」同一条纪律）。
+- **缺省无锚**：生产装配 `createPayswapDurableStateProduction` 缺省不供给任何锚 —— 可分发包因此不信任任何 release 授权方，用户添加的 provider 在其中没有可装的路径；宿主显式供给 `releaseTrustAnchors` 时同一 bundle 才可装。
+- **不动过去**：收据、证据、计划操作、customer 动作、恢复冻结各有其表；此处任何事件都不写它们。
+- **对任何输入不抛**（库关闭除外 —— 沿用 store 的 `assertOpen` 纪律）；typed 拒绝码闭集：`release_event_input_invalid` / `release_store_tampered` / `release_not_installed` / `release_state_conflict` / `release_revision_revoked`，加上 release 法则自身的拒绝码原样透传。
