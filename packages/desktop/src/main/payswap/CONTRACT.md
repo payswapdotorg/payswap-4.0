@@ -7,6 +7,16 @@ to the sending window. Use the supervised account runtime's durable state.
 Only host assembly may supply trusted release keys and binding descriptions.
 Default to no trusted releases. Test signers and transport never ship.
 
+## P8.3 · Installed adapters in the account runtime
+
+The host's catalogue switches the account path on: a host that can install
+adapters can hold their accounts. Assemble it on first use, from the same
+durable state the installer uses, and never at boot. Without a catalogue
+nothing is assembled, and no account, service or transport is invented. The
+lookup face takes the owner gate first and the current runtime's reader
+second; a refusal from the reader is a typed value and never a reader error,
+and an unassembled path is an honest reader error.
+
 Payment approvals use the originating window’s reader port. Main validates the current frame, principal, workspace, session and consent before issuing a card or dispatching an approved request. Customer-action notifications carry no checkout data. The renderer requests an owner-filtered snapshot and submits an action ID for open/copy. Main resolves the URL from durable state and validates it again. Open/copy additionally recheck the Session expiry inside main at click time (the renderer's disabled button is never the authority); an expired Session answers typed `customer_action_expired`. An explicit check request resolves the action ID through the same owner-filtered snapshot and runs the existing reconciliation scoped to that operation's idempotency key; concurrent checks converge on one in-flight read-back with zero provider writes. Full navigation cancels the old approvals and clears the session. A retained host can accept fresh requests when the trusted renderer syncs again. Window destruction detaches the channel. See [customer journey acceptance](../../../../../docs/payswap/p8/windows-payment-journeys.md#preview-2-regression-contract).
 
 PaySwap 桌面 main 进程 payswap 装配（ADR-12 D12.7 批准通道「the real IPC mapping,

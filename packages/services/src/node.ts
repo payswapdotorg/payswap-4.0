@@ -3848,6 +3848,21 @@ export {
 // and binding its evidence adapter to the saga/reconciliation constructors (no
 // alternative-ledger parameter face in production).
 export { createPayswapAdapterInstaller } from "#src/payswap/index.js";
+// PaySwap P8.3: the installed-adapter account path and its reader. The durable halves come
+// from the production assembly above; the catalogue, service accounts and transports are
+// the host's to supply, and the distributable build registers no simulated transport.
+export {
+  createPayswapAdapterConsentStore,
+  createPayswapInstalledAdapterAccounts,
+  createPayswapInstalledAdapterReader,
+  type PayswapAdapterConsentStore,
+  type PayswapInstalledAdapterReader,
+  type PayswapInstalledAdapterReaderDependencies,
+  type PayswapInstalledServiceAccounts,
+  type PayswapInstalledServiceVerification,
+  type PayswapProfileReadRequest,
+  type PayswapProfileReadTransport,
+} from "#src/payswap/index.js";
 export {
   createPayswapDurableStateProduction,
   type PayswapDurableStateProduction,
