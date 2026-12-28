@@ -193,6 +193,7 @@ describe("P8 wave I-a —— 统一资金移动控制面投影（handoff §8 服
     const { store } = freshStore();
     expect(Object.keys(store).sort()).toEqual([
       "appendEvidence",
+      "appendReleaseEvent",
       "assembleControlSurface",
       "claimOperationReservation",
       "close",
@@ -210,6 +211,8 @@ describe("P8 wave I-a —— 统一资金移动控制面投影（handoff §8 服
       "listOperationReservationHoldings",
       "listProtectedDataAudit",
       "listRecipientRevisions",
+      "listReleaseEvents",
+      "listReleaseProviders",
       "lookupCustomerAction",
       "lookupIntentByAdmission",
       "lookupPlannedOperation",

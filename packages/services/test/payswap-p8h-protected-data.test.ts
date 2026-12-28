@@ -110,6 +110,7 @@ describe("P8 wave H —— protected-data 生命周期 durable faces（handoff �
     const { store } = freshStore();
     expect(Object.keys(store).sort()).toEqual([
       "appendEvidence",
+      "appendReleaseEvent",
       "assembleControlSurface",
       "claimOperationReservation",
       "close",
@@ -127,6 +128,8 @@ describe("P8 wave H —— protected-data 生命周期 durable faces（handoff �
       "listOperationReservationHoldings",
       "listProtectedDataAudit",
       "listRecipientRevisions",
+      "listReleaseEvents",
+      "listReleaseProviders",
       "lookupCustomerAction",
       "lookupIntentByAdmission",
       "lookupPlannedOperation",
