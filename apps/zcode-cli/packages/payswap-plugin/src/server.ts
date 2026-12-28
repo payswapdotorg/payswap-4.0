@@ -228,6 +228,15 @@ export function createPayswapServer(options: PayswapServerOptions = {}): McpServ
         "`unavailable` or `failed` was not read — never report it as zero or empty; rows are " +
         "per account with no cross-connection totals and no currency conversion; expired and " +
         "revoked rows carry no data. " +
+        // P8.3：lookup 视图 —— 按引用查一笔支付（经商户安装的 adapter）；三视图互斥。
+        "To check one payment through an adapter the merchant installed, pass the `lookup` " +
+        "view instead (`lookup: { providerId, paymentReference }`, plus `connectionId` when " +
+        "that adapter has several accounts) — for example to answer 'Did booking AC-42 get " +
+        "paid?'. The answer carries only the fields that adapter's release requests and says " +
+        "whether it is simulated. A `refused` answer names its reason in `refusal.code` — " +
+        "`extension_paused` or `extension_removed` when the adapter is paused or removed, " +
+        "`account_not_connected` when it has no account — report it as given, never as a " +
+        "payment status. " +
         "Read-only. " + REFUSAL_NOTE,
       // P8 wave A2：inputSchema = shared per-op params schema **本体**（§7.1 1:1 结构映射
       // —— 不是手写复本）：互斥 / 重复 / 上限 / 未知键的输入法则在工具面即生效，字段

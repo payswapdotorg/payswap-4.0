@@ -108,3 +108,16 @@ outcome → 臂不可达，答三码终态拒绝；workspace 请求永不落入 
 携带投影的行按行序；永不附带 account）。注入面 workspaceOverviewReader（dispatch →
 boot → server → coordinator → 协议入口绑定逐跳转发，A2-5 转发链电池钉住）；seam
 缺席 = 无数据路径（诚实 fail-closed）。reader 抛错 → internal_error。
+
+P8.3 落地（shared CONTRACT「P8.3 · The wire law of a read」，2026-12-28）：get_account_overview
+的 **lookup 臂** —— params v3 = v1 connectionId 与 A2 workspace 两键不动 + additive 可选键
+lookup（{providerId, paymentReference, connectionId?}，strict；输入法则单一事实源 = shared
+payswapAdapterLookupInputSchema —— 模型永不选择操作 / profile / 字段 / 目的地；三视图互斥；
+违例 = request_invalid）。闭集不扩（N21：仍恰八 op，工具集仍是官方八工具）。三码法则优先
+原样；臂要求 seam 在位 + host 解析的 workspaceKey（任一缺席 → 臂不可达，答三码终态拒绝；
+lookup 请求永不落入 workspace / v1 清单路径被另一视图顶替）。响应 = payswapAdapterLookupData：
+read → {kind:"lookup", adapter, connectionId, operation, profile, fields}；reader 的 refused →
+{kind:"refused", refusal:{code, message}}（查支付拒绝码闭集 + 每码一句真话；操作者细节永不上
+wire；永不是三码、永不 internal_error）。注入面 adapterLookupReader（dispatch → boot →
+server → coordinator → 协议入口绑定逐跳转发，payswap-broker-adapter-lookup 电池的 L3 钉住）；
+seam 缺席 = 无数据路径（诚实 fail-closed）。reader 抛错 → internal_error。read-only 恰一。

@@ -116,19 +116,30 @@ export interface PayswapInstalledLookupInput {
   readonly connectionId?: string;
 }
 
+/**
+ * The answer to a lookup: the read under the catalogue's own operation and profile, or a
+ * refusal. Narrower than a read on purpose — it is what may cross the bridge as a lookup.
+ */
+export type PayswapInstalledLookupResult =
+  | (Extract<PayswapInstalledReadResult, { readonly kind: "read" }> & {
+      readonly operation: typeof PAYSWAP_PAYMENT_LOOKUP.operation;
+      readonly profile: typeof PAYSWAP_PAYMENT_LOOKUP.profile;
+    })
+  | Extract<PayswapInstalledReadResult, { readonly kind: "refused" }>;
+
 export interface PayswapInstalledAdapterReader {
   readonly read: (input: PayswapInstalledReadInput) => Promise<PayswapInstalledReadResult>;
   /**
    * The same read under the catalogue's own lookup profile, with the reference as its one
    * input. The same three decisions, the same narrowing, the same refusals.
    */
-  readonly lookup: (input: PayswapInstalledLookupInput) => Promise<PayswapInstalledReadResult>;
+  readonly lookup: (input: PayswapInstalledLookupInput) => Promise<PayswapInstalledLookupResult>;
 }
 
 const refused = (
   code: PayswapInstalledReadRefusalCode,
   detail: string,
-): PayswapInstalledReadResult => ({
+): Extract<PayswapInstalledReadResult, { readonly kind: "refused" }> => ({
   kind: "refused",
   code,
   detail,
@@ -253,13 +264,27 @@ export function createPayswapInstalledAdapterReader(
   }
 
   /** The catalogue's own lookup: the operation and the one input are the profile's, never a caller's. */
-  function lookup(input: PayswapInstalledLookupInput): Promise<PayswapInstalledReadResult> {
-    return read({
+  async function lookup(input: PayswapInstalledLookupInput): Promise<PayswapInstalledLookupResult> {
+    const result = await read({
       providerId: input.providerId,
       operation: PAYSWAP_PAYMENT_LOOKUP.operation,
       fields: { [PAYSWAP_PAYMENT_LOOKUP.input]: input.paymentReference },
       ...(input.connectionId === undefined ? {} : { connectionId: input.connectionId }),
     });
+    if (result.kind === "refused") return result;
+    // The catalogue binds one operation to one profile, so this cannot happen while it does.
+    // It is proved, never cast: anything else is not a lookup and does not leave as one.
+    if (result.operation !== PAYSWAP_PAYMENT_LOOKUP.operation || result.profile !== PAYSWAP_PAYMENT_LOOKUP.profile) {
+      return refused("adapter_unavailable", `${result.operation} under ${result.profile} is not the catalogue's lookup`);
+    }
+    return {
+      kind: "read",
+      adapter: result.adapter,
+      connectionId: result.connectionId,
+      operation: result.operation,
+      profile: result.profile,
+      fields: result.fields,
+    };
   }
 
   return { read, lookup };

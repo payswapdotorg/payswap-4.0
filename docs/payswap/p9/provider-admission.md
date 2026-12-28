@@ -208,7 +208,7 @@ An installed release is a record. Before it can do anything the host compiles it
 
 **The controlled provider.** The conformance proofs run against an in-memory ledger with no network, account or money (`packages/services/test/helpers/payswapControlledExamplePay.ts`). It is test support. An installed simulated release compiles, but finds no transport on a host that registers only real ones, so the distributable build cannot run it.
 
-**Not decided here.** How the registration loop consumes the active set; the New Task face of a lookup by payment reference; real transports for the catalogue profiles; how the credentials of a revoked provider's connections are purged. How an account is connected to a user-created provider is decided below.
+**Not decided here.** How the registration loop consumes the active set; real transports for the catalogue profiles; how the credentials of a revoked provider's connections are purged. How an account is connected to a user-created provider, and how New Task asks about one payment, are decided below.
 
 #### Account consent for an installed adapter · 28 December 2026
 
@@ -231,6 +231,22 @@ Connecting an account is the second decision, and it is separate from installati
 **The Settings channel.** For an installed adapter `connect` carries `enabledOperations` instead of a secret, and a fifth operation, `consent`, updates an account's permission.
 
 **Not decided here.** How an account of a real service is authenticated through its host profile; how the registration loop consumes the active set; how the credentials of a revoked provider's connections are purged.
+
+#### The New Task face of a lookup · 28 December 2026
+
+The third decision is asked by New Task, in plain words: *did booking AC-42 get paid?* The answer comes from the controlled provider or the real one, through the release the merchant installed, and from nowhere else. The laws are `PAYSWAP_PAYMENT_LOOKUP`, `payswapAdapterLookupInputSchema` and `payswapAdapterLookupData(…)` in `packages/shared/src/payswap/adapter-read.ts`, the `lookup` arm of `dispatch.ts` in the broker, `adapter_lookup` on the reader bridge, the `adapterLookupReader` face of `accountRuntimeWiring.ts` in the desktop host, and the `lookup` view of the reader in `installedAdapterReader.ts`, legislated in the `CONTRACT.md` files of those modules.
+
+**One existing tool, a third view.** No provider gets a tool of its own. The question is asked through `payswap_get_account_overview` with `lookup: { providerId, paymentReference }`, plus `connectionId` when the provider has more than one account. The view is mutually exclusive with the `connectionId` and `workspace` views: a request naming two is `request_invalid` before any reader is consulted. The tool description teaches when to use the view and how to read its answer.
+
+**The catalogue fixes the operation.** Catalogue v1 binds `payment-lookup-v1` to `payment_objects.read` and names `paymentReference` as its one input. The caller names a provider and a reference and chooses nothing else — no operation, profile, field or destination can ride on a lookup, so a model cannot widen what runs. The reader proves it: a result that is not under the catalogue's own literals is `adapter_unavailable` and does not leave the host as a lookup.
+
+**The three codes come first.** Opt-in, the financial mode and a state that was actually read are decided before the view is reached, exactly as for every other read; the view adds no code and changes none. It is reachable only with the host-resolved scope in hand, never from a scope carried in the request.
+
+**Only the approved fields, and whether they are simulated.** The answer is the release's own requested outputs under the profile's field rules — an amount, a status, a time, each only if the release asked for it and the provider knows it — and it names the release and says whether it is simulated. What the provider said beyond the request is dropped, as for every read.
+
+**A stopped adapter cannot answer.** A refusal reaches New Task as given, in `refusal.code`, with one sentence that is true for every release and never the operator's detail. Paused is `extension_paused`; removed is `extension_removed`; an account that never permitted this operation for this release is `account_not_consented`. Each reaches no account and no transport, and none is a payment status: the description tells the model to report the reason and never to read a refusal as unpaid.
+
+**Not decided here.** The Settings face of a lookup; a real transport for `payment-lookup-v1`.
 
 ## Work in the existing code
 

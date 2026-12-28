@@ -81,6 +81,7 @@ jobs:
           tests/bundled-plugins-resilience.test.ts
           tests/payswap-launch-path.test.ts
           tests/payswap-host-launch.test.ts
+          tests/payswap-broker-adapter-lookup.test.ts
           tests/payswap-broker-credentials.test.ts
           tests/payswap-broker-peer-verification.test.ts
           tests/payswap-broker-peer-relay.test.ts

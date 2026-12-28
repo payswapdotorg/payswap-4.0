@@ -15,7 +15,8 @@
  * 4. **One lookup, fixed by the catalogue.** A payment looked up by reference is the
  *    catalogue's own profile and operation. A caller names a provider and a reference;
  *    it never chooses an operation, a profile, a field or a destination.
- * 5. Pure declarations: no behaviour lives here. The reader in services decides.
+ * 5. Pure: declarations and one pure mapping. No decision lives here; the reader in
+ *    services decides.
  */
 
 import { z } from "zod";
@@ -55,8 +56,8 @@ export type PayswapInstalledReadRefusalCode = (typeof PAYSWAP_INSTALLED_READ_REF
 
 /**
  * What each refusal says to a reader. One sentence per code, true for every release and
- * every account, and never a detail of this device: the bridge carries the code, and the
- * sentence is looked up where the reader is.
+ * every account. The bridge carries the code and the operator's detail; the sentence is
+ * what the broker answers, never the detail.
  */
 export const PAYSWAP_INSTALLED_READ_REFUSAL_MESSAGES: Readonly<
   Record<PayswapInstalledReadRefusalCode, string>
@@ -157,7 +158,10 @@ const refusedArm = z
   })
   .strict();
 
-const readArm = (operation: z.ZodType<string>, profile: z.ZodType<string>) =>
+const readArm = <Operation extends string, Profile extends string>(
+  operation: z.ZodType<Operation>,
+  profile: z.ZodType<Profile>,
+) =>
   z
     .object({
       kind: z.literal("read"),
@@ -181,3 +185,39 @@ export const payswapAdapterLookupValueSchema = z.discriminatedUnion("kind", [
   refusedArm,
 ]);
 export type PayswapAdapterLookupValue = z.infer<typeof payswapAdapterLookupValueSchema>;
+
+/** What the broker answers for the lookup arm of `get_account_overview`. */
+export type PayswapAdapterLookupData =
+  | {
+      readonly kind: "lookup";
+      readonly adapter: PayswapInstalledReadAdapter;
+      readonly connectionId: string;
+      readonly operation: typeof PAYSWAP_PAYMENT_LOOKUP.operation;
+      readonly profile: typeof PAYSWAP_PAYMENT_LOOKUP.profile;
+      readonly fields: Readonly<Record<string, string>>;
+    }
+  | {
+      readonly kind: "refused";
+      readonly refusal: {
+        readonly code: PayswapInstalledReadRefusalCode;
+        readonly message: string;
+      };
+    };
+
+/**
+ * The lookup's wire as the broker answers it: the read under its own kind, and a refusal
+ * with its one true sentence. A refusal from the reader is the arm's own typed refusal,
+ * never one of the broker's three codes and never an error.
+ */
+export function payswapAdapterLookupData(value: PayswapAdapterLookupValue): PayswapAdapterLookupData {
+  return value.kind === "read"
+    ? {
+        kind: "lookup",
+        adapter: value.adapter,
+        connectionId: value.connectionId,
+        operation: value.operation,
+        profile: value.profile,
+        fields: value.fields,
+      }
+    : { kind: "refused", refusal: { code: value.code, message: PAYSWAP_INSTALLED_READ_REFUSAL_MESSAGES[value.code] } };
+}

@@ -59,6 +59,7 @@ import type {
   PayswapProviderWriteExecutor,
   PayswapRouteDiscovery,
   PayswapWorkspaceOverviewReader,
+  PayswapAdapterLookupReader,
   PayswapControlSurfaceReader,
   PayswapRequestAuthorizationExecutor,
   PayswapExecutionStatusReader,
@@ -125,6 +126,12 @@ export interface PayswapBrokerCoordinatorOptions {
    * 统一工作区概览 face。
    */
   workspaceOverviewReader?: PayswapWorkspaceOverviewReader;
+  /**
+   * adapter-lookup seam（P8.3 接线面）：get_account_overview 的 lookup 臂经 boot/server
+   * 同名缝转发到 dispatch（仍在三码门之内）。缺省 → lookup 臂无数据路径（三码终态拒绝，
+   * 诚实 fail-closed）。生产绑定经 reader 桥客户端到 desktop main 的查支付 face。
+   */
+  adapterLookupReader?: PayswapAdapterLookupReader;
   /**
    * control-surface seam（P8 wave I-b 接线面）：get_control_surface 经 boot/server 同名缝
    * 转发到 dispatch（仍在三码门之内）。缺省 → 三码终态拒绝（诚实 fail-closed）。
@@ -297,6 +304,10 @@ export function createPayswapBrokerCoordinator(
         // 恒答三码终态拒绝 —— W9 同类缺陷不再发生）。
         ...(options.workspaceOverviewReader !== undefined
           ? { workspaceOverviewReader: options.workspaceOverviewReader }
+          : {}),
+        // P8.3：adapter-lookup seam 同款条件展开转发（漏转发 = lookup 臂恒答三码终态拒绝）。
+        ...(options.adapterLookupReader !== undefined
+          ? { adapterLookupReader: options.adapterLookupReader }
           : {}),
         // P8 wave I-b：control-surface seam 同款条件展开转发（漏转发 = 三码终态拒绝）。
         ...(options.controlSurfaceReader !== undefined

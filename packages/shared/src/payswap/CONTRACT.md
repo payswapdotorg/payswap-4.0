@@ -73,6 +73,20 @@ are both typed values; a refusal from the reader is never a reader error. An
 unwired face is an honest reader error, a value that breaks the lookup's wire
 never leaves the host, and the budget is sixty seconds.
 
+The broker asks for it through the third view of `get_account_overview`,
+`lookup`, and the tool description teaches it. The view's law is
+`payswapAdapterLookupInputSchema` alone: a provider, a reference, an optional
+account, and nothing that chooses an operation, a profile, a field or a
+destination — the catalogue fixes those, so a model cannot widen what runs.
+It is mutually exclusive with `connectionId` and `workspace`; a request that
+names two views is malformed before any reader is consulted. What crosses back
+is `payswapAdapterLookupData`: a read under the catalogue's own literals, or a
+refusal under the closed codes with the one sentence the reader keeps for it.
+The refusal reaches the model as given — never one of the three codes, never an
+error, never the operator's detail — so that a paused or removed adapter, or an
+account that never permitted the operation, is reported as that reason and
+never mistaken for a payment status.
+
 PaySwap broker 协议的**唯一共享实现**（w2-01 §6.4(5)）：canonical JSON（RFC 8785）、签名
 响应信封（Ed25519, RFC 8032）、请求行摘要（SHA-256, FIPS 180-4）、五键凭据组、per-boot
 身份铸造、append-only 实例注册表、六操作 per-op params schema + §6.1 请求 schema +

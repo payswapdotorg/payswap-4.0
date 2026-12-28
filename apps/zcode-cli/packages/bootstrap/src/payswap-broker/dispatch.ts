@@ -52,16 +52,29 @@
  * （无解析 outcome → 臂不可达，答三码终态拒绝）；无 ID 聚合且 rows 为空 → `not_connected`
  * （S2 唯一真话原样）；显式 ID 模式照答 wire。响应 `{kind:"overview", connections,
  * workspace}` —— workspace 逐字、connections = 携带投影的行、永不附带 `account`。
+ *
+ * P8.3（shared CONTRACT「P8.3 · The wire law of a read」）：`get_account_overview` 的
+ * **lookup 臂** —— additive 可选键 `lookup`（provider + paymentReference + 可选
+ * connectionId；shared `payswapAdapterLookupInputSchema` 三键，调用方永不选择操作 /
+ * profile / 字段 / 目的地）。闭集不扩：无第九个 op；`lookup` 缺席 = 既有两视图逐字不变，
+ * 三者互斥（per-op schema 已先拒为 request_invalid）。三码法则优先原样；臂要求 seam
+ * 在位 + host 解析的 workspaceKey（无解析 outcome → 臂不可达）。响应 = 查支付 wire 的
+ * broker 形态（`payswapAdapterLookupData`）：read → `{kind:"lookup", …}`；reader 的
+ * refused → `{kind:"refused", refusal:{code, message}}`（查支付拒绝码闭集 + 每码一句
+ * 真话 —— 永不是三码、永不 internal_error）。read-only 恰一：零写入。
  */
 
 import {
   PAYSWAP_CONTROL_SURFACE_REFUSAL_MESSAGES,
   PAYSWAP_OPERATION_PARAMS_SCHEMAS,
+  payswapAdapterLookupData,
   payswapBusinessRefusal,
   payswapControlSurfaceViewSchema,
   payswapIntentUnknown,
   type PayswapAccountOverviewData,
   type PayswapAccountOverviewDetail,
+  type PayswapAdapterLookupInput,
+  type PayswapAdapterLookupValue,
   type PayswapBrokerOp,
   type PayswapBrokerResponseBody,
   type PayswapConnectionStatusProjection,
@@ -161,6 +174,20 @@ export type PayswapWorkspaceOverviewReader = (
   input: { connectionIds?: readonly string[] },
   context: PayswapRequestContext,
 ) => Promise<PayswapWorkspaceOverviewWire>;
+
+/**
+ * adapter-lookup seam（P8.3）：`get_account_overview` 的 lookup 臂的 host 侧数据源 ——
+ * 输入 = provider + paymentReference（+ 可选 connectionId；shared 输入法则三键，调用方
+ * 永不选择操作 / profile / 字段 / 目的地）+ §8 已解析 context（透传；scope 裁决住
+ * desktop face —— 那里做属主门）；输出 = 查支付 wire（read / refused 两臂 typed 值）。
+ * **read-only 恰一**：零写入。仅当三码法则已判定 enabled + opted-in 且状态**实读**时被
+ * 咨询；seam 缺席 = 无数据路径（三码终态拒绝，诚实 fail-closed）；抛错 → internal_error
+ *（§6.3）。生产绑定经 reader 桥客户端到 desktop main 的查支付 face。
+ */
+export type PayswapAdapterLookupReader = (
+  input: PayswapAdapterLookupInput,
+  context: PayswapRequestContext,
+) => Promise<PayswapAdapterLookupValue>;
 
 /**
  * control-surface seam（P8 wave I-b）：`get_control_surface` 的 host 侧数据源 ——
@@ -280,6 +307,8 @@ export interface PayswapBrokerDispatchOptions {
   opportunityDiscovery?: PayswapOpportunityDiscovery;
   /** workspace-overview seam（P8 wave A2；缺省 → workspace 臂无数据路径，诚实 fail-closed）。 */
   workspaceOverviewReader?: PayswapWorkspaceOverviewReader;
+  /** adapter-lookup seam（P8.3；缺省 → lookup 臂无数据路径，诚实 fail-closed）。 */
+  adapterLookupReader?: PayswapAdapterLookupReader;
   /** control-surface seam（P8 wave I-b；缺省 → 三码终态拒绝，诚实 fail-closed）。 */
   controlSurfaceReader?: PayswapControlSurfaceReader;
   /**
@@ -323,6 +352,7 @@ export function createPayswapBrokerDispatch(
   const routeDiscovery = options.routeDiscovery;
   const opportunityDiscovery = options.opportunityDiscovery;
   const workspaceOverviewReader = options.workspaceOverviewReader;
+  const adapterLookupReader = options.adapterLookupReader;
   const controlSurfaceReader = options.controlSurfaceReader;
   const providerWriteExecutor = options.providerWriteExecutor;
   const requestAuthorizationExecutor = options.requestAuthorizationExecutor;
@@ -459,6 +489,39 @@ export function createPayswapBrokerDispatch(
         return {
           kind: "dispatched",
           body: { ok: true, seq: request.seq, data },
+        };
+      }
+      // P8.3：lookup 臂 —— params 已过 per-op strict schema（三视图互斥 / 越界键都已在此前
+      // 拒为 request_invalid）。与 workspace 臂同门：seam 在位 + host 解析的 workspaceKey
+      //（无解析 outcome = 臂不可达 —— 永不从 params 采纳 scope）。所求视图**永不落入**
+      // 下方的 workspace / v1 清单路径；任一前提缺席 = 无数据路径，答三码终态拒绝。
+      const requestedLookup = (params.data as { lookup?: PayswapAdapterLookupInput }).lookup;
+      if (requestedLookup !== undefined) {
+        if (
+          code !== "not_connected" ||
+          !stateWasRead ||
+          adapterLookupReader === undefined ||
+          request.workspaceKey === undefined
+        ) {
+          return {
+            kind: "dispatched",
+            body: { ok: true, seq: request.seq, data: payswapBusinessRefusal(code) },
+          };
+        }
+        let lookup: PayswapAdapterLookupValue;
+        try {
+          lookup = await adapterLookupReader(requestedLookup, {
+            sessionId: request.sessionId,
+            workspaceKey: request.workspaceKey,
+          });
+        } catch {
+          return { kind: "refused", code: "internal_error", retryable: false };
+        }
+        // read → {kind:"lookup"}；reader 的 refused → 查支付拒绝码闭集 + 每码一句真话
+        //（typed 权威答案原样 —— 永不吞成三码或 internal_error）。
+        return {
+          kind: "dispatched",
+          body: { ok: true, seq: request.seq, data: payswapAdapterLookupData(lookup) },
         };
       }
       // P8 wave A2：workspace 臂 —— params 已过 per-op strict schema（互斥 / 重复 / 上限
