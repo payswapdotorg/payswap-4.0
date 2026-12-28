@@ -79,6 +79,8 @@ export interface PayswapControlledExamplePay {
 
 export function createPayswapControlledExamplePay(
   payments: readonly PayswapControlledPayment[] = PAYSWAP_CONTROLLED_EXAMPLE_PAY_LEDGER,
+  /** What the provider created before a restart, in the order it created it. Reading its ledger never replays a write. */
+  restored: readonly { readonly key: string; readonly collection: PayswapControlledCollection }[] = [],
 ): PayswapControlledExamplePay {
   const calls: PayswapProfileReadRequest[] = [];
   const writeCalls: PayswapProfileWriteRequest[] = [];
@@ -93,6 +95,14 @@ export function createPayswapControlledExamplePay(
   let writeRefusal: string | null = null;
   let writeAnswer: Readonly<Record<string, unknown>> | null = null;
   let created = 0;
+  for (const { key, collection } of restored) {
+    if (collection.reference !== "col_controlled_" + ++created || byKey.has(key)) {
+      throw new Error("the controlled provider's journal is not in the order it was written");
+    }
+    collections.set(collection.reference, collection);
+    records.set(collection.reference, collection);
+    byKey.set(key, collection.reference);
+  }
   return {
     transport: {
       service: PAYSWAP_CONTROLLED_EXAMPLE_PAY_SERVICE,

@@ -550,9 +550,39 @@ describe("P8.3 — the planning gate binds an installed provider's plan to the a
     expect(planWith("stripe", looseAdapters(builtIn))).toMatchObject({ kind: "refused", code: "adapter_missing", stage: "adapter" });
   });
 
-  it("a request has no field to choose a release: the wire refuses one outright", () => {
-    const parsed = payswapOperationRequestSchema.safeParse({ ...writeRequest("transfers.create"), release: RELEASE });
-    expect(parsed.success).toBe(false);
+  it("the plan carries the adapter's installation barrier once a removal or revocation has happened, and carries none before", () => {
+    expect(planWith(PROVIDER, registryOf(installedAdapter({ consentBarrier: 7 })))).toEqual({
+      kind: "planned",
+      submission: expect.objectContaining({ release: RELEASE, consentBarrier: 7 }),
+    });
+    const before = planWith(PROVIDER, registryOf(installedAdapter()));
+    if (before.kind !== "planned") throw new Error(`expected a plan, got ${JSON.stringify(before)}`);
+    expect("consentBarrier" in before.submission).toBe(false);
+  });
+
+  it("an installed adapter with a malformed installation barrier is no adapter for the plan", () => {
+    for (const consentBarrier of [0, -1, 1.5, NaN]) {
+      expect(
+        planWith(PROVIDER, looseAdapters(installedAdapter({ consentBarrier }))),
+        String(consentBarrier),
+      ).toMatchObject({ kind: "refused", code: "adapter_missing", stage: "adapter" });
+    }
+  });
+
+  it("a built-in adapter that carries an installation barrier is no adapter for the plan", () => {
+    const builtIn: PayswapProviderAdapter = {
+      ...neverDispatches(),
+      provider: "stripe",
+      consentBarrier: 7,
+      supportedOperations: ["transfers.create"],
+    };
+    expect(planWith("stripe", looseAdapters(builtIn))).toMatchObject({ kind: "refused", code: "adapter_missing", stage: "adapter" });
+  });
+
+  it("a request has no field to choose a release or an installation: the wire refuses either outright", () => {
+    const request = { ...writeRequest("transfers.create") };
+    expect(payswapOperationRequestSchema.safeParse({ ...request, release: RELEASE }).success).toBe(false);
+    expect(payswapOperationRequestSchema.safeParse({ ...request, consentBarrier: 7 }).success).toBe(false);
   });
 });
 

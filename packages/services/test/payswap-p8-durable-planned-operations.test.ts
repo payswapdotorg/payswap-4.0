@@ -574,6 +574,32 @@ describe("P8.3 — the durable gate stores an installed provider's plan only wit
     });
   });
 
+  it("declares an installed provider's plan with its installation barrier, and a restarted store gives the barrier back", () => {
+    const { store, path } = freshDb();
+    expect(declare(store, installedPlan({ consentBarrier: 7 }))).toEqual({ status: "declared" });
+    const reopened = trackStore(createPayswapDurableStateStore({ databasePath: path }));
+    const plans = createPayswapDurablePlannedOperationStoreAdapter({ faces: facesOf(reopened), now: () => NOW });
+    // 重启后腿端口取回的规划仍带安装屏障 —— 派发前的安装身份检查有据可依。
+    expect(plans.lookup(installedPlan().idempotencyKey)).toEqual(installedPlan({ consentBarrier: 7 }));
+  });
+
+  it.each([
+    ["an installation barrier of zero", 0],
+    ["a negative installation barrier", -1],
+    ["a fractional installation barrier", 1.5],
+  ])("refuses an installed provider's plan that carries %s", (_name, consentBarrier) => {
+    const { store } = freshDb();
+    expect(declare(store, installedPlan({ consentBarrier }))).toEqual({
+      status: "refused",
+      code: "plan_input_invalid",
+    });
+  });
+
+  it("refuses a plan for a built-in provider that carries an installation barrier", () => {
+    const { store } = freshDb();
+    expect(declare(store, plan({ consentBarrier: 7 }))).toEqual({ status: "refused", code: "plan_input_invalid" });
+  });
+
   it("the plan adapter surfaces the gate's refusal as its typed throw", () => {
     const { store } = freshDb();
     const plans = createPayswapDurablePlannedOperationStoreAdapter({ faces: facesOf(store), now: () => NOW });

@@ -12,6 +12,9 @@
  *   将要运行的东西。撤销与移除不可逆：恒答否。
  * - **一切不确定都答否**：过期、不再受信、平台不符、记录被篡改 —— `resolve` 对这些都答
  *   inactive，这里原样答否（fail-closed）。形状不合的参数同样答否。
+ * - **问了安装就一并判安装**（第二参数）：release 的四个字段标识字节，不标识安装 —— 同一字节包
+ *   移除后再装是另一次安装。给出 `consentBarrier`（规划批准时所依的那一次移除/撤销序号）时，
+ *   记录现行屏障与它不等即答否。暂停与恢复不动屏障。不问安装（省略第二参数）只判 release。
  */
 
 import { parsePayswapExtensionReleaseRef, type PayswapExtensionReleaseRef } from "@zcode/shared/payswap";
@@ -19,12 +22,13 @@ import type { PayswapInstalledReleaseStore } from "./installedReleaseStore.js";
 
 export function createPayswapReleaseRunningReader(
   installedReleases: Pick<PayswapInstalledReleaseStore, "resolve">,
-): (release: PayswapExtensionReleaseRef) => boolean {
-  return (release) => {
+): (release: PayswapExtensionReleaseRef, consentBarrier?: number) => boolean {
+  return (release, consentBarrier) => {
     const asked = parsePayswapExtensionReleaseRef(release);
     if (asked === null) return false;
     const current = installedReleases.resolve(asked.providerId);
     if (current.kind !== "active") return false;
+    if (consentBarrier !== undefined && current.consentBarrier !== consentBarrier) return false;
     const running = current.release.ref;
     return (
       running.providerId === asked.providerId &&

@@ -74,7 +74,7 @@ function portWith(
   stored: PayswapProviderSubmission | null = plan(),
   options: {
     readonly deliverCustomerAction?: (action: unknown) => void | Promise<void>;
-    readonly isReleaseRunning?: (release: PayswapExtensionReleaseRef) => boolean;
+    readonly isReleaseRunning?: (release: PayswapExtensionReleaseRef, consentBarrier: number) => boolean;
   } = {},
 ) {
   const plans = createPayswapPlannedOperationStore();
@@ -417,14 +417,61 @@ describe("P8.3 — a write through an installed release is bound to the release 
 
   function runningStore() {
     const asked: PayswapExtensionReleaseRef[] = [];
-    return {
-      asked,
-      isReleaseRunning: (release: PayswapExtensionReleaseRef): boolean => {
-        asked.push(release);
+    const isReleaseRunning = (release: PayswapExtensionReleaseRef): boolean => {
+      asked.push(release);
+      return true;
+    };
+    return { asked, isReleaseRunning };
+  }
+
+  it("asks the host about the installation too: the plan's barrier is handed over with its release", async () => {
+    const fake = installedAdapter(SUBMITTED, { consentBarrier: 7 });
+    const asked: [PayswapExtensionReleaseRef, number][] = [];
+    const { port } = portWith(fake, installedPlan({ consentBarrier: 7 }), {
+      isReleaseRunning: (release, consentBarrier) => {
+        asked.push([release, consentBarrier]);
         return true;
       },
-    };
-  }
+    });
+    expect(await port.submitLeg(installedLeg())).toEqual({ kind: "submitted", providerRef: "tr_1" });
+    expect(asked).toEqual([[RELEASE, 7]]);
+    expect(fake.calls[0]).toMatchObject({ release: RELEASE, consentBarrier: 7 });
+  });
+
+  it("refuses a plan approved under another installation, whichever side is newer, before the host or the adapter is asked", async () => {
+    // The adapter assembled after the removal and reinstall; the plan was approved before it.
+    const after = installedAdapter(SUBMITTED, { consentBarrier: 7 });
+    const store = runningStore();
+    const { port } = portWith(after, installedPlan(), { isReleaseRunning: store.isReleaseRunning });
+    expect(await port.submitLeg(installedLeg())).toEqual({
+      kind: "failed",
+      reason: expect.stringContaining("p8_bridge:installation_changed:"),
+    });
+    expect(after.calls).toHaveLength(0);
+    expect(store.asked).toHaveLength(0);
+
+    // The adapter assembled before the removal; the plan was approved after the reinstall.
+    const before = installedAdapter(SUBMITTED);
+    const { port: earlier } = portWith(before, installedPlan({ consentBarrier: 7 }), {
+      isReleaseRunning: store.isReleaseRunning,
+    });
+    expect(await earlier.submitLeg(installedLeg())).toEqual({
+      kind: "failed",
+      reason: expect.stringContaining("p8_bridge:installation_changed:"),
+    });
+    expect(before.calls).toHaveLength(0);
+    expect(store.asked).toHaveLength(0);
+  });
+
+  it("refuses when the host says the installation the plan was approved under is gone, though the release is the same", async () => {
+    const fake = installedAdapter(SUBMITTED);
+    const { port } = portWith(fake, installedPlan(), { isReleaseRunning: () => false });
+    expect(await port.submitLeg(installedLeg())).toEqual({
+      kind: "failed",
+      reason: expect.stringContaining("p8_bridge:release_not_running:"),
+    });
+    expect(fake.calls).toHaveLength(0);
+  });
 
   it("dispatches when the plan carries the release the adapter was compiled from and it is still running", async () => {
     const fake = installedAdapter(SUBMITTED);

@@ -84,40 +84,53 @@ reader face reads and never writes a connection status.
 ## P8.3 · A write is bound to its release at store and dispatch
 
 The field is decided in the shared contract: a plan for an installed provider
-carries the release it was approved under. Services check it twice more, at the
-two places where a plan outlives the moment it was approved.
+carries the release it was approved under, and the installation it was
+approved in — the record's `consentBarrier`, which tells the same bytes
+installed again apart from the installation that was removed. Services check
+both twice more, at the two places where a plan outlives the moment it was
+approved.
 
 **At the store.** `validateSubmission` in `durableStatePlannedOperations.ts`
 refuses a plan it cannot bind: an installed provider's plan without a release,
 with a malformed one, or with one bound to another provider, and a built-in
-provider's plan that carries one. The refusal is `plan_input_invalid`, given
+provider's plan that carries one. A plan that carries an installation barrier
+may do so only as a positive safe integer and only for an installed provider.
+The refusal is `plan_input_invalid`, given
 before any transaction; nothing is stored. A plan that passes is stored with
 its release, and a restarted store gives it back.
 
 **At dispatch.** `createPayswapProviderLegPort` in `execution/p8ProviderLegPort.ts`
 asks one more question before `submit`, after the provider binding and before
-the payer: is this the release the adapter was compiled from, and is it still
-running? Three typed bridge refusals answer it — `plan_release_missing`,
-`plan_release_mismatch` and `release_not_running` — each a `failed` with its
+the payer: is this the release the adapter was compiled from, under the
+installation the plan was approved in, and is it still running? Four typed
+bridge refusals answer it — `plan_release_missing`, `plan_release_mismatch`,
+`installation_changed` and `release_not_running` — each a `failed` with its
 code in the reason and **zero provider calls**. `failed`, never `unknown`:
 nothing has been sent, so nothing needs recovering. `unknown` stays what it
 was, the answer for an adapter that threw.
 
 **Running is the host's answer.** The port does not read the installed release
-record; it asks `isReleaseRunning(release)`. `createPayswapReleaseRunningReader`
-in `installedReleaseRunning.ts` is that answer over the record. It asks
+record; it asks `isReleaseRunning(release, consentBarrier)`.
+`createPayswapReleaseRunningReader` in `installedReleaseRunning.ts` is that
+answer over the record. It asks
 `resolve` every time and remembers nothing, so pause, update, revoke and remove
 take effect at the next question. Running means active now and the same four
 fields as the record's current release — provider, version, definition digest
-and policy revision. After an update the earlier release is never running
+and policy revision. Asked about an installation, it also requires the record's
+barrier to equal it: the adapter's own barrier must equal the plan's before the
+host is asked (`installation_changed`), so whichever of the two was assembled or
+approved after a removal is stopped here. After an update the earlier release is never running
 again. Paused answers no and resumed yes: a pause is reversible and stops
-dispatch while it lasts. A release whose policy expired, one the host no longer
+dispatch while it lasts, and it moves no barrier, so an approved plan outlives
+it. A release whose policy expired, one the host no longer
 trusts, a record that is off its digest and a malformed reference all answer
 no. A host that assembles no answer for an installed adapter has refused:
 the port fails closed. The built-in providers are never asked, and a host that
 serves only them assembles nothing new. Update, pause, revoke and remove all
 happen between approval and dispatch; each leaves a plan approved under a
-release that is no longer running, and each is stopped here.
+release that is no longer running, and each is stopped here. A removal
+followed by the same package is the one an update cannot catch: the release is
+running and the installation is not.
 
 **Not decided here:** how the desktop host hands the reader to a leg port for
 an installed adapter; the account's permission for a write.
@@ -138,7 +151,15 @@ release with no write assembles none.
 
 **Resolved and compiled again on every call.** Each `submit` and each `readBack`
 reads the record, verifies the release again and compiles it again before
-anything else, and refuses a plan approved under any other release. Nothing is
+anything else, and refuses a plan approved under any other release. `submit`
+also refuses, as `installation_changed`, a plan approved under another
+installation and an adapter object the installation changed under: the plan's
+`consentBarrier`, absent for the installation never removed, must equal the
+record's, and so must the one the adapter was assembled with. The adapter
+carries that barrier once one has happened, so the planner can bind a plan to
+this installation. `readBack` asks nothing of the installation: a collection
+dispatched under an earlier one is still read back, once the account permits
+again. Nothing is
 kept between calls; the assembly's own compile decides only what is declared.
 
 **The plan is the only source of a write's inputs.** The material inputs are

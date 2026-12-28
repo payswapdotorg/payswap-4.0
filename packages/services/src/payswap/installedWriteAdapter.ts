@@ -8,7 +8,10 @@
  * 1. **Resolved and compiled again on every call.** The release is read from the
  *    durable store and verified again under the current trust anchors, time and
  *    platform before anything else. The adapter serves one release and refuses a plan
- *    approved under any other, before any account or transport is reached.
+ *    approved under any other, before any account or transport is reached. It serves
+ *    one installation of it too: the same bytes removed and installed again are
+ *    another installation, and a plan approved under another is refused
+ *    `installation_changed`.
  * 2. **It declares what it can serve, and nothing else.** A write is served only as a
  *    plan can carry it (the shared law, `describePayswapInstalledWrite`) and only where
  *    the host has a transport for it. What is not served is not declared, so no plan is
@@ -125,6 +128,7 @@ export interface PayswapInstalledWriteAdapterDependencies {
 export const PAYSWAP_INSTALLED_WRITE_FAILURE_CODES = [
   "plan_provider_mismatch",
   "plan_release_mismatch",
+  "installation_changed",
   "release_not_running",
   "extension_changed",
   "adapter_unavailable",
@@ -266,6 +270,10 @@ export function createPayswapInstalledWriteAdapter(
     };
   }
 
+  // The installation this adapter was assembled under. Identical bytes installed again pass the
+  // release's four fields; the barrier is what tells the two installations apart.
+  const installationBarrier = first.consentBarrier;
+
   async function submit(command: PayswapProviderSubmission): Promise<PayswapProviderSubmitOutcome> {
     if (command.provider !== release.providerId) {
       return failed(
@@ -285,6 +293,16 @@ export function createPayswapInstalledWriteAdapter(
     const current = running();
     if (current.kind === "not-running") return failed(current.code, current.detail);
     const { adapter: compiled } = current;
+    // The leg port has asked this too. The adapter is asked on its own: a plan approved under
+    // another installation — the same bytes removed and installed again — does not run here,
+    // and neither does this adapter object if the installation changed under it.
+    const approvedInstallation = command.consentBarrier ?? 0;
+    if (approvedInstallation !== current.consentBarrier || installationBarrier !== current.consentBarrier) {
+      return failed(
+        "installation_changed",
+        "This installation needs a new payment approval: identical bytes installed again are another installation.",
+      );
+    }
     const service = servedWrites(compiled).find((entry) => entry.operation.operation === command.operation);
     if (service === undefined) {
       return failed(
@@ -470,6 +488,8 @@ export function createPayswapInstalledWriteAdapter(
     adapter: {
       provider: release.providerId,
       release,
+      // Carried once a removal or revocation has happened, so the planner can bind a plan to this installation.
+      ...(installationBarrier === 0 ? {} : { consentBarrier: installationBarrier }),
       supportedOperations: Object.freeze(serves.map((entry) => entry.operation.operation)),
       submit,
       readBack,

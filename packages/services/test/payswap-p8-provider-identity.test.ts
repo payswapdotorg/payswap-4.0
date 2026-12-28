@@ -265,6 +265,28 @@ describe("the write adapter registry keyed by provider id", () => {
     }
   });
 
+  it("carries an installation barrier only for an installed adapter, and only well-formed", () => {
+    const attempt = (overrides: Partial<PayswapProviderAdapter>) => {
+      const registry = createPayswapProviderAdapterRegistry();
+      return () => registry.register(adapter(EXTENSION, overrides));
+    };
+    // Before any removal or revocation there is no installation barrier to carry.
+    expect(attempt({ release: RELEASE })()).toBeUndefined();
+    const registry = createPayswapProviderAdapterRegistry();
+    registry.register(adapter(EXTENSION, { release: RELEASE, consentBarrier: 7 }));
+    expect(registry.resolve(EXTENSION)?.consentBarrier).toBe(7);
+    for (const consentBarrier of [0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1, NaN, "7", null]) {
+      expect(
+        attempt({ release: RELEASE, consentBarrier: consentBarrier as number }),
+        JSON.stringify(consentBarrier),
+      ).toThrow(PayswapAdapterRegistrationError);
+    }
+    // A built-in adapter is never removed and installed again: it has no installation barrier.
+    expect(() => registry.register(adapter("stripe", { consentBarrier: 7 }))).toThrow(
+      PayswapAdapterRegistrationError,
+    );
+  });
+
   it("keeps one adapter per provider id across both kinds", () => {
     const registry = createPayswapProviderAdapterRegistry();
     registry.register(adapter("stripe"));

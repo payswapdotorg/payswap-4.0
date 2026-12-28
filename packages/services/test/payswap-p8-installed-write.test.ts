@@ -45,8 +45,13 @@ import {
   type PayswapProviderSubmission,
   type PayswapProviderSubmitOutcome,
 } from "@zcode/shared/payswap";
-import { encodeProviderDraft, examplePayDefinition } from "@zcode/shared/payswap-provider-draft";
+import {
+  encodeProviderDraft,
+  examplePayCollectionDefinition,
+  examplePayDefinition,
+} from "@zcode/shared/payswap-provider-draft";
 import { createPayswapDurableStateStore, type PayswapDurableStateStore } from "../src/payswap/durableState.js";
+import { createPayswapDurableStateProduction } from "../src/payswap/durableStateProduction.js";
 import { createPayswapExecutionEvidenceLedger } from "../src/payswap/execution/evidenceLedger.js";
 import type { PayswapExecutionLegSubmission } from "../src/payswap/execution/executionPort.js";
 import {
@@ -55,6 +60,8 @@ import {
   type PayswapPlannedOperationStore,
 } from "../src/payswap/execution/p8ProviderLegPort.js";
 import { createPayswapProviderReadBackPort } from "../src/payswap/execution/p8ReadBackPort.js";
+import { createPayswapConnectionRecordStore } from "../src/payswap/accounts/connectionRecordStore.js";
+import { createPayswapInstalledAdapterAccounts } from "../src/payswap/accounts/installedAdapterAccounts.js";
 import {
   createPayswapInstalledAdapterReader,
   type PayswapInstalledAdapterAccount,
@@ -214,7 +221,10 @@ function approved(release: PayswapExtensionReleaseRef, overrides: Partial<Payswa
   return plan;
 }
 
-function leg(amount: { readonly value: string; readonly currency: string } = AMOUNT): PayswapExecutionLegSubmission {
+function leg(
+  amount: { readonly value: string; readonly currency: string } = AMOUNT,
+  overrides: Partial<PayswapExecutionLegSubmission> = {},
+): PayswapExecutionLegSubmission {
   return {
     legId: "leg_1",
     idempotencyKey: KEY,
@@ -224,6 +234,7 @@ function leg(amount: { readonly value: string; readonly currency: string } = AMO
     amount,
     authorizationId: "auth_1",
     operationId: OPERATION_ID,
+    ...overrides,
   };
 }
 
@@ -350,9 +361,12 @@ function harness(options: HarnessOptions = {}) {
       });
       const readBackPort = createPayswapProviderReadBackPort({ adapters: registry, plans, evidence });
       return {
-        /** The plan is approved for exactly the amount the leg will carry. */
+        /** The plan is approved for exactly the amount the leg will carry, under the installation the adapter was assembled under. */
         approve(release: PayswapExtensionReleaseRef, amount = AMOUNT) {
-          const plan = approved(release, { amount });
+          // As the planner does: the barrier is carried once a removal or revocation has happened.
+          const current = releases.resolve(PROVIDER);
+          const barrier = current.kind === "active" ? current.consentBarrier : 0;
+          const plan = approved(release, { amount, ...(barrier === 0 ? {} : { consentBarrier: barrier }) });
           accountsOfPlans.set(plan.idempotencyKey, plan.connectedAccountId);
           plans.forget(plan.idempotencyKey);
           plans.put(plan);
@@ -987,5 +1001,256 @@ describe("joined: the leg port, the adapter and the read-back port over one dura
     expect(await cut.dispatch()).toMatchObject({ kind: "unknown", note: expect.stringContaining("transport_threw") });
     // Nothing was acknowledged, so there is no dispatch to read back: the provider's word is asked.
     expect(await cut.readBack()).toMatchObject({ kind: "unknown" });
+  });
+});
+
+describe("an approval belongs to one installation", () => {
+  it("asked on its own, without the leg port, the adapter refuses a plan of another installation and itself once the installation changed under it", async () => {
+    const h = harness();
+    const first = h.install(WRITABLE);
+    const earlier = h.adapter();
+    h.releases.remove(PROVIDER);
+    const again = h.install(WRITABLE);
+    const current = h.releases.resolve(PROVIDER);
+    if (current.kind !== "active") throw new Error("the release must be running");
+    const barrier = current.consentBarrier;
+    const running = h.adapter();
+    // The adapter assembled after the reinstall carries the new installation; the earlier one carries none.
+    expect(running.consentBarrier).toBe(barrier);
+    expect(earlier.consentBarrier).toBeUndefined();
+
+    // A plan approved before the removal, on the adapter of the new installation.
+    expect(await codeOf(h.submit(running, first))).toBe("installation_changed");
+    // A plan approved after the reinstall, on an adapter assembled before the removal.
+    expect(await codeOf(h.submit(earlier, again, { consentBarrier: barrier }))).toBe("installation_changed");
+    // Both from before, on an adapter object the installation changed under.
+    expect(await codeOf(h.submit(earlier, first))).toBe("installation_changed");
+    expect(h.examplePay.writeCalls).toHaveLength(0);
+
+    // A fresh approval on the running installation dispatches.
+    expect(await h.submit(running, again, { consentBarrier: barrier })).toMatchObject({ kind: "submitted" });
+    expect(h.examplePay.writeCalls).toHaveLength(1);
+  });
+
+  it("a plan approved before removal is refused after the identical package is installed again, and a fresh approval dispatches", async () => {
+    const h = harness();
+    const first = h.install(WRITABLE);
+    const plans = createPayswapPlannedOperationStore();
+    const earlier = h.joined(h.adapter(), plans);
+    earlier.approve(first);
+
+    // Removed, and the same bytes installed again: the same release in all four fields, another installation.
+    h.releases.remove(PROVIDER);
+    const again = h.install(WRITABLE);
+    expect(again).toEqual(first);
+
+    // The plan approved under the earlier installation may not run on the new one, whichever adapter carries it.
+    const running = h.joined(h.adapter(), plans);
+    expect(await running.dispatch()).toMatchObject({ kind: "failed", reason: expect.stringContaining("installation") });
+    expect(await earlier.dispatch()).toMatchObject({ kind: "failed" });
+    expect(h.examplePay.writeCalls).toHaveLength(0);
+
+    // A fresh approval under the running installation dispatches — on the new adapter only.
+    running.approve(again);
+    expect(await running.dispatch()).toEqual({ kind: "submitted", providerRef: "col_controlled_1" });
+    expect(await earlier.dispatch()).toMatchObject({ kind: "failed", reason: expect.stringContaining("installation") });
+    expect(h.examplePay.writeCalls).toHaveLength(1);
+  });
+
+  it("a pause and a resume alone keep the installation: the approved plan still dispatches", async () => {
+    const h = harness();
+    const ref = h.install(WRITABLE);
+    const joined = h.joined(h.adapter(), createPayswapPlannedOperationStore());
+    joined.approve(ref);
+    h.releases.pause(PROVIDER);
+    h.releases.resume(PROVIDER);
+    expect(await joined.dispatch()).toEqual({ kind: "submitted", providerRef: "col_controlled_1" });
+  });
+
+  it("what was dispatched under the earlier installation is still read back after the reinstall", async () => {
+    const h = harness();
+    h.install(WRITABLE);
+    const plans = createPayswapPlannedOperationStore();
+    const joined = h.joined(h.adapter(), plans);
+    joined.approve(h.install(WRITABLE));
+    expect(await joined.dispatch()).toMatchObject({ kind: "submitted" });
+
+    h.releases.remove(PROVIDER);
+    h.install(WRITABLE);
+    expect(await h.joined(h.adapter(), plans).readBack()).toEqual({ kind: "pending", note: "pending" });
+    h.examplePay.settle("col_controlled_1", "2027-01-15T12:05:00.000Z");
+    expect(await h.joined(h.adapter(), plans).readBack()).toMatchObject({ kind: "settled" });
+    expect(h.examplePay.writeCalls).toHaveLength(1);
+  });
+
+  it("end to end on the durable production state: granting the account's permissions again cannot revive a payment approved before removal", async () => {
+    const root = mkdtempSync(join(tmpdir(), "ps-installed-reinstall-"));
+    dirs.push(root);
+    const provider = createPayswapControlledExamplePay();
+    /** One profile, as the desktop opens it: the durable production state, the release record and the account half over it. */
+    const open = () => {
+      const state = createPayswapDurableStateProduction({ dataRoot: root, releaseTrustAnchors: [signer.anchor] });
+      const releases = createPayswapInstalledReleaseStore({
+        faces: state.store,
+        trustAnchors: [signer.anchor],
+        platform: "win32",
+        now: () => RELEASE_FIXTURE_NOW,
+      });
+      const accounts = createPayswapInstalledAdapterAccounts({
+        catalogue: CATALOGUE,
+        installedReleases: releases,
+        connectionStore: createPayswapConnectionRecordStore({ resolveStorePath: () => join(root, "connections.json") }),
+        consents: state.adapterConsents,
+        mintConnectionId: () => TEST_ACCOUNT.connectionId,
+        services: [
+          {
+            service: "Example Pay",
+            simulated: true,
+            verify: async () => ({ kind: "verified" as const, providerAccountId: "acct_controlled_1" }),
+          },
+        ],
+      });
+      return { state, releases, accounts };
+    };
+    /** The product path over it: the release's adapter in the registry, the leg port and the read-back port. */
+    const joined = (profile: ReturnType<typeof open>) => {
+      const resolved = profile.releases.resolve(PROVIDER);
+      if (resolved.kind !== "active") throw new Error("the release must be running");
+      const reader = createPayswapInstalledAdapterReader({
+        installedReleases: profile.releases,
+        catalogue: CATALOGUE,
+        transports: [provider.transport],
+        accounts: profile.accounts.accounts,
+      });
+      const assembly = createPayswapInstalledWriteAdapter(resolved.release.ref, {
+        installedReleases: profile.releases,
+        catalogue: CATALOGUE,
+        writeTransports: [provider.writeTransport],
+        accounts: profile.accounts.accounts,
+        lookup: reader.lookup,
+        // The host's answer to "which account did this plan name", from its own plan store.
+        resolveAccount: (idempotencyKey) => {
+          const plan = profile.state.plannedOperations.lookup(idempotencyKey);
+          return plan === null ? null : { connectionId: plan.connectedAccountId };
+        },
+        now: () => RELEASE_FIXTURE_NOW,
+      });
+      if (assembly.kind !== "adapter") {
+        throw new Error(`the release must assemble an adapter: ${JSON.stringify(assembly)}`);
+      }
+      const adapters = createPayswapProviderAdapterRegistry();
+      adapters.register(assembly.adapter);
+      const legPort = createPayswapProviderLegPort({
+        adapter: assembly.adapter,
+        plans: profile.state.plannedOperations,
+        isReleaseRunning: createPayswapReleaseRunningReader(profile.releases),
+      });
+      const readBackPort = createPayswapProviderReadBackPort({
+        adapters,
+        plans: profile.state.plannedOperations,
+        evidence: profile.state.evidence,
+      });
+      return {
+        adapter: assembly.adapter,
+        dispatch: (submission: PayswapExecutionLegSubmission) => legPort.submitLeg(submission),
+        readBack: (idempotencyKey: string) => readBackPort.readBackLeg({ idempotencyKey }),
+      };
+    };
+
+    let profile = open();
+    try {
+      const first = profile.releases.install(WRITABLE);
+      if (first.kind !== "installed") throw new Error("the original installation must succeed");
+      const enabledOperations = [LOOKUP, WRITE];
+      expect((await profile.accounts.connect({ providerId: PROVIDER, enabledOperations })).kind).toBe("connected");
+      // The one payment the merchant approved, as the planner would have derived it.
+      profile.state.plannedOperations.put(approved(first.release.ref));
+      expect(profile.releases.remove(PROVIDER).kind).toBe("changed");
+
+      // Everything closed and opened again; the identical package is installed; the account grants again.
+      profile.state.close();
+      profile = open();
+      const next = profile.releases.install(WRITABLE);
+      if (next.kind !== "installed") throw new Error("the reinstall must succeed");
+      const current = profile.releases.resolve(PROVIDER);
+      if (current.kind !== "active") throw new Error("the release must be running");
+      expect((await profile.accounts.consent({ connectionId: TEST_ACCOUNT.connectionId, enabledOperations, expectedSequence: current.sequence })).kind).toBe("connected");
+
+      const path = joined(profile);
+      // Granting the account's permissions again is not a payment approval.
+      expect(await path.dispatch(leg())).toMatchObject({ kind: "failed", reason: expect.stringContaining("installation") });
+      expect(provider.writeCalls).toHaveLength(0);
+
+      // A fresh approval under the running installation dispatches once and reads back.
+      const freshKey = "idem_abcdef0123456789abcdef0123456789";
+      const fresh = approved(next.release.ref, {
+        idempotencyKey: freshKey,
+        authorizationId: "auth_fresh",
+        consentBarrier: path.adapter.consentBarrier,
+      });
+      profile.state.plannedOperations.put(fresh);
+      expect(await path.dispatch(leg(AMOUNT, { idempotencyKey: freshKey, authorizationId: "auth_fresh" }))).toMatchObject({
+        kind: "submitted",
+        providerRef: "col_controlled_1",
+      });
+      expect(provider.writeCalls).toHaveLength(1);
+      expect(await path.readBack(freshKey)).toMatchObject({ kind: "pending" });
+      provider.settle("col_controlled_1", "2027-01-15T12:05:00.000Z");
+      expect(await path.readBack(freshKey)).toMatchObject({ kind: "settled", settledAmount: AMOUNT });
+    } finally {
+      profile.state.close();
+    }
+  });
+});
+
+describe("the example the builder emits", () => {
+  it("asks only for what a plan carries, and leaves the 1.0.0 sample exactly as it was signed", () => {
+    const original = examplePayDefinition();
+    expect(original.version).toBe("1.0.0");
+    const draft = examplePayCollectionDefinition();
+    expect(draft.version).toBe("1.2.0");
+    const [lookup, checkout] = draft.requestedOperations;
+    expect(checkout?.inputFields).toEqual(["amountMinor", "currency"]);
+    expect(lookup?.outputFields).toContain("settledAt");
+    // Nothing else differs: publisher, provider id, profiles and the checkout's outputs.
+    expect({ ...draft, version: original.version, requestedOperations: original.requestedOperations }).toEqual(original);
+  });
+
+  it("is served for a write, and carries one collection through to a settled read-back", async () => {
+    const h = harness();
+    const draft = examplePayCollectionDefinition();
+    const release = h.install(
+      signer.bundle({
+        definition: encodeProviderDraft(draft),
+        policyOverrides: { ...policy, version: draft.version, revision: 3 },
+      }),
+    );
+    const joined = h.joined(h.adapter(), createPayswapPlannedOperationStore());
+    joined.approve(release);
+    expect(await joined.dispatch()).toMatchObject({ kind: "submitted", providerRef: "col_controlled_1" });
+    expect(await joined.readBack()).toMatchObject({ kind: "pending" });
+    h.examplePay.settle("col_controlled_1", "2027-01-15T12:05:00.000Z");
+    expect(await joined.readBack()).toMatchObject({ kind: "settled", settledAmount: AMOUNT });
+    expect(h.examplePay.writeCalls).toHaveLength(1);
+  });
+
+  it("restores what it created before a restart from its own journal, without writing again", () => {
+    const first = {
+      key: "idem_0123456789abcdef0123456789abcdef",
+      collection: {
+        reference: "col_controlled_1",
+        status: "pending" as const,
+        amountMinor: "2500",
+        currency: "USD",
+        checkoutActionUrl: "https://checkout.example.test/col_controlled_1",
+      },
+    };
+    const journal = [first, { ...first, key: "idem_abcdef0123456789abcdef0123456789", collection: { ...first.collection, reference: "col_controlled_2" } }];
+    const after = createPayswapControlledExamplePay(undefined, journal);
+    expect([...after.collections.keys()]).toEqual(["col_controlled_1", "col_controlled_2"]);
+    expect(after.writeCalls).toHaveLength(0);
+    // A journal out of order, or with a key seen twice, is not the provider's own record.
+    expect(() => createPayswapControlledExamplePay(undefined, [journal[1]!])).toThrow(/journal/);
+    expect(() => createPayswapControlledExamplePay(undefined, [first, first])).toThrow(/journal/);
   });
 });

@@ -138,6 +138,22 @@ field adds a lock and removes none. The contract version does not move. Plans,
 grants, evidence and receipts already written keep the bytes and the version
 they were written with, and are read as before.
 
+**…and under one installation.** The four fields of a release identify its
+bytes, not its installation: the same bytes removed and installed again are
+another installation, and a plan approved under one installation may run under
+no other. The installation is the installed release record's `consentBarrier`,
+the release-log sequence of the latest removal or revocation of the provider.
+An adapter for a namespaced provider carries it as `consentBarrier` once such
+an event has happened, the planning gate copies it into the plan as
+`consentBarrier`, and absent means the installation that was never removed or
+revoked. It is a positive safe integer or absent, and the registry, the
+planning gate and the durable gate each refuse any other shape, on any
+provider. A built-in adapter and a built-in plan never carry it. Pause and
+resume move no barrier, so an approved plan outlives them. Granting an
+account's permissions again is not a payment approval: a plan approved before a
+removal stays refused, and the merchant approves afresh. The contract version
+does not move for this field either.
+
 **Checked again where it matters.** The plan is checked at the store and at
 dispatch, in services; the laws are in that module's contract. This section
 decides the field and its one source. How an installed release becomes the
