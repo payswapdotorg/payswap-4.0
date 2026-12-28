@@ -8,6 +8,7 @@
  */
 
 import { PAYSWAP_READER_BRIDGE_RESPONSE_KIND } from "./account-reader-bridge.js";
+import type { PayswapAdapterLookupInput, PayswapAdapterLookupValue } from "./adapter-read.js";
 import { payswapReaderBridgeRequestSchema, payswapReaderBridgeValueSchemaFor, type PayswapReaderBridgePort,
   type PayswapReaderBridgeResponse } from "./account-reader-bridge.js";
 import { payswapControlSurfaceAssembleResultSchema, payswapControlSurfaceParamsSchema, type PayswapControlSurfaceAssembleResultWire } from "./control-surface.js";
@@ -99,6 +100,16 @@ export interface PayswapReaderBridgeServerOptions {
     params: { executionId?: string; intentId?: string },
     context: { sessionId: string; resolvedScope: PayswapResolvedIntentScope },
   ): Promise<unknown>;
+  /**
+   * P8.3：经已安装 adapter 按引用查一笔支付的面（生产装配 = desktop main 把受监督账户运行时
+   * 的 `installedAdapterReader.lookup` 绑到桥；缺席 = 诚实 reader_error —— 配置事实，法则 4）。
+   * context 携带跨桥的 host 解析 scope —— face 自己做属主门（desktop-payswap CONTRACT 法则 8
+   * 同款）。read / refused 两臂都是 typed 值原样上网（reader 的拒绝永不是 reader_error）。
+   */
+  adapterLookupReader?(
+    input: PayswapAdapterLookupInput,
+    context: { sessionId: string; resolvedScope: PayswapResolvedIntentScope },
+  ): Promise<PayswapAdapterLookupValue>;
 }
 
 export interface PayswapReaderBridgeServer {
@@ -267,6 +278,27 @@ export function servePayswapReaderBridge(
               {
                 ...(parsed.executionId === undefined ? {} : { executionId: parsed.executionId }),
                 ...(parsed.intentId === undefined ? {} : { intentId: parsed.intentId }),
+              },
+              { sessionId: parsed.sessionId, resolvedScope: parsed.resolvedScope },
+            );
+          } else if (parsed.op === "adapter_lookup") {
+            if (options.adapterLookupReader === undefined) {
+              // P8.3：查支付面未接线是配置事实 —— 诚实 reader_error（法则 4 同款）。
+              options.port.post({
+                kind: PAYSWAP_READER_BRIDGE_RESPONSE_KIND,
+                callId: parsed.callId,
+                op: parsed.op,
+                ok: false,
+                code: "reader_error",
+                message: "adapter lookup face is not wired on this bridge server",
+              });
+              return;
+            }
+            value = await options.adapterLookupReader(
+              {
+                providerId: parsed.providerId,
+                paymentReference: parsed.paymentReference,
+                ...(parsed.connectionId === undefined ? {} : { connectionId: parsed.connectionId }),
               },
               { sessionId: parsed.sessionId, resolvedScope: parsed.resolvedScope },
             );

@@ -66,6 +66,13 @@ the catalogue's own profile and operation: a caller names a provider and a
 reference and chooses nothing else. The module declares and never decides; the
 reader in services does.
 
+The lookup crosses the reader bridge as `adapter_lookup`, under the bridge's
+law and no other. A request is a provider, a reference, an optional account and
+the host-resolved scope, and nothing else may ride on it. A read and a refusal
+are both typed values; a refusal from the reader is never a reader error. An
+unwired face is an honest reader error, a value that breaks the lookup's wire
+never leaves the host, and the budget is sixty seconds.
+
 PaySwap broker 协议的**唯一共享实现**（w2-01 §6.4(5)）：canonical JSON（RFC 8785）、签名
 响应信封（Ed25519, RFC 8032）、请求行摘要（SHA-256, FIPS 180-4）、五键凭据组、per-boot
 身份铸造、append-only 实例注册表、六操作 per-op params schema + §6.1 请求 schema +

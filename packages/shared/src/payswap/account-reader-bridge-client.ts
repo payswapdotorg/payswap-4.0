@@ -12,6 +12,7 @@ import type { PayswapWorkspaceOverviewWire } from "./workspace-overview.js";
 import type { PayswapControlSurfaceAssembleResultWire } from "./control-surface.js";
 import type { PayswapSubmitProviderWriteParams } from "./operation-contract.js";
 import type { PayswapWriteOutcomeWire } from "./write-outcome.js";
+import type { PayswapAdapterLookupInput, PayswapAdapterLookupValue } from "./adapter-read.js";
 import type {
   PayswapIntentCheckData,
   PayswapIntentCompileData,
@@ -20,6 +21,7 @@ import type {
   PayswapRouteDiscoveryWireData,
 } from "./operations.js";
 import {
+  PAYSWAP_READER_BRIDGE_DEFAULT_ADAPTER_LOOKUP_TIMEOUT_MS,
   PAYSWAP_READER_BRIDGE_DEFAULT_CONTROL_SURFACE_TIMEOUT_MS,
   PAYSWAP_READER_BRIDGE_DEFAULT_DETAIL_TIMEOUT_MS,
   PAYSWAP_READER_BRIDGE_DEFAULT_INTENT_TIMEOUT_MS,
@@ -120,6 +122,16 @@ export interface PayswapReaderBridgeClient {
     sessionId: string,
     resolvedScope: PayswapResolvedIntentScope,
   ): Promise<unknown>;
+  /**
+   * P8.3：经已安装 adapter 按引用查一笔支付的桥形态（sessionId hint + host-resolved scope；
+   * `connectionId` 缺席 = 该 provider 唯一的已连接账户）。值过查支付 wire schema
+   *（再校一次）—— read / refused 都是 typed 值（reader 的拒绝永不 reader_error）。
+   */
+  adapterLookup(
+    input: PayswapAdapterLookupInput,
+    sessionId: string,
+    resolvedScope: PayswapResolvedIntentScope,
+  ): Promise<PayswapAdapterLookupValue>;
   /** 端口终结：全部挂起 port_closed、退订、后续呼叫立即拒绝。 */
   dispose(): void;
 }
@@ -181,7 +193,10 @@ export function createPayswapReaderBridgeClient(
               PAYSWAP_READER_BRIDGE_DEFAULT_CONTROL_SURFACE_TIMEOUT_MS
           : request.op === "submit_provider_write"
             ? PAYSWAP_READER_BRIDGE_DEFAULT_WRITE_TIMEOUT_MS
-            : request.op === "compile_intent" ||
+            : // P8.3：查支付面 = release 现验 + 一次 provider 读（60 s —— 与 detail 面同预算）。
+              request.op === "adapter_lookup"
+              ? PAYSWAP_READER_BRIDGE_DEFAULT_ADAPTER_LOOKUP_TIMEOUT_MS
+              : request.op === "compile_intent" ||
                 request.op === "check_intent_eligibility" ||
                 request.op === "discover_routes" ||
                 request.op === "discover_opportunities" ||
@@ -331,6 +346,18 @@ export function createPayswapReaderBridgeClient(
         resolvedScope,
         ...(params.executionId === undefined ? {} : { executionId: params.executionId }),
         ...(params.intentId === undefined ? {} : { intentId: params.intentId }),
+      }),
+    // P8.3：查支付桥形态 —— 输入三键原样（dispatch 已过同一输入法则；桥两端再校形状）。
+    adapterLookup: ({ providerId, paymentReference, connectionId }, sessionId, resolvedScope) =>
+      call<PayswapAdapterLookupValue>({
+        kind: PAYSWAP_READER_BRIDGE_REQUEST_KIND,
+        callId: mintCallId(),
+        op: "adapter_lookup",
+        sessionId,
+        resolvedScope,
+        providerId,
+        paymentReference,
+        ...(connectionId === undefined ? {} : { connectionId }),
       }),
     dispose() {
       disposed = true;

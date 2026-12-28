@@ -37,7 +37,10 @@ import {
 import { baseRequest } from "./payswap-operation-support.js";
 import type {
   PayswapAccountOverviewDetail,
+  PayswapAdapterLookupInput,
+  PayswapAdapterLookupValue,
   PayswapConnectionStatusProjection,
+  PayswapReaderBridgeServerOptions,
 } from "@zcode/shared/payswap";
 
 // ---------------------------------------------------------------------------
@@ -607,5 +610,184 @@ describe("payswap account reader bridge — the single provider write face (P8 �
     );
     // 服务端恰一写 face：调用已上方面（round-trip 臂）；类型面上 options 的写方法恰
     // submitProviderWrite 一枚 —— 第二写面在编译期不可表达（TS 面 pin 注释）。
+  });
+});
+
+// ---------------------------------------------------------------------------
+// P8.3 —— 经已安装 adapter 按引用查一笔支付的面（additive 读 op，workspace_overview 同款）
+// ---------------------------------------------------------------------------
+
+describe("payswap account reader bridge — the adapter lookup face (P8.3)", () => {
+  const SCOPE = { principalId: "prn-local", workspaceKey: "ws-lookup" } as const;
+  const PROVIDER = "example-labs.example-pay";
+  const READ: PayswapAdapterLookupValue = {
+    kind: "read",
+    adapter: { providerId: PROVIDER, version: "1.0.0", revision: 1, policyDigest: "a".repeat(64), simulated: true },
+    connectionId: "33333333-3333-4333-8333-333333333333",
+    operation: "payment_objects.read",
+    profile: "payment-lookup-v1",
+    fields: { reference: "AC-42", status: "settled", amountMinor: "50000", currency: "GHS" },
+  };
+
+  function assembleLookup(face?: PayswapReaderBridgeServerOptions["adapterLookupReader"], timeoutMs = 2_000) {
+    const [serverPort, clientPort] = createPairedPorts();
+    const server = servePayswapReaderBridge({
+      port: serverPort,
+      accountOverviewReader: () => Promise.resolve([PROJECTION_A]),
+      accountDetailReader: () => Promise.resolve(detailArm()),
+      ...(face === undefined ? {} : { adapterLookupReader: face }),
+    });
+    const client = createPayswapReaderBridgeClient({ port: clientPort, timeoutMs });
+    return { server, client, serverPort, clientPort };
+  }
+
+  it("lookup round-trip: a provider, a reference and a named account cross with the host-resolved scope, and the read passes as data (law 1/2)", async () => {
+    const seen: { input: PayswapAdapterLookupInput; context: unknown }[] = [];
+    const { server, client } = assembleLookup(async (input, context) => {
+      seen.push({ input, context });
+      return READ;
+    });
+    const outcome = await client.adapterLookup(
+      { providerId: PROVIDER, paymentReference: "AC-42", connectionId: "conn-1" },
+      "sess-l",
+      SCOPE,
+    );
+    expect(outcome).toEqual(READ);
+    expect(seen).toEqual([
+      {
+        input: { providerId: PROVIDER, paymentReference: "AC-42", connectionId: "conn-1" },
+        context: { sessionId: "sess-l", resolvedScope: SCOPE },
+      },
+    ]);
+    server.stop();
+    client.dispose();
+  });
+
+  it("an unnamed account crosses without the key", async () => {
+    const inputs: PayswapAdapterLookupInput[] = [];
+    const { server, client } = assembleLookup(async (input) => {
+      inputs.push(input);
+      return READ;
+    });
+    await client.adapterLookup({ providerId: PROVIDER, paymentReference: "AC-42" }, "sess-l", SCOPE);
+    expect(inputs).toEqual([{ providerId: PROVIDER, paymentReference: "AC-42" }]);
+    server.stop();
+    client.dispose();
+  });
+
+  it("a refusal from the reader is a typed value — never reader_error (law 2)", async () => {
+    const refusal: PayswapAdapterLookupValue = { kind: "refused", code: "extension_paused", detail: `${PROVIDER} is paused` };
+    const { server, client } = assembleLookup(async () => refusal);
+    expect(await client.adapterLookup({ providerId: PROVIDER, paymentReference: "AC-42" }, "sess-l", SCOPE)).toEqual(
+      refusal,
+    );
+    server.stop();
+    client.dispose();
+  });
+
+  it("the face is optional: absence answers the honest reader_error, never a fake timeout (law 4)", async () => {
+    const { client } = assembleLookup();
+    await expectBridgeError(
+      client.adapterLookup({ providerId: PROVIDER, paymentReference: "AC-42" }, "sess-l", SCOPE),
+      "reader_error",
+    );
+  });
+
+  it("a throwing face relays as reader_error with the operator-readable message (law 3)", async () => {
+    const { server, client } = assembleLookup(async () => {
+      throw new Error("reader assembly detail");
+    });
+    await expectBridgeError(
+      client.adapterLookup({ providerId: PROVIDER, paymentReference: "AC-42" }, "sess-l", SCOPE),
+      "reader_error",
+    );
+    server.stop();
+    client.dispose();
+  });
+
+  it("a request that chooses anything beyond a provider, a reference and an account is silently ignored (law 4)", async () => {
+    const calls: unknown[] = [];
+    const { server, client, clientPort } = assembleLookup(async (input) => {
+      calls.push(input);
+      return READ;
+    });
+    const base = {
+      kind: PAYSWAP_READER_BRIDGE_REQUEST_KIND,
+      callId: "probe",
+      op: "adapter_lookup",
+      sessionId: "sess-l",
+      resolvedScope: SCOPE,
+      providerId: PROVIDER,
+      paymentReference: "AC-42",
+    };
+    // Responses reach the client side; a well-formed request would be answered under its callId.
+    const answered: string[] = [];
+    clientPort.subscribe((message) => {
+      const parsed = message as { callId?: string; kind?: string };
+      if (parsed?.kind === "payswap-account-reader-response" && parsed.callId === "probe") answered.push("probe");
+    });
+    for (const notTheirs of [
+      { operation: "payouts.read" },
+      { profile: "payment-lookup-v1" },
+      { fields: { paymentReference: "AC-42" } },
+      { workspace: "ws-other" },
+      { paymentReference: "" },
+      { connectionId: "" },
+    ]) {
+      expect(payswapReaderBridgeRequestSchema.safeParse({ ...base, ...notTheirs }).success).toBe(false);
+      clientPort.post({ ...base, ...notTheirs } as never); // 客户端 → 服务端方向
+    }
+    // A valid request after the junk is answered as usual.
+    expect((await client.adapterLookup({ providerId: PROVIDER, paymentReference: "AC-42" }, "sess-l", SCOPE)).kind).toBe(
+      "read",
+    );
+    expect(answered).toEqual([]);
+    expect(calls).toHaveLength(1);
+    server.stop();
+    client.dispose();
+  });
+
+  it("server-side fail-closed: a value naming another operation, another profile or a field set it may not carry never crosses the port (law 4)", async () => {
+    for (const malformed of [
+      { ...READ, operation: "payouts.read" },
+      { ...READ, profile: "hosted-collection-v1" },
+      { ...READ, adapter: { ...READ.adapter, binding: "never on the wire" } },
+      { kind: "refused", code: "paused", detail: "not in the closed set" },
+    ]) {
+      const { server, client } = assembleLookup(async () => malformed as unknown as PayswapAdapterLookupValue);
+      await expectBridgeError(
+        client.adapterLookup({ providerId: PROVIDER, paymentReference: "AC-42" }, "sess-l", SCOPE),
+        "reader_error",
+      );
+      server.stop();
+      client.dispose();
+    }
+  });
+
+  it("scaled per-op deadline: the lookup waits the 60 s budget, not the 15 s single-read one (law 6)", async () => {
+    vi.useFakeTimers();
+    try {
+      const [, clientPort] = createPairedPorts();
+      const client = createPayswapReaderBridgeClient({ port: clientPort });
+      let settled = false;
+      let outcome: unknown = null;
+      void client.adapterLookup({ providerId: PROVIDER, paymentReference: "AC-42" }, "sess-l", SCOPE).then(
+        () => {
+          settled = true;
+          outcome = "resolved";
+        },
+        (error: unknown) => {
+          settled = true;
+          outcome = error;
+        },
+      );
+      await vi.advanceTimersByTimeAsync(59_999);
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(settled).toBe(true);
+      expect((outcome as PayswapReaderBridgeError).code).toBe("timeout");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
