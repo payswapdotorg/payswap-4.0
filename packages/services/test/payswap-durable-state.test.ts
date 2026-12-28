@@ -620,9 +620,10 @@ describe("P8 wave D — the durable-state base (persistent intent/provenance, du
     // 结构断言：handle 面恰计划中的三十四方法（§2C 增六计划操作面 + 三租约面；wave E/F/G/H/I-a 原样）（wave E 增 consumeAdmission /
     // lookupIntentByAdmission；wave F 增 listIntentProjections；wave G 增五
     // recipient 面；wave H 增四 protected-data 面；wave I-a 增控制面投影
-    // face；J-FIX-19/§2 增三 customer-action 面；P8.3 增三 installed-release 面 —— INSERT-only）—— 结构上无
-    // update/delete/rewrite 面。
+    // face；J-FIX-19/§2 增三 customer-action 面；P8.3 增三 installed-release 面，2026-12-28 增两
+    // adapter-consent 面 —— INSERT-only）—— 结构上无 update/delete/rewrite 面。
     expect(Object.keys(store).sort()).toEqual([
+      "appendAdapterConsentEvent",
       "appendEvidence",
       "appendReleaseEvent",
       "assembleControlSurface",
@@ -636,6 +637,7 @@ describe("P8 wave D — the durable-state base (persistent intent/provenance, du
       "declarePlannedOperation",
       "declareRecipient",
       "latestPlannedDispatch",
+      "listAdapterConsentEvents",
       "listCustomerActions",
       "listIntentProjections",
       "listIntents",

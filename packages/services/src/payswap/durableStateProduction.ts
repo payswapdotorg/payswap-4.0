@@ -21,6 +21,7 @@ import type {
 } from "@zcode/shared/payswap";
 import type { PayswapExecutionAuthority } from "./authorization/executionAuthority.js";
 import { createPayswapInstalledReleaseStore, type PayswapInstalledReleaseStore } from "./installedReleaseStore.js";
+import { createPayswapAdapterConsentStore, type PayswapAdapterConsentStore } from "./adapterConsentStore.js";
 import {
   createPayswapDurableExecutionEvidenceLedger,
   type PayswapDurableExecutionEvidenceLedger,
@@ -96,6 +97,11 @@ export interface PayswapDurableStateProduction {
    * 可分发包因此不信任任何 release 授权方，用户添加的 provider 在其中没有可装的路径。
    */
   readonly installedReleases: PayswapInstalledReleaseStore;
+  /**
+   * P8.3 —— 账户对一个已安装 adapter 的许可（0010 迁移，INSERT-only）：一个账户许可一个
+   * adapter 的哪些操作，独立于安装的决定。现行许可 = 该连接的最后一行；行被篡改 = 读拒绝。
+   */
+  readonly adapterConsents: PayswapAdapterConsentStore;
 }
 
 /**
@@ -155,6 +161,7 @@ export function createPayswapDurableStateProduction(options: {
       platform: process.platform,
       now: Date.now,
     }),
+    adapterConsents: createPayswapAdapterConsentStore({ faces: store }),
     close: () => store.close(),
   };
 }

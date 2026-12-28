@@ -49,6 +49,12 @@ export interface PayswapInstalledAdapterAccount {
   readonly mode: "test" | "live";
 }
 
+/** What the account half answers when asked for the account of a provider. */
+export type PayswapInstalledAccountResolution =
+  | { readonly kind: "account"; readonly account: PayswapInstalledAdapterAccount }
+  | { readonly kind: "none" }
+  | { readonly kind: "ambiguous"; readonly count: number };
+
 /** What the host transport receives: the compiled adapter, the one operation, its projected inputs, the account. */
 export interface PayswapProfileReadRequest {
   readonly adapter: PayswapCompiledAdapter;
@@ -75,8 +81,11 @@ export interface PayswapInstalledAdapterReaderDependencies {
   /** Supplied by the host assembly: one per service and profile it can serve. */
   readonly transports: readonly PayswapProfileReadTransport[];
   readonly accounts: {
-    /** The account connected to this provider, or null when none is. */
-    readonly connected: (providerId: string) => Promise<PayswapInstalledAdapterAccount | null>;
+    /** The connected account of this provider: the one named, or the only one. */
+    readonly connected: (
+      providerId: string,
+      connectionId?: string,
+    ) => Promise<PayswapInstalledAccountResolution>;
     /** Whether that account's own decision permits this operation for this exact release. */
     readonly consents: (input: {
       readonly account: PayswapInstalledAdapterAccount;
@@ -103,6 +112,8 @@ export const PAYSWAP_INSTALLED_READ_REFUSAL_CODES = [
   "input_not_permitted",
   "input_invalid",
   "account_not_connected",
+  /** More than one account is connected to this provider and the request did not name one. */
+  "account_ambiguous",
   "account_mode_mismatch",
   "account_not_consented",
   "transport_unavailable",
@@ -116,6 +127,8 @@ export interface PayswapInstalledReadInput {
   readonly providerId: string;
   readonly operation: string;
   readonly fields: Readonly<Record<string, unknown>>;
+  /** Name the account when the provider has more than one. */
+  readonly connectionId?: string;
 }
 
 export type PayswapInstalledReadResult =
@@ -211,10 +224,17 @@ export function createPayswapInstalledAdapterReader(
     if (projectedInputs.kind === "refused") {
       return refused("input_invalid", projectedInputs.issue.detail);
     }
-    const account = await dependencies.accounts.connected(adapter.providerId);
-    if (account === null) {
-      return refused("account_not_connected", `no account is connected to ${providerId}`);
+    const resolvedAccount = await dependencies.accounts.connected(adapter.providerId, input.connectionId);
+    if (resolvedAccount.kind === "none") {
+      return refused("account_not_connected", `no connected account of ${providerId} answers to this request`);
     }
+    if (resolvedAccount.kind === "ambiguous") {
+      return refused(
+        "account_ambiguous",
+        `${providerId} has ${resolvedAccount.count} connected accounts; name the account to use`,
+      );
+    }
+    const account = resolvedAccount.account;
     if (adapter.mode === "sandbox" && account.mode !== "test") {
       return refused("account_mode_mismatch", `${providerId} is a sandbox release and runs only against a test account`);
     }

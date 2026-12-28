@@ -423,6 +423,7 @@ export { createPayswapAdapterInstaller } from "./adapterInstaller.js";
 export {
   createPayswapInstalledAdapterReader,
   PAYSWAP_INSTALLED_READ_REFUSAL_CODES,
+  type PayswapInstalledAccountResolution,
   type PayswapInstalledAdapterAccount,
   type PayswapInstalledAdapterReader,
   type PayswapInstalledAdapterReaderDependencies,
@@ -432,6 +433,23 @@ export {
   type PayswapProfileReadRequest,
   type PayswapProfileReadTransport,
 } from "./installedAdapterReader.js";
+// P8.3：账户对一个已安装 adapter 的许可（durable，INSERT-only）与账户半 —— 只有运行中的
+// adapter 能得到账户；安装不授予任何东西；provider 确认账户后才 connected；许可先于记录。
+export {
+  createPayswapAdapterConsentStore,
+  type PayswapAdapterConsentCurrent,
+  type PayswapAdapterConsentGrantResult,
+  type PayswapAdapterConsentIssue,
+  type PayswapAdapterConsentIssueCode,
+  type PayswapAdapterConsentStore,
+} from "./adapterConsentStore.js";
+export {
+  createPayswapInstalledAdapterAccounts,
+  type PayswapInstalledAdapterAccounts,
+  type PayswapInstalledAdapterAccountsDependencies,
+  type PayswapInstalledServiceAccounts,
+  type PayswapInstalledServiceVerification,
+} from "./accounts/installedAdapterAccounts.js";
 export { PAYSWAP_DURABLE_STATE_TABLES } from "./durableStateSchema.js";
 // PaySwap P8 wave G（shared CONTRACT「P8 wave G」）：recipient/beneficiary registry
 // 持久化面 —— 声明修订 / 独立验证证据 / 撤销墓碑（三表 INSERT-only）；声明与验证

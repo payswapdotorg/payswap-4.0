@@ -189,9 +189,10 @@ function surfaceInput(
 // ---------------------------------------------------------------------------
 
 describe("P8 wave I-a —— 统一资金移动控制面投影（handoff §8 服务半 + §7 读缝服务半）", () => {
-  it("S0 结构：handle 面恰十九方法（wave I-a 增 assembleControlSurface —— D/G/H 电池结构断言同步更新）", () => {
+  it("S0 结构：handle 面恰三十六方法（wave I-a 增 assembleControlSurface —— D/G/H 电池结构断言同步更新；P8.3 加性同步更新）", () => {
     const { store } = freshStore();
     expect(Object.keys(store).sort()).toEqual([
+      "appendAdapterConsentEvent",
       "appendEvidence",
       "appendReleaseEvent",
       "assembleControlSurface",
@@ -205,6 +206,7 @@ describe("P8 wave I-a —— 统一资金移动控制面投影（handoff §8 服
       "declarePlannedOperation",
       "declareRecipient",
       "latestPlannedDispatch",
+      "listAdapterConsentEvents",
       "listCustomerActions",
       "listIntentProjections",
       "listIntents",

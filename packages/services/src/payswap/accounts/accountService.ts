@@ -31,7 +31,7 @@
  */
 
 import {
-  derivePayswapSecretKeyMode,
+  isPayswapExtensionProviderId,
   isPayswapPspSecureStorageUnavailableError,
   mintPayswapConnectionId,
   PAYSWAP_ACCOUNT_SECURE_STORAGE_REFUSAL_CODE,
@@ -63,6 +63,8 @@ import {
 } from "@zcode/shared/payswap";
 import type { PayswapConnectionRecordStore } from "./connectionRecordStore.js";
 import { createPayswapClientCredentialsConnect } from "./clientCredentialsConnect.js";
+import { createPayswapOperatorSecretConnect } from "./operatorSecretConnect.js";
+import type { PayswapInstalledAdapterAccounts } from "./installedAdapterAccounts.js";
 
 /** 凭据端口的 narrowed 面（LocalCredentialService 满足；测试可替身）。 */
 export interface PayswapAccountCredentialPort {
@@ -194,6 +196,8 @@ export interface PayswapAccountServiceDependencies {
   now?(): string;
   /** 连接 ID 铸造（缺省 = shared 法则 mintPayswapConnectionId）。 */
   mintConnectionId?(): string;
+  /** P8.3：已安装 adapter 的账户半（在位 = 命名空间 provider 可连接账户并给出许可）。 */
+  installedAccounts?: PayswapInstalledAdapterAccounts;
 }
 
 export interface PayswapAccountService {
@@ -201,14 +205,23 @@ export interface PayswapAccountService {
    * 连接一个账户（typed refusal 语义见文件头）。operator-supplied-secret 流 =
    * operatorSecret（前缀区分模式）；P3 client-credentials 流（client-credentials
    * 规格）= operatorSecret 携带 client secret + clientId 必填 + mode 显式声明
-   * （sandbox/live 凭据不编码环境 —— 不猜）。
+   * （sandbox/live 凭据不编码环境 —— 不猜）。P8.3：命名空间 provider（已安装 adapter）
+   * 走其服务的账户规格 —— 不持秘密的模拟服务以 enabledOperations 取代 operatorSecret。
    */
   connect(input: {
     providerId: string;
-    operatorSecret: string;
+    /** P8.3：已安装 adapter 的模拟服务不持秘密 —— 可缺席（内置 provider 必填）。 */
+    operatorSecret?: string;
     clientId?: string;
     mode?: "test" | "live";
     displayName?: string;
+    /** P8.3：已安装 adapter 的账户许可 —— 恰为用户启用的操作（命名空间 provider 必填）。 */
+    enabledOperations?: readonly string[];
+  }): Promise<PayswapConnectResult>;
+  /** P8.3：更新一个已连接账户对一个已安装 adapter 的许可（以最新的决定为准）。 */
+  consent(input: {
+    connectionId: string;
+    enabledOperations: readonly string[];
   }): Promise<PayswapConnectResult>;
   /** 撤销连接（delete-local-only；幂等，补清残留秘密）。 */
   revoke(input: { connectionId: string }): Promise<PayswapRevokeResult>;
@@ -228,10 +241,6 @@ function refused(code: PayswapAccountRefusal["code"], message: string): {
   refusal: PayswapAccountRefusal;
 } {
   return { kind: "refused", refusal: { code, message } };
-}
-
-function defaultDisplayName(providerId: string, mode: "test" | "live"): string {
-  return `${providerId} (${mode})`;
 }
 
 export function createPayswapAccountService(
@@ -295,9 +304,42 @@ export function createPayswapAccountService(
     now,
     mintConnectionId,
   });
+  // P2 的 operator-supplied-secret 连接流 —— 独立模块（2026-12-28 抽出，逻辑逐字不变）。
+  const connectWithOperatorSecret = createPayswapOperatorSecretConnect({
+    credentialPort,
+    connectionStore,
+    now,
+    mintConnectionId,
+  });
+  // P8.3：已安装 adapter 的账户半 —— 在位时接管命名空间 provider 的 connect / consent，
+  // 以及零秘密连接的 refreshEvidence。缺席 = typed 拒绝（本机未装配该路径，绝不回退）。
+  const installedAccounts = dependencies.installedAccounts;
+  const connectInstalledAdapter = (input: {
+    providerId: string;
+    displayName?: string;
+    enabledOperations?: readonly string[];
+  }): Promise<PayswapConnectResult> =>
+    installedAccounts === undefined
+      ? Promise.resolve(
+          refused("unsupported_provider", `No installed-adapter account path is assembled for '${input.providerId}'.`),
+        )
+      : installedAccounts.connect({
+          providerId: input.providerId,
+          ...(input.displayName !== undefined ? { displayName: input.displayName } : {}),
+          enabledOperations: input.enabledOperations ?? [],
+        });
+  const refreshInstalledAdapter = (record: PayswapConnectionRecord): Promise<PayswapRefreshResult> =>
+    installedAccounts === undefined
+      ? Promise.resolve(
+          refused("read_back_unavailable", `No installed-adapter account path is assembled for '${record.providerId}'.`),
+        )
+      : installedAccounts.refreshEvidence(record);
 
   return {
     async connect(input) {
+      // P8.3：命名空间 provider = 已安装 adapter —— 它没有内置认证规格；账户经其服务的规格
+      // 连接，许可是独立的决定。先于内置规格查找（否则永远答「未注册」）。
+      if (isPayswapExtensionProviderId(input.providerId)) return connectInstalledAdapter(input);
       const spec = authSpecs.find((entry) => entry.providerId === input.providerId);
       if (spec === undefined) {
         return refused(
@@ -305,86 +347,20 @@ export function createPayswapAccountService(
           `No PaySwap provider contract is registered for '${input.providerId}'.`,
         );
       }
+      if (input.operatorSecret === undefined) {
+        return refused(
+          "validation_failed",
+          `A ${input.providerId} connection needs its secret.`,
+        );
+      }
+      // 已收窄：此处 operatorSecret 必在场（内置 provider 的两条连接流同此输入）。
+      const builtIn = { ...input, operatorSecret: input.operatorSecret };
       // P3 client-credentials 形态（PayPal 首落地）：凭据对 + operator-declared
       // 模式。operator-supplied-secret 流在其分支之后，行为逐字不变。
       if (isPayswapClientCredentialsAuthSpec(spec)) {
-        return connectWithClientCredentials(spec, input);
+        return connectWithClientCredentials(spec, builtIn);
       }
-      const secret = input.operatorSecret.trim();
-      if (!secret || !spec.acquisition.formatCheck.test(secret)) {
-        return refused(
-          "validation_failed",
-          `The supplied secret does not match the expected ${spec.providerId} key format.`,
-        );
-      }
-      const mode = derivePayswapSecretKeyMode(secret, spec);
-      if (mode === null) {
-        // 皮带扣：formatCheck 通过但无模式前缀（规格自相矛盾时 fail-closed，不猜）。
-        return refused(
-          "validation_failed",
-          `The supplied ${spec.providerId} key does not carry a recognizable test/live prefix.`,
-        );
-      }
-      // P3：operator-declared 模式与 key-prefix 推导并存时必须一致（不猜、不静默）。
-      if (input.mode !== undefined && input.mode !== mode) {
-        return refused(
-          "validation_failed",
-          `The declared '${input.mode}' mode does not match the ${spec.providerId} key's prefix-derived mode ('${mode}'); connect without the declared mode or use the matching environment's key.`,
-        );
-      }
-      const connectionId = mintConnectionId();
-      // P2 的 operator-supplied-secret 流恰好一种秘密。规格未声明任何
-      // 秘密种类 = 注册表配置缺陷 → fail-closed 拒绝（不猜）。
-      const secretKind = spec.secretKinds[0];
-      if (secretKind === undefined) {
-        return refused(
-          "unsupported_provider",
-          `The ${spec.providerId} contract declares no secret kinds; refusing to connect.`,
-        );
-      }
-      const storageKey = payswapPspSecretCredentialKey(spec.providerId, connectionId, secretKind);
-      let record: PayswapConnectionRecord;
-      try {
-        record = payswapConnectionRecordSchema.parse({
-          connectionId,
-          providerId: spec.providerId,
-          mode,
-          displayName: input.displayName?.trim() || defaultDisplayName(spec.providerId, mode),
-          status: "connected",
-          secretKinds: [secretKind],
-          createdAt: now(),
-          updatedAt: now(),
-        });
-      } catch (error) {
-        // 记录构造失败 = 显示名越界等调用方输入问题 → typed 拒绝（未触任何 store）。
-        return refused(
-          "validation_failed",
-          `The connection metadata is invalid: ${(error as Error).message}`,
-        );
-      }
-      // 拒绝先于记录：凭据 store 的 fail-closed typed 错误映射为账户服务 refusal
-      // （code 逐字复用 Gate E2 常量 —— 连接 UI 按 code 分流，永不匹配 message）。
-      try {
-        await credentialPort.save(storageKey, secret);
-      } catch (error) {
-        if (isPayswapPspSecureStorageUnavailableError(error)) {
-          return refused(PAYSWAP_ACCOUNT_SECURE_STORAGE_REFUSAL_CODE, error.message);
-        }
-        // ADR-P2-3 fail-closed：custodian-required 的托管缺席/拒绝 = typed 拒绝
-        //（绝不静默回退 legacy 存储 —— 拒绝先于记录，未触任何 store）。
-        if (isPayswapCustodianUnavailableError(error)) {
-          return refused(PAYSWAP_ACCOUNT_CUSTODIAN_UNAVAILABLE_CODE, error.message);
-        }
-        throw error;
-      }
-      // 补偿：记录写失败 → 尽力删除已存秘密（不留无记录的孤儿 PSP 密文），原错误上抛。
-      try {
-        await connectionStore.upsert(record);
-      } catch (error) {
-        await credentialPort.delete(storageKey).catch(() => undefined);
-        throw error;
-      }
-      return { kind: "connected", connection: projectPayswapConnectionStatus(record) };
+      return connectWithOperatorSecret(spec, builtIn);
     },
 
     async revoke(input) {
@@ -420,6 +396,13 @@ export function createPayswapAccountService(
       return records.map(projectPayswapConnectionStatus);
     },
 
+    // P8.3：已安装 adapter 的许可更新 —— 未装配该路径 = 未知连接（永不猜一个内置连接）。
+    consent(input) {
+      return installedAccounts === undefined
+        ? Promise.resolve(refused("unknown_connection", "No installed-adapter account path is assembled."))
+        : installedAccounts.consent(input);
+    },
+
     async refreshEvidence(input): Promise<PayswapRefreshResult> {
       const record = await connectionStore.find(input.connectionId);
       if (record === null) {
@@ -434,6 +417,8 @@ export function createPayswapAccountService(
       if (record.status === "revoked") {
         return { kind: "revoked", connection: projectPayswapConnectionStatus(record) };
       }
+      // P8.3：已安装 adapter 的账户不持秘密 —— 其服务的确认即读回证据。
+      if (record.secretKinds.length === 0) return refreshInstalledAdapter(record);
       // 端口缺席 = 无 provider 读回 adapter：fail-closed typed 拒绝（不猜）。
       if (readBackAccount === undefined) {
         return refused(

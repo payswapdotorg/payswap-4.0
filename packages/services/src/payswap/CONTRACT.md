@@ -24,7 +24,28 @@ the host assembles it and nothing executable comes from the release. Return
 only the requested output fields. Never run a write through a read. Run a
 sandbox release only against a test account. Say when a result is simulated.
 No refusal reaches an account or a transport. Never throw; a transport that
-throws is `provider_read_failed`. Secrets stay with the transport.
+throws is `provider_read_failed`. Secrets stay with the transport. Name the
+account with `connectionId` when the provider has more than one: without a
+name, one connected account is used and several are `account_ambiguous`.
+
+## P8.3 · Account consent
+
+`createPayswapInstalledAdapterAccounts` is the account half for installed
+adapters. It is reached only through `createPayswapAccountService`, which
+stays the single writer of connection records. Resolve and compile the release
+again at every step: an adapter that is not running answers
+`adapter_not_running` and writes nothing. Connect only after the service
+confirms the account, as a test account, with no secret, and for exactly the
+operations the user enabled. Write the consent before the connection record.
+Refuse a consent for an unknown or built-in connection. Confirm an expired
+account again only on the provider's word; an adapter that is not running says
+nothing about its account and changes no status.
+
+`createPayswapAdapterConsentStore` keeps each decision as a row that is
+appended and never rewritten; the latest row of a connection is its consent.
+Validate a decision with the shared law before writing. Refuse the whole read
+when a row no longer matches its digest, and let a refused read never count as
+consent. Never throw for any input.
 
 PaySwap P2.2 的账户服务模块（deliverable 06 §2.2「PSP account & credential
 management」；deliverable 05 §5 认证面的 host-service 半）。法则（schema/模板/

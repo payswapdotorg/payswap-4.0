@@ -208,7 +208,29 @@ An installed release is a record. Before it can do anything the host compiles it
 
 **The controlled provider.** The conformance proofs run against an in-memory ledger with no network, account or money (`packages/services/test/helpers/payswapControlledExamplePay.ts`). It is test support. An installed simulated release compiles, but finds no transport on a host that registers only real ones, so the distributable build cannot run it.
 
-**Not decided here.** How the registration loop consumes the active set; how an account is connected to a user-created provider and where its consent is kept durably; the New Task face of a lookup by payment reference; real transports for the catalogue profiles; how the credentials of a revoked provider's connections are purged.
+**Not decided here.** How the registration loop consumes the active set; the New Task face of a lookup by payment reference; real transports for the catalogue profiles; how the credentials of a revoked provider's connections are purged. How an account is connected to a user-created provider is decided below.
+
+#### Account consent for an installed adapter · 28 December 2026
+
+Connecting an account is the second decision, and it is separate from installation. A release that is installed permits nothing until an account is connected to it, and the account permits only what its user enabled. The laws are `adapter-consent.ts` in `packages/shared/src/payswap/` and `adapterConsentStore.ts` and `accounts/installedAdapterAccounts.ts` in `packages/services/src/payswap/`, legislated in the `CONTRACT.md` files of both modules. The account is an ordinary connection in the one connection ledger, written only through the account service. No second ledger exists.
+
+**Only a running adapter gets an account.** The release is resolved and compiled again at every step. Absent, paused, revoked, removed or no longer verifiable is `adapter_not_running`, and nothing is written.
+
+**The provider confirms the account.** As for a built-in provider, a connection is `connected` only when the service that serves the adapter confirms it. Which services can hold accounts, and how each confirms one, is the host's table; a simulated service answers from the controlled provider. A connection the provider later refuses becomes `expired` and returns only on the provider's word. A sandbox release holds test accounts only.
+
+**No secret is kept for a simulated account.** The connection record's list of secret kinds is empty for an installed adapter whose service keeps none, and only for one. A built-in provider still names at least one secret kind. A service with real credentials authenticates through its reviewed host profile.
+
+**Consent is per operation, with exact fields.** The user enables operations. For each, what is recorded is the compiled adapter's own input and output fields, so the record is what the user saw and never what a caller claims. The record is an event: appended, never rewritten, and the latest decision for a connection is its consent. A row that no longer matches its digest refuses the whole read, and a refused read is no consent.
+
+**Narrowing carries, expansion does not.** A later release runs under an existing consent only where each of its operations requests a subset of what was consented. An added field or operation answers `account_not_consented` until the user decides again.
+
+**Bound to the account.** Consent belongs to one connection. A revoked connection leaves nothing that counts, and a new connection starts from a new decision. When two accounts are connected and a request names none, the answer is `account_ambiguous`, never a guess.
+
+**Order of writing.** Consent before the connection record: a consent without its connection counts for nothing, and a connection without its consent would be a grant nobody made.
+
+**The Settings channel.** For an installed adapter `connect` carries `enabledOperations` instead of a secret, and a fifth operation, `consent`, updates an account's permission.
+
+**Not decided here.** How an account of a real service is authenticated through its host profile; how the registration loop consumes the active set; how the credentials of a revoked provider's connections are purged.
 
 ## Work in the existing code
 

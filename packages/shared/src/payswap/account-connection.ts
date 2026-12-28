@@ -44,6 +44,7 @@
 
 import { z } from "zod";
 import { PAYSWAP_PSP_CREDENTIAL_KEY_PREFIX, PAYSWAP_PSP_SECURE_STORAGE_UNAVAILABLE_CODE } from "./credential-security.js";
+import { isPayswapExtensionProviderId } from "./provider-identity.js";
 
 // ---------------------------------------------------------------------------
 // 秘密种类（doc 05 §5 secretKinds 的封闭枚举）
@@ -93,11 +94,22 @@ export const payswapConnectionRecordSchema = z
     displayName: z.string().trim().min(1).max(120),
     status: z.enum(["connected", "expired", "revoked"]),
     /** 该连接实际落盘的秘密种类清单（撤销时逐项删除；种类名不是秘密）。 */
-    secretKinds: z.array(z.enum(PAYSWAP_PSP_SECRET_KINDS)).min(1),
+    secretKinds: z.array(z.enum(PAYSWAP_PSP_SECRET_KINDS)),
     createdAt: z.string().min(1),
     updatedAt: z.string().min(1),
   })
-  .strict();
+  .strict()
+  .superRefine((record, context) => {
+    // P8.3（2026-12-28）：内置 provider 恒以一项已存秘密认证。已安装 adapter 按其服务的
+    // 受评审 host profile 认证 —— 模拟服务不持任何秘密，故命名空间 provider 的清单可为空。
+    if (record.secretKinds.length === 0 && !isPayswapExtensionProviderId(record.providerId)) {
+      context.addIssue({
+        code: "custom",
+        path: ["secretKinds"],
+        message: "a built-in provider connection must name at least one secret kind",
+      });
+    }
+  });
 
 export type PayswapConnectionRecord = z.infer<typeof payswapConnectionRecordSchema>;
 
@@ -371,6 +383,8 @@ export type PayswapAccountRefusalCode =
   | "unsupported_provider"
   | "unknown_connection"
   | "read_back_unavailable"
+  /** P8.3：账户要连的已安装 adapter 未在运行（未安装 / 暂停 / 撤销 / 移除 / 不再可验证）。 */
+  | "adapter_not_running"
   | typeof PAYSWAP_PSP_SECURE_STORAGE_UNAVAILABLE_CODE
   | typeof PAYSWAP_ACCOUNT_CUSTODIAN_UNAVAILABLE_CODE;
 
@@ -422,6 +436,7 @@ export const payswapAccountRefusalSchema = z
       "unsupported_provider",
       "unknown_connection",
       "read_back_unavailable",
+      "adapter_not_running",
       PAYSWAP_PSP_SECURE_STORAGE_UNAVAILABLE_CODE,
       PAYSWAP_ACCOUNT_CUSTODIAN_UNAVAILABLE_CODE,
     ]),

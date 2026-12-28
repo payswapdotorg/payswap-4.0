@@ -1775,6 +1775,8 @@ const enUS: Record<string, string> = {
   "payswap.connections.refusal.unknown_connection": "This connection no longer exists.",
   "payswap.connections.refusal.read_back_unavailable":
     "The provider could not be reached to verify the credentials. The connection status is unchanged.",
+  "payswap.connections.refusal.adapter_not_running":
+    "This adapter is not running. Resume or reinstall it, then connect the account.",
   "payswap.connections.refusal.secure_storage_unavailable":
     "Secure credential storage is unavailable on this device, so no payment secret can be stored. Enable the OS keychain (safeStorage) and try again.",
   "payswap.connections.refusal.custodian_unavailable":

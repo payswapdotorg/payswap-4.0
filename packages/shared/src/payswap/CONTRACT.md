@@ -34,6 +34,26 @@ sides. The result is frozen. The function is pure and never throws.
 An absent optional field is omitted, never invented; a mandatory output or a
 host-bound material input must be present.
 
+## P8.3 · Account consent
+
+Installation permits nothing on its own. Connecting an account to an
+installed adapter is a separate decision, made per operation. What is
+recorded for each enabled operation is the compiled adapter's own input and
+output fields, never anything a caller claims. A later release runs under an
+existing consent only where each of its operations requests a subset of what
+was consented; an added field or operation needs a fresh decision. Consent
+belongs to one connection. The selection and coverage rules are pure and never
+throw.
+
+A connection record names at least one secret kind for a built-in provider.
+For a namespaced provider the list may be empty: an installed adapter whose
+service keeps no secret keeps none.
+
+The connection channel gains a fifth operation, `consent`, and `connect`
+carries `enabledOperations` in place of a secret for an installed adapter. A
+built-in provider's connection still requires its secret. The refusal
+vocabulary gains `adapter_not_running`.
+
 PaySwap broker 协议的**唯一共享实现**（w2-01 §6.4(5)）：canonical JSON（RFC 8785）、签名
 响应信封（Ed25519, RFC 8032）、请求行摘要（SHA-256, FIPS 180-4）、五键凭据组、per-boot
 身份铸造、append-only 实例注册表、六操作 per-op params schema + §6.1 请求 schema +

@@ -4,10 +4,12 @@
  * an additive RPC channel」；doc 04 §1.1 operator-supplied-secret）。
  *
  * 法则（normative；违反即实现缺陷）：
- * 1. **请求闭集**（strict zod，discriminated on `op`）：恰四操作 ——
+ * 1. **请求闭集**（strict zod，discriminated on `op`）：恰五操作 ——
  *    `connect`（providerId + operatorSecret + 可选 displayName）/ `revoke` /
- *    `refresh`（connectionId）/ `list`（无参）。未知 op、多余字段、畸形值 =
- *    `malformed_request`。
+ *    `refresh`（connectionId）/ `list`（无参）/ `consent`（P8.3，2026-12-28：
+ *    connectionId + enabledOperations —— 账户对一个已安装 adapter 的许可，独立于
+ *    安装的决定；connect 对命名空间 provider 以 enabledOperations 取代 operatorSecret）。
+ *    未知 op、多余字段、畸形值 = `malformed_request`。
  * 2. **operator 秘密的单向性**：`operatorSecret` 只出现在 connect **请求**里
  *    （renderer → main 是它的唯一必经边界 —— ADR-P2-2 Decision 4）；一切响应
  *    形状**结构上无秘密位**（per-op 结果 = 既有账户法则 schema：五行投影 /
@@ -54,21 +56,27 @@ import { evaluatePayswapApprovalSender } from "./approval-origin.js";
 /** desktop main 的连接通道注册名（ipcMain.handle —— desktop-payswap 装配）。 */
 export const PAYSWAP_DESKTOP_CONNECTION_IPC_CHANNEL = "payswap:account-connections" as const;
 
-/** 连接 RPC 的操作闭集（doc 06 §2.2 四接口面：connect/revoke/refreshEvidence/list）。 */
-export const PAYSWAP_CONNECTION_RPC_OPS = ["connect", "revoke", "refresh", "list"] as const;
+/** 连接 RPC 的操作闭集（doc 06 §2.2 四接口面：connect/revoke/refreshEvidence/list；P8.3 加 consent）。 */
+export const PAYSWAP_CONNECTION_RPC_OPS = ["connect", "revoke", "refresh", "list", "consent"] as const;
 export type PayswapConnectionRpcOp = (typeof PAYSWAP_CONNECTION_RPC_OPS)[number];
 
 // ---------------------------------------------------------------------------
 // 请求闭集（法则 1/2）
 // ---------------------------------------------------------------------------
 
+/** P8.3：用户为一个已安装 adapter 的账户启用的操作（恰为所选；服务侧以 release 自身的字段记录）。 */
+const enabledOperations = z.array(z.string().min(1)).min(1).max(32);
+
 export const payswapConnectionRpcRequestSchema = z.discriminatedUnion("op", [
   z
     .object({
       op: z.literal("connect"),
       providerId: z.string().min(1),
-      /** operator 供应的秘密（doc 04 §1.1）—— 只进不出的唯一字段。 */
-      operatorSecret: z.string().min(1),
+      /**
+       * operator 供应的秘密（doc 04 §1.1）—— 只进不出的唯一字段。P8.3：已安装 adapter
+       * 的账户按其服务的认证规格连接，模拟服务不持秘密 —— 此时缺席，改携 enabledOperations。
+       */
+      operatorSecret: z.string().min(1).optional(),
       displayName: z.string().trim().min(1).max(120).optional(),
       /**
        * P3 client-credentials 形态（PayPal）：凭据对的另一半 + operator-declared
@@ -77,6 +85,7 @@ export const payswapConnectionRpcRequestSchema = z.discriminatedUnion("op", [
        */
       clientId: z.string().trim().min(1).max(200).optional(),
       mode: z.enum(["test", "live"]).optional(),
+      enabledOperations: enabledOperations.optional(),
     })
     .strict(),
   z
@@ -96,6 +105,14 @@ export const payswapConnectionRpcRequestSchema = z.discriminatedUnion("op", [
       op: z.literal("list"),
     })
     .strict(),
+  /** P8.3：更新一个已连接账户对一个已安装 adapter 的许可（以最新的决定为准）。 */
+  z
+    .object({
+      op: z.literal("consent"),
+      connectionId: z.string().min(1),
+      enabledOperations,
+    })
+    .strict(),
 ]);
 
 export type PayswapConnectionRpcRequest = z.infer<typeof payswapConnectionRpcRequestSchema>;
@@ -106,6 +123,7 @@ export const payswapConnectionRpcResultSchemas = {
   revoke: payswapRevokeResultSchema,
   refresh: payswapRefreshResultSchema,
   list: z.array(payswapConnectionStatusProjectionSchema),
+  consent: payswapConnectResultSchema,
 } as const;
 
 // ---------------------------------------------------------------------------
@@ -157,21 +175,25 @@ export const payswapConnectionRpcResponseSchema = z.discriminatedUnion("ok", [
 // ---------------------------------------------------------------------------
 
 /**
- * 账户服务的窄面（`PayswapAccountService` 的四操作子集 —— 类型上即满足）。
+ * 账户服务的窄面（`PayswapAccountService` 的四操作子集 + P8.3 的 consent —— 类型上即满足）。
  * resolver 语义 = slice 6 的 `getRuntime()`：每请求现解析（键可用性变化时
  * main 侧按需重建运行时 —— 单写者纪律在 RPC 面的投影）。
  */
 export interface PayswapConnectionRpcServiceFace {
   connect(input: {
     providerId: string;
-    operatorSecret: string;
+    /** P8.3：已安装 adapter 的模拟服务不持秘密 —— 可缺席。 */
+    operatorSecret?: string;
     clientId?: string;
     mode?: "test" | "live";
     displayName?: string;
+    /** P8.3：已安装 adapter 的账户许可 —— 恰为用户启用的操作。 */
+    enabledOperations?: readonly string[];
   }): Promise<PayswapConnectResult>;
   revoke(input: { connectionId: string }): Promise<PayswapRevokeResult>;
   refreshEvidence(input: { connectionId: string }): Promise<PayswapRefreshResult>;
   listConnections(): Promise<PayswapConnectionStatusProjection[]>;
+  consent(input: { connectionId: string; enabledOperations: readonly string[] }): Promise<PayswapConnectResult>;
 }
 
 export interface PayswapDesktopConnectionHostOptions {
@@ -244,12 +266,17 @@ export function createPayswapDesktopConnectionHost(
             // 规格法则决定必填性/一致性（缺省缺席 = operator 流行为不变）。
             const input = {
               providerId: request.data.providerId,
-              operatorSecret: request.data.operatorSecret,
+              ...(request.data.operatorSecret !== undefined
+                ? { operatorSecret: request.data.operatorSecret }
+                : {}),
               ...(request.data.displayName !== undefined
                 ? { displayName: request.data.displayName }
                 : {}),
               ...(request.data.clientId !== undefined ? { clientId: request.data.clientId } : {}),
               ...(request.data.mode !== undefined ? { mode: request.data.mode } : {}),
+              ...(request.data.enabledOperations !== undefined
+                ? { enabledOperations: request.data.enabledOperations }
+                : {}),
             };
             result = await service.connect(input);
             break;
@@ -262,6 +289,12 @@ export function createPayswapDesktopConnectionHost(
             break;
           case "list":
             result = await service.listConnections();
+            break;
+          case "consent":
+            result = await service.consent({
+              connectionId: request.data.connectionId,
+              enabledOperations: request.data.enabledOperations,
+            });
             break;
         }
         // 法则 6（防御纵深）：per-op 法则校验后才上 IPC —— 畸形值本体永不渡 IPC。

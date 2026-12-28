@@ -130,7 +130,7 @@ function harness(options: HarnessOptions = {}) {
   const accounts: PayswapInstalledAdapterReaderDependencies["accounts"] = {
     connected: async () => {
       asked.account += 1;
-      return account;
+      return account === null ? { kind: "none" } : { kind: "account", account };
     },
     consents: async ({ operation }) => {
       asked.consent += 1;

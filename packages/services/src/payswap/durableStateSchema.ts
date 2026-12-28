@@ -49,6 +49,8 @@ export const PAYSWAP_CUSTOMER_ACTION_TABLES = ["payswap_customer_actions"] as co
 export const PAYSWAP_CUSTOMER_ACTION_ORIGIN_TABLES = ["payswap_customer_action_origins"] as const;
 /** P8.3（2026-12-27）—— 已安装 release 事件流的一表（0009 迁移的 touchedTables）。 */
 export const PAYSWAP_INSTALLED_RELEASE_TABLES = ["payswap_release_events"] as const;
+/** P8.3（2026-12-28）—— adapter 账户许可的一表（0010 迁移的 touchedTables）。 */
+export const PAYSWAP_ADAPTER_CONSENT_TABLES = ["payswap_adapter_consents"] as const;
 export const PAYSWAP_DURABLE_STATE_TABLES = [
   "payswap_intents",
   "payswap_verification_consumption",
@@ -332,6 +334,28 @@ export const PAYSWAP_DURABLE_STATE_MIGRATIONS: readonly PayswapDurableStateMigra
       );
       CREATE INDEX IF NOT EXISTS payswap_release_events_provider_idx
         ON payswap_release_events (provider_id, seq);
+    `,
+  },
+  {
+    // P8.3（2026-12-28）：一个账户对一个已安装 adapter 的许可 —— 独立于安装的决定。
+    // INSERT-only：每次决定追加一行，现行许可 = 该连接的最后一行；行摘要由持久化面计算，
+    // 读回逐行校验，不符 = 全读拒绝。已发布 SQL（0001–0009）一字不改。
+    id: "0010_payswap_adapter_consents",
+    appVersion: PAYSWAP_DURABLE_STATE_APP_VERSION,
+    touchedTables: PAYSWAP_ADAPTER_CONSENT_TABLES,
+    sql: `
+      CREATE TABLE IF NOT EXISTS payswap_adapter_consents (
+        seq              INTEGER PRIMARY KEY AUTOINCREMENT,
+        connection_id    TEXT    NOT NULL,
+        provider_id      TEXT    NOT NULL,
+        operations_json  TEXT    NOT NULL,
+        policy_digest    TEXT    NOT NULL,
+        policy_revision  INTEGER NOT NULL,
+        at               TEXT    NOT NULL,
+        row_digest       TEXT    NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS payswap_adapter_consents_connection_idx
+        ON payswap_adapter_consents (connection_id, seq);
     `,
   },
 ];
