@@ -211,9 +211,24 @@ An installed release is a record. Before it can do anything the host compiles it
 
 **Absent fields.** A truthful provider omits what it does not know: a pending payment has no settlement time and a missing record has no amount. An absent optional field is omitted and never invented. A mandatory output and a host-bound material input must be present; their absence is `profile_field_value_invalid`, as is any present but malformed value.
 
-**The controlled provider.** The conformance proofs run against an in-memory ledger with no network, account or money (`packages/services/test/helpers/payswapControlledExamplePay.ts`). It is test support. An installed simulated release compiles, but finds no transport on a host that registers only real ones, so the distributable build cannot run it.
+**A write through an installed release.** A release's write reaches its provider through the same adapter registry and the same leg port as a built-in's. `createPayswapInstalledWriteAdapter` in `packages/services/src/payswap/installedWriteAdapter.ts` turns one running release into the adapter registered for it, or answers why there is none to register. A host serves a compiled write only as a plan can carry it, by three rules asked in order, legislated as `describePayswapInstalledWrite` in `adapter-compile.ts`: every input the write requests is bound by the host from the approved plan, so a write that asks for anything else is not served; the release also serves the catalogue's lookup, because a write is recovered by being read back; and that lookup requests the amount, the currency and the settlement time, because a settled read-back carries all three. What is not served is not declared, so no plan is approved for it. The compile itself is unchanged, and the release's reads run whatever this says about its writes.
 
-**Not decided here.** How the registration loop consumes the active set; real transports for the catalogue profiles; how the credentials of a revoked provider's connections are purged. How an account is connected to a user-created provider, and how New Task asks about one payment, are decided below.
+On every call the release is resolved and compiled again, and a plan approved under another release is refused. The plan's amount and currency are bound through the one money conversion and nothing else of the plan reaches the transport. The policy is asked at use: sandbox only, a test account only, and the amount within `maxAmountMinor`. Three decisions are asked separately before anything is sent — the account the plan names is connected, it has permitted this write, and it has permitted the lookup that recovers it — and the release is asked again once they are answered. After sending nothing is a failure: a transport that throws, or an answer outside the release's field limits, is unknown, and only the transport's own refusal that the provider created nothing is a failure. The read back is the release's own lookup, for the account the plan named; a refusal from the read is unknown and never a status. No checkout action is attached, because a namespaced provider has no approved checkout destination.
+
+| Refusal | Meaning and next safe action |
+|---|---|
+| `plan_provider_mismatch`, `plan_release_mismatch` | The plan is for another provider, or was approved under another release. Nothing was sent. |
+| `release_not_running`, `extension_changed` | The release was updated, paused, revoked, removed or expired since approval, or changed while the request ran. Nothing was sent. Approve again under the running release. |
+| `adapter_unavailable` | Installed, but it no longer compiles against the host catalogue. Update the host catalogue. |
+| `operation_not_served`, `capture_method_unsupported` | The release does not serve this write on this host, or the plan asks for a capture the hosted checkout does not have. |
+| `environment_mismatch`, `account_mode_mismatch` | A sandbox release runs a sandbox plan against a test account only. |
+| `amount_required`, `amount_conversion_refused`, `amount_over_release_limit` | The plan carries no amount, one the currency cannot express, or one over the policy's limit. |
+| `account_not_connected`, `account_ambiguous`, `account_not_consented` | Connect the account the plan names, or permit this write and the lookup for this release. |
+| `transport_unavailable` | This host cannot reach the service for this profile. |
+
+**The controlled provider.** The conformance proofs run against an in-memory ledger with no network, account or money (`packages/services/test/helpers/payswapControlledExamplePay.ts`). It is test support, and it also serves the hosted-collection write, so the same lookup reads back what the write created. An installed simulated release compiles, but finds no transport on a host that registers only real ones, so the distributable build cannot run it.
+
+**Not decided here.** How the registration loop consumes the active set; real transports for the catalogue profiles; how the credentials of a revoked provider's connections are purged; the payer contact of a hosted collection, which the operation contract does not carry. How an account is connected to a user-created provider, and how New Task asks about one payment, are decided below.
 
 #### Account consent for an installed adapter · 28 December 2026
 
