@@ -1,0 +1,139 @@
+/**
+ * PaySwap P8.3 —— 已安装 adapter 的账户许可表单（ui CONTRACT「P8.3 · Reviewed adapters」；
+ * 规范 = docs/payswap/p9/provider-admission.md「Account consent for an installed adapter」
+ * 的 Settings 面）。
+ *
+ * 法则（normative；违反即实现缺陷）：
+ * 1. **恰从行的编译投影选择**：可勾选的操作恰为该已安装 release 的编译投影 —— 行的
+ *    `operations`，与审核所见同一投影（「the review is the compile」）；表单不发明、
+ *    不推断、不接受行外的操作名，每个操作照实列出它发送与接收的字段。
+ * 2. **默认不勾选**：最小用户所选范围 —— 选择为空时连接按钮禁用（空选择不是请求）。
+ * 3. **请求恰为所选、无秘密**：请求经 `payswapAdapterConnectRequest` 构造（呈现法则 7）
+ *    —— 永不携带 operatorSecret / clientId / mode；连接是唯一上行通道。
+ * 4. **响应走同一呈现法则**：connect 的结果经 `presentPayswapConnectResponse` 呈现
+ *    （connected / refused 逐码 / 通道码）；拒绝照码报告（adapter_not_running 等），
+ *    永不呈现为已连接；只有服务的 connected 才关掉表单。
+ * 5. **从安装状态推断 nothing**：账户是否已连接只来自连接列表与服务回答 —— 安装本身
+ *    不授予任何东西，表单的成功态永不来自行状态。
+ */
+
+import { useState } from "react";
+// 浏览器安全路径：类型经 type-only 导入（编译期擦除 —— 桶内 node:crypto 模块不进
+// 浏览器 chunk，与 PayswapConnectionsSection 同款纪律）。
+import type {
+  PayswapConnectionRpcRequest,
+  PayswapConnectionRpcResponse,
+  PayswapInstalledAdapterRow,
+} from "@zcode/shared/payswap";
+import { Button } from "@/components/ui/button.js";
+import type { BuilderText } from "./AdapterDefinitionForm.js";
+import {
+  payswapAdapterConnectRequest,
+  presentPayswapConnectResponse,
+  type PayswapConnectionNotice,
+} from "@/payswap/connectionUiPresentation.js";
+
+/** An operation the catalogue has no label for is shown by its own name, never by a raw key. */
+function operationLabel(format: BuilderText, operation: string): string {
+  const label = format("payswap.install." + operation);
+  return label.startsWith("payswap.install.") ? operation : label;
+}
+
+export function PayswapAdapterAccountForm({
+  entry,
+  rpc,
+  format,
+  onResult,
+  onCancel,
+}: {
+  /** The installed adapter's row: its operations are what may be permitted. */
+  entry: PayswapInstalledAdapterRow;
+  /** The connection channel — the one way an account is connected. */
+  rpc: (request: PayswapConnectionRpcRequest) => Promise<PayswapConnectionRpcResponse>;
+  format: BuilderText;
+  /** The service's answer, presented; `connected` is the service's own word and nothing else's. */
+  onResult: (notice: PayswapConnectionNotice, connected: boolean) => void;
+  onCancel: () => void;
+}) {
+  const t: BuilderText = (key) => format("payswap.install." + key);
+  const field: BuilderText = (key) => format("payswap.builder." + key);
+  const [enabled, setEnabled] = useState<readonly string[]>([]);
+  const [busy, setBusy] = useState(false);
+
+  function toggle(operation: string, checked: boolean) {
+    setEnabled((previous) =>
+      checked
+        ? [...previous, operation]
+        : previous.filter((name) => name !== operation),
+    );
+  }
+
+  async function connect() {
+    const request = payswapAdapterConnectRequest(entry.providerId, enabled);
+    if (!request || busy) return;
+    setBusy(true);
+    try {
+      const response = await rpc({ ...request, enabledOperations: [...request.enabledOperations] });
+      const result = response.ok ? response.result : null;
+      const connected =
+        response.ok &&
+        typeof result === "object" &&
+        result !== null &&
+        (result as { kind?: unknown }).kind === "connected";
+      onResult(presentPayswapConnectResponse(response), connected);
+    } catch {
+      onResult(presentPayswapConnectResponse({ ok: false, code: "internal_error", message: "" }), false);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div
+      data-testid="adapter-account"
+      data-provider-id={entry.providerId}
+      className="space-y-3 rounded-xl border border-border p-4 text-ui-base text-foreground"
+    >
+      <h4 className="font-medium">
+        {t("accountHeading")} · {entry.providerId} · {entry.version}
+      </h4>
+      <p className="text-ui-sm text-foreground-subtle">{t("accountHint")}</p>
+      <ul className="space-y-3">
+        {entry.operations.map((operation) => (
+          <li key={operation.operation} className="space-y-1" data-testid="adapter-account-operation-row">
+            <label className="flex flex-wrap items-center gap-2">
+              <input
+                type="checkbox"
+                data-testid="adapter-account-operation"
+                data-operation={operation.operation}
+                checked={enabled.includes(operation.operation)}
+                disabled={busy}
+                onChange={(event) => toggle(operation.operation, event.target.checked)}
+              />
+              <span className="font-medium">{operationLabel(format, operation.operation)}</span>
+              <code className="break-all text-ui-sm text-foreground-subtle">{operation.operation}</code>
+            </label>
+            <p className="text-ui-sm text-foreground-subtle">
+              {t("sends")} · {operation.inputs.map(field).join(", ") || "—"}
+              <br />
+              {t("receives")} · {operation.outputs.map(field).join(", ") || "—"}
+            </p>
+          </li>
+        ))}
+      </ul>
+      <div className="flex flex-wrap items-center gap-2">
+        <Button
+          type="button"
+          data-testid="adapter-account-connect"
+          disabled={busy || enabled.length === 0}
+          onClick={() => void connect()}
+        >
+          {t(busy ? "accountConnecting" : "accountConnect")}
+        </Button>
+        <Button type="button" variant="outline" data-testid="adapter-account-cancel" disabled={busy} onClick={onCancel}>
+          {t("cancel")}
+        </Button>
+      </div>
+    </div>
+  );
+}

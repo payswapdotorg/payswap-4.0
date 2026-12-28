@@ -30,10 +30,12 @@
 
 import { describe, expect, it } from "vitest";
 import {
+  PAYSWAP_ADAPTER_ACCOUNT_STATIC_I18N_KEYS,
   PAYSWAP_CONNECTIONS_STATIC_I18N_KEYS,
   PAYSWAP_CONNECTION_CHANNEL_ERROR_I18N_KEYS,
   PAYSWAP_CONNECTION_GENERIC_I18N_KEY,
   PAYSWAP_CONNECTION_REFUSAL_I18N_KEYS,
+  payswapAdapterConnectRequest,
   payswapChannelErrorI18nKey,
   payswapConnectionModeI18nKey,
   payswapConnectionStatusI18nKey,
@@ -43,6 +45,7 @@ import {
   presentPayswapRefreshResponse,
   presentPayswapRevokeResponse,
 } from "@/payswap/connectionUiPresentation.js";
+import { payswapConnectionRpcRequestSchema } from "@zcode/shared/payswap";
 import type { PayswapConnectionRpcResponse } from "@zcode/shared/payswap";
 import enUS from "@/i18n/locales/en-US.js";
 import zhCN from "@/i18n/locales/zh-CN.js";
@@ -345,5 +348,78 @@ describe("P2.2 连接 UI 呈现法则 —— i18n 双语在场（法则 4）", (
     expect(new Set(PAYSWAP_CONNECTIONS_STATIC_I18N_KEYS).size).toBe(
       PAYSWAP_CONNECTIONS_STATIC_I18N_KEYS.length,
     );
+    expect(new Set(PAYSWAP_ADAPTER_ACCOUNT_STATIC_I18N_KEYS).size).toBe(
+      PAYSWAP_ADAPTER_ACCOUNT_STATIC_I18N_KEYS.length,
+    );
+  });
+
+  it.each([
+    ["en-US", enUS],
+    ["zh-CN", zhCN],
+  ] as const)("已安装 adapter 账户许可表单的静态 key 在 %s 在场（法则 4）", (_locale, messages) => {
+    for (const key of PAYSWAP_ADAPTER_ACCOUNT_STATIC_I18N_KEYS) {
+      expect(messages, `locale 缺 key: ${key}`).toHaveProperty(key);
+    }
+    // The adapter refusal already has its own sentence in both locales.
+    expect(messages).toHaveProperty(PAYSWAP_CONNECTION_REFUSAL_I18N_KEYS.adapter_not_running);
+  });
+});
+
+const ADAPTER = "example-labs.example-pay";
+
+describe("P8.3 已安装 adapter 的账户许可请求 —— 恰为所选、无秘密位（法则 7）", () => {
+  it("恰携 provider 与所选操作名；operatorSecret / clientId / mode 永不在场", () => {
+    const request = payswapAdapterConnectRequest(ADAPTER, ["payment_objects.read"]);
+    expect(request).toEqual({
+      op: "connect",
+      providerId: ADAPTER,
+      enabledOperations: ["payment_objects.read"],
+    });
+    expect(Object.keys(request ?? {}).sort()).toEqual(["enabledOperations", "op", "providerId"]);
+    expect(JSON.stringify(request)).not.toMatch(/operatorSecret|clientId|mode/);
+  });
+
+  it("空选择 / 空 provider 不是请求（null）—— 默认不勾选任何操作", () => {
+    expect(payswapAdapterConnectRequest(ADAPTER, [])).toBeNull();
+    expect(payswapAdapterConnectRequest("", ["payment_objects.read"])).toBeNull();
+  });
+
+  it("选择顺序照搬且为副本 —— 调用方之后改动选择不影响已构造的请求", () => {
+    const selected = ["collections.create", "payment_objects.read"];
+    const request = payswapAdapterConnectRequest(ADAPTER, selected);
+    selected.push("another.operation");
+    expect(request?.enabledOperations).toEqual(["collections.create", "payment_objects.read"]);
+  });
+
+  it("请求原样满足真实通道法则（命名空间 provider 的 connect 律）", () => {
+    const request = payswapAdapterConnectRequest(ADAPTER, ["payment_objects.read"]);
+    expect(request).not.toBeNull();
+    expect(payswapConnectionRpcRequestSchema.safeParse(request).success).toBe(true);
+    // The same shape for a built-in provider is refused by the channel: a secret is required there.
+    expect(
+      payswapConnectionRpcRequestSchema.safeParse(
+        payswapAdapterConnectRequest("stripe", ["payment_objects.read"]),
+      ).success,
+    ).toBe(false);
+  });
+
+  it("呈现：已安装 adapter 的 connect 结果走同一呈现法则（connected 正向；adapter_not_running 照码）", () => {
+    const connection = {
+      connectionId: "conn-adapter",
+      providerId: ADAPTER,
+      mode: "test",
+      displayName: "Example Pay test",
+      status: "connected",
+    } as const;
+    expect(presentPayswapConnectResponse({ ok: true, op: "connect", result: { kind: "connected", connection } })).toMatchObject({
+      tone: "positive",
+      i18nKey: "payswap.connections.result.connected",
+    });
+    const stopped = presentPayswapConnectResponse(
+      refusalResponse("adapter_not_running"),
+    );
+    expect(stopped.i18nKey).toBe("payswap.connections.refusal.adapter_not_running");
+    expect(stopped.code).toBe("adapter_not_running");
+    expect(stopped.tone).toBe("warning");
   });
 });

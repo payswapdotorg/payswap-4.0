@@ -228,7 +228,7 @@ Connecting an account is the second decision, and it is separate from installati
 
 **Order of writing.** Consent before the connection record: a consent without its connection counts for nothing, and a connection without its consent would be a grant nobody made.
 
-**The Settings channel.** For an installed adapter `connect` carries `enabledOperations` instead of a secret, and a fifth operation, `consent`, updates an account's permission.
+**The Settings channel and its control.** For an installed adapter `connect` carries `enabledOperations` instead of a secret, and a fifth operation, `consent`, updates an account's permission. The control is on the installed adapter's row: the row carries the compile's operations again, each with the fields it sends and receives, as the review showed them, and the merchant chooses among them with nothing selected by default. Which adapters have an account is read from the connection list alone — the installation says nothing about it. A control for changing the permission of an account that is already connected is not built yet; the channel's `consent` operation is.
 
 **Not decided here.** How an account of a real service is authenticated through its host profile; how the registration loop consumes the active set; how the credentials of a revoked provider's connections are purged.
 
