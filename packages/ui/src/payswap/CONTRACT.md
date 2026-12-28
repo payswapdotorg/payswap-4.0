@@ -1,5 +1,32 @@
 # ui-payswap
 
+## P8.3 · Reviewed adapters
+
+Keep signed package review separate from the volatile editor. The merchant
+chooses a signed file and inspects the verified service, publisher, revision,
+fields, destinations, limits and changes. Only explicit confirmation installs.
+Cancel discards the review. Refresh the list from the host after changes and
+on reopen. Explain that the account still needs separate consent. Never infer
+connected status or payment success from an installed release.
+
+## P8.3 · Offline provider authoring in Payment connections
+
+The local builder owns one volatile draft. Form and JSON are two views of it.
+The user can start from a profile, copy Example Pay, import an unsigned definition,
+test both operations on the host catalogue's examples and export the validated JSON.
+Switching views cannot silently discard edits. Closing the editor discards the draft.
+An edit or import invalidates the previous preview. Reject oversized files before
+reading and validate original bytes before decoding. A failed import cannot replace
+the draft or expose the rejected content. File reads are serialized and stale reads
+cannot affect a closed or reopened editor. Never log or persist input.
+
+Unknown profiles can be exported for review only. Incompatible mappings must be
+corrected before testing. Only selected input/output fields appear in examples,
+with host-bound material fields included and checkout URLs withheld. Preview
+grants no trust. There is no install, credential access, network, payment RPC,
+approval, checkout navigation or registration from this component. The production
+connection list and unmodified Stripe journey remain separate.
+
 PaySwap 表面撤销接线（ADR-12 D12.7 ——「N18's full plugin-handle teardown arm」）。
 法则（注册表/计划/执行器）住 shared-payswap；本模块是它与 @zcode/ui 真实 plugin-ui
 原语之间的**绑定 owner**， renderer 侧（桌面/ web 共用）。

@@ -190,6 +190,7 @@ export interface PayswapDesktopControlSurfaceOptions {
 }
 
 export interface PayswapDesktopAccountRuntimeOptions {
+  releaseTrustAnchors?: readonly import("@zcode/shared/payswap").PayswapReleaseTrustAnchor[];
   /** PSP 键 store（真实装配 = createPayswapPspKeyStore(safeStorage, platform, fs)）。 */
   keyStore: Pick<PayswapPspKeyStore, "ensureUnwrappedKey">;
   /** 预热故障上报（fail-safe 降级不抛出；此处可见）。 */
@@ -372,6 +373,7 @@ export function createPayswapDesktopAccountRuntime(
   function getDurableState(): PayswapDurableStateProduction {
     durableState ??= createPayswapDurableStateProduction({
       dataRoot: getZCodeDataRootDir(),
+      releaseTrustAnchors: options.releaseTrustAnchors ?? [],
     });
     return durableState;
   }

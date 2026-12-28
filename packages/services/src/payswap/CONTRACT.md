@@ -1,5 +1,15 @@
 # services-payswap
 
+## P8.3 · Merchant installation
+
+Review through the installed-release verifier without appending an event.
+Pin service and destinations by provider and binding digest in the host. Keep
+the original bytes privately for five minutes at most per review. Consume
+the review once, check the provider event sequence, and reverify against the
+same durable store immediately before installation. Re-read state after restart.
+Management can narrow authority without a new package. A new revision needs
+a fresh review. No credentials, payment calls or second installation ledger.
+
 PaySwap P2.2 的账户服务模块（deliverable 06 §2.2「PSP account & credential
 management」；deliverable 05 §5 认证面的 host-service 半）。法则（schema/模板/
 投影/authSpec/typed refusal）住 `@zcode/shared/payswap` 的 `account-connection.ts`

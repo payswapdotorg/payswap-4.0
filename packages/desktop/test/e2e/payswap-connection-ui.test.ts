@@ -245,6 +245,38 @@ describe("P2.2 连接流 desktop Browser E2E 臂（ADR-P2-2 Decision 4 + Gate E2
     expect(malformed.code).toBe("malformed_request");
   });
 
+  it("previews a fourth provider offline without adding a connection", async function () {
+    this.timeout(60_000);
+    await openPayswapSettingsSection();
+    const before = await invokeFromRenderer({ op: "list" });
+    expect(before.ok).toBe(true);
+    await $(sel("adapter-toggle")).click();
+    try {
+      await $(sel("adapter-example")).click();
+      await $(sel("adapter-json")).click();
+      const value = JSON.parse(await $(sel("adapter-source")).getValue());
+      expect(value.providerId).toBe("example-labs.example-pay");
+      expect(value.requestedOperations).toHaveLength(2);
+      await $(sel("adapter-form")).click();
+      await $(sel("adapter-test")).click();
+      const preview = $(sel("adapter-preview"));
+      await preview.waitForDisplayed({ timeout: 5_000 });
+      const result = await preview.getText();
+      expect(result).toContain("settled");
+      expect(result).toContain("pending");
+      expect(result).not.toContain("https://");
+      expect(await $(sel("adapter-export")).isEnabled()).toBe(true);
+      await $(sel("payment-lookup-v1-amountMinor")).click();
+      expect(await $(sel("adapter-export")).isEnabled()).toBe(false);
+      expect(await preview.isExisting()).toBe(false);
+      const after = await invokeFromRenderer({ op: "list" });
+      expect(after.ok).toBe(true);
+      expect(after.result).toEqual(before.result);
+    } finally {
+      await $(sel("adapter-toggle")).click();
+    }
+  });
+
   it("keeps earlier requests in Settings, reports a failed copy and retires an expired link", async function () {
     this.timeout(60_000);
     await openPayswapSettingsSection();

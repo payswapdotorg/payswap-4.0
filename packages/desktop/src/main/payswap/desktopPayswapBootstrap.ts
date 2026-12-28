@@ -32,7 +32,9 @@ import {
   type PayswapDesktopApprovalHost,
   PAYSWAP_DESKTOP_CARD_CHANNEL,
 } from "@zcode/shared/payswap";
-import { getAppConfigDir } from "@zcode/services/node";
+import { createPayswapAdapterInstaller, getAppConfigDir } from "@zcode/services/node";
+import { installAdapterIpc } from "./adapterInstallIpc.js";
+import type { PayswapAdapterDestination, PayswapReleaseTrustAnchor } from "@zcode/shared/payswap";
 import { shouldEnableE2ETestBridge } from "@zcode/shared";
 import {
   installPayswapDesktopApprovalIpc,
@@ -147,6 +149,11 @@ export function installDesktopPayswapApproval(
 // ---------------------------------------------------------------------------
 
 export interface InstallDesktopPayswapConnectionsOptions {
+  /** Provisioned by the trusted host, never obtained from a renderer or imported file. */
+  adapterCatalogue?: {
+    trustAnchors: readonly PayswapReleaseTrustAnchor[];
+    bindings: readonly PayswapAdapterDestination[];
+  };
   /** 主窗口 URL 的现读来源（生产受信 origin；空/无窗口 = fail-closed 全拒）。 */
   getMainWindowFrameUrl: () => string;
   /** safeStorage 端口（缺省 = Electron safeStorage；测试注入面）。 */
@@ -256,6 +263,7 @@ export function installDesktopPayswapConnections(
     writeFile: (path, data) => writeFile(path, data, { mode: 0o600 }),
   };
   const runtime = createPayswapDesktopAccountRuntime({
+    releaseTrustAnchors: options.adapterCatalogue?.trustAnchors ?? [],
     keyStore: createPayswapPspKeyStore({
       safeStorage: options.safeStorage ?? safeStorage,
       platform: options.platform ?? process.platform,
@@ -302,6 +310,15 @@ export function installDesktopPayswapConnections(
       ? { onInternalError: options.onInternalError }
       : {}),
   });
+  const removeAdapterIpc = installAdapterIpc({
+    ipcMain: options.ipcMain ?? ipcMain,
+    getMainWindowFrameUrl: options.getMainWindowFrameUrl,
+    createInstaller: () => createPayswapAdapterInstaller({
+      store: runtime.durableState.store,
+      installedReleases: runtime.durableState.installedReleases,
+      bindings: options.adapterCatalogue?.bindings ?? [],
+    }),
+  });
   // P8 wave D3：native e2e 驱动面 —— 同一生产装配的进程内 getter（惰性数据根不变；
   // 无 IPC/网络面、无凭据/provider 写端口）。普通/生产运行不挂。
   if (options.e2eBridgeEnabled ?? shouldEnableE2ETestBridge(process.env)) {
@@ -311,7 +328,13 @@ export function installDesktopPayswapConnections(
   }
   return {
     runtime,
-    registration,
+    registration: {
+      host: registration.host,
+      unregister() {
+        removeAdapterIpc();
+        registration.unregister();
+      },
+    },
     mintReaderBridgePortForUtilityProcess: createPayswapReaderBridgePortMinter(runtime),
   };
 }

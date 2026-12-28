@@ -110,6 +110,8 @@ export interface PayswapInstalledReleaseEntry {
 }
 
 export interface PayswapInstalledReleaseStore {
+  /** Same policy and revision checks as install, without appending an event. */
+  readonly inspect: (bundle: Uint8Array) => ReturnType<typeof verifyPayswapReleaseBundle>;
   readonly install: (bundle: Uint8Array) => PayswapInstallResult;
   readonly pause: (providerId: string) => PayswapLifecycleResult;
   readonly resume: (providerId: string) => PayswapLifecycleResult;
@@ -465,6 +467,7 @@ export function createPayswapInstalledReleaseStore(
   }
 
   return {
+    inspect: verify,
     install,
     pause: (providerId) => lifecycle(providerId, "pause"),
     resume: (providerId) => lifecycle(providerId, "resume"),

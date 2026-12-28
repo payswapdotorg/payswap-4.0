@@ -28,6 +28,8 @@ import type {
   PayswapConnectionStatusProjection,
 } from "@zcode/shared/payswap";
 import { PayswapCustomerActionHost } from "./PayswapCustomerActionHost.js";
+import { PayswapAdapterBuilder } from "./PayswapAdapterBuilder.js";
+import { PayswapAdapterInstaller } from "./PayswapAdapterInstaller.js";
 import { Button } from "@/components/ui/button.js";
 import { Input } from "@/components/ui/input.js";
 import { useOptionalPlatform } from "@/hooks/usePlatform.js";
@@ -240,6 +242,11 @@ export function PayswapConnectionsSection(): React.ReactNode {
           {intl.formatMessage({ id: setupIssue === "registration"
             ? "payswap.connections.registrationIssue" : "payswap.connections.serviceIssue" })}
         </p>
+      )}
+
+      <PayswapAdapterBuilder format={(id) => intl.formatMessage({ id })} />
+      {platform?.payswapAdapterRpc && (
+        <PayswapAdapterInstaller rpc={platform.payswapAdapterRpc} format={(id) => intl.formatMessage({ id })} />
       )}
 
       <div className="space-y-2">

@@ -1228,6 +1228,7 @@ modules:
       # Node-free（zod + 纯形状法则）；经 @zcode/shared/payswap-customer-action-desktop
       # 子路径被页面直接打包 —— host 以同一份 strict payload 法则校验推送/拉取。
       - packages/shared/src/payswap/customer-action-desktop.ts
+      - packages/shared/src/payswap/provider-draft.ts
     layers:
       app: .
     owner: plugin

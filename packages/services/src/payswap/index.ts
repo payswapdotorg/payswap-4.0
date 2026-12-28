@@ -416,6 +416,7 @@ export {
   type PayswapDurableStateProduction,
   type PayswapProductionExecutionSagaDependencies,
 } from "./durableStateProduction.js";
+export { createPayswapAdapterInstaller } from "./adapterInstaller.js";
 export { PAYSWAP_DURABLE_STATE_TABLES } from "./durableStateSchema.js";
 // PaySwap P8 wave G（shared CONTRACT「P8 wave G」）：recipient/beneficiary registry
 // 持久化面 —— 声明修订 / 独立验证证据 / 撤销墓碑（三表 INSERT-only）；声明与验证

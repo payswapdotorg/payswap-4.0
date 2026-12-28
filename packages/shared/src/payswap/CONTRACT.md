@@ -1,5 +1,24 @@
 # shared-payswap
 
+## P8.3 · Review and install in Settings
+
+One desktop-only request surface accepts a signed bundle for review, returns a
+bounded permission projection and accepts only its window-bound one-use review
+ID for installation. A definition alone carries no trust. Display effective
+operations and projected fields, host-pinned service identity and destinations,
+limits, regions, expiry and the prior version. Never expose binding bytes,
+signing material, account data or links. Installation grants no account access.
+
+## P8.3 · Browser-safe offline draft checks
+
+`@zcode/shared/payswap-provider-draft` exposes only the pure definition,
+catalogue and offline preview operations. Use the existing byte parser and
+profile compatibility checks in order. Only compatible definitions produce
+examples, projected through the same catalogue field rules, with HTTPS actions
+withheld before display. Accept no caller-supplied example values. A successful
+preview is never approval or evidence. This entry point has no service or Node
+dependencies. The signed release verifier remains exclusively host-side.
+
 PaySwap broker 协议的**唯一共享实现**（w2-01 §6.4(5)）：canonical JSON（RFC 8785）、签名
 响应信封（Ed25519, RFC 8032）、请求行摘要（SHA-256, FIPS 180-4）、五键凭据组、per-boot
 身份铸造、append-only 实例注册表、六操作 per-op params schema + §6.1 请求 schema +

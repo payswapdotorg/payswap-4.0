@@ -117,3 +117,4 @@ export * from "./provider-profiles.js";
 // 信任只来自宿主供给的 release 信任锚，空集拒绝一切 bundle。
 export * from "./release-policy-document.js";
 export * from "./release-policy.js";
+export * from "./adapter-install.js";
