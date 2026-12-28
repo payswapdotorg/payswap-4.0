@@ -104,15 +104,24 @@ nothing has been sent, so nothing needs recovering. `unknown` stays what it
 was, the answer for an adapter that threw.
 
 **Running is the host's answer.** The port does not read the installed release
-record; it asks `isReleaseRunning(release)`, which the host assembles over the
-record. A host that assembles no answer for an installed adapter has refused:
+record; it asks `isReleaseRunning(release)`. `createPayswapReleaseRunningReader`
+in `installedReleaseRunning.ts` is that answer over the record. It asks
+`resolve` every time and remembers nothing, so pause, update, revoke and remove
+take effect at the next question. Running means active now and the same four
+fields as the record's current release — provider, version, definition digest
+and policy revision. After an update the earlier release is never running
+again. Paused answers no and resumed yes: a pause is reversible and stops
+dispatch while it lasts. A release whose policy expired, one the host no longer
+trusts, a record that is off its digest and a malformed reference all answer
+no. A host that assembles no answer for an installed adapter has refused:
 the port fails closed. The built-in providers are never asked, and a host that
 serves only them assembles nothing new. Update, pause, revoke and remove all
 happen between approval and dispatch; each leaves a plan approved under a
 release that is no longer running, and each is stopped here.
 
-**Not decided here:** the host's `isReleaseRunning` over the record; the
-adapter for an installed release; the account's permission for a write.
+**Not decided here:** how the desktop host hands the reader to a leg port for
+an installed adapter; the adapter for an installed release; the account's
+permission for a write.
 
 PaySwap P2.2 的账户服务模块（deliverable 06 §2.2「PSP account & credential
 management」；deliverable 05 §5 认证面的 host-service 半）。法则（schema/模板/

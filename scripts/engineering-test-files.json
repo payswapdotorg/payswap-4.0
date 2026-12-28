@@ -248,6 +248,7 @@
   "packages/services/test/payswap-p8-installed-read.test.ts",
   "packages/services/test/payswap-p8-installed-accounts.test.ts",
   "packages/services/test/payswap-p8-installed-runtime.test.ts",
+  "packages/services/test/payswap-p8-installed-release-running.test.ts",
   "packages/services/test/payswap-p8-merchant-install.test.ts",
   "packages/services/test/payswap-p8-release-policy.test.ts",
   "packages/services/test/payswap-p8-refund-accounting.test.ts",
