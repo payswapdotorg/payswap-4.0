@@ -629,7 +629,7 @@ describe("the Settings channel", () => {
     expect(calls[1]).toEqual(["consent", { connectionId: "conn_1", enabledOperations: [LOOKUP, COLLECTION] }]);
   });
 
-  it("refuses an empty selection and an unknown op before the service is asked", async () => {
+  it("refuses an incomplete, mixed or unknown request before the service is asked", async () => {
     let asked = 0;
     const service = {
       connect: async () => {
@@ -652,6 +652,12 @@ describe("the Settings channel", () => {
       { op: "connect", providerId: PROVIDER, enabledOperations: [] },
       { op: "consent", connectionId: "conn_1" },
       { op: "enable_everything", providerId: PROVIDER },
+      // One credential form, and only the one this provider is entitled to.
+      { op: "connect", providerId: PROVIDER },
+      { op: "connect", providerId: PROVIDER, enabledOperations: [LOOKUP], operatorSecret: "never-held" },
+      { op: "connect", providerId: PROVIDER, enabledOperations: [LOOKUP], mode: "live" },
+      { op: "connect", providerId: "stripe" },
+      { op: "connect", providerId: "stripe", operatorSecret: "sk_test_example", enabledOperations: [LOOKUP] },
     ]) {
       expect(await host.handleConnectionRequest({ ipcEvent: trustedEvent(), payload }), JSON.stringify(payload)).toEqual(
         { ok: false, code: "malformed_request", message: expect.any(String) },

@@ -8,7 +8,9 @@
  *    `connect`（providerId + operatorSecret + 可选 displayName）/ `revoke` /
  *    `refresh`（connectionId）/ `list`（无参）/ `consent`（P8.3，2026-12-28：
  *    connectionId + enabledOperations —— 账户对一个已安装 adapter 的许可，独立于
- *    安装的决定；connect 对命名空间 provider 以 enabledOperations 取代 operatorSecret）。
+ *    安装的决定）。connect 恰携两种凭据形态之一且恰是该 provider 有资格的那一种
+ *    （内置 provider = operatorSecret；命名空间 provider = enabledOperations）——
+ *    皆携或皆缺 = `malformed_request`，到不了服务（见 `connectRequest`）。
  *    未知 op、多余字段、畸形值 = `malformed_request`。
  * 2. **operator 秘密的单向性**：`operatorSecret` 只出现在 connect **请求**里
  *    （renderer → main 是它的唯一必经边界 —— ADR-P2-2 Decision 4）；一切响应
@@ -52,6 +54,7 @@ import {
   type PayswapDesktopIpcEventLike,
 } from "./approval-desktop.js";
 import { evaluatePayswapApprovalSender } from "./approval-origin.js";
+import { isPayswapExtensionProviderId } from "./provider-identity.js";
 
 /** desktop main 的连接通道注册名（ipcMain.handle —— desktop-payswap 装配）。 */
 export const PAYSWAP_DESKTOP_CONNECTION_IPC_CHANNEL = "payswap:account-connections" as const;
@@ -67,27 +70,56 @@ export type PayswapConnectionRpcOp = (typeof PAYSWAP_CONNECTION_RPC_OPS)[number]
 /** P8.3：用户为一个已安装 adapter 的账户启用的操作（恰为所选；服务侧以 release 自身的字段记录）。 */
 const enabledOperations = z.array(z.string().min(1)).min(1).max(32);
 
+/**
+ * 一个 connect 恰携两种凭据形态之一，且恰是该 provider 有资格的那一种（P8.3）：
+ * 内置 provider —— operatorSecret 在场、enabledOperations 缺席；命名空间 provider
+ *（已安装 adapter）—— enabledOperations 在场，operatorSecret / clientId / mode 缺席
+ *（adapter 的账户是测试账户，模式由宿主决定）。两者皆携或皆缺 = `malformed_request`：
+ * 不完整的请求在结构上到不了服务（与连接记录对 secretKinds 的同一法则）。
+ */
+const connectRequest = z
+  .object({
+    op: z.literal("connect"),
+    providerId: z.string().min(1),
+    /**
+     * operator 供应的秘密（doc 04 §1.1）—— 只进不出的唯一字段。P8.3：已安装 adapter
+     * 的账户按其服务的认证规格连接，模拟服务不持秘密 —— 此时缺席，改携 enabledOperations。
+     */
+    operatorSecret: z.string().min(1).optional(),
+    displayName: z.string().trim().min(1).max(120).optional(),
+    /**
+     * P3 client-credentials 形态（PayPal）：凭据对的另一半 + operator-declared
+     * 沙箱/生产模式（凭据不编码环境 —— 不猜）。operator-supplied-secret 规格
+     * 的连接缺省缺席（声明了 mode 则 host 侧服务法则核对前缀一致性）。
+     */
+    clientId: z.string().trim().min(1).max(200).optional(),
+    mode: z.enum(["test", "live"]).optional(),
+    enabledOperations: enabledOperations.optional(),
+  })
+  .strict()
+  .superRefine((request, context) => {
+    const notEntitled = (path: string, message: string) => context.addIssue({ code: "custom", path: [path], message });
+    if (isPayswapExtensionProviderId(request.providerId)) {
+      if (request.operatorSecret !== undefined) {
+        notEntitled("operatorSecret", "an installed adapter holds no secret");
+      }
+      if (request.clientId !== undefined) notEntitled("clientId", "an installed adapter holds no credential pair");
+      if (request.mode !== undefined) notEntitled("mode", "an installed adapter's account is a test account");
+      if (request.enabledOperations === undefined) {
+        notEntitled("enabledOperations", "an installed adapter's account is connected for the operations the user enables");
+      }
+      return;
+    }
+    if (request.operatorSecret === undefined) {
+      notEntitled("operatorSecret", "a built-in provider's connection requires its secret");
+    }
+    if (request.enabledOperations !== undefined) {
+      notEntitled("enabledOperations", "a built-in provider's permission is not selectable");
+    }
+  });
+
 export const payswapConnectionRpcRequestSchema = z.discriminatedUnion("op", [
-  z
-    .object({
-      op: z.literal("connect"),
-      providerId: z.string().min(1),
-      /**
-       * operator 供应的秘密（doc 04 §1.1）—— 只进不出的唯一字段。P8.3：已安装 adapter
-       * 的账户按其服务的认证规格连接，模拟服务不持秘密 —— 此时缺席，改携 enabledOperations。
-       */
-      operatorSecret: z.string().min(1).optional(),
-      displayName: z.string().trim().min(1).max(120).optional(),
-      /**
-       * P3 client-credentials 形态（PayPal）：凭据对的另一半 + operator-declared
-       * 沙箱/生产模式（凭据不编码环境 —— 不猜）。operator-supplied-secret 规格
-       * 的连接缺省缺席（声明了 mode 则 host 侧服务法则核对前缀一致性）。
-       */
-      clientId: z.string().trim().min(1).max(200).optional(),
-      mode: z.enum(["test", "live"]).optional(),
-      enabledOperations: enabledOperations.optional(),
-    })
-    .strict(),
+  connectRequest,
   z
     .object({
       op: z.literal("revoke"),
