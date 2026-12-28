@@ -254,12 +254,15 @@ function harness() {
 
 const codeOf = (result: { readonly kind: string; readonly refusal?: { readonly code: string } }) =>
   result.kind === "refused" ? result.refusal?.code : undefined;
+const messageOf = (result: { readonly kind: string; readonly refusal?: { readonly message: string } }) =>
+  result.kind === "refused" ? result.refusal?.message : undefined;
 
 describe("connecting an account to an installed adapter", () => {
   it("refuses before anything is installed, and writes nothing", async () => {
     const h = harness();
     const result = await h.accountService.connect({ providerId: PROVIDER, enabledOperations: [LOOKUP] });
     expect(codeOf(result)).toBe("adapter_not_running");
+    expect(messageOf(result)).toBe(`'${PROVIDER}' is not running because no release is installed for this provider.`);
     expect(await h.connections()).toEqual([]);
     expect(h.consentRows()).toBe(0);
     expect(h.verifications).toEqual([]);
@@ -269,13 +272,16 @@ describe("connecting an account to an installed adapter", () => {
     const h = harness();
     h.install(FIRST);
     const connect = () => h.accountService.connect({ providerId: PROVIDER, enabledOperations: [LOOKUP] });
+    // Each refusal says the real reason; none leans on "resume or reinstall" for every state.
     h.runtime.installedReleases.pause(PROVIDER);
-    expect(codeOf(await connect())).toBe("adapter_not_running");
+    expect(messageOf(await connect())).toBe(`'${PROVIDER}' is not running because it is paused. Resume it first.`);
     h.runtime.installedReleases.resume(PROVIDER);
     h.runtime.installedReleases.revoke(PROVIDER);
-    expect(codeOf(await connect())).toBe("adapter_not_running");
+    expect(messageOf(await connect())).toBe(`'${PROVIDER}' is not running because you revoked it. Reinstall it first.`);
     h.runtime.installedReleases.remove(PROVIDER);
-    expect(codeOf(await connect())).toBe("adapter_not_running");
+    const removed = await connect();
+    expect(codeOf(removed)).toBe("adapter_not_running");
+    expect(messageOf(removed)).toBe(`'${PROVIDER}' is not running because it is removed. Reinstall it first.`);
     expect(await h.connections()).toEqual([]);
     expect(h.consentRows()).toBe(0);
   });
@@ -483,9 +489,10 @@ describe("nothing lives only in memory", () => {
     h.install(FIRST);
     const id = await h.connect([LOOKUP]);
     h.runtime.installedReleases.pause(PROVIDER);
-    expect(await h.accountService.refreshEvidence({ connectionId: id })).toMatchObject({
+    const refusal = await h.accountService.refreshEvidence({ connectionId: id });
+    expect(refusal).toMatchObject({
       kind: "refused",
-      refusal: { code: "adapter_not_running" },
+      refusal: { code: "adapter_not_running", message: `'${PROVIDER}' is not running because it is paused. Resume it first.` },
     });
     expect(await h.connections()).toMatchObject([{ connectionId: id, status: "connected" }]);
     h.runtime.installedReleases.resume(PROVIDER);
@@ -498,9 +505,10 @@ describe("nothing lives only in memory", () => {
     const id = await h.connect([LOOKUP]);
     h.restart({ trustAnchors: [] });
     expect(await h.ask("AC-42", id)).toMatchObject({ kind: "refused", code: "extension_unverifiable" });
-    expect(codeOf(await h.accountService.connect({ providerId: PROVIDER, enabledOperations: [LOOKUP] }))).toBe(
-      "adapter_not_running",
-    );
+    const connect = await h.accountService.connect({ providerId: PROVIDER, enabledOperations: [LOOKUP] });
+    expect(codeOf(connect)).toBe("adapter_not_running");
+    // It is installed and still active; the reason is this host's trust, and the refusal says so.
+    expect(messageOf(connect)).toMatch(new RegExp(`^'${PROVIDER}' is installed but cannot run here: .+\\.$`));
     expect(await h.connections()).toMatchObject([{ connectionId: id, status: "connected" }]);
     expect(h.examplePay.calls).toHaveLength(0);
   });

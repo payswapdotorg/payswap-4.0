@@ -40,7 +40,7 @@ import {
 } from "@zcode/shared/payswap";
 import type { PayswapAdapterConsentStore } from "../adapterConsentStore.js";
 import type { PayswapInstalledAdapterReaderDependencies } from "../installedAdapterReader.js";
-import type { PayswapInstalledReleaseStore } from "../installedReleaseStore.js";
+import type { PayswapInstalledReleaseStore, PayswapResolveResult } from "../installedReleaseStore.js";
 import type { PayswapConnectionRecordStore } from "./connectionRecordStore.js";
 
 /** How the provider confirms an account of this service. */
@@ -103,6 +103,30 @@ const selectionMessage = (selection: { readonly code: string; readonly operation
       ? `'${selection.operation ?? ""}' was enabled more than once.`
       : `'${selection.operation ?? ""}' is not an operation this release requests.`;
 
+/**
+ * Why the adapter is not running, in its own terms. `resolve` keeps an installed release `active`
+ * even when this host can no longer verify it, so the state alone would there say the opposite of
+ * the truth: the lifecycle states explain themselves, everything else is explained by its issues.
+ */
+function notRunningMessage(providerId: string, resolved: Extract<PayswapResolveResult, { kind: "inactive" }>): string {
+  const id = `'${providerId}'`;
+  const reasons = resolved.issues.map((issue) => issue.detail).join("; ");
+  switch (resolved.state.kind) {
+    case "absent":
+      return `${id} is not running because ${reasons}.`;
+    case "paused":
+      return `${id} is not running because it is paused. Resume it first.`;
+    case "revoked":
+      return resolved.state.by === "user"
+        ? `${id} is not running because you revoked it. Reinstall it first.`
+        : `${id} is not running because its release was revoked by policy. Reinstall it first.`;
+    case "removed":
+      return `${id} is not running because it is removed. Reinstall it first.`;
+    case "active":
+      return `${id} is installed but cannot run here: ${reasons}.`;
+  }
+}
+
 export function createPayswapInstalledAdapterAccounts(
   dependencies: PayswapInstalledAdapterAccountsDependencies,
 ): PayswapInstalledAdapterAccounts {
@@ -116,11 +140,7 @@ export function createPayswapInstalledAdapterAccounts(
   function running(providerId: string): Running {
     const resolved = dependencies.installedReleases.resolve(providerId);
     if (resolved.kind !== "active") {
-      return {
-        kind: "refused",
-        code: "adapter_not_running",
-        message: `'${providerId}' is ${resolved.state.kind}; resume or reinstall it before connecting an account.`,
-      };
+      return { kind: "refused", code: "adapter_not_running", message: notRunningMessage(providerId, resolved) };
     }
     const compiled = compilePayswapInstalledRelease(resolved.release, catalogue);
     if (compiled.kind === "refused") {
