@@ -87,6 +87,8 @@ jobs:
           tests/payswap-broker-peer-relay.test.ts
           tests/payswap-broker-peer-relay-windows.test.ts
           tests/payswap-broker-dispatch.test.ts
+          tests/payswap-broker-workspace-overview.test.ts
+          tests/payswap-broker-control-surface.test.ts
           tests/payswap-broker-spawn-wiring.test.ts
           tests/payswap-broker-session-scope.test.ts
           tests/payswap-broker-replay.test.ts
