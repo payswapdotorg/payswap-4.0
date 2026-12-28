@@ -417,6 +417,21 @@ export {
   type PayswapProductionExecutionSagaDependencies,
 } from "./durableStateProduction.js";
 export { createPayswapAdapterInstaller } from "./adapterInstaller.js";
+// P8.3：一个读经已安装 release 执行 —— 每次调用重验 release、三项决定分别询问
+//（安装 / 账户连接 / 账户对该 release 该操作的同意）、输入输出按 release 的字段极限裁剪、
+// transport 只来自宿主。拒绝码闭集；拒绝永不触达 transport。
+export {
+  createPayswapInstalledAdapterReader,
+  PAYSWAP_INSTALLED_READ_REFUSAL_CODES,
+  type PayswapInstalledAdapterAccount,
+  type PayswapInstalledAdapterReader,
+  type PayswapInstalledAdapterReaderDependencies,
+  type PayswapInstalledReadInput,
+  type PayswapInstalledReadRefusalCode,
+  type PayswapInstalledReadResult,
+  type PayswapProfileReadRequest,
+  type PayswapProfileReadTransport,
+} from "./installedAdapterReader.js";
 export { PAYSWAP_DURABLE_STATE_TABLES } from "./durableStateSchema.js";
 // PaySwap P8 wave G（shared CONTRACT「P8 wave G」）：recipient/beneficiary registry
 // 持久化面 —— 声明修订 / 独立验证证据 / 撤销墓碑（三表 INSERT-only）；声明与验证

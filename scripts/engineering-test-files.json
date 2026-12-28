@@ -244,6 +244,7 @@
   "packages/services/test/payswap-p8-provider-profiles.test.ts",
   "packages/services/test/payswap-p8-read-back-port.test.ts",
   "packages/services/test/payswap-p8-installed-releases.test.ts",
+  "packages/services/test/payswap-p8-installed-read.test.ts",
   "packages/services/test/payswap-p8-merchant-install.test.ts",
   "packages/services/test/payswap-p8-release-policy.test.ts",
   "packages/services/test/payswap-p8-refund-accounting.test.ts",

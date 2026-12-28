@@ -313,7 +313,11 @@ function valueOfKind(value: unknown, kind: PayswapProfileFieldKind): string | nu
 /**
  * 字段极限：把一组值裁到所选字段并按种类校验。只产出所选字段（按目录序）；未选字段
  * 一律丢弃；所选字段不属该 profile = `profile_field_unknown`；必选输出未选 =
- * `profile_field_mandatory`；值缺失或种类不合 = `profile_field_value_invalid`。
+ * `profile_field_mandatory`；值在而种类不合 = `profile_field_value_invalid`。
+ *
+ * 缺席（2026-12-28 起成文）：可选字段缺席是诚实的结局（待定的支付没有结算时间，
+ * 查无此单没有金额）—— **省略，绝不发明**。目录要求的字段必须到场：必选输出、
+ * 宿主绑定的物质输入；它们缺席 = `profile_field_value_invalid`。
  */
 export function projectPayswapProfileFields(input: {
   readonly profile: PayswapProviderProfile;
@@ -352,7 +356,9 @@ export function projectPayswapProfileFields(input: {
   const projected: Record<string, string> = {};
   for (const field of fields) {
     if (!selected.has(field.name)) continue;
-    const value = valueOfKind(input.values[field.name], field.kind);
+    const raw = input.values[field.name];
+    if (raw === undefined && field.mandatory !== true && field.material !== true) continue;
+    const value = valueOfKind(raw, field.kind);
     if (value === null) {
       return {
         kind: "refused",

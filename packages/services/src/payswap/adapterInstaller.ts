@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import {
   PAYSWAP_RELEASE_BUNDLE_LIMITS,
-  checkPayswapDefinitionProfiles,
+  compilePayswapInstalledRelease,
   type PayswapAdapterDestination,
   type PayswapAdapterResponse,
   type PayswapAdapterReview,
@@ -70,52 +70,34 @@ export function createPayswapAdapterInstaller({
     pending.delete(owner);
   }
 
+  /** The review a merchant approves is the compile: one law for what is shown and what can run. */
   function projection(release: PayswapResolvedRelease): PayswapAdapterReview | null {
-    const { policy, definition, bindingDigest, policyDigest } = release;
-    const matches = catalogue.filter(
-      (entry) => entry.providerId === policy.providerId && entry.bindingDigest === bindingDigest,
-    );
-    const entry = matches[0];
-    if (
-      matches.length !== 1 ||
-      !entry ||
-      !entry.service ||
-      !entry.destinations.length ||
-      (!entry.simulated && !entry.domains.length)
-    )
-      return null;
-    const result = checkPayswapDefinitionProfiles(definition);
-    if (result.kind !== "compatible") return null;
-    const operations = result.requests
-      .filter((req) =>
-        policy.operations.some(
-          (op) => op.operation === req.operation && op.profile === req.profile.id,
-        ),
-      )
-      .map((req) => ({
-        operation: req.operation,
-        profile: req.profile.id,
-        inputs: req.inputFields,
-        outputs: req.outputFields,
-      }));
-    if (operations.length !== policy.operations.length) return null;
+    const compiled = compilePayswapInstalledRelease(release, catalogue);
+    if (compiled.kind === "refused") return null;
+    const { adapter } = compiled;
+    const { policy } = release;
     return {
-      providerId: policy.providerId,
-      service: entry.service,
-      domains: entry.domains,
-      destinations: entry.destinations,
-      simulated: entry.simulated,
-      bindingDigest,
-      policyDigest,
+      providerId: adapter.providerId,
+      service: adapter.service,
+      domains: adapter.domains,
+      destinations: adapter.destinations,
+      simulated: adapter.simulated,
+      bindingDigest: adapter.bindingDigest,
+      policyDigest: adapter.policyDigest,
       publisher: policy.publisher,
       version: policy.version,
       revision: policy.revision,
       definitionDigest: policy.definitionDigest,
       expiresAt: policy.expiresAt,
-      scopes: policy.scopes,
-      regions: policy.regions,
-      maxAmountMinor: policy.limits?.maxAmountMinor ?? null,
-      operations,
+      scopes: adapter.scopes,
+      regions: adapter.regions,
+      maxAmountMinor: adapter.maxAmountMinor,
+      operations: adapter.operations.map((operation) => ({
+        operation: operation.operation,
+        profile: operation.profile,
+        inputs: operation.inputs,
+        outputs: operation.outputs,
+      })),
     };
   }
 

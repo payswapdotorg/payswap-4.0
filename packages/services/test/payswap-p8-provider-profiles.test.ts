@@ -305,6 +305,61 @@ describe("field limits", () => {
     }
   });
 
+  it("omits an absent optional field and never invents it, but requires what the catalogue requires", () => {
+    // A pending payment has no settlement time and a missing record has no amount: a truthful
+    // provider omits what it does not know. Absence is honest for an optional field. It is not
+    // honest for a mandatory output or for a host-bound material input.
+    const lookup = profiles.PAYSWAP_PROVIDER_PROFILES[0]!;
+    const settled = {
+      reference: "cs_test_example001",
+      status: "settled",
+      amountMinor: "2500",
+      currency: "USD",
+      settledAt: "2026-12-27T12:00:00.000Z",
+    };
+    const lookupOutputs = (values: Record<string, unknown>) =>
+      profiles.projectPayswapProfileFields({
+        profile: lookup,
+        side: "outputs",
+        selectedFields: ["reference", "status", "amountMinor", "currency", "settledAt"],
+        values,
+      });
+    expect(lookupOutputs({ ...settled, settledAt: undefined })).toEqual({
+      kind: "projected",
+      fields: { reference: "cs_test_example001", status: "settled", amountMinor: "2500", currency: "USD" },
+    });
+    expect(lookupOutputs({ reference: "cs_test_none", status: "no-record" })).toEqual({
+      kind: "projected",
+      fields: { reference: "cs_test_none", status: "no-record" },
+    });
+    for (const absent of ["reference", "status"]) {
+      expect(lookupOutputs({ ...settled, [absent]: undefined }), absent).toMatchObject({
+        kind: "refused",
+        issue: { code: "profile_field_value_invalid", path: absent },
+      });
+    }
+    // Present but malformed is still refused: absence is honest, a bad value is not.
+    expect(lookupOutputs({ ...settled, amountMinor: null })).toMatchObject({
+      kind: "refused",
+      issue: { code: "profile_field_value_invalid", path: "amountMinor" },
+    });
+    const collectionInputs = (values: Record<string, unknown>) =>
+      profiles.projectPayswapProfileFields({
+        profile: collection(),
+        side: "inputs",
+        selectedFields: ["amountMinor", "currency", "payerContactRef"],
+        values,
+      });
+    expect(collectionInputs({ amountMinor: "2500", currency: "USD" })).toEqual({
+      kind: "projected",
+      fields: { amountMinor: "2500", currency: "USD" },
+    });
+    expect(collectionInputs({ currency: "USD", payerContactRef: "contact_example001" })).toMatchObject({
+      kind: "refused",
+      issue: { code: "profile_field_value_invalid", path: "amountMinor" },
+    });
+  });
+
   it("checks each field kind by its own rule", () => {
     const lookup = profiles.PAYSWAP_PROVIDER_PROFILES[0]!;
     const project = (selectedFields: readonly string[], values: Record<string, unknown>) =>

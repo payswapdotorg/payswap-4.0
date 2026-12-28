@@ -183,7 +183,32 @@ A release that verifies is not yet installed. Installation is a durable record o
 
 **What removal never touches.** Receipts, evidence, planned operations, customer actions and recovery holds live in their own tables. No event here alters them. Removing a provider stops its new requests; it does not rewrite its past.
 
-**Not decided here.** How an adapter is compiled from a stored release; how the registration loop consumes the active set; how the credentials of a revoked provider's connections are purged.
+**Not decided here.** How an adapter is compiled from a stored release (decided 28 December, below); how the registration loop consumes the active set; how the credentials of a revoked provider's connections are purged.
+
+#### Compiled adapters and reads · 28 December 2026
+
+An installed release is a record. Before it can do anything the host compiles it, and it compiles it again from the record every time it is used. Nothing executable lives in the release, in its binding or in memory between uses. The laws are `compilePayswapInstalledRelease(…)` in `packages/shared/src/payswap/adapter-compile.ts` and `createPayswapInstalledAdapterReader(…)` in `packages/services/src/payswap/installedAdapterReader.ts`, legislated in the two `CONTRACT.md` files.
+
+**The compile.** A release compiles only against the host catalogue: exactly one entry that names the same provider and the same binding digest, with a service and at least one destination, and with domains unless it is simulated. Service, domains, destinations and the simulated mark are the host's facts; the release contributes only what it requested. Every operation the policy permits must be requested exactly once under the profile the catalogue names for it, or nothing compiles. The compiled operation carries the input fields the definition requests plus the host-bound material ones, and the output fields it requests in catalogue order. The compile is frozen and pure. **The review is the compile:** Settings shows this same projection, so what a merchant approved is exactly what can run.
+
+**A read through an installed release.** The host resolves the release from its record and verifies it again on every call, before anything else. The read then asks three decisions separately and infers none from another: is the release installed and running; is an account connected to this provider; has that account permitted this operation for this release. Only then does it choose a transport, which is the host's, by the service and profile of the compiled adapter and matching its simulated mark. The release narrows on both sides: an operation it does not request is refused, an input it does not request is refused rather than dropped, and of the provider's answer only the requested output fields are returned. A write never runs through a read. A sandbox release runs only against a test-mode account. A simulated result says so. Every refusal is typed, in the closed set `PAYSWAP_INSTALLED_READ_REFUSAL_CODES`, and reaches no account and no transport.
+
+| Refusal | Meaning and next safe action |
+|---|---|
+| `extension_absent`, `extension_paused`, `extension_revoked`, `extension_removed` | Stopped by the user, or never installed. Resume it, install a later revision, or ask about another provider. |
+| `extension_unverifiable` | Installed, but it no longer verifies: the policy expired, the host withdrew its anchor or the platform changed. Ask the publisher for a later release. |
+| `adapter_unavailable` | It verifies, but the host catalogue no longer carries its binding or profile. Update the host catalogue. |
+| `operation_not_permitted`, `write_not_served` | The release does not request this operation, or it moves money and is not a read. |
+| `input_not_permitted`, `input_invalid` | The request carries an input the release does not request, or lacks one it does. |
+| `account_not_connected`, `account_mode_mismatch`, `account_not_consented` | Connect an account, use a test account, or permit this operation for this release. |
+| `transport_unavailable`, `provider_read_failed` | This host cannot reach the service, or the provider did not answer. Retry, or use another provider. |
+| `result_not_permitted` | The provider's answer did not satisfy the release's field limits. Nothing of it is returned. |
+
+**Absent fields.** A truthful provider omits what it does not know: a pending payment has no settlement time and a missing record has no amount. An absent optional field is omitted and never invented. A mandatory output and a host-bound material input must be present; their absence is `profile_field_value_invalid`, as is any present but malformed value.
+
+**The controlled provider.** The conformance proofs run against an in-memory ledger with no network, account or money (`packages/services/test/helpers/payswapControlledExamplePay.ts`). It is test support. An installed simulated release compiles, but finds no transport on a host that registers only real ones, so the distributable build cannot run it.
+
+**Not decided here.** How the registration loop consumes the active set; how an account is connected to a user-created provider and where its consent is kept durably; the New Task face of a lookup by payment reference; real transports for the catalogue profiles; how the credentials of a revoked provider's connections are purged.
 
 ## Work in the existing code
 
