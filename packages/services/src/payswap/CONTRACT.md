@@ -81,6 +81,39 @@ that same account half. Without the path the reader is null and a namespaced
 provider is refused; invent no account, no service and no transport. The
 reader face reads and never writes a connection status.
 
+## P8.3 · A write is bound to its release at store and dispatch
+
+The field is decided in the shared contract: a plan for an installed provider
+carries the release it was approved under. Services check it twice more, at the
+two places where a plan outlives the moment it was approved.
+
+**At the store.** `validateSubmission` in `durableStatePlannedOperations.ts`
+refuses a plan it cannot bind: an installed provider's plan without a release,
+with a malformed one, or with one bound to another provider, and a built-in
+provider's plan that carries one. The refusal is `plan_input_invalid`, given
+before any transaction; nothing is stored. A plan that passes is stored with
+its release, and a restarted store gives it back.
+
+**At dispatch.** `createPayswapProviderLegPort` in `execution/p8ProviderLegPort.ts`
+asks one more question before `submit`, after the provider binding and before
+the payer: is this the release the adapter was compiled from, and is it still
+running? Three typed bridge refusals answer it — `plan_release_missing`,
+`plan_release_mismatch` and `release_not_running` — each a `failed` with its
+code in the reason and **zero provider calls**. `failed`, never `unknown`:
+nothing has been sent, so nothing needs recovering. `unknown` stays what it
+was, the answer for an adapter that threw.
+
+**Running is the host's answer.** The port does not read the installed release
+record; it asks `isReleaseRunning(release)`, which the host assembles over the
+record. A host that assembles no answer for an installed adapter has refused:
+the port fails closed. The built-in providers are never asked, and a host that
+serves only them assembles nothing new. Update, pause, revoke and remove all
+happen between approval and dispatch; each leaves a plan approved under a
+release that is no longer running, and each is stopped here.
+
+**Not decided here:** the host's `isReleaseRunning` over the record; the
+adapter for an installed release; the account's permission for a write.
+
 PaySwap P2.2 的账户服务模块（deliverable 06 §2.2「PSP account & credential
 management」；deliverable 05 §5 认证面的 host-service 半）。法则（schema/模板/
 投影/authSpec/typed refusal）住 `@zcode/shared/payswap` 的 `account-connection.ts`

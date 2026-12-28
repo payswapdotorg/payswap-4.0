@@ -1,6 +1,8 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type {
+  PayswapExtensionReleaseRef,
   PayswapProviderAdapter,
+  PayswapProviderId,
   PayswapProviderSubmission,
   PayswapProviderSubmitOutcome,
 } from "@zcode/shared/payswap";
@@ -72,6 +74,7 @@ function portWith(
   stored: PayswapProviderSubmission | null = plan(),
   options: {
     readonly deliverCustomerAction?: (action: unknown) => void | Promise<void>;
+    readonly isReleaseRunning?: (release: PayswapExtensionReleaseRef) => boolean;
   } = {},
 ) {
   const plans = createPayswapPlannedOperationStore();
@@ -83,6 +86,7 @@ function portWith(
       ...(options.deliverCustomerAction === undefined
         ? {}
         : { deliverCustomerAction: options.deliverCustomerAction as never }),
+      ...(options.isReleaseRunning === undefined ? {} : { isReleaseRunning: options.isReleaseRunning }),
     }),
     plans,
   };
@@ -366,5 +370,166 @@ describe("P8 §2E — adversarial leg-bridge matching refuses with zero provider
       reason: expect.stringContaining("p8_bridge:plan_provider_mismatch:"),
     });
     expect(fake.calls).toHaveLength(0);
+  });
+});
+
+describe("P8.3 — a write through an installed release is bound to the release it was approved under", () => {
+  const PROVIDER = "example-labs.example-pay" as PayswapProviderId;
+  const RELEASE: PayswapExtensionReleaseRef = {
+    providerId: PROVIDER,
+    version: "1.0.0",
+    definitionDigest: "a".repeat(64),
+    policyRevision: 1,
+  };
+  const OPERATION = "collections.create";
+  const OPERATION_ID = PROVIDER + ":" + OPERATION + ":leg_1";
+  const AMOUNT = { value: "25.00", currency: "USD" };
+
+  function installedAdapter(
+    outcome: PayswapProviderSubmitOutcome,
+    overrides: Partial<PayswapProviderAdapter> = {},
+  ): PayswapProviderAdapter & { calls: PayswapProviderSubmission[] } {
+    const fake = adapter(outcome);
+    return {
+      ...fake,
+      provider: PROVIDER,
+      release: RELEASE,
+      supportedOperations: [OPERATION],
+      ...overrides,
+    };
+  }
+
+  function installedPlan(overrides: Partial<PayswapProviderSubmission> = {}): PayswapProviderSubmission {
+    return plan({
+      operation: OPERATION,
+      provider: PROVIDER,
+      operationId: OPERATION_ID,
+      release: RELEASE,
+      amount: AMOUNT,
+      beneficiary: null,
+      ...overrides,
+    });
+  }
+
+  function installedLeg(overrides: Partial<PayswapExecutionLegSubmission> = {}): PayswapExecutionLegSubmission {
+    return leg({ providerOperation: OPERATION, operationId: OPERATION_ID, amount: AMOUNT, ...overrides });
+  }
+
+  function runningStore() {
+    const asked: PayswapExtensionReleaseRef[] = [];
+    return {
+      asked,
+      isReleaseRunning: (release: PayswapExtensionReleaseRef): boolean => {
+        asked.push(release);
+        return true;
+      },
+    };
+  }
+
+  it("dispatches when the plan carries the release the adapter was compiled from and it is still running", async () => {
+    const fake = installedAdapter(SUBMITTED);
+    const store = runningStore();
+    const { port } = portWith(fake, installedPlan(), { isReleaseRunning: store.isReleaseRunning });
+    const outcome = await port.submitLeg(installedLeg());
+    expect(outcome).toEqual({ kind: "submitted", providerRef: "tr_1" });
+    // The adapter is handed the approved plan, release and all.
+    expect(fake.calls).toHaveLength(1);
+    expect(fake.calls[0]).toMatchObject({ provider: PROVIDER, operation: OPERATION, release: RELEASE });
+    // The store is asked about the approved release, exactly.
+    expect(store.asked).toEqual([RELEASE]);
+  });
+
+  it("refuses a plan that carries no release for an installed adapter — nothing is sent", async () => {
+    const fake = installedAdapter(SUBMITTED);
+    const { release: _omitted, ...withoutRelease } = installedPlan();
+    const store = runningStore();
+    const { port } = portWith(fake, withoutRelease, { isReleaseRunning: store.isReleaseRunning });
+    const outcome = await port.submitLeg(installedLeg());
+    expect(outcome).toEqual({
+      kind: "failed",
+      reason: expect.stringContaining("p8_bridge:plan_release_missing:"),
+    });
+    expect(fake.calls).toHaveLength(0);
+    expect(store.asked).toHaveLength(0);
+  });
+
+  it.each([
+    ["a later version", { version: "1.1.0" }],
+    ["another definition", { definitionDigest: "b".repeat(64) }],
+    ["another policy revision", { policyRevision: 2 }],
+  ])("refuses a plan approved under %s than the adapter was compiled from", async (_name, change) => {
+    const fake = installedAdapter(SUBMITTED);
+    const store = runningStore();
+    const { port } = portWith(fake, installedPlan({ release: { ...RELEASE, ...change } }), {
+      isReleaseRunning: store.isReleaseRunning,
+    });
+    const outcome = await port.submitLeg(installedLeg());
+    expect(outcome).toEqual({
+      kind: "failed",
+      reason: expect.stringContaining("p8_bridge:plan_release_mismatch:"),
+    });
+    expect(fake.calls).toHaveLength(0);
+  });
+
+  it("refuses an adapter that carries no release for an installed provider", async () => {
+    const fake = installedAdapter(SUBMITTED);
+    const { release: _omitted, ...withoutRelease } = fake;
+    const { port } = portWith(withoutRelease, installedPlan(), { isReleaseRunning: () => true });
+    const outcome = await port.submitLeg(installedLeg());
+    expect(outcome).toMatchObject({ kind: "failed" });
+    if (outcome.kind !== "failed") return;
+    expect(outcome.reason).toContain("p8_bridge:plan_release_mismatch:");
+    expect(fake.calls).toHaveLength(0);
+  });
+
+  for (const state of ["paused", "updated", "revoked", "removed"]) {
+    it("refuses when the approved release has been " + state + " by the time of dispatch — nothing is sent", async () => {
+      const fake = installedAdapter(SUBMITTED);
+      // The store is asked, and answers for the release as it is now.
+      const isReleaseRunning = vi.fn(() => false);
+      const { port } = portWith(fake, installedPlan(), { isReleaseRunning });
+      const outcome = await port.submitLeg(installedLeg());
+      expect(outcome).toEqual({
+        kind: "failed",
+        reason: expect.stringContaining("p8_bridge:release_not_running:"),
+      });
+      expect(fake.calls).toHaveLength(0);
+      expect(isReleaseRunning).toHaveBeenCalledTimes(1);
+    });
+  }
+
+  it("refuses when the host assembled no release state for an installed adapter", async () => {
+    const fake = installedAdapter(SUBMITTED);
+    const { port } = portWith(fake, installedPlan());
+    const outcome = await port.submitLeg(installedLeg());
+    expect(outcome).toEqual({
+      kind: "failed",
+      reason: expect.stringContaining("p8_bridge:release_not_running:"),
+    });
+    expect(fake.calls).toHaveLength(0);
+  });
+
+  it("refuses a plan for a built-in provider that carries a release", async () => {
+    const fake = adapter(SUBMITTED);
+    const store = runningStore();
+    const { port } = portWith(fake, plan({ release: { ...RELEASE, providerId: "stripe" } }), {
+      isReleaseRunning: store.isReleaseRunning,
+    });
+    const outcome = await port.submitLeg(leg());
+    expect(outcome).toEqual({
+      kind: "failed",
+      reason: expect.stringContaining("p8_bridge:plan_release_mismatch:"),
+    });
+    expect(fake.calls).toHaveLength(0);
+  });
+
+  it("never asks about a release for the built-ins", async () => {
+    const fake = adapter(SUBMITTED);
+    const store = runningStore();
+    const { port } = portWith(fake, plan(), { isReleaseRunning: store.isReleaseRunning });
+    const outcome = await port.submitLeg(leg());
+    expect(outcome).toEqual({ kind: "submitted", providerRef: "tr_1" });
+    expect(fake.calls).toHaveLength(1);
+    expect(store.asked).toHaveLength(0);
   });
 });

@@ -23,6 +23,7 @@
  */
 
 import { DatabaseSync } from "node:sqlite";
+import { parsePayswapExtensionReleaseRef, parsePayswapProviderId } from "@zcode/shared/payswap";
 import type { PayswapProviderObjectRef, PayswapProviderSubmission } from "@zcode/shared/payswap";
 import type { PayswapOperationReservationPort } from "@zcode/shared/payswap";
 import { sha256Hex } from "./durableStateEvidence.js";
@@ -124,6 +125,16 @@ function validateSubmission(value: unknown): PayswapProviderSubmission | null {
   ] as const;
   for (const field of stringFields) {
     if (typeof record[field] !== "string" || (record[field] as string).length === 0) return null;
+  }
+  // P8.3：已安装 provider 的规划必带 release —— 形状合规且与 provider 同 id（它批准时所依
+  // 的那一个）；内置三家的规划不得带。落库前在这里判一次，腿端口在派发前再判一次。
+  const identity = parsePayswapProviderId(record.provider);
+  if (identity === null) return null;
+  if (identity.kind === "extension") {
+    const release = parsePayswapExtensionReleaseRef(record.release);
+    if (release === null || release.providerId !== record.provider) return null;
+  } else if (record.release !== undefined) {
+    return null;
   }
   if (typeof record.attempt !== "number" || !Number.isInteger(record.attempt) || record.attempt <= 0) {
     return null;

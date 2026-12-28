@@ -21,7 +21,11 @@
  */
 
 import { z } from "zod";
-import { isPayswapProviderId, type PayswapProviderId } from "./provider-identity.js";
+import {
+  isPayswapProviderId,
+  type PayswapExtensionReleaseRef,
+  type PayswapProviderId,
+} from "./provider-identity.js";
 import { payswapMoneySchema, payswapMoneyValueRegex, type PayswapMoney } from "./parties.js";
 import {
   PAYSWAP_CANONICAL_OBJECT_KINDS,
@@ -347,6 +351,15 @@ export interface PayswapProviderSubmission {
   readonly beneficiary: (PayswapBeneficiaryRef & { readonly providerDestinationId: string }) | null;
   readonly object: PayswapProviderObjectRef | null;
   readonly captureMethod: "automatic" | "manual" | null;
+  /**
+   * P8.3 · A write through an installed release. The release the plan was approved under —
+   * provider, version, definition digest and policy revision. Present exactly when `provider`
+   * is a namespaced id; a plan for a built-in provider never carries one. The plan is approved
+   * under one release and may run under no other: the leg port refuses before anything is sent
+   * when the adapter was not compiled from this release, or when it is no longer the running one.
+   * The authority derives it from the installed release record; a request cannot choose it.
+   */
+  readonly release?: PayswapExtensionReleaseRef;
 }
 
 export function isPayswapSubjectKind(value: unknown): value is PayswapSubjectKind {
