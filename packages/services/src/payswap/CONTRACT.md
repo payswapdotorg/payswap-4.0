@@ -38,6 +38,13 @@ codes and neither widens them. `lookup` is the same read under the catalogue's
 own profile for a payment by reference: the caller names a provider and a
 reference and never chooses an operation, a profile, a field or a destination.
 
+Bind a read to one release-log sequence, one connected account and the
+requested reference. Check the release, the account and the permission again
+at dispatch and on return: a reply in flight is discarded when any of them
+moved, and the provider is not contacted when the change is already there. A
+release that changed while staying active is `extension_changed`; a reply
+about another payment than the one asked for is `result_not_permitted`.
+
 ## P8.3 · Account consent
 
 `createPayswapInstalledAdapterAccounts` is the account half for installed
@@ -56,6 +63,14 @@ appended and never rewritten; the latest row of a connection is its consent.
 Validate a decision with the shared law before writing. Refuse the whole read
 when a row no longer matches its digest, and let a refused read never count as
 consent. Never throw for any input.
+
+A grant may record the release-log sequence of the latest removal, revocation
+or revocation by policy, and counts only while that barrier has not moved: a
+removal ends the account's access across restarts and after reinstalling the
+same package, until the user grants again. Pause and resume move no barrier
+and keep a grant. An old row that is a bare array is a grant that predates
+any such event. Connect and consent may carry the release sequence the user
+saw; a stale one is `adapter_not_running` and nothing is written.
 
 ## P8.3 · The account runtime
 

@@ -156,10 +156,13 @@ export function presentPayswapConnectResponse(
   response: PayswapConnectionRpcResponse,
 ): PayswapConnectionNotice {
   if (!response.ok) return channelNotice(response.code);
-  if (response.op !== "connect" || !isRecord(response.result)) return genericNotice();
+  if ((response.op !== "connect" && response.op !== "consent") || !isRecord(response.result)) return genericNotice();
   const result = response.result;
   if (result.kind === "connected") {
-    return { i18nKey: "payswap.connections.result.connected", tone: "positive" };
+    return {
+      i18nKey: response.op === "consent" ? "payswap.install.permissionsSaved" : "payswap.connections.result.connected",
+      tone: "positive",
+    };
   }
   if (result.kind === "refused") {
     return refusalNotice(result.refusal);
@@ -214,25 +217,33 @@ export function presentPayswapRevokeResponse(
 // ---------------------------------------------------------------------------
 
 /**
- * 已安装 adapter 的 connect 请求：恰携 provider 与用户勾选的操作名 —— 结构上无秘密位
- * （operatorSecret / clientId / mode 不在类型上；通道法则对命名空间 provider 亦拒绝）。
+ * 已安装 adapter 的 connect 请求：恰携 provider、用户勾选的操作名，以及表单所示 release 的
+ * 序列 —— 结构上无秘密位（operatorSecret / clientId / mode 不在类型上；通道法则对命名空间
+ * provider 亦拒绝）。
  */
 export type PayswapAdapterConnectRequest = {
   readonly op: "connect";
   readonly providerId: string;
   readonly enabledOperations: readonly string[];
+  /** 表单打开时行上的 release 序列；宿主对另一个 release 拒绝授权（stale review）。 */
+  readonly expectedSequence?: number;
 };
 
 /**
  * 法则 7：空 provider 或空选择不是请求（null）。选择顺序照搬（恰为所选；服务侧以 release
- * 自身的字段记录）。
+ * 自身的字段记录）。序列只在它是正整数时随请求上行（行上永远有；畸形值永不构造）。
  */
 export function payswapAdapterConnectRequest(
   providerId: string,
   enabledOperations: readonly string[],
+  expectedSequence?: number,
 ): PayswapAdapterConnectRequest | null {
   if (providerId.length === 0 || enabledOperations.length === 0) return null;
-  return { op: "connect", providerId, enabledOperations: [...enabledOperations] };
+  const sequence =
+    typeof expectedSequence === "number" && Number.isSafeInteger(expectedSequence) && expectedSequence > 0
+      ? { expectedSequence }
+      : {};
+  return { op: "connect", providerId, enabledOperations: [...enabledOperations], ...sequence };
 }
 
 // ---------------------------------------------------------------------------
@@ -277,6 +288,12 @@ export const PAYSWAP_ADAPTER_ACCOUNT_STATIC_I18N_KEYS: readonly string[] = [
   "payswap.install.accountConnect",
   "payswap.install.accountConnected",
   "payswap.install.accountHeading",
+  "payswap.install.permissions",
+  "payswap.install.permissionsHint",
+  "payswap.install.permissionsSaved",
+  "payswap.install.savePermissions",
+  "payswap.install.saving",
+  "payswap.install.inactive",
   "payswap.install.accountHint",
   "payswap.install.accountConnecting",
 ];

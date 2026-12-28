@@ -24,6 +24,11 @@
  * 6. **Honest about simulation.** A simulated result says so.
  * 7. **No secrets, no throws.** The transport holds the account; this module holds
  *    its id. A transport that throws is `provider_read_failed`.
+ * 8. **The answer is about what was asked, and still allowed.** A reply is returned
+ *    only if its reference is the one asked for, and only if the release, the account
+ *    and the account's permission are unchanged at dispatch and on return. A release
+ *    that changed while the request ran is `extension_changed` — it verifies, and
+ *    nothing is wrong with it; a reply about another payment is `result_not_permitted`.
  */
 
 import {
@@ -93,6 +98,7 @@ export interface PayswapInstalledAdapterReaderDependencies {
       readonly account: PayswapInstalledAdapterAccount;
       readonly adapter: PayswapCompiledAdapter;
       readonly operation: PayswapCompiledOperation;
+      readonly consentBarrier: number;
     }) => Promise<boolean>;
   };
 }
@@ -205,7 +211,24 @@ export function createPayswapInstalledAdapterReader(
     if (projectedInputs.kind === "refused") {
       return refused("input_invalid", projectedInputs.issue.detail);
     }
-    const resolvedAccount = await dependencies.accounts.connected(adapter.providerId, input.connectionId);
+    const lookup = operation.profile === PAYSWAP_PAYMENT_LOOKUP.profile;
+    const reference = projectedInputs.fields[PAYSWAP_PAYMENT_LOOKUP.input];
+    if (lookup && !reference?.trim()) {
+      return refused("input_invalid", "A payment reference is required.");
+    }
+    // No asynchronous work between this check and dispatch or publication.
+    const sequence = resolved.sequence;
+    function releaseChanged() {
+      const current = dependencies.installedReleases.resolve(providerId);
+      if (current.kind !== "active") {
+        return refused(inactiveCode(current.state), `${providerId} is ${current.state.kind}`);
+      }
+      return current.sequence === sequence
+        ? undefined
+        : refused("extension_changed", "The adapter changed during this request.");
+    }
+    const requestedAccount = input.connectionId;
+    const resolvedAccount = await dependencies.accounts.connected(adapter.providerId, requestedAccount);
     if (resolvedAccount.kind === "none") {
       return refused("account_not_connected", `no connected account of ${providerId} answers to this request`);
     }
@@ -216,10 +239,16 @@ export function createPayswapInstalledAdapterReader(
       );
     }
     const account = resolvedAccount.account;
+    if (requestedAccount !== undefined && requestedAccount !== account.connectionId) {
+      return refused("account_not_connected", "The requested account is not connected.");
+    }
     if (adapter.mode === "sandbox" && account.mode !== "test") {
       return refused("account_mode_mismatch", `${providerId} is a sandbox release and runs only against a test account`);
     }
-    const consented = await dependencies.accounts.consents({ account, adapter, operation });
+    const decision = { account, adapter, operation, consentBarrier: resolved.consentBarrier };
+    const consented = await dependencies.accounts.consents(decision);
+    const beforeDispatch = releaseChanged();
+    if (beforeDispatch) return beforeDispatch;
     if (!consented) {
       return refused("account_not_consented", `the account has not permitted ${requested} for ${providerId}`);
     }
@@ -238,6 +267,21 @@ export function createPayswapInstalledAdapterReader(
     } catch {
       return refused("provider_read_failed", `${adapter.service} did not answer`);
     }
+    // A reply in flight is no longer usable if the account or its permission changed.
+    const latest = await dependencies.accounts.connected(providerId, account.connectionId);
+    if (
+      latest.kind !== "account" ||
+      latest.account.connectionId !== account.connectionId ||
+      latest.account.mode !== account.mode
+    ) {
+      return refused("account_not_connected", "The account changed during this request.");
+    }
+    const stillPermitted = await dependencies.accounts.consents(decision);
+    const beforeDisplay = releaseChanged();
+    if (beforeDisplay) return beforeDisplay;
+    if (!stillPermitted) {
+      return refused("account_not_consented", "The account no longer permits this operation.");
+    }
     const projectedOutputs = projectPayswapProfileFields({
       profile,
       side: "outputs",
@@ -246,6 +290,9 @@ export function createPayswapInstalledAdapterReader(
     });
     if (projectedOutputs.kind === "refused") {
       return refused("result_not_permitted", projectedOutputs.issue.detail);
+    }
+    if (lookup && projectedOutputs.fields.reference !== reference) {
+      return refused("result_not_permitted", "The provider returned a different payment reference.");
     }
     return {
       kind: "read",

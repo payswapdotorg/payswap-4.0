@@ -193,16 +193,19 @@ An installed release is a record. Before it can do anything the host compiles it
 
 **A read through an installed release.** The host resolves the release from its record and verifies it again on every call, before anything else. The read then asks three decisions separately and infers none from another: is the release installed and running; is an account connected to this provider; has that account permitted this operation for this release. Only then does it choose a transport, which is the host's, by the service and profile of the compiled adapter and matching its simulated mark. The release narrows on both sides: an operation it does not request is refused, an input it does not request is refused rather than dropped, and of the provider's answer only the requested output fields are returned. A write never runs through a read. A sandbox release runs only against a test-mode account. A simulated result says so. Every refusal is typed, in the closed set `PAYSWAP_INSTALLED_READ_REFUSAL_CODES`, and reaches no account and no transport.
 
+**The answer is checked, twice.** A payment lookup must return the exact reference the merchant asked for; a reply about another payment is `result_not_permitted`, and none of it is returned. Access is checked again before the provider is contacted and before its answer is displayed. A change to the installed release, the account or the account's permission during the request discards the answer; a change already there when the request would be dispatched means the provider is not asked. A release that changed while staying active — an update, or a pause and resume — is `extension_changed`: ask again.
+
 | Refusal | Meaning and next safe action |
 |---|---|
 | `extension_absent`, `extension_paused`, `extension_revoked`, `extension_removed` | Stopped by the user, or never installed. Resume it, install a later revision, or ask about another provider. |
 | `extension_unverifiable` | Installed, but it no longer verifies: the policy expired, the host withdrew its anchor or the platform changed. Ask the publisher for a later release. |
+| `extension_changed` | Installed and verifiable throughout, but updated — or paused and resumed — while the request ran. Nothing was answered. Ask again. |
 | `adapter_unavailable` | It verifies, but the host catalogue no longer carries its binding or profile. Update the host catalogue. |
 | `operation_not_permitted`, `write_not_served` | The release does not request this operation, or it moves money and is not a read. |
 | `input_not_permitted`, `input_invalid` | The request carries an input the release does not request, or lacks one it does. |
 | `account_not_connected`, `account_mode_mismatch`, `account_not_consented` | Connect an account, use a test account, or permit this operation for this release. |
 | `transport_unavailable`, `provider_read_failed` | This host cannot reach the service, or the provider did not answer. Retry, or use another provider. |
-| `result_not_permitted` | The provider's answer did not satisfy the release's field limits. Nothing of it is returned. |
+| `result_not_permitted` | The provider's answer did not satisfy the release's field limits, or was about a payment other than the one asked for. Nothing of it is returned. |
 
 **Absent fields.** A truthful provider omits what it does not know: a pending payment has no settlement time and a missing record has no amount. An absent optional field is omitted and never invented. A mandatory output and a host-bound material input must be present; their absence is `profile_field_value_invalid`, as is any present but malformed value.
 
@@ -224,11 +227,13 @@ Connecting an account is the second decision, and it is separate from installati
 
 **Narrowing carries, expansion does not.** A later release runs under an existing consent only where each of its operations requests a subset of what was consented. An added field or operation answers `account_not_consented` until the user decides again.
 
+**Ending permission.** Removing or revoking an adapter ends its accounts' permissions, even after a restart and a reinstall of the same version; a revocation by policy does the same. The account record is kept and shows **Access inactive**, and the merchant grants access again in Settings — a reinstall never revives a past grant. Pausing only suspends access until resume. A grant made before any such event is read as predating it; nothing is migrated.
+
 **Bound to the account.** Consent belongs to one connection. A revoked connection leaves nothing that counts, and a new connection starts from a new decision. When two accounts are connected and a request names none, the answer is `account_ambiguous`, never a guess.
 
 **Order of writing.** Consent before the connection record: a consent without its connection counts for nothing, and a connection without its consent would be a grant nobody made.
 
-**The Settings channel and its control.** For an installed adapter `connect` carries `enabledOperations` instead of a secret, and a fifth operation, `consent`, updates an account's permission. The control is on the installed adapter's row: the row carries the compile's operations again, each with the fields it sends and receives, as the review showed them, and the merchant chooses among them with nothing selected by default. Which adapters have an account is read from the connection list alone — the installation says nothing about it. A control for changing the permission of an account that is already connected is not built yet; the channel's `consent` operation is.
+**The Settings channel and its control.** For an installed adapter `connect` carries `enabledOperations` instead of a secret, and a fifth operation, `consent`, updates an account's permission. The control is on the installed adapter's row: the row carries the compile's operations again, each with the fields it sends and receives, as the review showed them, and the merchant chooses among them with nothing selected by default. Which adapters have an account is read from the connection list alone — the installation says nothing about it. **Manage permissions** opens the same form for one account of a running adapter: only the operations that account is currently permitted start checked, saving replaces its selection, and to stop all access the merchant revokes the account. Both actions carry the release the form showed; a release that changed since needs another review.
 
 **Not decided here.** How an account of a real service is authenticated through its host profile; how the registration loop consumes the active set; how the credentials of a revoked provider's connections are purged.
 

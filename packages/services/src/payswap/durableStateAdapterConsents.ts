@@ -12,6 +12,7 @@
 
 import { createHash } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
+import { z } from "zod";
 import {
   payswapAdapterConsentSchema,
   type PayswapAdapterConsent,
@@ -80,7 +81,11 @@ function columnsOf(input: unknown): Omit<EventRow, "seq" | "row_digest"> | null 
   return {
     connection_id: consent.connectionId,
     provider_id: consent.providerId,
-    operations_json: JSON.stringify(consent.operations),
+    operations_json: JSON.stringify(
+      consent.consentBarrier === undefined
+        ? consent.operations
+        : { version: 2, consentBarrier: consent.consentBarrier, operations: consent.operations },
+    ),
     policy_digest: consent.policyDigest,
     policy_revision: consent.policyRevision,
     at: consent.grantedAt,
@@ -96,10 +101,20 @@ function rowToConsent(row: EventRow): PayswapAdapterConsent | null {
   } catch {
     return null;
   }
+  // Old rows contain a bare array. Never treat a malformed newer row as a legacy grant.
+  const grant = Array.isArray(operations)
+    ? { operations }
+    : z.object({
+        version: z.literal(2),
+        consentBarrier: z.number().int().positive(),
+        operations: z.array(z.unknown()),
+      }).strict().safeParse(operations).data;
+  if (!grant) return null;
   const consent = payswapAdapterConsentSchema.safeParse({
     connectionId: row.connection_id,
     providerId: row.provider_id,
-    operations,
+    operations: grant.operations,
+    ...("consentBarrier" in grant ? { consentBarrier: grant.consentBarrier } : {}),
     policyDigest: row.policy_digest,
     policyRevision: row.policy_revision,
     grantedAt: row.at,

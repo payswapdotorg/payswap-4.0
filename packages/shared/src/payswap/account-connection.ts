@@ -124,6 +124,7 @@ export const payswapConnectionStatusProjectionSchema = z
     mode: z.enum(["test", "live"]),
     displayName: z.string().trim().min(1).max(120),
     status: z.enum(["connected", "expired", "revoked"]),
+    adapterOperations: z.array(z.string().min(1)).max(32).optional(),
   })
   .strict();
 

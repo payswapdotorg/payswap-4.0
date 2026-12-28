@@ -415,11 +415,57 @@ describe("P8.3 已安装 adapter 的账户许可请求 —— 恰为所选、无
       tone: "positive",
       i18nKey: "payswap.connections.result.connected",
     });
+    expect(presentPayswapConnectResponse({ ok: true, op: "consent", result: { kind: "connected", connection } })).toMatchObject({
+      tone: "positive",
+      i18nKey: "payswap.install.permissionsSaved",
+    });
     const stopped = presentPayswapConnectResponse(
       refusalResponse("adapter_not_running"),
     );
     expect(stopped.i18nKey).toBe("payswap.connections.refusal.adapter_not_running");
     expect(stopped.code).toBe("adapter_not_running");
     expect(stopped.tone).toBe("warning");
+  });
+
+  it("随请求上行表单所示的 release 序列：恰四键；畸形序列永不构造", () => {
+    const request = payswapAdapterConnectRequest(ADAPTER, ["payment_objects.read"], 7);
+    expect(request).toEqual({
+      op: "connect",
+      providerId: ADAPTER,
+      enabledOperations: ["payment_objects.read"],
+      expectedSequence: 7,
+    });
+    expect(Object.keys(request ?? {}).sort()).toEqual(["enabledOperations", "expectedSequence", "op", "providerId"]);
+    for (const malformed of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+      expect(
+        payswapAdapterConnectRequest(ADAPTER, ["payment_objects.read"], malformed),
+      ).not.toHaveProperty("expectedSequence");
+    }
+    // Without a sequence the request is the older three-key one.
+    expect(Object.keys(payswapAdapterConnectRequest(ADAPTER, ["payment_objects.read"]) ?? {}).sort()).toEqual(
+      ["enabledOperations", "op", "providerId"],
+    );
+  });
+
+  it("同一选择用于 consent：真实通道法则接受携序列的 connect 与 consent；序列只属于已安装 adapter", () => {
+    const request = payswapAdapterConnectRequest(ADAPTER, ["payment_objects.read"], 9);
+    if (!request) throw new Error("a selection is a request");
+    expect(payswapConnectionRpcRequestSchema.safeParse(request).success).toBe(true);
+    expect(
+      payswapConnectionRpcRequestSchema.safeParse({
+        op: "consent",
+        connectionId: "conn-1",
+        enabledOperations: [...request.enabledOperations],
+        expectedSequence: request.expectedSequence,
+      }).success,
+    ).toBe(true);
+    expect(
+      payswapConnectionRpcRequestSchema.safeParse({
+        op: "connect",
+        providerId: "stripe",
+        operatorSecret: "sk_test_example",
+        expectedSequence: 9,
+      }).success,
+    ).toBe(false);
   });
 });

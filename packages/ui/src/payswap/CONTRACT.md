@@ -14,13 +14,20 @@ adapter's row, and it follows five rules. The operations offered are exactly
 the row's own compile, each with the fields it sends and receives; the form
 invents, infers and accepts nothing else. Nothing is selected by default, and
 an empty selection is no request. The request is built by
-`payswapAdapterConnectRequest` and carries the provider and the selected
-names, never a secret, a client id or a mode. The answer goes through the one
-presentation law, so a refusal keeps its code — `adapter_not_running` says so
-and is never shown as connected — and only the service's own `connected`
-closes the form. Which adapters have an account is read from the connection
-list alone. Changing the permission of an account that is already connected
-has no control yet.
+`payswapAdapterConnectRequest`: the provider, the selected names and the
+release sequence the form showed, never a secret, a client id or a mode. The
+answer goes through the one presentation law, so a refusal keeps its code —
+`adapter_not_running` says so and is never shown as connected — and only the
+service's own `connected` closes the form. Which adapters have an account is
+read from the connection list alone.
+
+Manage permissions opens the same form for one account of a running adapter.
+Only the operations that account is currently permitted start checked, and
+saving replaces that account's selection; to stop all access the merchant
+revokes the account. A release that changed since the form was shown requires
+another review. An account whose adapter was removed, or whose grant has
+ended, is shown as access inactive — never as connected — and starts with
+nothing selected: a reinstall after removal requires a new choice.
 
 ## P8.3 · Offline provider authoring in Payment connections
 

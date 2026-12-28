@@ -59,6 +59,7 @@ export interface PayswapAdapterConsent {
   /** The release that was running when the user decided. Evidence, not authority. */
   readonly policyDigest: string;
   readonly policyRevision: number;
+  readonly consentBarrier?: number;
   readonly grantedAt: string;
 }
 
@@ -76,6 +77,7 @@ export const payswapAdapterConsentSchema = z
     /** The release that was running when the user decided. Evidence, not authority. */
     policyDigest: z.string().regex(/^[0-9a-f]{64}$/),
     policyRevision: z.number().int().positive(),
+    consentBarrier: z.number().int().positive().optional(),
     grantedAt: payswapIsoTimestampSchema,
   })
   .strict();
