@@ -7,6 +7,7 @@ import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   createPayswapProviderAdapterRegistry,
+  type PayswapExtensionReleaseRef,
   type PayswapProviderAdapter,
   type PayswapProviderReadBackRef,
   type PayswapProviderSubmission,
@@ -510,4 +511,76 @@ describe("P8 §2A crash window — the acknowledged Checkout Session survives ac
     expect(captured).toEqual([{ method: "GET",
       url: "https://api.stripe.com/v1/checkout/sessions/cs_test_1?expand[0]=payment_intent" }]);
   }, 30_000);
+});
+
+describe("P8.3 — the durable gate stores an installed provider's plan only with its release", () => {
+  const PROVIDER = "example-labs.example-pay" as PayswapProviderSubmission["provider"];
+  const RELEASE: PayswapExtensionReleaseRef = {
+    providerId: PROVIDER,
+    version: "1.0.0",
+    definitionDigest: "a".repeat(64),
+    policyRevision: 1,
+  };
+  function installedPlan(overrides: Partial<PayswapProviderSubmission> = {}): PayswapProviderSubmission {
+    return plan({
+      provider: PROVIDER,
+      operationId: PROVIDER + ":transfers.create:leg_1",
+      release: RELEASE,
+      ...overrides,
+    });
+  }
+  type Faces = Parameters<typeof createPayswapDurablePlannedOperationStoreAdapter>[0]["faces"];
+  const facesOf = (store: PayswapDurableStateStore): Faces =>
+    store as unknown as Faces;
+  function declare(store: PayswapDurableStateStore, submission: PayswapProviderSubmission) {
+    return facesOf(store).declarePlannedOperation({ submission, fingerprint: "fp", declaredAt: NOW });
+  }
+
+  it("declares an installed provider's plan that carries its release, and a restarted store gives the release back", () => {
+    const { store, path } = freshDb();
+    expect(declare(store, installedPlan())).toEqual({ status: "declared" });
+    const reopened = trackStore(createPayswapDurableStateStore({ databasePath: path }));
+    const plans = createPayswapDurablePlannedOperationStoreAdapter({ faces: facesOf(reopened), now: () => NOW });
+    // 重启后腿端口取回的规划仍带 release —— 派发前的 release 绑定检查有据可依。
+    expect(plans.lookup(installedPlan().idempotencyKey)).toEqual(installedPlan());
+  });
+
+  it("refuses an installed provider's plan that carries no release — nothing is stored", () => {
+    const { store } = freshDb();
+    const { release: _omitted, ...withoutRelease } = installedPlan();
+    expect(declare(store, withoutRelease)).toEqual({ status: "refused", code: "plan_input_invalid" });
+    const plans = createPayswapDurablePlannedOperationStoreAdapter({ faces: facesOf(store), now: () => NOW });
+    expect(plans.lookup(withoutRelease.idempotencyKey)).toBeNull();
+    expect(plans.size()).toBe(0);
+  });
+
+  it.each([
+    ["a release bound to another provider", { providerId: "stripe-labs.example-pay" }],
+    ["a malformed definition digest", { definitionDigest: "not-a-digest" }],
+    ["a policy revision of zero", { policyRevision: 0 }],
+  ])("refuses an installed provider's plan that carries %s", (_name, change) => {
+    const { store } = freshDb();
+    expect(declare(store, installedPlan({ release: { ...RELEASE, ...change } } as PayswapProviderSubmission))).toEqual({
+      status: "refused",
+      code: "plan_input_invalid",
+    });
+  });
+
+  it("refuses a plan for a built-in provider that carries a release", () => {
+    const { store } = freshDb();
+    expect(declare(store, plan({ release: { ...RELEASE, providerId: PROVIDER } }))).toEqual({
+      status: "refused",
+      code: "plan_input_invalid",
+    });
+  });
+
+  it("the plan adapter surfaces the gate's refusal as its typed throw", () => {
+    const { store } = freshDb();
+    const plans = createPayswapDurablePlannedOperationStoreAdapter({ faces: facesOf(store), now: () => NOW });
+    const { release: _omitted, ...withoutRelease } = installedPlan();
+    expect(() => plans.put(withoutRelease)).toThrowError();
+    expect(plans.size()).toBe(0);
+    expect(() => plans.put(installedPlan())).not.toThrowError();
+    expect(plans.size()).toBe(1);
+  });
 });

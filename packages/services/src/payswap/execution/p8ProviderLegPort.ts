@@ -23,6 +23,12 @@
  *   （十进制比较）。不一致即拒绝；不允许「以路由为准」或「以规划为准」自行择一。
  * - **命令不带金额是合法的**：`collections.confirm` 与全额退款本就没有自己的金额 ——
  *   此时不比较，读回后再以实际结算额对账（P8 §2B）。
+ * - **release 绑定（P8.3）**：命名空间 provider 的规划带它批准时所依的 release
+ *   （`PayswapExtensionReleaseRef`）；adapter 必须编译自同一 release（provider、version、
+ *   definition digest、policy revision 四者全等），且该 release 在派发时刻仍是正在运行的
+ *   那一个（问 `isReleaseRunning`；宿主未装配 = 拒绝）。内置 provider 的规划不得带
+ *   release。更新、暂停、撤销、移除发生在批准之后、派发之前 —— 规划随之作废，零
+ *   provider 调用。它是**派发前**的拒绝（`failed`），绝不是 `unknown`：什么都没有送出。
  * - **派发事实入册**：submit 返回 provider 对象引用时，腿端口把**完整**引用
  *   （canonicalKind + providerObjectId）登记进规划存储 —— P8 读回桥据此定位对象；
  *   崩溃窗口由证据账本兜底（ObjectId 在册）。
@@ -39,7 +45,10 @@
 import {
   PAYSWAP_OPERATION_REQUIREMENTS,
   comparePayswapAmount,
+  parsePayswapExtensionReleaseRef,
+  parsePayswapProviderId,
   toPayswapExecutionLegOutcome,
+  type PayswapExtensionReleaseRef,
   type PayswapOperationId,
   type PayswapProviderAdapter,
   type PayswapProviderObjectRef,
@@ -59,6 +68,9 @@ export const PAYSWAP_LEG_BRIDGE_FAILURE_CODES = [
   "plan_payer_mismatch",
   "plan_destination_mismatch",
   "plan_binding_mismatch",
+  "plan_release_missing",
+  "plan_release_mismatch",
+  "release_not_running",
 ] as const;
 export type PayswapLegBridgeFailureCode = (typeof PAYSWAP_LEG_BRIDGE_FAILURE_CODES)[number];
 
@@ -130,6 +142,12 @@ export interface PayswapProviderLegPortDeps {
   readonly deliverCustomerAction?: (
     action: import("@zcode/shared/payswap").PayswapCustomerNextAction,
   ) => void | Promise<void>;
+  /**
+   * P8.3 —— 已安装 release 的现状（可选；生产装配传 installed release store 的读取）。
+   * 仅当 adapter 服务命名空间 provider 时被问：「这个 release（批准规划所依的那一个）
+   * 此刻是否仍是正在运行的那一个」。未装配 = 拒绝派发（fail-closed）；内置三家永不被问。
+   */
+  readonly isReleaseRunning?: (release: PayswapExtensionReleaseRef) => boolean;
 }
 
 export function createPayswapProviderLegPort(
@@ -142,7 +160,7 @@ export function createPayswapProviderLegPort(
         return failed("plan_missing_for_leg", `no approved plan registered for ${leg.legId}`);
       }
 
-      const mismatch = describeMismatch(deps.adapter, plan, leg);
+      const mismatch = describeMismatch(deps, plan, leg);
       if (mismatch !== null) {
         return failed(mismatch.code, mismatch.detail);
       }
@@ -181,10 +199,11 @@ export function createPayswapProviderLegPort(
 }
 
 function describeMismatch(
-  adapter: PayswapProviderAdapter,
+  deps: PayswapProviderLegPortDeps,
   plan: PayswapProviderSubmission,
   leg: PayswapExecutionLegSubmission,
 ): { readonly code: PayswapLegBridgeFailureCode; readonly detail: string } | null {
+  const { adapter } = deps;
   // ---- 身份/路由绑定（P8 §2E：路由与规划不是同一条腿 = 最危险错配）----
   if (
     plan.legId !== leg.legId ||
@@ -210,6 +229,14 @@ function describeMismatch(
       code: "plan_provider_mismatch",
       detail: `adapter serves '${adapter.provider}' but the approved plan is for '${plan.provider}'`,
     };
+  }
+
+  // ---- release 绑定（P8.3）：一条已安装 release 上的写，批准时所依的 release 唯一 ----
+  //      adapter 必须编译自它（四个字段全等），且它在派发时刻仍是正在运行的那一个。
+  //      更新、暂停、撤销、移除都发生在批准之后 —— 规划随之作废，这里断在派发之前。
+  const releaseMismatch = describeReleaseMismatch(deps, plan);
+  if (releaseMismatch !== null) {
+    return releaseMismatch;
   }
 
   // ---- payer 绑定：规划的 principal 就是 P7 的 payer principal ----
@@ -255,6 +282,65 @@ function describeMismatch(
   }
 
   return null;
+}
+
+/**
+ * release 绑定（P8.3）。返回 null = release 方面没有拒绝（内置三家，或四字段全等且仍在运行）。
+ * - 内置 provider：规划不得带 release；带了 = 这条规划不是该 adapter 服务的那一类
+ *   （`plan_release_mismatch`）。
+ * - 命名空间 provider：规划必带 release（`plan_release_missing`）；adapter 必须携带同一
+ *   release —— provider、version、definition digest、policy revision 四者全等，形状不合
+ *   一律按不相等处理（`plan_release_mismatch`）；最后问宿主它此刻是否仍在运行 —— 未装配
+ *   或答否都是 `release_not_running`（fail-closed）。
+ */
+function describeReleaseMismatch(
+  deps: PayswapProviderLegPortDeps,
+  plan: PayswapProviderSubmission,
+): { readonly code: PayswapLegBridgeFailureCode; readonly detail: string } | null {
+  const identity = parsePayswapProviderId(plan.provider);
+  if (identity === null || identity.kind === "core") {
+    return plan.release === undefined
+      ? null
+      : {
+          code: "plan_release_mismatch",
+          detail: `a plan for the built-in provider '${plan.provider}' must not carry a release`,
+        };
+  }
+  const approved = parsePayswapExtensionReleaseRef(plan.release);
+  if (approved === null) {
+    return {
+      code: plan.release === undefined ? "plan_release_missing" : "plan_release_mismatch",
+      detail: `the approved plan for '${plan.provider}' carries ${
+        plan.release === undefined ? "no release" : "a malformed release"
+      }`,
+    };
+  }
+  const compiled = parsePayswapExtensionReleaseRef(deps.adapter.release);
+  if (
+    compiled === null ||
+    compiled.providerId !== approved.providerId ||
+    compiled.version !== approved.version ||
+    compiled.definitionDigest !== approved.definitionDigest ||
+    compiled.policyRevision !== approved.policyRevision
+  ) {
+    return {
+      code: "plan_release_mismatch",
+      detail: `the adapter was compiled from ${describeRelease(compiled)} but the approved plan is for ${describeRelease(approved)}`,
+    };
+  }
+  if (deps.isReleaseRunning === undefined || !deps.isReleaseRunning(approved)) {
+    return {
+      code: "release_not_running",
+      detail: `${describeRelease(approved)} is no longer the running release of '${plan.provider}'`,
+    };
+  }
+  return null;
+}
+
+function describeRelease(release: PayswapExtensionReleaseRef | null): string {
+  return release === null
+    ? "no release"
+    : `release ${release.providerId}@${release.version} (definition ${release.definitionDigest.slice(0, 12)}, policy revision ${release.policyRevision})`;
 }
 
 function failed(code: PayswapLegBridgeFailureCode, detail: string): PayswapExecutionLegOutcome {

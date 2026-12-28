@@ -31,8 +31,10 @@ import {
   payswapOperationRequestSchema,
   planPayswapWrite,
   type PayswapCapabilityGateInput,
+  type PayswapExtensionReleaseRef,
   type PayswapOperationId,
   type PayswapOperationRequest,
+  type PayswapProviderAdapter,
   type PayswapProviderAdapterRegistry,
   type PayswapResolvedBeneficiary,
 } from "@zcode/shared/payswap";
@@ -435,6 +437,122 @@ describe("planning gate on an evidence-derived record — environment and operat
   it("an unknown operation stays unknown through the whole planning gate — no later stage rescues it", () => {
     expect(plan({ request: { operation: "refunds.create" } })).toMatchObject({ kind: "refused", code: "capability_operation_unknown", stage: "capability" });
     expect(plan({ request: { operation: "payouts.create" } })).toMatchObject({ kind: "refused", code: "capability_operation_unknown", stage: "capability" });
+  });
+});
+
+describe("P8.3 — the planning gate binds an installed provider's plan to the adapter's release", () => {
+  const PROVIDER = "stripe-labs.example-pay" as PayswapOperationRequest["provider"];
+  const RELEASE: PayswapExtensionReleaseRef = {
+    providerId: PROVIDER,
+    version: "1.0.0",
+    definitionDigest: "a".repeat(64),
+    policyRevision: 1,
+  };
+  const EVIDENCE = {
+    providerAccountId: "acct_1",
+    credential: { class: "unrestricted" },
+    defaultCurrency: "USD",
+    country: "FR",
+    operations: [{ operation: "transfers.create", status: "enabled" }],
+  } as const;
+
+  function neverDispatches(): Pick<PayswapProviderAdapter, "submit" | "readBack"> {
+    return {
+      async submit() {
+        throw new Error("the planning gate must never dispatch");
+      },
+      async readBack() {
+        throw new Error("the planning gate must never dispatch");
+      },
+    };
+  }
+
+  function installedAdapter(overrides: Partial<PayswapProviderAdapter> = {}): PayswapProviderAdapter {
+    return { ...neverDispatches(), provider: PROVIDER, release: RELEASE, supportedOperations: ["transfers.create"], ...overrides };
+  }
+
+  /** 绕过注册表形状检查的 adapter 集 —— 规划门必须自己判，不依赖注册表先替它判过。 */
+  function looseAdapters(adapter: PayswapProviderAdapter | null): PayswapProviderAdapterRegistry {
+    return {
+      register() {
+        throw new Error("not used by the planning gate");
+      },
+      resolve: (provider) => (adapter !== null && provider === adapter.provider ? adapter : null),
+      supports: (_provider, operation) => adapter !== null && adapter.supportedOperations.includes(operation),
+    };
+  }
+
+  function planWith(provider: string, adapters: PayswapProviderAdapterRegistry) {
+    return planPayswapWrite({
+      request: { ...writeRequest("transfers.create"), provider },
+      host: {
+        principal: { principalId: "principal-1", workspaceId: "ws-1" },
+        account: { connectionId: "conn-1", providerAccountId: "acct_1" },
+        environment: "sandbox",
+        capability: recordOf({ ...EVIDENCE, providerId: provider }, provider),
+        beneficiary: BENEFICIARY,
+        fee: null,
+        purpose: PURPOSE,
+        approval: { kind: "approved" },
+        attempt: 1,
+      },
+      deriveIdempotencyKey: (derivation) =>
+        payswapLegIdempotencyKey({ intentId: derivation.intent.intentId, intentRevision: derivation.intent.intentRevision }, derivation.intent.legId),
+      computeDisclosureDigest: () => "0".repeat(64),
+      adapters,
+    });
+  }
+
+  function registryOf(adapter: PayswapProviderAdapter): PayswapProviderAdapterRegistry {
+    const registry = createPayswapProviderAdapterRegistry();
+    registry.register(adapter);
+    return registry;
+  }
+
+  it("a registered installed adapter plans, and the plan carries exactly the adapter's release", () => {
+    expect(planWith(PROVIDER, registryOf(installedAdapter()))).toEqual({
+      kind: "planned",
+      submission: expect.objectContaining({
+        provider: PROVIDER,
+        operation: "transfers.create",
+        release: RELEASE,
+      }),
+    });
+  });
+
+  it("a plan for a built-in provider carries no release — the key is absent, not empty", () => {
+    const planned = planWith("stripe", registryWith(["transfers.create"]));
+    expect(planned.kind).toBe("planned");
+    if (planned.kind !== "planned") return;
+    expect("release" in planned.submission).toBe(false);
+  });
+
+  it("an installed adapter that carries no release is no adapter for the plan", () => {
+    expect(planWith(PROVIDER, looseAdapters(installedAdapter({ release: undefined })))).toMatchObject({
+      kind: "refused",
+      code: "adapter_missing",
+      stage: "adapter",
+    });
+  });
+
+  it("an installed adapter whose release belongs to another provider is no adapter for the plan", () => {
+    const foreign = installedAdapter({ release: { ...RELEASE, providerId: "example-labs.example-pay" } });
+    expect(planWith(PROVIDER, looseAdapters(foreign))).toMatchObject({ kind: "refused", code: "adapter_missing", stage: "adapter" });
+  });
+
+  it("a built-in adapter that carries a release is no adapter for the plan", () => {
+    const builtIn: PayswapProviderAdapter = {
+      ...neverDispatches(),
+      provider: "stripe",
+      release: { ...RELEASE, providerId: "example-labs.example-pay" },
+      supportedOperations: ["transfers.create"],
+    };
+    expect(planWith("stripe", looseAdapters(builtIn))).toMatchObject({ kind: "refused", code: "adapter_missing", stage: "adapter" });
+  });
+
+  it("a request has no field to choose a release: the wire refuses one outright", () => {
+    const parsed = payswapOperationRequestSchema.safeParse({ ...writeRequest("transfers.create"), release: RELEASE });
+    expect(parsed.success).toBe(false);
   });
 });
 

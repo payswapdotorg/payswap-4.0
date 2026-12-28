@@ -40,6 +40,11 @@ import {
 } from "./operation-ids.js";
 import type { PayswapProviderAdapterRegistry } from "./operation-adapter.js";
 import type { PayswapMoney } from "./parties.js";
+import {
+  parsePayswapExtensionReleaseRef,
+  parsePayswapProviderId,
+  type PayswapExtensionReleaseRef,
+} from "./provider-identity.js";
 
 export const PAYSWAP_PLAN_REFUSAL_CODES = [
   "principal_mismatch",
@@ -252,10 +257,32 @@ export function planPayswapWrite(input: PayswapWritePlanningInput): PayswapWrite
     return refused("adapter_operation_not_supported", "adapter", { operation: request.operation });
   }
 
+  // ---- 7. P8.3：已安装 provider 的规划带它将运行于其上的 release ----
+  //      取自这里解析到的 adapter —— 它编译自 installed release 记录；绝不取自请求
+  //      （请求面没有这个字段）。adapter 带不出一个与 provider 同 id 的合规 release =
+  //      没有可运行它的 adapter；内置 adapter 不得带 release。
+  const release = releaseToCarry(adapter);
+  if (release === false) return refused("adapter_missing", "adapter");
+
   return {
     kind: "planned",
-    submission: buildSubmission(request, host, money),
+    submission: buildSubmission(request, host, money, release),
   };
+}
+
+/**
+ * 规划应携带的 release：命名空间 adapter 所携带的那一个（校验形状、与 provider 同 id）；
+ * 内置 adapter 恒为 null（规划不带该键）。`false` = 这个 adapter 不可运行任何规划。
+ */
+function releaseToCarry(adapter: ReturnType<PayswapProviderAdapterRegistry["resolve"]>): PayswapExtensionReleaseRef | null | false {
+  if (adapter === null) return false;
+  const identity = parsePayswapProviderId(adapter.provider);
+  if (identity === null) return false;
+  if (identity.kind === "core") {
+    return adapter.release === undefined ? null : false;
+  }
+  const release = parsePayswapExtensionReleaseRef(adapter.release);
+  return release === null || release.providerId !== adapter.provider ? false : release;
 }
 
 function refused(
@@ -274,6 +301,7 @@ function buildSubmission(
   request: PayswapOperationRequest,
   host: PayswapWriteHostContext,
   money: PayswapMoney | null,
+  release: PayswapExtensionReleaseRef | null,
 ): PayswapProviderSubmission {
   const object = request.subject.kind === "existing_object" ? request.subject.object : null;
   const captureMethod = request.subject.kind === "new_collection" ? request.subject.captureMethod : null;
@@ -291,6 +319,9 @@ function buildSubmission(
     //（host 权威派生；规划门已先验 request.principal.workspaceId === host 值 ——
     // 请求无权选择属主）。执行状态投影据此圈定可见范围。
     workspaceId: host.principal.workspaceId,
+    // P8.3：已安装 provider 的规划带它将运行于其上的 release（第 7 步自 adapter 派生）。
+    // 内置 provider 不带该键 —— 其键面与此前一字不变。
+    ...(release === null ? {} : { release }),
     legId: request.intent.legId,
     operationId: `${request.provider}:${request.operation}:${request.intent.legId}`,
     authorizationId: request.authorization.authorizationId,

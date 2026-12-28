@@ -102,6 +102,36 @@ error, never the operator's detail — so that a paused or removed adapter, or a
 account that never permitted the operation, is reported as that reason and
 never mistaken for a payment status.
 
+## P8.3 · The release a write is approved under
+
+A write through an installed release is approved under exactly one release and
+may run under no other. The release is a `PayswapExtensionReleaseRef` — the
+provider, the version, the definition digest and the policy revision — carried
+by the approved plan: `release` on `PayswapProviderSubmission` in
+`operation-contract.ts`.
+
+**The authority derives it; a request cannot choose it.** The planning gate,
+`planPayswapWrite` in `operation-plan.ts`, resolves the adapter the write will
+run on and takes the release from that adapter and nowhere else
+(`releaseToCarry`). The request has no field for it: the wire schema is closed
+and refuses one. An installed adapter that carries no release, a malformed one,
+or one bound to another provider is no adapter for the plan — `adapter_missing`,
+at the adapter stage, before anything is stored or sent. A built-in adapter that
+carries a release is the same refusal.
+
+**A built-in plan is unchanged.** For the three built-in providers the
+submission has no `release` key; its key set is what it was. The field is
+optional for the reason `workspaceId` was (J-FIX-20b): an optional host-derived
+field adds a lock and removes none. The contract version does not move. Plans,
+grants, evidence and receipts already written keep the bytes and the version
+they were written with, and are read as before.
+
+**Checked again where it matters.** The plan is checked at the store and at
+dispatch, in services; the laws are in that module's contract. This section
+decides the field and its one source. **Not decided here:** how an installed
+release becomes an adapter that carries it; which write profiles a release may
+request; how the account's permission for a write is asked.
+
 PaySwap broker 协议的**唯一共享实现**（w2-01 §6.4(5)）：canonical JSON（RFC 8785）、签名
 响应信封（Ed25519, RFC 8032）、请求行摘要（SHA-256, FIPS 180-4）、五键凭据组、per-boot
 身份铸造、append-only 实例注册表、六操作 per-op params schema + §6.1 请求 schema +
@@ -2034,7 +2064,10 @@ authorizationId; payerPartyKey; recoveryRequired: true }`。
   `plan_payer_mismatch`）、plan beneficiary ↔ leg payee（`plan_destination_mismatch`
   —— 需求表要求收款方而规划没有也拒绝）、幂等键与路由腿绑定（并入
   `plan_leg_mismatch`）。任何失配 = typed 拒绝 + **零 provider 调用**（adversarial
-  电池逐臂证明）。本检查不替代 P7 grant/tuple 检查 —— 纵深而已。
+  电池逐臂证明）。本检查不替代 P7 grant/tuple 检查 —— 纵深而已。P8.3 的 release 绑定
+  （`plan_release_missing` / `plan_release_mismatch` / `release_not_running`）是同一道
+  桥上的又一类核对，法则见本文件「P8.3 · The release a write is approved under」与
+  服务侧契约。
   **P8 wave E —— durable exactly-once 协议准入：稳定重放身份 + admission→intent 原子绑定（2026-12-06 立法；RED 电池先行）。** 法则（normative）：
 - **稳定重放身份（Finding A 核心）**：验证注册表随机铸造的 `verificationEvidenceRef`
   是进程内事实，持久唯一性不得只钉在它上面 —— 重启后同一消息重新验证会得到新
