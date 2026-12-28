@@ -1,9 +1,5 @@
 # shared-payswap
 
-Settings includes the reviewed release sequence in custom connect and consent requests. The host refuses a stale review before granting any operation. Built-in connections reject the sequence field.
-
-An installed adapter grant may record the release log sequence of the latest removal or revocation. A legacy grant predates any such event. Connection projections may carry the currently usable operation identifiers of a custom adapter. An empty list indicates inactive access.
-
 ## P8.3 · Review and install in Settings
 
 One desktop-only request surface accepts a signed bundle for review, returns a
@@ -55,13 +51,22 @@ was consented; an added field or operation needs a fresh decision. Consent
 belongs to one connection. The selection and coverage rules are pure and never
 throw.
 
+A grant may record the release-log sequence of the latest removal, revocation
+or revocation by policy, and counts only while that barrier has not moved. A
+legacy row, a bare array of operations, is a grant that predates any such
+event.
+
 A connection record names at least one secret kind for a built-in provider.
 For a namespaced provider the list may be empty: an installed adapter whose
 service keeps no secret keeps none.
 
 The connection channel gains a fifth operation, `consent`, and `connect`
 carries `enabledOperations` in place of a secret for an installed adapter. A
-built-in provider's connection still requires its secret. The refusal
+built-in provider's connection still requires its secret. Either request for
+an installed adapter may carry `expectedSequence`, the release the user saw,
+and a built-in provider refuses that key. A connection projection may carry
+`adapterOperations`, the operations an installed adapter's account may
+currently use; absent or empty means the access is inactive. The refusal
 vocabulary gains `adapter_not_running`.
 
 ## P8.3 · The wire law of a read
