@@ -74,6 +74,10 @@ import {
   type PayswapInstalledWriteAssembly,
   type PayswapProfileWriteTransport,
 } from "../src/payswap/installedWriteAdapter.js";
+import {
+  askPayswapInstalledWritePermission,
+  registerPayswapInstalledWriteAdapters,
+} from "../src/payswap/installedWriteRegistration.js";
 import { createPayswapControlledExamplePay } from "./helpers/payswapControlledExamplePay.js";
 import {
   RELEASE_FIXTURE_EXPIRES_AT,
@@ -330,6 +334,10 @@ function harness(options: HarnessOptions = {}) {
     assemble,
     adapter,
     submit,
+    /** The host's installed write path over this profile, as the account runtime would assemble it. */
+    get path() {
+      return dependencies;
+    },
     get releases() {
       return releases;
     },
@@ -546,6 +554,131 @@ describe("the adapter the registry holds", () => {
     expect(registry.supports(PROVIDER, LOOKUP)).toBe(false);
     expect(registry.supports(PROVIDER, "refunds.create")).toBe(false);
     expect(() => registry.register(adapter)).toThrow(/already registered/);
+  });
+});
+
+describe("the registration loop, and the permission before planning", () => {
+  it("registers one adapter per active release beside the built-ins, and nothing is kept between two builds", () => {
+    const h = harness();
+    h.install(WRITABLE);
+    const registry = createPayswapProviderAdapterRegistry();
+    const first = registerPayswapInstalledWriteAdapters(registry, h.path);
+    expect(first.map((entry) => entry.providerId)).toEqual([PROVIDER]);
+    expect(registry.supports(PROVIDER, WRITE)).toBe(true);
+    expect(first[0]!.askPermission).toBeTypeOf("function");
+
+    // Paused between two builds: the second build has nothing for the provider.
+    h.releases.pause(PROVIDER);
+    const second = createPayswapProviderAdapterRegistry();
+    expect(registerPayswapInstalledWriteAdapters(second, h.path)).toEqual([]);
+    expect(second.resolve(PROVIDER)).toBeNull();
+
+    // Resumed: it is back, under the same installation.
+    h.releases.resume(PROVIDER);
+    const third = createPayswapProviderAdapterRegistry();
+    expect(registerPayswapInstalledWriteAdapters(third, h.path)).toHaveLength(1);
+    expect(third.resolve(PROVIDER)).not.toBeNull();
+  });
+
+  it("registers nothing for a release with no write this host serves, and nothing without a write transport", () => {
+    const readOnly = harness();
+    readOnly.install(READ_ONLY);
+    const none = createPayswapProviderAdapterRegistry();
+    expect(registerPayswapInstalledWriteAdapters(none, readOnly.path)).toEqual([]);
+    expect(none.resolve(PROVIDER)).toBeNull();
+
+    // A host that supplies no write transport — the distributable build — registers none.
+    const bare = harness({ writeTransports: [] });
+    bare.install(WRITABLE);
+    const registry = createPayswapProviderAdapterRegistry();
+    expect(registerPayswapInstalledWriteAdapters(registry, bare.path)).toEqual([]);
+    expect(registry.resolve(PROVIDER)).toBeNull();
+  });
+
+  it("a removed release registers nothing, and the same bytes installed again register under the new installation", () => {
+    const h = harness();
+    const first = h.install(WRITABLE);
+    const before = createPayswapProviderAdapterRegistry();
+    const earlier = registerPayswapInstalledWriteAdapters(before, h.path)[0]!.adapter;
+    expect(earlier.consentBarrier).toBeUndefined();
+
+    h.releases.remove(PROVIDER);
+    const removed = createPayswapProviderAdapterRegistry();
+    expect(registerPayswapInstalledWriteAdapters(removed, h.path)).toEqual([]);
+
+    const again = h.install(WRITABLE);
+    expect(again).toEqual(first);
+    const after = createPayswapProviderAdapterRegistry();
+    const later = registerPayswapInstalledWriteAdapters(after, h.path)[0]!.adapter;
+    // The installation is the record's barrier: the sequence of the removal, not a count.
+    const current = h.releases.resolve(PROVIDER);
+    expect(current.kind === "active" && current.consentBarrier).toBe(later.consentBarrier);
+    expect(later.consentBarrier).toBeGreaterThan(0);
+  });
+
+  it("asks the account's permission before anything is planned — permitted only with the write and the lookup consented, and never sending", async () => {
+    const h = harness();
+    h.install(WRITABLE);
+    expect(await askPayswapInstalledWritePermission(h.path, PROVIDER, WRITE)).toEqual({ kind: "permitted" });
+    expect(h.asked.consent).toEqual([WRITE, LOOKUP]);
+
+    // The lookup alone does not permit a write: it could never be read back.
+    h.asked.consent.length = 0;
+    h.consented.delete(WRITE);
+    expect(await askPayswapInstalledWritePermission(h.path, PROVIDER, WRITE)).toMatchObject({
+      kind: "refused",
+      code: "account_not_consented",
+    });
+    // The write alone does not permit itself: recovery is a lookup.
+    h.consented.add(WRITE);
+    h.consented.delete(LOOKUP);
+    expect(await askPayswapInstalledWritePermission(h.path, PROVIDER, WRITE)).toMatchObject({
+      kind: "refused",
+      code: "account_not_consented",
+    });
+    expect(h.examplePay.writeCalls).toHaveLength(0);
+  });
+
+  it("answers for a release that is not running, a write it does not serve, and an account that is not connected", async () => {
+    const paused = harness();
+    paused.install(WRITABLE);
+    paused.releases.pause(PROVIDER);
+    expect(await askPayswapInstalledWritePermission(paused.path, PROVIDER, WRITE)).toMatchObject({
+      kind: "refused",
+      code: "release_not_running",
+    });
+
+    const removed = harness();
+    removed.install(WRITABLE);
+    removed.releases.remove(PROVIDER);
+    expect(await askPayswapInstalledWritePermission(removed.path, PROVIDER, WRITE)).toMatchObject({
+      kind: "refused",
+      code: "release_not_running",
+    });
+
+    const readOnly = harness();
+    readOnly.install(READ_ONLY);
+    expect(await askPayswapInstalledWritePermission(readOnly.path, PROVIDER, WRITE)).toMatchObject({
+      kind: "refused",
+      code: "operation_not_served",
+    });
+
+    const noAccount = harness({ account: null });
+    noAccount.install(WRITABLE);
+    expect(await askPayswapInstalledWritePermission(noAccount.path, PROVIDER, WRITE)).toMatchObject({
+      kind: "refused",
+      code: "account_not_connected",
+    });
+    expect(paused.examplePay.writeCalls).toHaveLength(0);
+  });
+
+  it("asks the same question at dispatch: a permission withdrawn between planning and sending stops the write", async () => {
+    const h = harness();
+    const ref = h.install(WRITABLE);
+    expect(await askPayswapInstalledWritePermission(h.path, PROVIDER, WRITE)).toEqual({ kind: "permitted" });
+    h.consented.delete(WRITE);
+    await expect(codeOf(h.submit(h.adapter(), ref))).resolves.toBe("account_not_consented");
+    expect(h.examplePay.writeCalls).toHaveLength(0);
   });
 });
 

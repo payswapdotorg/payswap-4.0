@@ -17,6 +17,24 @@ lookup face takes the owner gate first and the current runtime's reader
 second; a refusal from the reader is a typed value and never a reader error,
 and an unassembled path is an honest reader error.
 
+**The write half of the same path.** `adapterCatalogue.writeTransports` is the
+host's supply of one write transport per service and write profile it can serve;
+it is forwarded with the read transports into the runtime, which assembles the
+installed write path from the same record, catalogue, account half and lookup the
+read uses, and exposes it as `installedAdapterWrites` — null without a catalogue.
+The write face is built with that path when the runtime has one. Each time it
+builds its registry it runs `registerPayswapInstalledWriteAdapters` over the path,
+so the running releases' adapters sit beside the built-ins at planning, at dispatch
+and before a read back, and nothing is kept between builds. For a namespaced
+provider it asks the assembled adapter's `askPermission` before the planning gate,
+and a refusal is the outcome with zero provider calls and nothing planned. Every
+leg port it builds carries `createPayswapReleaseRunningReader` over the durable
+release record. The authorization face is built with the same path and asks the
+same permission before a card is issued for a namespaced provider, so a merchant is
+never asked to approve a write the account has not permitted. The shipped assembly
+supplies no catalogue and none of this is assembled; the law is in the services
+contract, under "The registration loop, and the permission before planning".
+
 Payment approvals use the originating window’s reader port. Main validates the current frame, principal, workspace, session and consent before issuing a card or dispatching an approved request. Customer-action notifications carry no checkout data. The renderer requests an owner-filtered snapshot and submits an action ID for open/copy. Main resolves the URL from durable state and validates it again. Open/copy additionally recheck the Session expiry inside main at click time (the renderer's disabled button is never the authority); an expired Session answers typed `customer_action_expired`. An explicit check request resolves the action ID through the same owner-filtered snapshot and runs the existing reconciliation scoped to that operation's idempotency key; concurrent checks converge on one in-flight read-back with zero provider writes. Full navigation cancels the old approvals and clears the session. A retained host can accept fresh requests when the trusted renderer syncs again. Window destruction detaches the channel. See [customer journey acceptance](../../../../../docs/payswap/p8/windows-payment-journeys.md#preview-2-regression-contract).
 
 PaySwap 桌面 main 进程 payswap 装配（ADR-12 D12.7 批准通道「the real IPC mapping,
