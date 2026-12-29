@@ -1,3 +1,4 @@
+import type { CollectionGuard, ExistingCollection } from "./collectionGuard.js";
 import type { PayswapWindowChannel } from "./paymentWindows.js";
 /**
  * PaySwap P8 wave J **J-FIX-19**（handoff 2026-12-16 §1 —— `request_authorization`
@@ -48,7 +49,9 @@ export interface PayswapRequestAuthorizationContext {
 }
 
 export interface PayswapRequestAuthorizationFaceDependencies {
+  readonly collections?: CollectionGuard;
   readonly windowChannel?: PayswapWindowChannel;
+  readonly readReceiptOwner?: () => Promise<string | null>;
   /** direct 决策面（scope 隔离原样 —— J-FIX-15）。 */
   readonly intentRuntime: PayswapIntentRuntime;
   /** 既有 approval host 的发卡半（D12.6 —— 卡推送住 host）。 */
@@ -105,6 +108,7 @@ export interface PayswapRequestAuthorizationFaceDependencies {
 
 /** 发卡结果的 wire 三臂（per-op 值法则的宿主形状 —— shared schema 单一事实源校验在桥）。 */
 export type PayswapRequestAuthorizationWire =
+  | ExistingCollection
   | {
       readonly kind: "proposal_issued";
       readonly proposalId: string;
@@ -254,10 +258,13 @@ export function createPayswapRequestAuthorizationFace(
       { intentId: obligation.intentId, intentRevision: obligation.intentRevision },
       leg.legId,
     );
-    const merchantReference = installedLeg
+    const collection = leg.providerOperation === "collections.create";
+    const receiptOwner = collection ? await deps.readReceiptOwner?.() : null;
+    const merchantReference = collection
       ? deps.intentRuntime.merchantReference?.(intentId, context) : undefined;
     const tuple: PayswapAuthorizationTuple = {
       ...(merchantReference === undefined ? {} : { merchantReference }),
+      ...(receiptOwner ? { receiptOwner } : {}),
       principal: context.principalId,
       source: { connectionId: leg.payer.connectionId, accountId: providerAccountId },
       // 直连收款类（J-FIX-3 权威主体）：接收方 = 本机 principal（商户自收款无对手方）。
@@ -298,6 +305,11 @@ export function createPayswapRequestAuthorizationFace(
             sessionId: context.sessionId,
             workspaceKey: context.workspaceKey,
           });
+    if (merchantReference && deps.collections && (!receiptOwner || receiptOwner !== (await deps.readReceiptOwner?.()))) {
+      return { kind: "refused", refusal: {
+        code: "collection_check_unavailable", message: "Sign in as the same merchant to verify the booking.",
+      } };
+    }
     if (
       typeof cardTargetWebContentsId !== "number" ||
       !Number.isInteger(cardTargetWebContentsId) ||
@@ -315,6 +327,11 @@ export function createPayswapRequestAuthorizationFace(
       };
     }
     // ---- 既有 approval host 发卡（D12.6 —— 卡推送住 host）----
+    if (merchantReference && deps.collections) {
+      const existing = deps.collections.beforeCard(tuple, facts.mode, context.workspaceKey);
+      if (existing) return existing;
+    }
+
     const issued = deps.issueProposal({
       tuple,
       workspaceId: context.workspaceKey,

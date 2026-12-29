@@ -1,5 +1,5 @@
 import type { PayswapWindowChannel } from "./paymentWindows.js";
-import { recordedPayswapOutcomes } from "./recordedOutcome.js";
+import { readExecutionStatus } from "./merchantHistory.js";
 /**
  * PaySwap P2.2 —— desktop main 账户运行时装配 + reader 桥服务端（ADR-P2-2
  * Decision 1/2/3 的模块半；入口接线〔main 入口装配 + spawn 时的端口转移〕随
@@ -119,6 +119,7 @@ import {
 } from "./writeExecutionFace.js";
 // J-FIX-19（handoff §1）：request_authorization 的 host face —— host 在呈卡前派生
 // 全部绑定事实（direct 决策/route/leg/账户/material terms/digest/稳定操作键）。
+import { createCollectionGuard } from "./collectionGuard.js";
 import { createPayswapRequestAuthorizationFace } from "./authorizationRequestFace.js";
 import type { PayswapDesktopApprovalHost } from "@zcode/shared/payswap";
 
@@ -232,6 +233,8 @@ export interface PayswapDesktopAccountRuntimeOptions {
    * 不记录 —— 门保持 fail-closed）。
    */
   financialWorkspaceActive?: () => boolean;
+  /** Host-only sign-in digest. Never supplied by a tool or session. */
+  readReceiptOwner?: () => Promise<string | null>;
   /**
    * J-MVP-9 诊断缝：typed 拒绝码落 main 日志（零凭据材料）。缺席 = 不记录。
    */
@@ -347,6 +350,10 @@ export function createPayswapDesktopAccountRuntime(
   options: PayswapDesktopAccountRuntimeOptions,
 ): PayswapDesktopAccountRuntime {
   let current: { runtime: PayswapAccountRuntime; keyAvailable: boolean } | null = null;
+  const collections = options.readReceiptOwner && options.writeExecution
+    ? createCollectionGuard(getDurableState, options.writeExecution.approvalProposals,
+        options.financialWorkspaceActive ?? (() => false))
+    : undefined;
   let rebuilds = 0;
   // ADR-P2-3（A5/F5）：custodian-required 政策下 legacy 键仓预热被跳过 ——
   // safeStorage 解包键永远不会为保管路径物化进 main 内存（refusing port 不读
@@ -611,6 +618,8 @@ export function createPayswapDesktopAccountRuntime(
                 const { installedAdapterWrites } = await ensureRuntime();
                 return createPayswapProviderWriteFace({
                   writeExecution: options.writeExecution!,
+                  ...(collections ? { collections } : {}),
+                  ...(options.readReceiptOwner ? { readReceiptOwner: options.readReceiptOwner } : {}),
                   ...(owner ? { windowChannel: owner } : {}),
                   intentRuntime,
                   durableState: () => getDurableState(),
@@ -642,6 +651,8 @@ export function createPayswapDesktopAccountRuntime(
                       return createPayswapRequestAuthorizationFace({
                         intentRuntime: intentRuntime!,
                         issueProposal: options.requestAuthorizationIssuer!.issueProposal,
+                        ...(collections ? { collections } : {}),
+                        ...(options.readReceiptOwner ? { readReceiptOwner: options.readReceiptOwner } : {}),
                         resolveConnectionFacts:
                           options.writeExecution?.resolveConnectionFacts ?? null,
                         resolveCardTarget: owner?.resolve ?? options.resolveCardTarget ?? null,
@@ -655,81 +666,16 @@ export function createPayswapDesktopAccountRuntime(
                     },
                   }),
             }),
-        // J-FIX-20：get_execution_status face —— durable 证据史/规划表的执行状态投影
-        //（read-only 恰一：零写入、零 provider 触达、零授权副作用）；属主门原样。
-        // J-FIX-20（handoff 2026-12-17 §2）：**属主圈定先于过滤与限量** —— 每条候选
-        // 记录先在 durable 规划表证明属主（规划提交的 workspaceId = 批准 grant 的
-        // 工作区，请求无权选择），再进 intentId/executionId 过滤与 64 行限量。属主
-        // 证据缺席（外来源/旧规划）或工作区不符 = 不可见（诚实 fail-closed —— 不泄露
-        // 存在性；两工作区互不可见；重启后属主证据仍在 —— durable 半）。
-        executionStatusReader: async (
-          params: { executionId?: string; intentId?: string; merchantReference?: string },
-          context: { sessionId: string; resolvedScope: PayswapResolvedIntentScope },
-        ) => {
-          if (context.resolvedScope.principalId !== PAYSWAP_LOCAL_DESKTOP_PRINCIPAL_ID) {
-            throw new Error(
-              "payswap execution status: the resolved principal does not own the desktop connection store",
-            );
+        // Payment summaries may follow a signed-in merchant. Execution handles remain task-local.
+        executionStatusReader: async (params, { resolvedScope }) => {
+          if (resolvedScope.principalId !== PAYSWAP_LOCAL_DESKTOP_PRINCIPAL_ID) {
+            throw new Error("payswap execution status: the principal does not own the desktop store");
           }
-          const durable = getDurableState();
-          const records = durable.evidence.records();
-          const outcomes = recordedPayswapOutcomes(records);
-          const submitted = records.filter(
-            (record): record is Extract<typeof record, { kind: "leg-submitted" }> =>
-              record.kind === "leg-submitted",
-          );
-          const owned: typeof submitted = [];
-          for (const record of submitted) {
-            const plan = durable.plannedOperations.lookup(record.idempotencyKey);
-            if (plan === null || plan.workspaceId !== context.resolvedScope.workspaceKey ||
-                plan.principalId !== context.resolvedScope.principalId ||
-                (params.merchantReference !== undefined && plan.merchantReference !== params.merchantReference)) {
-              continue;
-            }
-            owned.push(record);
-          }
-          // P8.3：provider 返回的标识 —— 该操作最近一条携 providerRef 的 leg-outcome /
-          // read-back（证据的，不是商户的引用；两者分开保存，互不推导）。
-          const providerReferences = new Map<string, string>();
-          for (const record of records) {
-            if (
-              (record.kind === "leg-outcome" || record.kind === "read-back") &&
-              typeof record.providerRef === "string" && record.providerRef.length > 0
-            ) {
-              providerReferences.set(record.idempotencyKey, record.providerRef);
-            }
-          }
-          const items: Array<{
-            idempotencyKey: string;
-            operationId: string;
-            legId: string;
-            status: string;
-            intentId: string | null;
-            provider: string | null;
-            paymentReference: string | null;
-            merchantReference?: string;
-          }> = [];
-          for (const record of owned) {
-            if (items.length >= 64) break;
-            const plan = durable.plannedOperations.lookup(record.idempotencyKey);
-            const planIntentId = plan?.route?.intentId ?? null;
-            if (params.intentId !== undefined && planIntentId !== params.intentId) continue;
-            if (params.executionId !== undefined && record.operationId !== params.executionId) {
-              continue;
-            }
-            items.push({
-              idempotencyKey: record.idempotencyKey,
-              operationId: record.operationId,
-              legId: record.legId,
-              status: outcomes.get(record.idempotencyKey)?.status ?? "submitted",
-              intentId: planIntentId,
-              provider: plan?.provider ?? null,
-              ...(plan?.merchantReference === undefined ? {} : { merchantReference: plan.merchantReference }),
-              paymentReference: providerReferences.get(record.idempotencyKey) ??
-                (plan?.release ? durable.plannedOperations.dispatch(record.idempotencyKey)?.providerRef.providerObjectId : null) ?? null,
-            });
-          }
-          return { kind: "execution_status" as const, items };
+          return readExecutionStatus(getDurableState(), params, resolvedScope, {
+            currentOwner: options.readReceiptOwner ?? (async () => null),
+            financialActive: options.financialWorkspaceActive ?? (() => false),
+            accounts: async () => (await ensureRuntime()).accountOverviewReader(),
+          });
         },
         ...(intentRuntime === null
           ? {}

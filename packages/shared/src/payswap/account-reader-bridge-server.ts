@@ -97,7 +97,7 @@ export interface PayswapReaderBridgeServerOptions {
    * （read-only 恰一：零写入、零 provider 触达、零授权副作用）。缺席 = reader_error。
    */
   executionStatusReader?(
-    params: { executionId?: string; intentId?: string; merchantReference?: string },
+    params: import("./operations.js").PayswapExecutionStatusParams,
     context: { sessionId: string; resolvedScope: PayswapResolvedIntentScope },
   ): Promise<unknown>;
   /**
@@ -278,6 +278,8 @@ export function servePayswapReaderBridge(
               {
                 ...(parsed.executionId === undefined ? {} : { executionId: parsed.executionId }),
                 ...(parsed.merchantReference === undefined ? {} : { merchantReference: parsed.merchantReference }),
+                ...(parsed.history === undefined ? {} : { history: parsed.history }),
+                ...(parsed.offset === undefined ? {} : { offset: parsed.offset }),
                 ...(parsed.intentId === undefined ? {} : { intentId: parsed.intentId }),
               },
               { sessionId: parsed.sessionId, resolvedScope: parsed.resolvedScope },

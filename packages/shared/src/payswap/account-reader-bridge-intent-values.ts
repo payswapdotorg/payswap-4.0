@@ -108,6 +108,17 @@ export const payswapReaderBridgeIntentCheckValueSchema = z.discriminatedUnion("k
  *   码族）。
  */
 export const payswapReaderBridgeRequestAuthorizationValueSchema = z.discriminatedUnion("kind", [
+  z.object({
+    kind: z.literal("existing_collection"),
+    merchantReference: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9.-]{0,63}$/),
+    provider: z.string().min(1),
+    mode: z.enum(["test", "live"]),
+    paymentReference: z.string().min(1).nullable(),
+    status: z.enum(["submitted", "unknown_do_not_resubmit", "pending_at_provider", "settled", "contradiction_needs_operator"]),
+    amount: z.string().min(1),
+    currency: z.string().length(3),
+    settledAt: z.string().min(1).optional(),
+  }).strict(),
   z
     .object({
       kind: z.literal("proposal_issued"),
@@ -139,27 +150,39 @@ export const payswapReaderBridgeRequestAuthorizationValueSchema = z.discriminate
  * `providerRef`；provider 尚未答过 = null）。两个引用分开保存：商户的是规划表的，
  * provider 的是证据的，互不推导。重启后「AC-44 付了吗？」只凭商户的引用即可找到收据。
  */
-export const payswapReaderBridgeExecutionStatusValueSchema = z
+const taskExecution = z
   .object({
-    kind: z.literal("execution_status"),
-    items: z
-      .array(
-        z
-          .object({
-            idempotencyKey: z.string().min(1),
-            operationId: z.string().min(1),
-            legId: z.string().min(1),
-            status: z.string().min(1),
-            intentId: z.string().min(1).nullable(),
-            provider: z.string().min(1).nullable(),
-            paymentReference: z.string().min(1).nullable(),
-            merchantReference: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9.-]{0,63}$/).optional(),
-          })
-          .strict(),
-      )
-      .max(64),
+    idempotencyKey: z.string().min(1),
+    operationId: z.string().min(1),
+    legId: z.string().min(1),
+    status: z.string().min(1),
+    intentId: z.string().min(1).nullable(),
+    provider: z.string().min(1).nullable(),
+    paymentReference: z.string().min(1).nullable(),
+    merchantReference: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9.-]{0,63}$/).optional(),
   })
   .strict();
+
+// A summary can cross tasks. An execution handle, grant or internal routing detail cannot.
+const merchantReceipt = z.object({
+  kind: z.literal("receipt"),
+  merchantReference: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9.-]{0,63}$/).optional(),
+  provider: z.string().min(1),
+  connectionId: z.string().min(1),
+  account: z.string().min(1).max(120),
+  mode: z.enum(["test", "live"]),
+  paymentReference: z.string().min(1).nullable(),
+  status: z.string().min(1),
+  amount: z.string().min(1),
+  currency: z.string().min(1),
+  settledAt: z.string().min(1).optional(),
+}).strict();
+
+export const payswapReaderBridgeExecutionStatusValueSchema = z.object({
+  kind: z.literal("execution_status"),
+  items: z.array(z.union([taskExecution, merchantReceipt])).max(64),
+  nextOffset: z.number().int().positive().safe().optional(),
+}).strict();
 
 /**
  * P6 wave O/O2 —— discover_opportunities 响应值法则（叶子 schema 单一事实源复用

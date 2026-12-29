@@ -131,10 +131,12 @@ const intentIdParams = z
   })
   .strict();
 
-const executionStatusParams = z
+export const payswapExecutionStatusParamsSchema = z
   .object({
     executionId: z.string().min(1).optional(),
     merchantReference: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9.-]{0,63}$/).optional(),
+    history: z.enum(["all", "outstanding"]).optional(),
+    offset: z.number().int().nonnegative().safe().optional(),
     intentId: z.string().min(1).optional(),
   })
   .strict();
@@ -199,7 +201,7 @@ export const PAYSWAP_OPERATION_PARAMS_SCHEMAS: Readonly<Record<PayswapBrokerOp, 
   check_eligibility: intentIdParams,
   discover_routes: intentIdParams,
   request_authorization: intentIdParams,
-  get_execution_status: executionStatusParams,
+  get_execution_status: payswapExecutionStatusParamsSchema,
   get_account_overview: payswapAccountOverviewParamsSchema,
   /** P8 §6 —— 写路径唯一准入/派发 op：wire 形状 = P8 请求契约本体（closed
    *  strict schema；模型可带的面 = 契约面，无 raw endpoint 参数）。 */
@@ -217,6 +219,7 @@ export const PAYSWAP_OPERATION_PARAMS_SCHEMAS: Readonly<Record<PayswapBrokerOp, 
  * 演化即类型演化，永不手写复本）。
  */
 export type PayswapIntentCompileParams = z.infer<typeof payswapIntentCompileParamsSchema>;
+export type PayswapExecutionStatusParams = z.infer<typeof payswapExecutionStatusParamsSchema>;
 
 // ---------------------------------------------------------------------------
 // §6.1 请求信封 schema（`.strict()` —— 未知键拒绝；shipped trace triple）

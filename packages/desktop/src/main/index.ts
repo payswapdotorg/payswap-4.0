@@ -321,6 +321,7 @@ import {
   PAYSWAP_LOCAL_DESKTOP_PRINCIPAL_ID,
 } from "@zcode/shared/payswap";
 import { reconcileDesktopPayments } from "./payswap/writeExecutionInstalled.js";
+import { createReceiptOwnerReader } from "./payswap/merchantHistory.js";
 import {
   installPayswapCustomerActionIpc,
   payswapCustomerActionSystemPort,
@@ -2577,6 +2578,10 @@ app.whenReady().then(async () => {
     // Settings 里显式开启金融工作区 = protected-data opt-in 的权威事实）。首次
     // 控制面受读时落账 "opted-in"（wiring 内 fail-closed：旗缺席/未开 = 不记录）。
     financialWorkspaceActive: () => payswapFinancialMode().active,
+    readReceiptOwner: createReceiptOwnerReader(
+      () => appTelemetryCredentialService.load("oauth:active_provider"),
+      createTelemetryUserIdLoader(appTelemetryCredentialService),
+    ),
     writeExecution: {
       grantLedger: () => payswapApprovalRegistration.host.grantLedger(),
       approvalProposals: () => payswapApprovalRegistration.host.proposals(),

@@ -118,7 +118,7 @@ export interface PayswapReaderBridgeClient {
   ): Promise<unknown>;
   /** J-FIX-19：get_execution_status 的桥形态 —— durable 证据投影（read-only 恰一）。 */
   getExecutionStatus(
-    params: { executionId?: string; intentId?: string; merchantReference?: string },
+    params: import("./operations.js").PayswapExecutionStatusParams,
     sessionId: string,
     resolvedScope: PayswapResolvedIntentScope,
   ): Promise<unknown>;
@@ -346,6 +346,8 @@ export function createPayswapReaderBridgeClient(
         resolvedScope,
         ...(params.executionId === undefined ? {} : { executionId: params.executionId }),
         ...(params.merchantReference === undefined ? {} : { merchantReference: params.merchantReference }),
+        ...(params.history === undefined ? {} : { history: params.history }),
+        ...(params.offset === undefined ? {} : { offset: params.offset }),
         ...(params.intentId === undefined ? {} : { intentId: params.intentId }),
       }),
     // P8.3：查支付桥形态 —— 输入三键原样（dispatch 已过同一输入法则；桥两端再校形状）。

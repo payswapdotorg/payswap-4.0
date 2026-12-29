@@ -333,3 +333,11 @@ sequenceDiagram
     Host->>Ledger: Recheck current caller access
     Host-->>Card: Authorized update or refusal
 ```
+
+### Merchant receipt history across tasks
+
+The desktop binds new collection approvals to an optional receiptOwner derived from the active OAuth issuer and stable user ID. An unavailable identity produces no cross-task ownership. Recheck at submission and on every history read. Sharing requires the same local principal, profile, signed-in owner, enabled financial mode, eligible source and destination workspaces, and a connected account with matching provider, connection ID and mode. No branch may use a caller-supplied owner or infer ownership of earlier unbound payments. Task-local IDs retain their original scope. Legacy receipts stay in their original task.
+
+### Repeated booking requests
+
+Check the host-bound booking against the same merchant and account immediately before issuing a card and before a new dispatch. A new task or intent does not make a new payment. Keep the second check and reservation synchronous. A pending card or approved request remains exclusive until submission, expiry or invalidation. Unknown, contradictory and submitted requests stay blocked. Only authoritative non-settlement clears an earlier submission.

@@ -239,6 +239,14 @@ export function createPayswapIntentRuntime(
       // seam 缺席检查兜底（intentRuntime 为 null → 桥 reader_error）。
       return payswapIntentUnknown();
     }
+    const booking = draft.kind === "collect" && draft.operation === "collections.create"
+      ? draft.reference?.trim() : undefined;
+    if (booking !== undefined && !/^[A-Za-z0-9][A-Za-z0-9.-]{0,63}$/.test(booking)) {
+      return { kind: "clarification", requests: [{
+        field: "reference",
+        reason: "Confirm the merchant's reference. Use 1 to 64 letters or digits with optional dots and hyphens. Do not invent a replacement.",
+      }] };
+    }
     const senderCapabilityRecord = await dependencies.resolveSenderCapability(
       typeof draft.senderConnectionId === "string" ? draft.senderConnectionId : "",
     );
@@ -264,9 +272,7 @@ export function createPayswapIntentRuntime(
     const declared = registry.declare(outcome.intent);
     entries.set(declared.intentId, {
       intent: declared,
-      ...(draft.kind === "collect" && draft.operation === "collections.create" &&
-          typeof draft.reference === "string" && /^[A-Za-z0-9][A-Za-z0-9.-]{0,63}$/.test(draft.reference)
-        ? { merchantReference: draft.reference } : {}),
+      ...(booking === undefined ? {} : { merchantReference: booking }),
       query: outcome.eligibilityQuery,
       scope: { principalId: scope.principalId, workspaceKey: scope.workspaceKey },
     });

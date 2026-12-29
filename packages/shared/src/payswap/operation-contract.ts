@@ -372,6 +372,8 @@ export interface PayswapProviderSubmission {
   readonly consentBarrier?: number;
   /** Owner-scoped receipt label only. Never a provider input or payment target. */
   readonly merchantReference?: string;
+  /** Local receipt visibility only. Never a transport input or authorization credential. */
+  readonly receiptOwner?: string;
 }
 
 export function isPayswapSubjectKind(value: unknown): value is PayswapSubjectKind {

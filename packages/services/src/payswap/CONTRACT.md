@@ -588,3 +588,10 @@ P8 wave I-a（durableState 统一资金移动控制面投影，2026-12-07）：�
 
 P8 wave I-b（控制面版本化闭契约读操作：八跳生产接线，2026-12-07）：法则全文住 shared CONTRACT「P8 wave I-b」；闭集常量单一事实源迁入 shared `control-surface.ts`（services 反向 import re-export）；新组装面 `controlSurfaceAssembly.ts`（host 权威供图义务落码：consent 必供、grant.valid 恒由 P7 ledger 绑定推导、recipient 恒 resolveRecipientRecord 当席、execution/reconciliation 恒权威读回）；生产装配增专用 face；desktop accountRuntimeWiring 增桥 face（scope 门先于门序）；I-a 投影语义零改动；MCP 工具 `payswap_get_control_surface` + broker 第七 op `get_control_surface`（闭集 v2）+ 桥 op/时限常量（60 s）；wire 拒绝闭集 = 三码门 + `control_surface_scope_overflow`（溢出永不静默截断）；wire 永不携带 principalId/grant 元组/凭据；面板 = workspace 面板扩展（不新增表面），current-view controller 增第二视图 + 失效通道。
 
+### Merchant receipt history across tasks
+
+An optional receiptOwner on a collection is host-generated local metadata from the approved tuple. It participates in the plan fingerprint. Never project it into provider fields or permit it as a tool argument. Preserve pre-existing bytes. A merchant reference labels a collection across providers. History reads consult recorded outcomes and local account state only. Pending, unknown and contradictory outcomes remain visible for follow-up.
+
+### Repeated booking requests
+
+Booking references remain scoped to host-resolved intents. Preserve the merchant’s label on collection plans so the desktop can check previous requests across tasks. Only recorded reconciliation can establish failure or settlement. A lost reply or missing provider record never frees a booking for another attempt.
