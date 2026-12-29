@@ -370,6 +370,8 @@ export interface PayswapProviderSubmission {
    * The authority copies it from the adapter it resolves; a request cannot choose it.
    */
   readonly consentBarrier?: number;
+  /** Owner-scoped receipt label only. Never a provider input or payment target. */
+  readonly merchantReference?: string;
 }
 
 export function isPayswapSubjectKind(value: unknown): value is PayswapSubjectKind {

@@ -478,8 +478,8 @@ export function createPayswapProviderWriteFace(deps: {
       }
       return refusal(plan.code, "the write operation was refused at the planning gate", plan.stage);
     }
-    const submission = plan.submission;
-
+    const submission = plan.submission.release && grant.tuple.merchantReference
+      ? { ...plan.submission, merchantReference: grant.tuple.merchantReference } : plan.submission;
     // ---- (e) 恢复决策（§2C 指纹空间 = durable 规划表自身的 planDigestOf）----
     const presentedFingerprint = planDigestOf(submission);
     const priorSubmission = durableState.plannedOperations.lookup(submission.idempotencyKey);

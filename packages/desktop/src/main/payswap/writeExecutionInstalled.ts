@@ -38,8 +38,10 @@ import {
 import {
   askPayswapInstalledWritePermission,
   createPayswapProviderLegPort,
+  createPayswapProviderReadBackPort,
   createPayswapReleaseRunningReader,
   registerPayswapInstalledWriteAdapters,
+  type PayswapAccountRuntime,
   type PayswapDurableStateProduction,
   type PayswapInstalledWritePath,
 } from "@zcode/services/node";
@@ -61,6 +63,16 @@ export function resolveWriteAdapters(
   const registry = builtIns();
   if (deps.installedWrites === undefined) return registry;
   registerPayswapInstalledWriteAdapters(registry, deps.installedWrites, {
+    resolvePlan: key => deps.durableState().plannedOperations.lookup(key),
+    recordRecovered: (key, providerRef, providerStatus, acknowledgedAt) => {
+      const state = deps.durableState();
+      const submitted = state.evidence.records().some(row => row.kind === "leg-submitted" &&
+        row.idempotencyKey === key && row.providerOperation === "collections.create");
+      if (!submitted) return false;
+      state.plannedOperations.recordDispatch(key, { providerRef, providerStatus, acknowledgedAt });
+      const stored = state.plannedOperations.dispatch(key)?.providerRef;
+      return stored?.providerObjectId === providerRef.providerObjectId && stored.canonicalKind === providerRef.canonicalKind;
+    },
     resolveAccount: (idempotencyKey) => {
       const plan = deps.durableState().plannedOperations.lookup(idempotencyKey);
       return plan === null ? null : { connectionId: plan.connectedAccountId };
@@ -164,5 +176,30 @@ export function createWriteLegPort(
     isReleaseRunning: createPayswapReleaseRunningReader(deps.durableState().installedReleases),
     // §2A：派发事实先入册（腿端口法则），动作投递在其后 —— 投递故障不追改结局。
     ...(deliverCustomerAction === undefined ? {} : { deliverCustomerAction }),
+  });
+}
+
+/** Startup and explicit refresh must see the same active adapters as dispatch. No submission. */
+export async function reconcileDesktopPayments(
+  desktop: {
+    readonly durableState: PayswapDurableStateProduction;
+    getRuntime(): Promise<Pick<PayswapAccountRuntime, "installedAdapterWrites">>;
+  },
+  builtIns: () => PayswapProviderAdapterRegistry,
+  onlyKey?: string,
+  now = new Date().toISOString(),
+) {
+  const durable = desktop.durableState;
+  const { installedAdapterWrites } = await desktop.getRuntime();
+  const adapters = resolveWriteAdapters({
+    durableState: () => durable,
+    ...(installedAdapterWrites ? { installedWrites: installedAdapterWrites } : {}),
+  }, builtIns);
+  return durable.reconcileExecution({
+    readBack: createPayswapProviderReadBackPort({
+      adapters, plans: durable.plannedOperations, evidence: durable.evidence,
+    }),
+    now,
+    ...(onlyKey === undefined ? {} : { onlyKey }),
   });
 }

@@ -254,7 +254,10 @@ export function createPayswapRequestAuthorizationFace(
       { intentId: obligation.intentId, intentRevision: obligation.intentRevision },
       leg.legId,
     );
+    const merchantReference = installedLeg
+      ? deps.intentRuntime.merchantReference?.(intentId, context) : undefined;
     const tuple: PayswapAuthorizationTuple = {
+      ...(merchantReference === undefined ? {} : { merchantReference }),
       principal: context.principalId,
       source: { connectionId: leg.payer.connectionId, accountId: providerAccountId },
       // 直连收款类（J-FIX-3 权威主体）：接收方 = 本机 principal（商户自收款无对手方）。

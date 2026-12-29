@@ -104,6 +104,8 @@ export interface PayswapProfileWriteTransport {
   readonly profile: PayswapProviderProfileId;
   readonly simulated: boolean;
   readonly write: (request: PayswapProfileWriteRequest) => Promise<PayswapProfileWriteAnswer>;
+  /** Optional read-only key index. A result is a candidate, never proof of settlement. */
+  readonly recoverReference?: (request: Pick<PayswapProfileWriteRequest, "account" | "adapter" | "idempotencyKey">) => Promise<string | null>;
 }
 
 export interface PayswapInstalledWriteAdapterDependencies {
@@ -122,6 +124,8 @@ export interface PayswapInstalledWriteAdapterDependencies {
    * unknown to it, no read back is attempted.
    */
   readonly resolveAccount?: (idempotencyKey: string) => { readonly connectionId: string } | null;
+  readonly resolvePlan?: (key: string) => PayswapProviderSubmission | null;
+  readonly recordRecovered?: (key: string, ref: PayswapProviderObjectRef, status: string, at: string) => boolean;
   readonly now?: () => number;
 }
 
@@ -539,14 +543,37 @@ export function createPayswapInstalledWriteAdapter(
         candidate.operation === PAYSWAP_PAYMENT_LOOKUP.operation && candidate.profile === PAYSWAP_PAYMENT_LOOKUP.profile,
     );
     const profile = read === undefined ? null : resolvePayswapProviderProfile(read.profile);
-    const providerRef = ref.providerRef;
-    if (profile === null || providerRef === undefined || providerRef.canonicalKind !== profile.objectKind) {
-      return unknown("read_refused:no_reference");
+    if (profile === null || current.consentBarrier !== installationBarrier) return unknown("read_refused:no_reference");
+    const key = ref.idempotencyKey;
+    const account = dependencies.resolveAccount?.(key);
+    if (!account) return unknown("account_not_resolved");
+    const plan = dependencies.resolvePlan?.(key);
+    if (dependencies.resolvePlan && (!plan || !plan.release || !sameRelease(plan.release, release) ||
+        plan.provider !== compiled.providerId || plan.idempotencyKey !== key ||
+        plan.connectedAccountId !== account.connectionId || plan.environment !== "sandbox" ||
+        (plan.consentBarrier ?? 0) !== current.consentBarrier)) return unknown("read_refused:plan_changed");
+    let providerRef = ref.providerRef;
+    const recovering = providerRef === undefined;
+    if (recovering) {
+      // Only a host-provided read can recover an identity. Never retry the write.
+      if (!plan || !dependencies.recordRecovered || plan.operation !== "collections.create" ||
+          !plan.amount || plan.captureMethod !== "automatic") return unknown("read_refused:no_reference");
+      const served = servedWrites(compiled).find(item => item.operation.operation === plan.operation);
+      if (!served) return unknown("read_refused:operation_not_served");
+      const permitted = await decide(current, served, account.connectionId);
+      if (permitted.kind !== "permitted" || !permitted.transport.recoverReference) return unknown("read_refused:no_reference");
+      let candidate: string | null;
+      try {
+        candidate = await permitted.transport.recoverReference({
+          adapter: compiled, account: permitted.account, idempotencyKey: key,
+        });
+      } catch {
+        return unknown("recovery_unavailable");
+      }
+      if (!candidate || !/^[A-Za-z0-9._-]{1,128}$/.test(candidate)) return unknown("read_refused:no_reference");
+      providerRef = { canonicalKind: profile.objectKind, providerObjectId: candidate };
     }
-    // The reference and the key are all a read back carries; the account comes from the host.
-    if (dependencies.resolveAccount === undefined) return unknown("account_not_resolved");
-    const account = dependencies.resolveAccount(ref.idempotencyKey);
-    if (account === null) return unknown("account_not_resolved");
+    if (!providerRef || providerRef.canonicalKind !== profile.objectKind) return unknown("read_refused:no_reference");
 
     let result: PayswapInstalledLookupResult;
     try {
@@ -559,7 +586,19 @@ export function createPayswapInstalledWriteAdapter(
       return unknown(`read_failed:${error instanceof Error ? error.message : "unknown"}`);
     }
     if (result.kind === "refused") return unknown(`read_refused:${result.code}`);
-    return toReadBackOutcome(providerRef, result.fields, profile);
+    const outcome = toReadBackOutcome(providerRef, result.fields, profile);
+    if (recovering) {
+      const minor = plan?.amount ? payswapToMinorUnits(plan.amount) : null;
+      const latest = running();
+      if (!minor?.ok || result.fields.amountMinor !== minor.value ||
+          result.fields.currency !== plan?.amount?.currency || result.fields.reference !== providerRef.providerObjectId ||
+          (outcome.kind !== "pending" && outcome.kind !== "settled") ||
+          latest.kind !== "running" || latest.sequence !== current.sequence ||
+          !dependencies.recordRecovered?.(key, providerRef, outcome.kind, new Date(now()).toISOString())) {
+        return unknown("recovery_evidence_unavailable");
+      }
+    }
+    return outcome;
   }
 
   return {

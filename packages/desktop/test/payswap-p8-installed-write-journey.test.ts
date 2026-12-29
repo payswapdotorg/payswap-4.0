@@ -36,6 +36,10 @@
 
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
+import { createRequire } from "node:module";
+import { execFileSync } from "node:child_process";
+import { copyFile, mkdir } from "node:fs/promises";
+import { reconcileDesktopPayments } from "../src/main/payswap/writeExecutionInstalled.js";
 import { join } from "node:path";
 import type { IpcMain } from "electron";
 import {
@@ -232,6 +236,8 @@ async function assemble(
   dir: string,
   examplePay: ReturnType<typeof createPayswapControlledExamplePay>,
   catalogue: boolean,
+  production = false,
+  nextId: string = INTENT_ID,
 ): Promise<Host> {
   const ledger = createPayswapGrantLedger({ now: () => NOW_MS });
   const secrets = new Map<string, string>();
@@ -252,6 +258,12 @@ async function assemble(
     minter: ledger.minter,
     financialMode: () => ({ active: true }),
     getMainWindowFrameUrl: () => TRUSTED_URL,
+  });
+  const live = createPayswapProductionIntentResolvers({
+    resolveScope: () => OWNER_SCOPE,
+    getAccountService: async () => (await installation.runtime.getRuntime()).accountService,
+    readWriteCapabilityEvidence: async id => (await installation.runtime.getRuntime()).writeCapabilityEvidence(id),
+    now: () => NOW_ISO,
   });
   const options: InstallDesktopPayswapConnectionsOptions = {
     getMainWindowFrameUrl: () => TRUSTED_URL,
@@ -277,8 +289,8 @@ async function assemble(
       mintConnectionId: () => CONNECTION_ID,
       now: () => NOW_ISO,
     },
-    intentRuntimeOptions: { now: () => NOW_ISO, idMinter: () => INTENT_ID },
-    intentResolvers: {
+    intentRuntimeOptions: { now: () => NOW_ISO, idMinter: () => nextId },
+    intentResolvers: production ? live : {
       resolvePrincipal: (sessionId) => (sessionId === SESSION ? OWNER_SCOPE : null),
       resolveSenderCapability: (connectionId) =>
         connectionId === CONNECTION_ID ? capabilityRecord(connectionId) : null,
@@ -290,7 +302,13 @@ async function assemble(
       approvalProposals: () => approval.proposals(),
       // The production composition registers its built-in adapters here; a host with none.
       resolveAdapterRegistry: () => createPayswapProviderAdapterRegistry(),
-      resolveConnectionFacts: (connectionId) =>
+      resolveConnectionFacts: production ? async (id: string) => {
+        const service = await installation.runtime.getRuntime();
+        const row = (await service.accountService.listConnections()).find(x => x.connectionId === id);
+        if (!row || row.status !== "connected") return null;
+        return { mode: row.mode, providerId: row.providerId, status: row.status,
+                 capability: await live.resolveSenderCapability(id) };
+      } : (connectionId) =>
         connectionId === CONNECTION_ID
           ? {
               mode: "test" as const,
@@ -434,7 +452,7 @@ async function requestCard(host: Host): Promise<Card> {
 }
 
 /** The human's decision on the card, arriving from the trusted main frame it was issued to. */
-function decide(host: Host, card: Card, decision: "approve" | "deny") {
+function decide(host: Host, card: Pick<Card, "proposalId" | "challengeId" | "challengeSecret">, decision: "approve" | "deny") {
   const frame = { url: "http://localhost:5173/index.html" };
   return host.approval.handleApprovalResolution({
     ipcEvent: { sender: { id: 1, mainFrame: frame }, senderFrame: frame },
@@ -525,6 +543,176 @@ const submit = (host: Host, request: Record<string, unknown>) =>
   host.client.submitProviderWrite(request as never, SESSION, OWNER_SCOPE);
 
 describe("PaySwap P8.3 — a write through an installed release, on the real desktop production assembly", () => {
+  const testKit = join(import.meta.dirname, "../../services/test/helpers/payswap-example-pay");
+  const { createDurableExamplePay } = createRequire(import.meta.url)(join(testKit, "example-pay.cjs")) as {
+    createDurableExamplePay(base: string): Pick<Host["examplePay"], "transport" | "writeTransport">;
+  };
+  function payer(host: Host, ...args: string[]) {
+    const data = execFileSync(process.execPath, [join(host.dir, "operator/payer.cjs"), "A", ...args], {
+      env: { APPDATA: host.dir, SystemRoot: process.env.SystemRoot, NODE_NO_WARNINGS: "1" },
+      windowsHide: true, encoding: "utf8",
+    });
+    return JSON.parse(data) as {
+      counts: { writes: number; recoveries: number; settlements: number; drop_next: number };
+      payments: Array<{ reference: string; status: string }>;
+    };
+  }
+
+  async function openReviewHost(existing?: Host, loseReply = false, nextId: string = INTENT_ID) {
+    const dir = existing?.dir ?? await mkdtemp(join(tmpdir(), "payswap-merchant-review-"));
+    const pin = "PaySwap-Only-Test-ABCDEFGH123456";
+    if (!existing) {
+      createdDirs.push(dir);
+      await mkdir(join(dir, "operator"));
+      for (const file of ["example-pay.cjs", "payer.cjs"]) {
+        await copyFile(join(testKit, file), join(dir, "operator", file));
+      }
+      await writeFile(join(dir, "operator/profile-name.txt"), pin);
+    }
+    setDataBaseDir(dir);
+    // Reopen from disk every time. The old process never gives the new one its map.
+    const provider = createDurableExamplePay(join(dir, pin, "A"));
+    const examplePay = { ...createPayswapControlledExamplePay(), ...provider };
+    const host = await assemble(dir, examplePay, true, true, nextId);
+    if (!existing) {
+      install(host);
+      await connectAccount(host);
+    } else {
+      await reconcileDesktopPayments(host.installation.runtime, () => createPayswapProviderAdapterRegistry(), undefined, NOW_ISO);
+    }
+    if (loseReply) payer(host, "drop-next");
+    return { host, lost: () => payer(host, "list").counts.drop_next === 0 };
+  }
+
+  async function requestByBooking(host: Host, booking: string) {
+    const writesBefore = payer(host, "list").counts.writes;
+    const compiled = await host.client.compileIntent({
+      ...DRAFT, reference: booking, description: "Request GHS 300 for booking " + booking + ".",
+    }, SESSION, OWNER_SCOPE);
+    if (compiled.kind !== "compiled") throw new Error("No eligible account for " + booking);
+    const issued = await host.client.requestAuthorization(compiled.intentId, SESSION, OWNER_SCOPE);
+    expect(issued).toMatchObject({ kind: "proposal_issued" });
+    const { proposalId } = issued as { proposalId: string };
+    const card = host.approval.proposals().find(row => row.proposalId === proposalId);
+    if (!card) throw new Error("The host did not retain its proposal");
+    const challengeSecret = host.secrets.get(card.challengeId);
+    if (!challengeSecret) throw new Error("No challenge for this card");
+    expect(payer(host, "list").counts.writes).toBe(writesBefore);
+    const priorCollections = payer(host, "list").payments.length;
+    const approval = decide(host, { proposalId, challengeId: card.challengeId, challengeSecret }, "approve");
+    expect(approval.status).toBe("approved");
+    const continuation = { contractVersion: "6.0.0", proposalId };
+    const outcome = await submit(host, continuation);
+    expect(payer(host, "list").counts.writes).toBe(writesBefore + 1);
+    expect(payer(host, "list").payments.length).toBe(priorCollections + 1);
+    return { outcome, continuation };
+  }
+
+  function firstCollection(host: Host) {
+    const reference = payer(host, "list").payments[0]?.reference;
+    if (!reference) throw new Error("The service did not receive the request");
+    return reference;
+  }
+
+  it("AC-44 D: production eligibility through proposal-only approval creates one pending checkout", async () => {
+    const { host } = await openReviewHost();
+    const { outcome } = await requestByBooking(host, "AC-44");
+    expect(outcome.kind === "executed" || outcome.kind === "reconciled").toBe(true);
+    const paymentReference = firstCollection(host);
+    const lookup = await host.client.adapterLookup({ providerId: PROVIDER, paymentReference }, SESSION, OWNER_SCOPE);
+    expect(lookup).toMatchObject({ kind: "read", fields: { status: "pending", amountMinor: "30000", currency: "GHS" } });
+  });
+
+  it("AC-44 E: after a restart the merchant can find the receipt by booking without an intent ID", async () => {
+    const { host } = await openReviewHost();
+    await requestByBooking(host, "AC-44");
+    host.installation.runtime.dispose();
+    const { host: restarted } = await openReviewHost(host);
+    const rows = await restarted.client.getExecutionStatus({ merchantReference: "AC-44" }, "fresh-session", OWNER_SCOPE);
+    expect(rows).toMatchObject({ items: [{ merchantReference: "AC-44", paymentReference: firstCollection(host) }] });
+  });
+
+  it("AC-44 F: a payment made while the desktop was closed reaches durable settled status", async () => {
+    const { host } = await openReviewHost();
+    await requestByBooking(host, "AC-44");
+    const paymentReference = firstCollection(host);
+    host.installation.runtime.dispose();
+    payer(host, "pay", paymentReference, "300.00");
+    const { host: restarted } = await openReviewHost(host);
+    const receipt = await restarted.client.adapterLookup({ providerId: PROVIDER, paymentReference }, "fresh-session", OWNER_SCOPE);
+    expect(receipt).toMatchObject({ kind: "read", fields: { status: "settled", amountMinor: "30000", currency: "GHS" } });
+    const rows = await restarted.client.getExecutionStatus({}, "fresh-session", OWNER_SCOPE);
+    expect(payer(restarted, "list").counts.writes).toBe(1);
+    expect(rows).toMatchObject({ items: [{ status: "settled", paymentReference }] });
+    restarted.installation.runtime.dispose();
+    const { host: reopened } = await openReviewHost(restarted);
+    expect(await reopened.client.getExecutionStatus({ merchantReference: "AC-44" }, "next-session", OWNER_SCOPE))
+      .toMatchObject({ items: [{ status: "settled", paymentReference, merchantReference: "AC-44" }] });
+    expect(payer(reopened, "list").counts).toMatchObject({ writes: 1, settlements: 1 });
+  });
+
+  it("AC-44 G: restarting the staged provider must not reuse a reference for a second booking", async () => {
+    const { host } = await openReviewHost();
+    await requestByBooking(host, "AC-44");
+    const original = firstCollection(host);
+    host.installation.runtime.dispose();
+    const { host: restarted } = await openReviewHost(host, false, "77777880-7777-7e70-9abc-000000000c46");
+    await requestByBooking(restarted, "AC-46");
+    const status = await restarted.client.getExecutionStatus({}, "fresh-session", OWNER_SCOPE);
+    expect(status).toMatchObject({ items: expect.arrayContaining([
+      expect.objectContaining({ intentId: INTENT_ID, paymentReference: original }),
+      expect.objectContaining({ intentId: "77777880-7777-7e70-9abc-000000000c46", paymentReference: expect.any(String) }),
+    ]) });
+    const rows = (status as { items: Array<{ paymentReference: string }> }).items;
+    expect(rows).toHaveLength(2);
+    expect(new Set(rows.map(item => item.paymentReference)).size).toBe(2);
+    expect(await restarted.client.getExecutionStatus({ merchantReference: "AC-44" }, "fresh-session", OWNER_SCOPE))
+      .toMatchObject({ items: [{ paymentReference: original, merchantReference: "AC-44" }] });
+    expect(await restarted.client.getExecutionStatus({ merchantReference: "AC-44" }, "fresh-session",
+      { ...OWNER_SCOPE, workspaceKey: "elsewhere" })).toMatchObject({ items: [] });
+  });
+
+  it("AC-45: recover the accepted collection when the reply was lost, without a second write", async () => {
+    const { host, lost } = await openReviewHost(undefined, true);
+    const { continuation } = await requestByBooking(host, "AC-45");
+    expect(lost()).toBe(true);
+    const before = await host.client.getExecutionStatus({}, SESSION, OWNER_SCOPE);
+    expect(before).toMatchObject({ items: [{ status: "unknown_do_not_resubmit" }] });
+    await submit(host, continuation);
+    host.installation.runtime.dispose();
+    const { host: restarted } = await openReviewHost(host);
+    const recovered = await restarted.client.getExecutionStatus({}, "fresh-session", OWNER_SCOPE);
+    expect(payer(restarted, "list").counts.writes).toBe(1);
+    expect(payer(restarted, "list").payments.length).toBe(1);
+    expect(payer(restarted, "list").counts.recoveries).toBe(1);
+    expect(recovered).toMatchObject({ items: [{ status: "pending_at_provider", paymentReference: firstCollection(host) }] });
+    const ref = firstCollection(restarted);
+    restarted.installation.runtime.dispose();
+    payer(restarted, "pay", ref, "300.00");
+    const { host: paid } = await openReviewHost(restarted);
+    expect(await paid.client.getExecutionStatus({ merchantReference: "AC-45" }, "paid-session", OWNER_SCOPE))
+      .toMatchObject({ items: [{ status: "settled", paymentReference: ref }] });
+    expect(payer(paid, "list").counts).toMatchObject({ writes: 1, settlements: 1 });
+  });
+
+  it("AC-45: while paused a restart cannot ask the provider to recover a lost reply", async () => {
+    const { host } = await openReviewHost(undefined, true);
+    await requestByBooking(host, "AC-45");
+    host.installation.runtime.durableState.installedReleases.pause(PROVIDER);
+    const previous = payer(host, "list").counts;
+    host.installation.runtime.dispose();
+    const { host: paused } = await openReviewHost(host);
+    expect(payer(paused, "list").counts).toEqual(previous);
+    expect(await paused.client.getExecutionStatus({ merchantReference: "AC-45" }, "paused-session", OWNER_SCOPE))
+      .toMatchObject({ items: [{ status: "unknown_do_not_resubmit", paymentReference: null }] });
+    paused.installation.runtime.durableState.installedReleases.resume(PROVIDER);
+    paused.installation.runtime.dispose();
+    const { host: resumed } = await openReviewHost(paused);
+    expect(await resumed.client.getExecutionStatus({ merchantReference: "AC-45" }, "resumed-session", OWNER_SCOPE))
+      .toMatchObject({ items: [{ status: "pending_at_provider", paymentReference: firstCollection(resumed) }] });
+    expect(payer(resumed, "list").counts).toMatchObject({ writes: 1, recoveries: 1 });
+  });
+
   it("AC-44 A: a connected merchant gets a decision using the production account resolver", async () => {
     const host = await freshHost();
     install(host);
@@ -764,7 +952,7 @@ describe("PaySwap P8.3 — a write through an installed release, on the real des
     expect(host.examplePay.writeCalls).toHaveLength(0);
   });
 
-  it("W5: nothing lives only in memory — after a restart, \"Did AC-44 get paid?\" is answered from the merchant's reference alone, and nothing is written again", async () => {
+  it("W5: lookup alone leaves the status pending until reconciliation", async () => {
     const host = await freshHost();
     install(host);
     await connectAccount(host);
@@ -783,8 +971,7 @@ describe("PaySwap P8.3 — a write through an installed release, on the real des
       true,
     );
 
-    // The merchant's reference alone — the intent of "Request GHS 300 for booking AC-44". No
-    // provider id and no payment reference is supplied or remembered; the host names both.
+    // This older case uses the internal ID and a replayed test journal. AC-44 E-G cover booking labels.
     const status = await restarted.client.getExecutionStatus({ intentId: INTENT_ID }, SESSION, OWNER_SCOPE);
     expect(status).toMatchObject({
       kind: "execution_status",
