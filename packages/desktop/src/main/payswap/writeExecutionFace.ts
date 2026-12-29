@@ -53,7 +53,6 @@ import {
 
   evaluatePayswapOperationCapability,
   isPayswapProposalContinuationRequest,
-  parsePayswapProviderId,
   payswapLegIdempotencyKey,
   payswapTupleDigest,
   planPayswapWrite,
@@ -62,6 +61,7 @@ import type { PayswapOperationId } from "@zcode/shared/payswap";
 import { waitForCheckoutCard } from "./waitForCheckoutCard.js";
 import { resolveTransactionForReversal } from "./transactionBinding.js";
 import {
+  continuationProviderOf,
   intentBindingOf,
   matchesCheckoutApproval,
   resolveProposalContinuation,
@@ -80,7 +80,6 @@ import {
 } from "./writeFaceOutcomeHelpers.js";
 import {
   createPayswapExecutionAuthority,
-  createPayswapProviderLegPort,
   createPayswapProviderReadBackPort,
   planDigestOf,
   verifyPayswapDecisionBinding,
@@ -91,6 +90,8 @@ import {
   type PayswapExecutionEvidenceInput,
   type PayswapIntentRuntime,
 } from "@zcode/services/node";
+// P8.3：已安装 release 的写半（注册环 / 许可先于规划 / 腿端口的 running reader）—— 法则全文住切片。
+import { createWriteLegPort, installedApprovalRefusal, installedWriteRefusal, resolveWriteAdapters, type PayswapInstalledWriteFaceDependencies } from "./writeExecutionInstalled.js";
 
 /** 宿主权威的连接事实（环境/能力记录 —— 永不从请求采纳）。 */
 export interface PayswapWriteConnectionFacts {
@@ -173,6 +174,8 @@ export function createPayswapProviderWriteFace(deps: {
   readonly intentRuntime: PayswapIntentRuntime | null;
   readonly durableState: () => PayswapDurableStateProduction;
   readonly windowChannel?: PayswapWindowChannel;
+  /** P8.3：已安装 adapter 的写路径（可选；运行时有目录时装配）。法则住 writeExecutionInstalled.ts。 */
+  readonly installedWrites?: PayswapInstalledWriteFaceDependencies["installedWrites"];
 }): PayswapProviderWriteFace {
   const now = deps.writeExecution.now ?? (() => new Date().toISOString());
 
@@ -281,17 +284,14 @@ export function createPayswapProviderWriteFace(deps: {
       : incoming;
     const decisionLeg =
       route.legs.find((candidate) => candidate.legId === intentBinding.legId) ?? null;
-    // J-MVP-1 / 契约 6.0.0：续接路径的 provider 必须是内置 PSP（tuple 的 wire provider 是宽
-    // 字符串 —— 授权面只对已注册 PSP 发卡）。命名空间 id（用户添加的 provider）在当前已签名
-    // release policy 解析到已批准 release 之前同样按未知 provider typed 拒绝，绝不流入绑定面。
-    const continuationTupleLeg = continuationResolved?.tuple.route.legs[0] ?? null;
-    const continuationIdentity =
-      continuationTupleLeg !== null ? parsePayswapProviderId(continuationTupleLeg.provider) : null;
-    const continuationProvider = continuationIdentity?.kind === "core" ? continuationIdentity.providerId : null;
+    // J-MVP-1 / 契约 6.0.0：续接路径的 provider 来自 tuple —— 内置 PSP，或点名了 release 的
+    // 命名空间 provider（P8.3）。点名了用户添加的 provider 却无 release = 未知 provider，不流入
+    // 绑定面；点名的 release 是否仍是现行那个，绑定之后问记录（installedApprovalRefusal）。
+    const continuationProvider = continuationResolved === null ? null : continuationProviderOf(continuationResolved.tuple);
     if (continuationResolved !== null && continuationProvider === null) {
       return refusal(
         "continuation_provider_unknown",
-        "the referenced proposal's provider is not a built-in PSP or an installed, approved provider",
+        "the referenced proposal's provider is not a built-in PSP or names no reviewed release",
       );
     }
     const continuationOperation =
@@ -400,6 +400,10 @@ export function createPayswapProviderWriteFace(deps: {
     }
     const payer = leg.payer;
 
+    // ---- (b2) P8.3：批准仍点名记录此刻的 release 与安装（全量请求与续接同问；法则住切片）----
+    const stale = installedApprovalRefusal(deps, grant.tuple, payer.providerId);
+    if (stale !== null) return refusal(stale.code, stale.message);
+
     // ---- (c) host 上下文（全部 host 权威 —— 环境由连接记录派生，请求无权选择）----
     const connectionFacts = await deps.writeExecution.resolveConnectionFacts(payer.connectionId);
     if (connectionFacts === null) {
@@ -447,6 +451,9 @@ export function createPayswapProviderWriteFace(deps: {
     });
     const hostContext = assembled.hostContext;
     const transaction = assembled.transaction;
+    // ---- (c2) P8.3：命名空间 provider —— 账户许可先于规划（法则住切片；许可不是授权）----
+    const notPermitted = await installedWriteRefusal(deps, request, payer.connectionId);
+    if (notPermitted !== null) return refusal(notPermitted.code, notPermitted.message);
     // ---- (d) 规划（纯函数 —— 全部门在此复核）----
     const plan = planPayswapWrite({
       request,
@@ -457,7 +464,7 @@ export function createPayswapProviderWriteFace(deps: {
           input.intent.legId,
         ),
       computeDisclosureDigest: () => payswapTupleDigest(grant.tuple),
-      adapters: deps.writeExecution.resolveAdapterRegistry(),
+      adapters: resolveWriteAdapters(deps, () => deps.writeExecution.resolveAdapterRegistry()),
     });
     if (plan.kind === "refused") {
       // 审批臂（TL 设计 4(k)）：无已批准 proposal = approval_required（永不执行）；
@@ -641,8 +648,8 @@ export function createPayswapProviderWriteFace(deps: {
       }
       durableState.plannedOperations.put(submission);
 
-      // ---- (h)+(i) saga（P7 协调执行引擎 —— 唯一执行路径）----
-      const adapter = deps.writeExecution.resolveAdapterRegistry().resolve(request.provider);
+      // ---- (h)+(i) saga（P7 协调执行引擎 —— 唯一执行路径）。注册表此处再建一次（注册环每次现问）----
+      const adapter = resolveWriteAdapters(deps, () => deps.writeExecution.resolveAdapterRegistry()).resolve(request.provider);
       if (adapter === null) {
         return refusal("adapter_missing", "no provider adapter is registered for this provider");
       }
@@ -683,14 +690,8 @@ export function createPayswapProviderWriteFace(deps: {
       const saga = durableState.createExecutionSaga({
         authority,
         ledger: deps.writeExecution.grantLedger(),
-        port: createPayswapProviderLegPort({
-          adapter,
-          plans: durableState.plannedOperations,
-          // §2A：派发事实先入册（腿端口法则），动作投递在其后 —— 投递故障不追改结局。
-          ...(deps.writeExecution.deliverCustomerAction === undefined
-            ? {}
-            : { deliverCustomerAction: deps.writeExecution.deliverCustomerAction }),
-        }),
+        // 腿端口携 running reader（P8.3；§2A 顺序法则不变）—— 法则住切片。
+        port: createWriteLegPort(deps, adapter, deps.writeExecution.deliverCustomerAction),
       });
       // stage 5「逐腿重导绿」：裁决取决策记录自带的同批 settlementVerdict；收窄失败 =
       // 不带裁决 → 引擎自答 typed execution_leg_ineligible / verdict_missing（fail-closed）。
@@ -709,7 +710,7 @@ export function createPayswapProviderWriteFace(deps: {
       // ---- (j) 权威读回对账（verdict 之后；纯读侧 + 追加）----
       const reconciled = await durableState.reconcileExecution({
         readBack: createPayswapProviderReadBackPort({
-          adapters: deps.writeExecution.resolveAdapterRegistry(),
+          adapters: resolveWriteAdapters(deps, () => deps.writeExecution.resolveAdapterRegistry()),
           plans: durableState.plannedOperations,
           evidence: durableState.evidence,
         }),

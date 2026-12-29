@@ -24,6 +24,7 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import { payswapCheckoutTermsSchema } from "./checkout-terms.js";
 import { canonicalJsonStringify } from "./canonical-json.js";
+import { parsePayswapExtensionReleaseRef } from "./provider-identity.js";
 
 /** 精确十进制（无符号、无指数；minor unit 语义由 provider 适配层换算）。 */
 const exactDecimalSchema = z.string().regex(/^\d+(\.\d+)?$/);
@@ -67,6 +68,24 @@ const fxSchema = z
   })
   .strict();
 
+/**
+ * P8.3 · A write through an installed release is approved under one release, named
+ * here as the plan names it: the four fields of `PayswapExtensionReleaseRef`, in the
+ * shape the release-ref parser accepts. Law: CONTRACT "The release a write is
+ * approved under" — "The approval names both, before the card is shown".
+ */
+const installedReleaseSchema = z
+  .object({
+    providerId: z.string().min(1),
+    version: z.string().min(1),
+    definitionDigest: z.string().regex(/^[0-9a-f]{64}$/),
+    policyRevision: z.number().int().positive().safe(),
+  })
+  .strict()
+  .refine((ref) => parsePayswapExtensionReleaseRef(ref) !== null, {
+    message: "not an installed release reference",
+  });
+
 /** §1.3 完整绑定元组（strict —— 未知键拒绝；无任何自报 display 位）。 */
 export const payswapAuthorizationTupleSchema = z
   .object({
@@ -91,6 +110,16 @@ export const payswapAuthorizationTupleSchema = z
       })
       .strict()
       .optional(),
+    /**
+     * P8.3 (decided 29 December 2026): the release and the installation this approval
+     * was reviewed under — present only for a route leg's namespaced provider, derived
+     * by the authorization face from the installed release record before the card is
+     * shown, and never from the wire. Additive optional, like `checkout`: a built-in's
+     * tuple has neither key, and a tuple already written keeps its bytes and digest.
+     */
+    release: installedReleaseSchema.optional(),
+    /** The installation: the record's `consentBarrier` at review; absent = never removed or revoked. */
+    consentBarrier: z.number().int().positive().safe().optional(),
     /** 墙钟过期（epoch ms）—— 过期的 grant 拒绝（N12）。 */
     expiresAt: z.number().int().positive(),
   })
@@ -119,6 +148,8 @@ const TUPLE_BINDING_FIELDS = [
   "fees",
   "checkout",
   "fx",
+  "release",
+  "consentBarrier",
   "expiresAt",
 ] as const satisfies readonly (keyof PayswapAuthorizationTuple)[];
 

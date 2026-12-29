@@ -154,12 +154,28 @@ account's permissions again is not a payment approval: a plan approved before a
 removal stays refused, and the merchant approves afresh. The contract version
 does not move for this field either.
 
+**The approval names both, before the card is shown** (decided 29 December
+2026). A plan takes its release from the adapter as it is at planning, so an
+approval given under one release would otherwise approve a plan under another —
+new bytes after an update, or a new installation after a removal — which the
+merchant never saw. The authorization tuple of a write through an installed
+release therefore carries the same two fields: `release` and `consentBarrier`,
+the record's answer at the moment the card is issued. Both are optional for the
+reason `checkout` is: a built-in provider's tuple has neither key, and a tuple
+already written keeps its bytes and its digest. Being inside the tuple, they are
+inside its digest, the grant and the card. The authorization face derives them
+from the record — after the account's permission, before `issueProposal` — and
+nothing a caller sends supplies them. Where the grant is used, both write routes
+compare them with the record again; those laws are in the desktop contract.
+
 **Checked again where it matters.** The plan is checked at the store and at
 dispatch, in services; the laws are in that module's contract. This section
 decides the field and its one source. How an installed release becomes the
 adapter that carries it is decided there too, under the rule for a compiled write
-above. **Not decided here:** how the account's permission for a write is asked
-before a plan is approved.
+above. How the account's permission for a write is asked before a plan is
+approved is decided there too, under the registration loop: the host asks the
+assembled adapter's `askPermission` first, and a refusal is the outcome with
+nothing planned.
 
 PaySwap broker 协议的**唯一共享实现**（w2-01 §6.4(5)）：canonical JSON（RFC 8785）、签名
 响应信封（Ed25519, RFC 8032）、请求行摘要（SHA-256, FIPS 180-4）、五键凭据组、per-boot

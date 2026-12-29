@@ -448,6 +448,41 @@ export {
   type PayswapInstalledServiceAccounts,
   type PayswapInstalledServiceVerification,
 } from "./accounts/installedAdapterAccounts.js";
+// P8.3：经已安装 release 的写 —— adapter（每次调用重新解析与编译）、注册环（写面每次构建
+// 注册表时在其上跑，安装与移除决定哪个 adapter 运行）与「release 此刻仍在运行」的宿主答案
+// （腿端口的 isReleaseRunning 生产装配半）。法则见 services CONTRACT「A write through an
+// installed release」。
+export {
+  PAYSWAP_INSTALLED_WRITE_FAILURE_CODES,
+  createPayswapInstalledWriteAdapter,
+  type PayswapInstalledWriteAdapterDependencies,
+  type PayswapInstalledWriteAssembly,
+  type PayswapInstalledWriteFailureCode,
+  type PayswapInstalledWritePermission,
+  type PayswapProfileWriteAnswer,
+  type PayswapProfileWriteRequest,
+  type PayswapProfileWriteTransport,
+  type PayswapUnservedWrite,
+} from "./installedWriteAdapter.js";
+export {
+  askPayswapInstalledWritePermission,
+  readPayswapInstalledApprovalBinding,
+  registerPayswapInstalledWriteAdapters,
+  type PayswapInstalledApprovalBinding,
+  type PayswapInstalledWritePath,
+  type PayswapRegisteredInstalledWrite,
+} from "./installedWriteRegistration.js";
+// P8.3：已安装 adapter 账户的写能力证据 —— 五项事实各自现问（连接 test 且 connected、
+// release 现行且编译、provider 再确认账户与其支持的币种 / 国家 / 限额、写在宿主可服务、
+// 账户许可），只产证据不产记录；记录经与内置 provider 同一个纯推导。法则见 services
+// CONTRACT「The capability record of an installed adapter's account」。
+export {
+  payswapInstalledWriteLimitMinor,
+  readPayswapInstalledAccountWriteEvidence,
+  type PayswapInstalledAccountWriteEvidence,
+  type PayswapInstalledEligibilityPath,
+} from "./installedEligibility.js";
+export { createPayswapReleaseRunningReader } from "./installedReleaseRunning.js";
 export { PAYSWAP_DURABLE_STATE_TABLES } from "./durableStateSchema.js";
 // PaySwap P8 wave G（shared CONTRACT「P8 wave G」）：recipient/beneficiary registry
 // 持久化面 —— 声明修订 / 独立验证证据 / 撤销墓碑（三表 INSERT-only）；声明与验证

@@ -23,7 +23,10 @@ import type { PayswapWindowChannel } from "./paymentWindows.js";
 
 import {
   PAYSWAP_LOCAL_DESKTOP_PRINCIPAL_ID,
+  PAYSWAP_WRITE_OPERATIONS,
+  parsePayswapProviderId,
   payswapLegIdempotencyKey,
+  type PayswapOperationId,
 } from "@zcode/shared/payswap";
 import type {
   PayswapAuthorizationTuple,
@@ -31,7 +34,12 @@ import type {
   PayswapDesktopProposalIssueVerdict,
 } from "@zcode/shared/payswap";
 import { narrowPayswapSettlementVerdict } from "./writeFaceOutcomeHelpers.js";
-import type { PayswapIntentRuntime } from "@zcode/services/node";
+import {
+  askPayswapInstalledWritePermission,
+  readPayswapInstalledApprovalBinding,
+  type PayswapInstalledWritePath,
+  type PayswapIntentRuntime,
+} from "@zcode/services/node";
 
 export interface PayswapRequestAuthorizationContext {
   readonly sessionId: string;
@@ -77,6 +85,11 @@ export interface PayswapRequestAuthorizationFaceDependencies {
     | null;
   /** tuple 过期上界（缺省 1h —— 与批准流proposal 语义一致）。 */
   readonly tupleTtlMs?: number;
+  /**
+   * P8.3：已安装 adapter 的写路径（可选；现行运行时有目录时装配）。在位时，发卡前对
+   * 命名空间 provider 先问账户许可 —— 未许可不发卡。缺席 = 行为与此前一字不变。
+   */
+  readonly installedWrites?: PayswapInstalledWritePath;
   /**
    * J-FIX-20（handoff 2026-12-17 §2）：受信卡目标解析 —— 发卡半的 webContentsId 由
    * 宿主按 workspace/session 解析（桌面启动供给的受信窗口面；两窗口/重开窗口后由
@@ -193,6 +206,49 @@ export function createPayswapRequestAuthorizationFace(
         refusal: { code: "checkout_terms_unverified", message: "Cannot verify the Stripe test merchant or PaySwap fee." },
       };
     }
+    // ---- P8.3：已安装 adapter 的账户许可先于发卡 ----
+    // 命名空间 provider：release 现行且服务该 write、账户许可了该 write 与其 lookup ——
+    // 任一否 = typed 拒绝，不发卡（商户不会被要求批准一笔账户未许可的操作）。零 provider
+    // 触达。许可不是授权：发卡之后仍过写面的规划门 / grant / 批准。
+    // 任何非内置 provider（命名空间 id，或根本解析不出的 id —— 同样 fail-closed）都先问许可。
+    const installedLeg = parsePayswapProviderId(leg.payer.providerId)?.kind !== "core";
+    if (installedLeg && deps.installedWrites !== undefined) {
+      // 决策腿的操作是宽字符串：只有可执行写操作才去问许可，其余诚实按未服务拒绝。
+      const operation = (PAYSWAP_WRITE_OPERATIONS as readonly string[]).includes(leg.providerOperation)
+        ? (leg.providerOperation as PayswapOperationId)
+        : null;
+      const permission =
+        operation === null
+          ? ({ kind: "refused", code: "operation_not_served", message: `the decision leg's operation '${leg.providerOperation}' is not a write this release serves` } as const)
+          : await askPayswapInstalledWritePermission(
+              deps.installedWrites,
+              leg.payer.providerId,
+              operation,
+              leg.payer.connectionId,
+              leg.amount,
+            );
+      if (permission.kind === "refused") {
+        return { kind: "refused", refusal: { code: permission.code, message: permission.message } };
+      }
+    }
+    // ---- P8.3：批准点名它被审阅时的 release 与安装，先于卡被展示（shared CONTRACT
+    // 「The approval names both, before the card is shown」）。命名空间 provider 的 tuple
+    // 携记录此刻的 release 与 barrier；两者都在 tuple digest 里 —— 因而在 grant 与卡里。
+    // release 在许可与发卡之间停了、或宿主未装配写路径 = 不发卡（无法点名的批准不出卡）。
+    const binding = installedLeg
+      ? deps.installedWrites === undefined
+        ? null
+        : readPayswapInstalledApprovalBinding(deps.installedWrites, leg.payer.providerId)
+      : undefined;
+    if (installedLeg && binding === null) {
+      return {
+        kind: "refused",
+        refusal: {
+          code: "release_not_running",
+          message: `'${leg.payer.providerId}' is not running; no card can name the release it was reviewed under`,
+        },
+      };
+    }
     const nowMs = Date.now();
     const operationKey = payswapLegIdempotencyKey(
       { intentId: obligation.intentId, intentRevision: obligation.intentRevision },
@@ -228,6 +284,7 @@ export function createPayswapRequestAuthorizationFace(
         intentRevision: obligation.intentRevision,
         factsDigest: obligation.factsDigest,
       },
+      ...(binding === null || binding === undefined ? {} : binding),
       expiresAt: nowMs + (deps.tupleTtlMs ?? 3_600_000),
     };
     // ---- 受信卡目标（J-FIX-20 §2：webContentsId 由宿主解析 —— 固定 id 永不回到本面）----

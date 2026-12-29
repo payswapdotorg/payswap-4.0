@@ -105,6 +105,7 @@ import {
   type PayswapDurableStateProduction,
   type PayswapInstalledServiceAccounts,
   type PayswapProfileReadTransport,
+  type PayswapProfileWriteTransport,
   type PayswapProtocolRuntime,
   type PayswapRouteFxConversionEvidence,
   getZCodeDataRootDir,
@@ -283,6 +284,11 @@ export interface PayswapDesktopInstalledAdapters {
   readonly services?: readonly PayswapInstalledServiceAccounts[];
   /** One per service and profile this host can serve. The distributable build registers none simulated. */
   readonly transports?: readonly PayswapProfileReadTransport[];
+  /**
+   * One per service and write profile this host can serve. Absent registers no write adapter
+   * for any installed release; the distributable build supplies none.
+   */
+  readonly writeTransports?: readonly PayswapProfileWriteTransport[];
 }
 
 export interface PayswapDesktopAccountRuntime {
@@ -433,6 +439,7 @@ export function createPayswapDesktopAccountRuntime(
                   services: options.installedAdapters.services ?? [],
                   consents: getDurableState().adapterConsents,
                   transports: options.installedAdapters.transports ?? [],
+                  writeTransports: options.installedAdapters.writeTransports ?? [],
                 },
               }),
         }),
@@ -593,39 +600,59 @@ export function createPayswapDesktopAccountRuntime(
         ...(options.writeExecution === undefined
           ? {}
           : {
-              submitProviderWrite: (request, context) =>
-                createPayswapProviderWriteFace({
+              // P8.3：写面携现行运行时的已安装 adapter 写路径（法则 10 的写半；无目录 =
+              // null = 不装配）。属主门在 ensureRuntime 之前（与查支付 face 同序）。
+              submitProviderWrite: async (request, context) => {
+                if (context.resolvedScope.principalId !== PAYSWAP_LOCAL_DESKTOP_PRINCIPAL_ID) {
+                  throw new Error(
+                    "payswap provider write: the resolved principal does not own the desktop connection store",
+                  );
+                }
+                const { installedAdapterWrites } = await ensureRuntime();
+                return createPayswapProviderWriteFace({
                   writeExecution: options.writeExecution!,
                   ...(owner ? { windowChannel: owner } : {}),
                   intentRuntime,
                   durableState: () => getDurableState(),
+                  ...(installedAdapterWrites === null ? {} : { installedWrites: installedAdapterWrites }),
                 })(request, {
                   sessionId: context.sessionId,
                   principalId: context.resolvedScope.principalId,
                   workspaceKey: context.resolvedScope.workspaceKey,
-                }).finally(() => owner?.refresh()),
+                }).finally(() => owner?.refresh());
+              },
               // J-FIX-19（handoff 2026-12-16 §1）：request_authorization face —— host
               // 派生 direct 决策并经既有 approval host 发卡（D12.6 生产发卡路径）；face
               // 内属主门先于一切（与写 face 同门）。缺席 = 诚实 reader_error（配置事实）。
               ...(options.requestAuthorizationIssuer === undefined
                 ? {}
                 : {
-                    requestAuthorization: (
+                    // P8.3：发卡面携现行运行时的已安装 adapter 写路径（发卡前对命名空间
+                    // provider 先问账户许可）。属主门在 ensureRuntime 之前（与写面同序）。
+                    requestAuthorization: async (
                       intentId: string,
                       context: { sessionId: string; resolvedScope: PayswapResolvedIntentScope },
-                    ) =>
-                      createPayswapRequestAuthorizationFace({
+                    ) => {
+                      if (context.resolvedScope.principalId !== PAYSWAP_LOCAL_DESKTOP_PRINCIPAL_ID) {
+                        throw new Error(
+                          "payswap request authorization: the resolved principal does not own the desktop workspace",
+                        );
+                      }
+                      const { installedAdapterWrites } = await ensureRuntime();
+                      return createPayswapRequestAuthorizationFace({
                         intentRuntime: intentRuntime!,
                         issueProposal: options.requestAuthorizationIssuer!.issueProposal,
                         resolveConnectionFacts:
                           options.writeExecution?.resolveConnectionFacts ?? null,
                         resolveCardTarget: owner?.resolve ?? options.resolveCardTarget ?? null,
                         ...(owner ? { windowChannel: owner } : {}),
+                        ...(installedAdapterWrites === null ? {} : { installedWrites: installedAdapterWrites }),
                       })(intentId, {
                         sessionId: context.sessionId,
                         principalId: context.resolvedScope.principalId,
                         workspaceKey: context.resolvedScope.workspaceKey,
-                      }),
+                      });
+                    },
                   }),
             }),
         // J-FIX-20：get_execution_status face —— durable 证据史/规划表的执行状态投影
@@ -659,11 +686,25 @@ export function createPayswapDesktopAccountRuntime(
             }
             owned.push(record);
           }
+          // P8.3：provider 返回的标识 —— 该操作最近一条携 providerRef 的 leg-outcome /
+          // read-back（证据的，不是商户的引用；两者分开保存，互不推导）。
+          const providerReferences = new Map<string, string>();
+          for (const record of records) {
+            if (
+              (record.kind === "leg-outcome" || record.kind === "read-back") &&
+              typeof record.providerRef === "string" && record.providerRef.length > 0
+            ) {
+              providerReferences.set(record.idempotencyKey, record.providerRef);
+            }
+          }
           const items: Array<{
             idempotencyKey: string;
             operationId: string;
             legId: string;
             status: string;
+            intentId: string | null;
+            provider: string | null;
+            paymentReference: string | null;
           }> = [];
           for (const record of owned) {
             if (items.length >= 64) break;
@@ -678,6 +719,9 @@ export function createPayswapDesktopAccountRuntime(
               operationId: record.operationId,
               legId: record.legId,
               status: outcomes.get(record.idempotencyKey)?.status ?? "submitted",
+              intentId: planIntentId,
+              provider: plan?.provider ?? null,
+              paymentReference: providerReferences.get(record.idempotencyKey) ?? null,
             });
           }
           return { kind: "execution_status" as const, items };

@@ -132,8 +132,8 @@ release that is no longer running, and each is stopped here. A removal
 followed by the same package is the one an update cannot catch: the release is
 running and the installation is not.
 
-**Not decided here:** how the desktop host hands the reader to a leg port for
-an installed adapter; the account's permission for a write.
+**Not decided here:** the account's permission for a write — decided below, under
+the registration loop.
 
 ## P8.3 · A write through an installed release
 
@@ -207,11 +207,100 @@ its code in the note, and never a status: a paused release, an account that
 withdrew its permission and a transport that did not answer all leave the leg
 open; none says the payment failed.
 
-**Not decided here:** handing the reader and this adapter to a leg port in the
-desktop host; the registration loop that keeps the registry in step with the
-active set; the account's permission for a write asked before a plan is
-approved; the payer contact of a hosted collection; a real transport for
-`hosted-collection-v1`.
+**The registration loop, and the permission before planning** (decided 29
+December 2026). Three questions were left open above: how the desktop host hands
+the running reader to a leg port, what keeps the registry in step with the active
+set, and how the account's permission for a write is asked before a plan is
+approved. They are answered in the desktop write face, by one function and one
+question asked twice.
+
+*The loop.* `registerPayswapInstalledWriteAdapters` in
+`installedWriteRegistration.ts` runs each time the write face builds its registry
+— at planning, again at dispatch and again before a read back — over the host's
+installed write path: the record's `activeReleases`, the catalogue's bindings, the
+write transports, the account half and the reader's lookup. For every active
+release it asks `createPayswapInstalledWriteAdapter` and registers what answers
+`adapter`; what answers `none` or `not-running` registers nothing. So installation
+and removal decide which adapter runs at the next question, exactly as they do for
+a read: nothing is subscribed, cached or kept between calls, and a release paused,
+updated, revoked or removed between two builds is absent from the second. The
+host binds `resolveAccount` to its own plan store, as a built-in's adapter is
+bound. A host that supplies no write transports registers none, so the
+distributable build, which supplies none, registers none.
+
+*The reader handed to the port.* The write face builds every leg port with
+`createPayswapReleaseRunningReader(durableState.installedReleases)`. A host that
+assembles no answer has refused; the production host assembles it always, and the
+built-in providers are never asked.
+
+*The permission before planning.* `askPermission(operation, connectionId)` on the
+assembled adapter is the same three decisions `submit` asks — the release running
+and serving the write, the account connected and in test mode, the account having
+permitted the write and the lookup — asked by the same code, before anything is
+planned. The write face asks it first, for a namespaced provider, and a refusal is
+the outcome: `release_not_running`, `operation_not_served`, `account_not_connected`,
+`account_ambiguous`, `account_mode_mismatch`, `account_not_consented` or
+`transport_unavailable`, each with zero provider calls and nothing planned. A
+paused release therefore answers `release_not_running` where an empty registry
+would have said `adapter_missing`. The permission is asked twice, before planning
+and again before sending; the second ask is not redundant, because the account may
+withdraw its permission between them. Eligibility is not authorization: a
+permitted write still passes the planning gate, the grant and the approval. The
+host asks it through `askPayswapInstalledWritePermission`, which resolves the one
+provider's release again and, given the amount, also answers the limit (below).
+
+**The capability record of an installed adapter's account** (decided 29 December
+2026, product owner). The intent compiler, the direct decision and the connection
+facts each need a sender capability record before the write face is reached. For a
+built-in the production resolver derives it from the account's overview read and
+the provider's write-capability evidence. An installed adapter's account has no
+overview read and keeps no secret, so neither half answered, and a request for a
+namespaced provider stopped at compilation with `intent_sender_evidence_unavailable`.
+
+For a namespaced provider's connection the runtime answers `writeCapabilityEvidence`
+from the installed write path alone, through `readPayswapInstalledAccountWriteEvidence`
+in `installedEligibility.ts`. Every fact is the host's or the provider's, and none is
+a declaration:
+
+- the connection is connected and in test mode — a sandbox release runs against a
+  test account only;
+- the release is running and compiles against the catalogue;
+- **the provider is asked again.** The service's `verify` must answer `verified` with
+  the account's id and what it confirms the account supports: its currencies
+  (ISO 4217), its country, and a limit in minor units. The identity is the one the
+  provider names, never a guess, and a manifest, a definition or a merchant prompt
+  can supply none of this. A service that confirms no currency confirms no write;
+- the write is served on this host — compiled and with a transport;
+- the account has permitted that operation for this exact release and installation.
+
+Each served write is one evidence entry: `enabled` only where the account permitted
+it, otherwise `restricted` with that reason. Its currencies are what the provider
+confirmed intersected with the host's verified ISO-4217 table. The credential class
+is `unknown`: an installed adapter has no credential, and its operation-level
+authority is the account's own decision, carried per entry. The resolver then derives
+the record with the same pure derivation a built-in's record passes through; no
+vocabulary grows. Anything missing, changed or refused at any step — the account
+gone, the release updated or paused, the provider silent or refusing, no currency
+confirmed — leaves no evidence, hence no record, hence no card and no write.
+
+**Limits.** The smaller of the policy's `maxAmountMinor` and the limit the provider
+confirmed is asked before a card is issued and again before anything is planned —
+the permission question carries the amount and answers `amount_over_release_limit` —
+and the adapter asks a third time at dispatch. The record carries currencies and
+purpose because it can express them; the limit is a money question and is asked
+where the amount is known.
+
+**The binding an approval carries.** The same path answers what a card must name:
+`readPayswapInstalledApprovalBinding` in `installedWriteRegistration.ts` resolves
+the provider and answers the release the record holds and its barrier, or null
+when the release is not running. It is asked once, after the permission and
+before the card; it decides nothing and sends nothing. What the write routes do
+with it — refuse a grant that names another release, or the same release under
+another installation — is decided in the shared and desktop contracts, under
+"The release a write is approved under".
+
+**Not decided here:** the payer contact of a hosted collection; a real transport
+for `hosted-collection-v1`.
 
 PaySwap P2.2 的账户服务模块（deliverable 06 §2.2「PSP account & credential
 management」；deliverable 05 §5 认证面的 host-service 半）。法则（schema/模板/

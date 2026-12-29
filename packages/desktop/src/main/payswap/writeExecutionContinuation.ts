@@ -14,6 +14,7 @@ import type {
   PayswapOperationRequest,
   PayswapProposalContinuationRequest,
   PayswapProposalRecord,
+  PayswapProviderId,
   PayswapSubmitProviderWriteParams,
 } from "@zcode/shared/payswap";
 import {
@@ -32,8 +33,17 @@ export function matchesCheckoutApproval(
   currentFeeCeiling: string | undefined,
 ): boolean {
   const terms = tuple.checkout;
-  if (!terms) return !(request.provider === "stripe" && request.operation === "collections.create");
   const subject = request.subject;
+  // P8.3：an installed adapter's approval names its release; the request must be that
+  // provider's, for the approved account, in test mode, for the approved money.
+  if (tuple.release !== undefined) {
+    return request.provider === tuple.release.providerId &&
+      account.providerId === tuple.release.providerId && account.status === "connected" &&
+      account.mode === "test" && request.account.connectionId === tuple.source.connectionId &&
+      request.account.providerAccountId === tuple.source.accountId && subject.kind === "new_collection" &&
+      subject.money?.value === tuple.amount.value && subject.money.currency === tuple.amount.currency;
+  }
+  if (!terms) return !(request.provider === "stripe" && request.operation === "collections.create");
   return request.operation === "collections.create" && request.provider === terms.provider &&
     account.providerId === terms.provider && account.status === "connected" && account.mode === "test" &&
     request.environment === terms.environment && request.account.connectionId === tuple.source.connectionId &&
@@ -140,6 +150,23 @@ export function resolveProposalContinuation(input: {
 }
 
 /**
+ * The provider a proposal continuation may carry, from the tuple alone: a built-in PSP's
+ * id, or a namespaced id the tuple names a release for (P8.3 — the approval was bound to
+ * the reviewed release before the card was shown). A user-added provider the tuple names
+ * no release for is null: nothing reviewed stands behind it. Whether that release is the
+ * one running now is asked of the record afterwards (`installedApprovalRefusal`).
+ */
+export function continuationProviderOf(tuple: PayswapAuthorizationTuple): PayswapProviderId | null {
+  const tupleLeg = tuple.route.legs[0];
+  if (tupleLeg === undefined) return null;
+  const identity = parsePayswapProviderId(tupleLeg.provider);
+  if (identity === null) return null;
+  if (identity.kind === "core") return identity.providerId;
+  const release = tuple.release;
+  return release !== undefined && release.providerId === tupleLeg.provider ? identity.providerId : null;
+}
+
+/**
  * 阶段二（绑定/连接事实之后）：把续接的权威事实物化为全量请求 —— 与绑定裁决、
  * 规划门、saga 消费的形状逐字段同源（tuple/decision leg/grant），无一字段来自聊天侧。
  * 本 MVP 受理 `collections.create`（automatic 捕获 —— 托管 checkout 路径，J-FIX-13/16/17
@@ -182,19 +209,18 @@ export function buildContinuationRequest(input: {
       message: "the referenced proposal's authorization tuple carries no intent binding",
     };
   }
-  // provider 身份法则（契约 6.0.0）：tuple 腿的 wire provider 是宽字符串。只有内置三家
-  // 在此物化为请求的 provider；命名空间 id（用户添加的 provider）在当前已签名 release
-  // policy 解析到已批准 release 之前一律按未知 provider 拒绝 —— 绝不按前缀 / 名字猜 PSP。
-  const tupleIdentity = parsePayswapProviderId(tupleLeg.provider);
-  const provider = tupleIdentity?.kind === "core" ? tupleIdentity.providerId : null;
+  // provider 身份法则（契约 6.0.0）：tuple 腿的 wire provider 是宽字符串。内置三家与
+  // 点名了 release 的命名空间 provider（P8.3）在此物化为请求的 provider；点名了用户添加
+  // 的 provider 却无 release 的 tuple 一律按未知 provider 拒绝 —— 绝不按前缀 / 名字猜 PSP。
+  const provider = continuationProviderOf(continuation.tuple);
   if (provider === null) {
     return {
       kind: "refused",
       code: "continuation_provider_unknown",
       message:
-        tupleIdentity === null
+        parsePayswapProviderId(tupleLeg.provider) === null
           ? "the referenced proposal's provider is not a provider id"
-          : "the referenced proposal names a user-added provider that no approved release resolves yet",
+          : "the referenced proposal names a user-added provider but no release reviewed for it",
     };
   }
   const request: PayswapOperationRequest = {

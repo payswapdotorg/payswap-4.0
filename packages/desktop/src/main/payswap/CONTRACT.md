@@ -17,6 +17,49 @@ lookup face takes the owner gate first and the current runtime's reader
 second; a refusal from the reader is a typed value and never a reader error,
 and an unassembled path is an honest reader error.
 
+**The write half of the same path.** `adapterCatalogue.writeTransports` is the
+host's supply of one write transport per service and write profile it can serve;
+it is forwarded with the read transports into the runtime, which assembles the
+installed write path from the same record, catalogue, account half and lookup the
+read uses, and exposes it as `installedAdapterWrites` — null without a catalogue.
+The write face is built with that path when the runtime has one. Each time it
+builds its registry it runs `registerPayswapInstalledWriteAdapters` over the path,
+so the running releases' adapters sit beside the built-ins at planning, at dispatch
+and before a read back, and nothing is kept between builds. For a namespaced
+provider it asks the assembled adapter's `askPermission` before the planning gate,
+and a refusal is the outcome with zero provider calls and nothing planned. Every
+leg port it builds carries `createPayswapReleaseRunningReader` over the durable
+release record. The authorization face is built with the same path and asks the
+same permission before a card is issued for a namespaced provider, so a merchant is
+never asked to approve a write the account has not permitted. The shipped assembly
+supplies no catalogue and none of this is assembled; the law is in the services
+contract, under "The registration loop, and the permission before planning".
+
+**An approval names the release and the installation it was reviewed under.**
+The field is decided in the shared contract, under "The release a write is
+approved under". Once the permission is given, the authorization face asks the
+record — `readPayswapInstalledApprovalBinding` — and puts the release and the
+barrier it answers on the tuple before `issueProposal`. A release that stopped
+running between the two questions answers `release_not_running` and no card is
+issued. Nothing on the wire supplies either field.
+
+**Both write routes ask the record again before anything is assembled.**
+`installedApprovalRefusal` in `writeExecutionInstalled.ts` is asked of every
+bound grant whose payer is a namespaced provider — a full request and a proposal
+contination alike — right after the binding. A grant whose tuple names no release
+is not an approval of an installed write: `approval_not_bound`. A release that is
+not running: `release_not_running`. A release whose four fields differ from the
+record's: `approval_stale`, the case of an update. The same four fields under
+another barrier: `approval_stale` as well — the installation that was reviewed is
+not the one installed now. Each is a typed outcome with nothing planned and
+nothing sent. Then the permission is asked as before, and the planning gate takes
+the release from the adapter as before; the two must now agree with what the
+merchant approved. A proposal continuation admits a namespaced provider only
+when its tuple names a release for that provider, and the request it builds
+carries the provider as the tuple does. A grant that names a release must match
+the request's provider, account and amount, as the `checkout` terms do for
+Stripe; the Stripe arm is unchanged, and a built-in provider is never asked.
+
 Payment approvals use the originating window’s reader port. Main validates the current frame, principal, workspace, session and consent before issuing a card or dispatching an approved request. Customer-action notifications carry no checkout data. The renderer requests an owner-filtered snapshot and submits an action ID for open/copy. Main resolves the URL from durable state and validates it again. Open/copy additionally recheck the Session expiry inside main at click time (the renderer's disabled button is never the authority); an expired Session answers typed `customer_action_expired`. An explicit check request resolves the action ID through the same owner-filtered snapshot and runs the existing reconciliation scoped to that operation's idempotency key; concurrent checks converge on one in-flight read-back with zero provider writes. Full navigation cancels the old approvals and clears the session. A retained host can accept fresh requests when the trusted renderer syncs again. Window destruction detaches the channel. See [customer journey acceptance](../../../../../docs/payswap/p8/windows-payment-journeys.md#preview-2-regression-contract).
 
 PaySwap 桌面 main 进程 payswap 装配（ADR-12 D12.7 批准通道「the real IPC mapping,
@@ -240,6 +283,19 @@ P8 wave I-b-1（control surface 桥 op + desktop 生产接线，2026-12-07）：
 recipient 证据恒自 durable resolveRecipientRecord —— 进程内注册表自生产路径退役；execution
 /journey 快照经注入读取面，缺席 = 诚实空，永不伪造 authorized）；身份违规抛出 reader_error，
 权威裁决（门拒绝 / 输入无效）= typed 值原值上网；face 时钟 = 运行时时钟。
+
+**P8.3 (decided 29 December 2026) — an execution status item names what it answers.**
+`get_execution_status` is how "Did AC-44 get paid?" is answered after a restart, when
+nothing is held in memory. Each item is found by the merchant's reference — the intent
+id on the durable plan — and carries three more fields, each read from the host's
+records and none from the caller: `intentId`, the merchant's reference; `provider`, the
+provider the plan ran on; and `paymentReference`, the provider's returned identifier,
+taken from the latest `leg-outcome` or `read-back` record for that operation, or null
+before the provider has answered one. The two references are kept apart: the merchant's
+is the plan's and the provider's is the evidence's, and neither is derived from the
+other. A caller who wants the receipt's terms then asks `adapter_lookup` with exactly
+what the item named — no hard-coded provider and nothing remembered. The face stays
+read-only: it touches no provider.
 
 ### Windows checkout recovery · 2026-12-21
 

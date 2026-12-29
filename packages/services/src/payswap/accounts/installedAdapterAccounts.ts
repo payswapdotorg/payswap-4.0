@@ -43,9 +43,22 @@ import type { PayswapInstalledAdapterReaderDependencies } from "../installedAdap
 import type { PayswapInstalledReleaseStore, PayswapResolveResult } from "../installedReleaseStore.js";
 import type { PayswapConnectionRecordStore } from "./connectionRecordStore.js";
 
-/** How the provider confirms an account of this service. */
+/**
+ * How the provider confirms an account of this service. A verified answer names the account
+ * and may say what it confirms the account supports — its currencies (ISO 4217, upper case),
+ * its country (ISO 3166-1 alpha-2) and the most it may move in one write, in minor units. What
+ * the provider does not confirm, nothing else may supply: an installed adapter's write
+ * eligibility is derived from this answer, never from its definition (services CONTRACT, "The
+ * capability record of an installed adapter's account").
+ */
 export type PayswapInstalledServiceVerification =
-  | { readonly kind: "verified"; readonly providerAccountId: string }
+  | {
+      readonly kind: "verified";
+      readonly providerAccountId: string;
+      readonly currencies?: readonly string[];
+      readonly country?: string;
+      readonly maxAmountMinor?: string;
+    }
   | { readonly kind: "auth-failed" }
   | { readonly kind: "unavailable"; readonly detail: string };
 

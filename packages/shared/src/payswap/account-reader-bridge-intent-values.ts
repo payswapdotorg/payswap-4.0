@@ -132,6 +132,12 @@ export const payswapReaderBridgeRequestAuthorizationValueSchema = z.discriminate
 /**
  * J-FIX-19 —— get_execution_status 响应值法则（read-only 恰一）：durable 证据史 +
  * 规划表的执行状态投影（每腿一行 —— 幂等键/操作/腿/状态；零 provider 触达）。
+ *
+ * P8.3（2026-12-29 决定）：每行还点名它所回答的东西，全部读自宿主记录、无一来自调用方 ——
+ * `intentId`（商户的引用：规划表上的意图）、`provider`（规划所跑的 provider）、
+ * `paymentReference`（provider 返回的标识：该操作最近一条 leg-outcome / read-back 的
+ * `providerRef`；provider 尚未答过 = null）。两个引用分开保存：商户的是规划表的，
+ * provider 的是证据的，互不推导。重启后「AC-44 付了吗？」只凭商户的引用即可找到收据。
  */
 export const payswapReaderBridgeExecutionStatusValueSchema = z
   .object({
@@ -144,6 +150,9 @@ export const payswapReaderBridgeExecutionStatusValueSchema = z
             operationId: z.string().min(1),
             legId: z.string().min(1),
             status: z.string().min(1),
+            intentId: z.string().min(1).nullable(),
+            provider: z.string().min(1).nullable(),
+            paymentReference: z.string().min(1).nullable(),
           })
           .strict(),
       )
