@@ -686,11 +686,25 @@ export function createPayswapDesktopAccountRuntime(
             }
             owned.push(record);
           }
+          // P8.3：provider 返回的标识 —— 该操作最近一条携 providerRef 的 leg-outcome /
+          // read-back（证据的，不是商户的引用；两者分开保存，互不推导）。
+          const providerReferences = new Map<string, string>();
+          for (const record of records) {
+            if (
+              (record.kind === "leg-outcome" || record.kind === "read-back") &&
+              typeof record.providerRef === "string" && record.providerRef.length > 0
+            ) {
+              providerReferences.set(record.idempotencyKey, record.providerRef);
+            }
+          }
           const items: Array<{
             idempotencyKey: string;
             operationId: string;
             legId: string;
             status: string;
+            intentId: string | null;
+            provider: string | null;
+            paymentReference: string | null;
           }> = [];
           for (const record of owned) {
             if (items.length >= 64) break;
@@ -705,6 +719,9 @@ export function createPayswapDesktopAccountRuntime(
               operationId: record.operationId,
               legId: record.legId,
               status: outcomes.get(record.idempotencyKey)?.status ?? "submitted",
+              intentId: planIntentId,
+              provider: plan?.provider ?? null,
+              paymentReference: providerReferences.get(record.idempotencyKey) ?? null,
             });
           }
           return { kind: "execution_status" as const, items };

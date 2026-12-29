@@ -18,10 +18,18 @@
  * 3. **createWriteLegPort** —— 腿端口恒携 `createPayswapReleaseRunningReader`（durable
  *    release 记录的「此刻仍在运行」宿主答案，每次现问）。未装配 = 拒绝派发（fail-closed）；
  *    内置三家永不被问。§2A 顺序法则不变：派发事实先入册，动作投递在其后。
+ * 4. **installedApprovalRefusal** —— 批准点名它被审阅时的 release 与安装（shared CONTRACT
+ *    「The approval names both, before the card is shown」）。绑定验证一过、任何装配之前，
+ *    对命名空间 payer 的 grant tuple 现问记录（全量请求与 proposal 续接两条路同一段代码）：
+ *    tuple 不点名 release = `approval_not_bound`；release 不再运行 = `release_not_running`；
+ *    四个字段与记录不同（更新后）= `approval_stale`；同样的字节、不同的 barrier（移除后重装）
+ *    = 同样 `approval_stale`。任一 = typed 结局，零规划入册、零 provider 触达。内置三家
+ *    永不被问；其 Stripe 批准核对原样。
  */
 
 import {
   parsePayswapProviderId,
+  type PayswapAuthorizationTuple,
   type PayswapCustomerNextAction,
   type PayswapOperationId,
   type PayswapProviderAdapter,
@@ -68,19 +76,77 @@ export function resolveWriteAdapters(
  */
 export async function installedWriteRefusal(
   deps: PayswapInstalledWriteFaceDependencies,
-  request: { readonly provider: string; readonly operation: string },
+  request: { readonly provider: string; readonly operation: string; readonly subject?: unknown },
   connectionId: string,
 ): Promise<{ readonly code: string; readonly message: string } | null> {
   if (deps.installedWrites === undefined || parsePayswapProviderId(request.provider)?.kind === "core") {
     return null;
   }
+  // The amount is passed when the request carries one, so the limit is asked here too.
+  const subject = request.subject as { kind?: string; money?: { value: string; currency: string } } | undefined;
+  const money = subject?.kind === "new_collection" ? subject.money : undefined;
   const permission = await askPayswapInstalledWritePermission(
     deps.installedWrites,
     request.provider,
     request.operation as PayswapOperationId,
     connectionId,
+    money,
   );
   return permission.kind === "refused" ? { code: permission.code, message: permission.message } : null;
+}
+
+/**
+ * Whether the grant's approval still names the release and the installation the record
+ * holds now — for a namespaced payer, on either write route. Null when it does, and for a
+ * built-in provider or a host with no installed path (whose planning gate refuses the
+ * write as it always did). Nothing is assembled, planned or sent on a refusal.
+ */
+export function installedApprovalRefusal(
+  deps: PayswapInstalledWriteFaceDependencies,
+  tuple: PayswapAuthorizationTuple,
+  providerId: string,
+): { readonly code: string; readonly message: string } | null {
+  if (deps.installedWrites === undefined || parsePayswapProviderId(providerId)?.kind !== "extension") {
+    return null;
+  }
+  const bound = tuple.release;
+  if (bound === undefined) {
+    return {
+      code: "approval_not_bound",
+      message: `the approved proposal names no release for '${providerId}'; request authorization again`,
+    };
+  }
+  if (bound.providerId !== providerId) {
+    return {
+      code: "approval_not_bound",
+      message: `the approved proposal names the release of '${bound.providerId}', not '${providerId}'`,
+    };
+  }
+  const current = deps.installedWrites.installedReleases.resolve(providerId);
+  if (current.kind !== "active") {
+    return {
+      code: "release_not_running",
+      message: `'${providerId}' is not running (${current.state.kind}); the approval given for it cannot run`,
+    };
+  }
+  const running = current.release.ref;
+  if (
+    running.definitionDigest !== bound.definitionDigest ||
+    running.version !== bound.version ||
+    running.policyRevision !== bound.policyRevision
+  ) {
+    return {
+      code: "approval_stale",
+      message: `'${providerId}' was updated after this approval was given; request authorization again`,
+    };
+  }
+  if (current.consentBarrier !== (tuple.consentBarrier ?? 0)) {
+    return {
+      code: "approval_stale",
+      message: `'${providerId}' was removed and installed again after this approval was given; request authorization again`,
+    };
+  }
+  return null;
 }
 
 /**

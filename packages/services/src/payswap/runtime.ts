@@ -44,6 +44,7 @@ import {
   PAYSWAP_PAYPAL_AUTH_SPEC,
   PAYSWAP_PAYSTACK_AUTH_SPEC,
   PAYSWAP_STRIPE_AUTH_SPEC,
+  isPayswapExtensionProviderId,
   payswapPspSecretCredentialKey,
 } from "@zcode/shared/payswap";
 import { createCredentialService } from "../credential/credentialService.js";
@@ -68,6 +69,7 @@ import {
 } from "./installedAdapterReader.js";
 import type { PayswapProfileWriteTransport } from "./installedWriteAdapter.js";
 import type { PayswapInstalledWritePath } from "./installedWriteRegistration.js";
+import { readPayswapInstalledAccountWriteEvidence } from "./installedEligibility.js";
 import type { PayswapInstalledReleaseStore } from "./installedReleaseStore.js";
 import type { PayswapWriteCapabilityEvidence } from "./capability/writeCapabilityEvidence.js";
 import { createPaystackAccountReadBackPort } from "./providers/paystack/readBackAccount.js";
@@ -392,6 +394,8 @@ export function createPayswapAccountRuntime(
           installedReleases: installedPath.assembly.installedReleases,
           catalogue: installedPath.assembly.catalogue,
           writeTransports: installedPath.assembly.writeTransports ?? [],
+          services: installedPath.assembly.services,
+          connectionStore,
           accounts: installedPath.accounts,
           lookup: installedAdapterReader.lookup,
         };
@@ -448,6 +452,13 @@ export function createPayswapAccountRuntime(
       return outcome.kind === "evidenced" ? outcome.evidence : null;
     }
     if (record.providerId === "stripe") return readWriteCapabilityEvidence(connectionId);
+    // P8.3：已安装 adapter 的账户 —— 证据只来自已安装写路径（连接 / 现行 release / 编译 /
+    // provider 再确认 / 服务面的写 / 账户许可），法则住 installedEligibility.ts。无写路径
+    // 的宿主（发行版）对命名空间 provider 诚实答 null。
+    if (isPayswapExtensionProviderId(record.providerId) && installedAdapterWrites !== null) {
+      const evidence = await readPayswapInstalledAccountWriteEvidence(installedAdapterWrites, connectionId);
+      return evidence === null ? null : evidence.evidence;
+    }
     return null;
   };
   // J-FIX-2（TL handoff 2026-12-13 §4）：交易绑定证据读取半 —— 同一凭据端口 +

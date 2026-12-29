@@ -466,10 +466,22 @@ export {
 } from "./installedWriteAdapter.js";
 export {
   askPayswapInstalledWritePermission,
+  readPayswapInstalledApprovalBinding,
   registerPayswapInstalledWriteAdapters,
+  type PayswapInstalledApprovalBinding,
   type PayswapInstalledWritePath,
   type PayswapRegisteredInstalledWrite,
 } from "./installedWriteRegistration.js";
+// P8.3：已安装 adapter 账户的写能力证据 —— 五项事实各自现问（连接 test 且 connected、
+// release 现行且编译、provider 再确认账户与其支持的币种 / 国家 / 限额、写在宿主可服务、
+// 账户许可），只产证据不产记录；记录经与内置 provider 同一个纯推导。法则见 services
+// CONTRACT「The capability record of an installed adapter's account」。
+export {
+  payswapInstalledWriteLimitMinor,
+  readPayswapInstalledAccountWriteEvidence,
+  type PayswapInstalledAccountWriteEvidence,
+  type PayswapInstalledEligibilityPath,
+} from "./installedEligibility.js";
 export { createPayswapReleaseRunningReader } from "./installedReleaseRunning.js";
 export { PAYSWAP_DURABLE_STATE_TABLES } from "./durableStateSchema.js";
 // PaySwap P8 wave G（shared CONTRACT「P8 wave G」）：recipient/beneficiary registry

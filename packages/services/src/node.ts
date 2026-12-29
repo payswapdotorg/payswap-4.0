@@ -3872,8 +3872,10 @@ export {
   askPayswapInstalledWritePermission,
   createPayswapInstalledWriteAdapter,
   createPayswapReleaseRunningReader,
+  readPayswapInstalledApprovalBinding,
   registerPayswapInstalledWriteAdapters,
   PAYSWAP_INSTALLED_WRITE_FAILURE_CODES,
+  type PayswapInstalledApprovalBinding,
   type PayswapInstalledWriteAdapterDependencies,
   type PayswapInstalledWriteAssembly,
   type PayswapInstalledWriteFailureCode,
@@ -3884,6 +3886,12 @@ export {
   type PayswapProfileWriteTransport,
   type PayswapRegisteredInstalledWrite,
   type PayswapUnservedWrite,
+} from "#src/payswap/index.js";
+export {
+  payswapInstalledWriteLimitMinor,
+  readPayswapInstalledAccountWriteEvidence,
+  type PayswapInstalledAccountWriteEvidence,
+  type PayswapInstalledEligibilityPath,
 } from "#src/payswap/index.js";
 export {
   createPayswapDurableStateProduction,
