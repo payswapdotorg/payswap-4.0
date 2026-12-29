@@ -33,6 +33,7 @@ export * from "./broker-identity.js";
 export * from "./envelope.js";
 export * from "./instance-registry.js";
 export * from "./operations.js";
+export * from "./refund-review.js";
 export * from "./replay.js";
 export * from "./bridge-client.js";
 export * from "./operator-credentials.js";

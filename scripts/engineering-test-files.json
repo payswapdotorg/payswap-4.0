@@ -125,6 +125,7 @@
   "packages/desktop/test/payswap-p8-newtask-write-pipe.test.ts",
   "packages/desktop/test/payswap-p8-provider-identity-continuation.test.ts",
   "packages/desktop/test/payswap-p8-refund-evidence.test.ts",
+  "packages/desktop/test/payswap-p8-refund-preview.test.ts",
   "packages/desktop/test/payswap-p8-refund-reservation-law.test.ts",
   "packages/desktop/test/payswap-p8-write-capability-live.test.ts",
   "packages/desktop/test/payswap-p8-write-capability-wiring.test.ts",

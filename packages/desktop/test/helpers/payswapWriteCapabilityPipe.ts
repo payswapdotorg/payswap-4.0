@@ -34,12 +34,11 @@ import {
   PAYSWAP_PARTY_EVIDENCE_SOURCES,
   createPayswapProviderAdapterRegistry,
   createPayswapReaderBridgeClient,
-  type PayswapFinancialIntent,
   type PayswapGrantLedger,
   type PayswapProposalRecord,
   type PayswapProviderAdapter,
 } from "@zcode/shared/payswap";
-import { setDataBaseDir } from "@zcode/services/node";
+import { setDataBaseDir, type PayswapFinancialIntent } from "@zcode/services/node";
 import {
   createPayswapDesktopAccountRuntime,
   type PayswapDesktopAccountRuntime,
@@ -179,7 +178,7 @@ export function assembleWriteCapabilityPipe(options: WriteCapabilityPipeOptions)
     // J-FIX-2：交易绑定证据读取半 = 运行时的只读面（与 main/index.ts 同形 ——
     // 凭据端口 + 托管路由 transport 同一层）。
     resolveTransaction: async (input) => (await runtime.getRuntime()).transactionEvidence(input),
-    ...(options.resolveBeneficiary === undefined ? {} : { resolveBeneficiary: options.resolveBeneficiary }),
+    resolveBeneficiary: options.resolveBeneficiary ?? (() => null),
   };
   const runtime = createPayswapDesktopAccountRuntime({
     keyStore: { ensureUnwrappedKey: async () => "k" },

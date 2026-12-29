@@ -1,5 +1,6 @@
 import type { PayswapWindowChannel } from "./paymentWindows.js";
 import { recordedPayswapOutcomes } from "./recordedOutcome.js";
+import { reviewStripeRefund } from "./refundReview.js";
 /**
  * PaySwap P2.2 —— desktop main 账户运行时装配 + reader 桥服务端（ADR-P2-2
  * Decision 1/2/3 的模块半；入口接线〔main 入口装配 + spawn 时的端口转移〕随
@@ -717,8 +718,11 @@ export function createPayswapDesktopAccountRuntime(
               // sessionId hint 仅透传（fallback 臂 —— 生产桥请求恒携 resolvedScope）。
               // J-MVP-9 诊断：typed 拒绝码落 main 日志（零凭据材料 —— 码与 intentId
               // 而已），否则 collapsed 工具面把死因藏进模型转述里不可诊断。
-              intentCompiler: (draft, context) =>
-                intentRuntime.compile(draft, context.sessionId, context.resolvedScope).then(
+              intentCompiler: (draft, context) => {
+                if (draft.kind === "refund" && draft.operation === "refunds.create") {
+                  return reviewStripeRefund(draft, context.resolvedScope, getDurableState(), ensureRuntime);
+                }
+                return intentRuntime.compile(draft, context.sessionId, context.resolvedScope).then(
                   (result) => {
                     if (result.kind === "refused") {
                       options.onInternalError?.(
@@ -729,7 +733,8 @@ export function createPayswapDesktopAccountRuntime(
                     }
                     return result;
                   },
-                ),
+                );
+              },
               intentEligibilityReader: (intentId, context) =>
                 intentRuntime.checkEligibility(intentId, context.sessionId, context.resolvedScope),
               routeDiscovery: (intentId, context) =>
