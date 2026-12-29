@@ -34,7 +34,11 @@
  *    refusal — the provider created nothing — is `failed`.
  * 8. **Read back through the release's own read.** The reader's lookup serves the
  *    read-back, so it asks the same three decisions and returns only the requested
- *    fields. A refusal from the read is `unknown`, never a status.
+ *    fields. A refusal from the read is `unknown`, never a status. Verifying is a
+ *    read, not a dispatch: the plan's release and installation may be earlier ones,
+ *    and the lookup asks the account for the installation that runs now. A lost
+ *    reply is the exception — recovered only under the release and installation
+ *    that sent the write.
  * 9. **No checkout action.** The official checkout host table is keyed to the built-in
  *    providers; a namespaced provider has no entry, so this adapter attaches none.
  * 10. **No secrets.** The transport holds the account; this module holds its id.
@@ -534,6 +538,16 @@ export function createPayswapInstalledWriteAdapter(
     };
   }
 
+  /**
+   * Verifying is a read. A payment still outstanding — pending or unknown — is read back
+   * through the release that runs now, though the plan was approved under another release or
+   * an earlier installation: the plan is still this payment (its provider, key, account and
+   * environment), and its release and installation may be earlier ones. The lookup asks the
+   * account's permission for the installation that runs now, as every read of an installed
+   * adapter does; a refusal is unknown and nothing is submitted. A lost reply is the exception:
+   * a reference no one recorded is recovered only by the release and installation that sent
+   * the write, because only that transport can name the object its own key produced.
+   */
   async function readBack(ref: PayswapProviderReadBackRef): Promise<PayswapReadBackOutcome> {
     const current = running();
     if (current.kind === "not-running") return unknown(`read_refused:${current.code}`);
@@ -548,16 +562,20 @@ export function createPayswapInstalledWriteAdapter(
     const account = dependencies.resolveAccount?.(key);
     if (!account) return unknown("account_not_resolved");
     const plan = dependencies.resolvePlan?.(key);
-    if (dependencies.resolvePlan && (!plan || !plan.release || !sameRelease(plan.release, release) ||
+    // The plan is this payment. Its release and installation may be earlier ones: the lookup
+    // that follows asks the account for the installation that runs now.
+    if (dependencies.resolvePlan && (!plan || !plan.release ||
         plan.provider !== compiled.providerId || plan.idempotencyKey !== key ||
-        plan.connectedAccountId !== account.connectionId || plan.environment !== "sandbox" ||
-        (plan.consentBarrier ?? 0) !== current.consentBarrier)) return unknown("read_refused:plan_changed");
+        plan.connectedAccountId !== account.connectionId || plan.environment !== "sandbox")) return unknown("read_refused:plan_changed");
     let providerRef = ref.providerRef;
     const recovering = providerRef === undefined;
     if (recovering) {
-      // Only a host-provided read can recover an identity. Never retry the write.
+      // Only a host-provided read can recover an identity, and only under the release and
+      // installation that sent the write. Never retry the write.
       if (!plan || !dependencies.recordRecovered || plan.operation !== "collections.create" ||
           !plan.amount || plan.captureMethod !== "automatic") return unknown("read_refused:no_reference");
+      if (!plan?.release || !sameRelease(plan.release, release) ||
+          (plan.consentBarrier ?? 0) !== current.consentBarrier) return unknown("read_refused:plan_changed");
       const served = servedWrites(compiled).find(item => item.operation.operation === plan.operation);
       if (!served) return unknown("read_refused:operation_not_served");
       const permitted = await decide(current, served, account.connectionId);

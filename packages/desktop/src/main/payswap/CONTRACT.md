@@ -60,6 +60,22 @@ carries the provider as the tuple does. A grant that names a release must match
 the request's provider, account and amount, as the `checkout` terms do for
 Stripe; the Stripe arm is unchanged, and a built-in provider is never asked.
 
+**Verifying is a read** (decided 29 December 2026, product owner; the field is
+decided in the services contract, under "Verifying is a read"). The refusals above
+bind a plan's *dispatch* to the release and installation it was approved in. They
+do not bind its read-back. Startup reconciliation, the explicit refresh and the
+banner's check all build their registry from the release that runs now, and the
+assembled adapter's `readBack` keeps only the plan's identity — provider,
+idempotency key, account and environment — and no longer its release or
+installation. The lookup the read goes through asks the account for the
+installation that runs now, as every read of an installed adapter does. So a
+payment that settled after an update reaches durable `settled`; after a removal it
+is not read at all; after a reinstall it stays `unknown_do_not_resubmit` until the
+merchant permits the lookup again, and the next read verifies it. No grant is read
+or consumed and the write count never moves: a plan approved under the earlier
+release still cannot run. A lost reply is the exception — its reference is
+recovered only by the release and installation that sent the write.
+
 Payment approvals use the originating window’s reader port. Main validates the current frame, principal, workspace, session and consent before issuing a card or dispatching an approved request. Customer-action notifications carry no checkout data. The renderer requests an owner-filtered snapshot and submits an action ID for open/copy. Main resolves the URL from durable state and validates it again. Open/copy additionally recheck the Session expiry inside main at click time (the renderer's disabled button is never the authority); an expired Session answers typed `customer_action_expired`. An explicit check request resolves the action ID through the same owner-filtered snapshot and runs the existing reconciliation scoped to that operation's idempotency key; concurrent checks converge on one in-flight read-back with zero provider writes. Full navigation cancels the old approvals and clears the session. A retained host can accept fresh requests when the trusted renderer syncs again. Window destruction detaches the channel. See [customer journey acceptance](../../../../../docs/payswap/p8/windows-payment-journeys.md#preview-2-regression-contract).
 
 PaySwap 桌面 main 进程 payswap 装配（ADR-12 D12.7 批准通道「the real IPC mapping,
