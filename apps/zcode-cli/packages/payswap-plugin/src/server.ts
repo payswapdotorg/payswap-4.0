@@ -114,6 +114,11 @@ export function createPayswapServer(options: PayswapServerOptions = {}): McpServ
         // First Windows MVP (2026-12-26): the request path is stated where the model reads
         // it. On the installed build a plain "create a $25 payment request" never reached
         // the approval card — the collection operation was never named on this surface.
+        "For a Stripe test refund review, compile kind 'refund', operation 'refunds.create', senderConnectionId, " +
+        "USD and the merchant's explicit refund amount. Omit recipient and recipientId. A refund_review is read only. " +
+        "For select_receipt show the dates and original amounts, ask the merchant which receipt, then repeat with " +
+        "its exact reference. Never guess. Show refundable capacity and any shortfall. " +
+        "Do not authorize or submit a refund_review. Never describe it as a completed refund. " +
         "To request a payment — a hosted-checkout collection into the connected account — " +
         "compile with kind 'collect', operation 'collections.create', the amount and " +
         "currency, and no recipientId. " +

@@ -27,6 +27,7 @@
  */
 
 import { z } from "zod";
+import type { PayswapRefundReview } from "./refund-review.js";
 import type { PayswapConnectionStatusProjection } from "./account-connection.js";
 import type { PayswapAccountOverviewDetail } from "./account-data.js";
 import type { PayswapBrokerOp } from "./envelope.js";
@@ -63,7 +64,7 @@ const compileIntentParams = z
       .string()
       .optional()
       .describe("Free-text note about the payer or recipient; never evidence (recipientId carries verified evidence)."),
-    reference: z.string().optional().describe("Merchant reference for this request."),
+    reference: z.string().optional().describe("Merchant reference for this request. For a Stripe refund review only, use the receipt reference returned after the merchant selects a receipt. Otherwise omit it."),
   })
   .strict();
 
@@ -403,13 +404,15 @@ export interface PayswapIntentRefusedData {
 }
 
 /**
- * `compile_intent` 的 wire 响应 data（三臂）。与 `PayswapIntentCheckData`
+ * A refund_review has no executable intent ID and cannot proceed to authorization.
+ * `compile_intent` 的 wire 响应 data。与 `PayswapIntentCheckData`
  * （check_eligibility）的分界（normative）：compile 回答「意图被编译成什么 /
  * 缺什么材料 / 为什么被拒绝」；check 回答「编译产物对连接证据的裁决」。两个面
  * 永不互换 —— compile 的 refused 永不是三码连接/模式法则，check 的
  * intent_unknown 永不是 compile 的拒绝码。
  */
 export type PayswapIntentCompileData =
+  | PayswapRefundReview
   | PayswapIntentCompiledData
   | PayswapIntentClarificationData
   | PayswapIntentUnknownData

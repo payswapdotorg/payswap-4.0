@@ -333,6 +333,8 @@ sequenceDiagram
 
 > Refund $5 of the $25 Stripe payment I just received.
 
+The first step, `refund_review`, only previews capacity. It creates no grant and sends no refund. Choose between matching receipts by the masked reference and settlement time. The approval, submission and restart checks below remain required for Windows acceptance.
+
 Resolve an owned paid receipt. If ambiguous, show masked candidates and ask which one. The reversal returns through the original payment method. Never ask for an unrelated recipient or serialize a Session as a PaymentIntent. Read the verified charge and **every page** of `GET /v1/refunds?charge={id}`. Correlate pending reservations to avoid counting one twice. Display the original charge, explicit partial amount 500 minor units and capacity. Refuse a missing amount, changed target or concurrent over-refund.
 
 Require a fresh approval, reserve against the charge and recheck capacity under the existing lock. Submit one `POST /v1/refunds` against the verified charge and retrieve `GET /v1/refunds/{id}`. Verify `re_`, charge, currency, amount, status and account. Pending or action-required remains open. Refresh capacity after failure or cancellation. A clean success leaves **USD 20.00 refundable**. Test full-refund replay at zero remaining, two same-value receipts, racing partial refunds and failure between provider acceptance and local display. Recover the existing result before considering a new request.

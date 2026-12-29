@@ -7,6 +7,7 @@
  */
 
 import { z } from "zod";
+import { payswapRefundReviewSchema } from "./refund-review.js";
 import { payswapEligibilityAnswerSchema } from "./eligibility-answer.js";
 import { payswapEligibilityQuerySchema } from "./eligibility-query.js";
 import { PAYSWAP_INTENT_REFUSAL_CODES } from "./intent-codes.js";
@@ -50,6 +51,7 @@ const intentCompiledSummaryValueSchema = z
 
 /** compile 响应值法则（三臂 union —— 与 dispatch seam 输出同形，法则 2 透传）。 */
 export const payswapReaderBridgeIntentCompileValueSchema = z.discriminatedUnion("kind", [
+  payswapRefundReviewSchema,
   z
     .object({
       kind: z.literal("compiled"),
