@@ -40,6 +40,18 @@ sides. The result is frozen. The function is pure and never throws.
 An absent optional field is omitted, never invented; a mandatory output or a
 host-bound material input must be present.
 
+**A write is served only as a plan can carry it.** `describePayswapInstalledWrite`
+in `adapter-compile.ts` decides, for one compiled write, whether a host may serve
+it, by three rules asked in order. Every input the write requests is bound by the
+host from the approved plan, so a write that requests an input the plan does not
+carry is not served. The release also serves the catalogue's lookup, because a
+write is recovered by being read back. That lookup requests what closes a leg —
+the amount, the currency and the settlement time — because a `settled` read-back
+carries all three. The write profiles a release may request are the catalogue's
+and no other. An unserved write is stopped before anything is approved or sent.
+The compile itself is unchanged: the release's reads run whatever this says about
+its writes. The function is pure and never throws.
+
 ## P8.3 · Account consent
 
 Installation permits nothing on its own. Connecting an account to an
@@ -126,11 +138,28 @@ field adds a lock and removes none. The contract version does not move. Plans,
 grants, evidence and receipts already written keep the bytes and the version
 they were written with, and are read as before.
 
+**…and under one installation.** The four fields of a release identify its
+bytes, not its installation: the same bytes removed and installed again are
+another installation, and a plan approved under one installation may run under
+no other. The installation is the installed release record's `consentBarrier`,
+the release-log sequence of the latest removal or revocation of the provider.
+An adapter for a namespaced provider carries it as `consentBarrier` once such
+an event has happened, the planning gate copies it into the plan as
+`consentBarrier`, and absent means the installation that was never removed or
+revoked. It is a positive safe integer or absent, and the registry, the
+planning gate and the durable gate each refuse any other shape, on any
+provider. A built-in adapter and a built-in plan never carry it. Pause and
+resume move no barrier, so an approved plan outlives them. Granting an
+account's permissions again is not a payment approval: a plan approved before a
+removal stays refused, and the merchant approves afresh. The contract version
+does not move for this field either.
+
 **Checked again where it matters.** The plan is checked at the store and at
 dispatch, in services; the laws are in that module's contract. This section
-decides the field and its one source. **Not decided here:** how an installed
-release becomes an adapter that carries it; which write profiles a release may
-request; how the account's permission for a write is asked.
+decides the field and its one source. How an installed release becomes the
+adapter that carries it is decided there too, under the rule for a compiled write
+above. **Not decided here:** how the account's permission for a write is asked
+before a plan is approved.
 
 PaySwap broker 协议的**唯一共享实现**（w2-01 §6.4(5)）：canonical JSON（RFC 8785）、签名
 响应信封（Ed25519, RFC 8032）、请求行摘要（SHA-256, FIPS 180-4）、五键凭据组、per-boot

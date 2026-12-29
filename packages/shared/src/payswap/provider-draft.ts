@@ -43,6 +43,28 @@ export function examplePayDefinition(): PayswapProviderDefinition {
   };
 }
 
+/**
+ * The collection-capable successor of the example, 1.2.0. Its checkout asks only for what an
+ * approved plan carries — the amount and the currency — and its lookup says when a payment
+ * settled, so a write through it can be read back. 1.0.0 stays exactly as it was signed: a
+ * package signed against it keeps its bytes.
+ */
+export function examplePayCollectionDefinition(): PayswapProviderDefinition {
+  const original = examplePayDefinition();
+  const [lookup, checkout] = original.requestedOperations;
+  if (lookup === undefined || checkout === undefined) {
+    throw new Error("the Example Pay sample requests a lookup and a checkout");
+  }
+  return {
+    ...original,
+    version: "1.2.0",
+    requestedOperations: [
+      { ...lookup, outputFields: ["reference", "amountMinor", "currency", "status", "settledAt"] },
+      { ...checkout, inputFields: ["amountMinor", "currency"] },
+    ],
+  };
+}
+
 export function encodeProviderDraft(definition: PayswapProviderDefinition): Uint8Array {
   return new TextEncoder().encode(JSON.stringify(definition, null, 2) + "\n");
 }

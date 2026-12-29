@@ -84,44 +84,134 @@ reader face reads and never writes a connection status.
 ## P8.3 · A write is bound to its release at store and dispatch
 
 The field is decided in the shared contract: a plan for an installed provider
-carries the release it was approved under. Services check it twice more, at the
-two places where a plan outlives the moment it was approved.
+carries the release it was approved under, and the installation it was
+approved in — the record's `consentBarrier`, which tells the same bytes
+installed again apart from the installation that was removed. Services check
+both twice more, at the two places where a plan outlives the moment it was
+approved.
 
 **At the store.** `validateSubmission` in `durableStatePlannedOperations.ts`
 refuses a plan it cannot bind: an installed provider's plan without a release,
 with a malformed one, or with one bound to another provider, and a built-in
-provider's plan that carries one. The refusal is `plan_input_invalid`, given
+provider's plan that carries one. A plan that carries an installation barrier
+may do so only as a positive safe integer and only for an installed provider.
+The refusal is `plan_input_invalid`, given
 before any transaction; nothing is stored. A plan that passes is stored with
 its release, and a restarted store gives it back.
 
 **At dispatch.** `createPayswapProviderLegPort` in `execution/p8ProviderLegPort.ts`
 asks one more question before `submit`, after the provider binding and before
-the payer: is this the release the adapter was compiled from, and is it still
-running? Three typed bridge refusals answer it — `plan_release_missing`,
-`plan_release_mismatch` and `release_not_running` — each a `failed` with its
+the payer: is this the release the adapter was compiled from, under the
+installation the plan was approved in, and is it still running? Four typed
+bridge refusals answer it — `plan_release_missing`, `plan_release_mismatch`,
+`installation_changed` and `release_not_running` — each a `failed` with its
 code in the reason and **zero provider calls**. `failed`, never `unknown`:
 nothing has been sent, so nothing needs recovering. `unknown` stays what it
 was, the answer for an adapter that threw.
 
 **Running is the host's answer.** The port does not read the installed release
-record; it asks `isReleaseRunning(release)`. `createPayswapReleaseRunningReader`
-in `installedReleaseRunning.ts` is that answer over the record. It asks
+record; it asks `isReleaseRunning(release, consentBarrier)`.
+`createPayswapReleaseRunningReader` in `installedReleaseRunning.ts` is that
+answer over the record. It asks
 `resolve` every time and remembers nothing, so pause, update, revoke and remove
 take effect at the next question. Running means active now and the same four
 fields as the record's current release — provider, version, definition digest
-and policy revision. After an update the earlier release is never running
+and policy revision. Asked about an installation, it also requires the record's
+barrier to equal it: the adapter's own barrier must equal the plan's before the
+host is asked (`installation_changed`), so whichever of the two was assembled or
+approved after a removal is stopped here. After an update the earlier release is never running
 again. Paused answers no and resumed yes: a pause is reversible and stops
-dispatch while it lasts. A release whose policy expired, one the host no longer
+dispatch while it lasts, and it moves no barrier, so an approved plan outlives
+it. A release whose policy expired, one the host no longer
 trusts, a record that is off its digest and a malformed reference all answer
 no. A host that assembles no answer for an installed adapter has refused:
 the port fails closed. The built-in providers are never asked, and a host that
 serves only them assembles nothing new. Update, pause, revoke and remove all
 happen between approval and dispatch; each leaves a plan approved under a
-release that is no longer running, and each is stopped here.
+release that is no longer running, and each is stopped here. A removal
+followed by the same package is the one an update cannot catch: the release is
+running and the installation is not.
 
 **Not decided here:** how the desktop host hands the reader to a leg port for
-an installed adapter; the adapter for an installed release; the account's
-permission for a write.
+an installed adapter; the account's permission for a write.
+
+## P8.3 · A write through an installed release
+
+`createPayswapInstalledWriteAdapter` in `installedWriteAdapter.ts` turns one
+running release into the `PayswapProviderAdapter` the registry holds for it. It
+answers with the adapter, or with why there is none to register: the release is
+not running, or it has no write this host serves.
+
+**Served only as a plan can carry it.** The adapter declares the writes that the
+shared law, `describePayswapInstalledWrite`, serves and that this host has a
+transport for, and nothing else. A write whose inputs the plan cannot carry, a
+write with no lookup behind it, a write whose lookup cannot close a leg and a
+write with no transport are not declared, so no plan is approved for them. A
+release with no write assembles none.
+
+**Resolved and compiled again on every call.** Each `submit` and each `readBack`
+reads the record, verifies the release again and compiles it again before
+anything else, and refuses a plan approved under any other release. `submit`
+also refuses, as `installation_changed`, a plan approved under another
+installation and an adapter object the installation changed under: the plan's
+`consentBarrier`, absent for the installation never removed, must equal the
+record's, and so must the one the adapter was assembled with. The adapter
+carries that barrier once one has happened, so the planner can bind a plan to
+this installation. `readBack` asks nothing of the installation: a collection
+dispatched under an earlier one is still read back, once the account permits
+again. Nothing is
+kept between calls; the assembly's own compile decides only what is declared.
+
+**The plan is the only source of a write's inputs.** The material inputs are
+bound from the approved plan — the amount through the one conversion,
+`payswapToMinorUnits`, and the currency as the plan names it. Nothing else of the
+plan reaches the transport: not the payer, the route, the beneficiary or the
+approval. A hosted checkout is captured by the provider on the customer's own
+authorization, so a plan that asks the host to capture is refused
+`capture_method_unsupported`.
+
+**The policy is asked at use.** A sandbox release runs a sandbox plan against a
+test account only. An amount over the policy's `maxAmountMinor` is refused
+`amount_over_release_limit`; after an update the limit is the new release's.
+Expiry is the record's answer: `resolve` verifies the policy's time on every
+call.
+
+**Three decisions, asked separately, before anything is sent.** The account the
+plan names must be connected to this provider and in test mode. It must have
+permitted this write for this exact release. And it must have permitted the
+lookup, because a write that cannot be read back must not start. The release is
+asked again once they are answered: changed while still active is
+`extension_changed`, and anything else is `release_not_running`. Every refusal
+is a `failed` outcome with a code from the closed set
+`PAYSWAP_INSTALLED_WRITE_FAILURE_CODES`, and is given before the transport is
+reached.
+
+**After sending, nothing is a failure.** A transport that throws is `unknown`.
+An answer that fails the release's field limits — no reference, a status outside
+the vocabulary, a checkout URL that is not HTTPS — is `unknown`, because the
+request was sent and the provider may have created the collection; what it said
+beyond the request is dropped. The one failure after sending is the transport's
+own `refused`: its word that the provider refused the request and created
+nothing. The submitted outcome carries the reference as a collection object and
+the provider's status. No checkout action is attached: the official checkout host
+table is keyed to the built-in providers.
+
+**Read back through the release's own read.** `readBack` uses the reader's
+`lookup`, so the same three decisions are asked and only the requested fields
+return. The reference must be a collection, the operation's own object. The
+account is the one the host resolves for the plan's idempotency key through
+`resolveAccount`; without one nothing is read. The lookup's status becomes the
+read-back outcome, and a `settled` answer without its settlement time, amount or
+currency is `unknown`, never `settled`. A refusal from the read is `unknown` with
+its code in the note, and never a status: a paused release, an account that
+withdrew its permission and a transport that did not answer all leave the leg
+open; none says the payment failed.
+
+**Not decided here:** handing the reader and this adapter to a leg port in the
+desktop host; the registration loop that keeps the registry in step with the
+active set; the account's permission for a write asked before a plan is
+approved; the payer contact of a hosted collection; a real transport for
+`hosted-collection-v1`.
 
 PaySwap P2.2 的账户服务模块（deliverable 06 §2.2「PSP account & credential
 management」；deliverable 05 §5 认证面的 host-service 半）。法则（schema/模板/

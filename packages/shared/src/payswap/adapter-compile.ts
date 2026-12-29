@@ -18,13 +18,23 @@
  * 4. **The review is the compile.** Settings shows this same projection, so what a
  *    merchant approved is exactly what can run.
  * 5. **Pure and total.** No clock, environment or I/O; never throws.
+ * 6. **A write is served only as a plan can carry it** (`describePayswapInstalledWrite`).
+ *    Every input the write requests is bound by the host from the approved plan, so a
+ *    write requesting any other input is not served. It is served only with the
+ *    catalogue's lookup, requesting what closes a leg. The compile itself is unchanged:
+ *    the release's reads run whatever this says about its writes.
  */
 
+import { PAYSWAP_WRITE_OPERATION_VERBS } from "./account-data.js";
+import { PAYSWAP_PAYMENT_LOOKUP } from "./adapter-read.js";
 import type { PayswapAdapterDestination } from "./adapter-install.js";
 import type { PayswapOperationId } from "./operation-ids.js";
 import type { PayswapExtensionProviderId, PayswapExtensionReleaseRef } from "./provider-identity.js";
-import type { PayswapProviderProfileId } from "./provider-profiles.js";
-import { checkPayswapDefinitionProfiles } from "./provider-profiles.js";
+import {
+  checkPayswapDefinitionProfiles,
+  resolvePayswapProviderProfile,
+  type PayswapProviderProfileId,
+} from "./provider-profiles.js";
 import type { PayswapResolvedRelease } from "./release-policy.js";
 
 /** One operation as the installed release may run it. */
@@ -124,4 +134,79 @@ export function compilePayswapInstalledRelease(
       operations: Object.freeze(operations),
     }),
   };
+}
+
+/**
+ * What a lookup must request for a write to be closed. A `settled` read-back carries
+ * when the payment settled and for how much; without these a leg could never close.
+ */
+export const PAYSWAP_READ_BACK_CLOSURE_FIELDS = ["amountMinor", "currency", "settledAt"] as const;
+
+export const PAYSWAP_INSTALLED_WRITE_UNSERVED_REASONS = [
+  /** Not an operation that moves money. */
+  "not_a_write",
+  /** The write requests an input no approved plan carries. The host binds the material
+   * inputs from the plan and invents nothing else. */
+  "write_input_not_plannable",
+  /** The release does not serve the catalogue's lookup, so nothing could read the write back. */
+  "write_read_missing",
+  /** The lookup does not request when and for how much a payment settled. */
+  "write_read_cannot_close",
+] as const;
+export type PayswapInstalledWriteUnservedReason =
+  (typeof PAYSWAP_INSTALLED_WRITE_UNSERVED_REASONS)[number];
+
+/** One compiled write, and whether a host may serve it. */
+export type PayswapInstalledWriteService =
+  | {
+      readonly kind: "served";
+      readonly operation: PayswapCompiledOperation;
+      /** The release's own lookup, through which the write is read back. */
+      readonly read: PayswapCompiledOperation;
+    }
+  | { readonly kind: "unserved"; readonly operation: PayswapCompiledOperation; readonly reason: PayswapInstalledWriteUnservedReason };
+
+/** Whether an operation is one that moves money, by its verb — the reader's own rule. */
+export function isPayswapWriteOperationId(operation: string): boolean {
+  return (PAYSWAP_WRITE_OPERATION_VERBS as readonly string[]).includes(operation.slice(operation.indexOf(".") + 1));
+}
+
+/**
+ * Whether a host may serve one compiled write. Three rules, asked in order, each a
+ * refusal before anything is sent:
+ * - every input the write requests is bound by the host from the approved plan;
+ * - the release also serves the catalogue's lookup, so the write can be read back;
+ * - that lookup requests what closes a leg.
+ * Pure and total.
+ */
+export function describePayswapInstalledWrite(
+  adapter: PayswapCompiledAdapter,
+  operation: PayswapCompiledOperation,
+): PayswapInstalledWriteService {
+  if (!isPayswapWriteOperationId(operation.operation)) {
+    return { kind: "unserved", operation, reason: "not_a_write" };
+  }
+  const profile = resolvePayswapProviderProfile(operation.profile);
+  const plannable =
+    profile !== null &&
+    operation.inputs.every((name) => profile.inputs.some((field) => field.name === name && field.material === true));
+  if (!plannable) return { kind: "unserved", operation, reason: "write_input_not_plannable" };
+  const read = adapter.operations.find(
+    (candidate) =>
+      candidate.operation === PAYSWAP_PAYMENT_LOOKUP.operation && candidate.profile === PAYSWAP_PAYMENT_LOOKUP.profile,
+  );
+  if (read === undefined) return { kind: "unserved", operation, reason: "write_read_missing" };
+  if (!PAYSWAP_READ_BACK_CLOSURE_FIELDS.every((name) => read.outputs.includes(name))) {
+    return { kind: "unserved", operation, reason: "write_read_cannot_close" };
+  }
+  return { kind: "served", operation, read };
+}
+
+/** Every write the compiled release requests, each with whether a host may serve it. */
+export function describePayswapInstalledWrites(
+  adapter: PayswapCompiledAdapter,
+): readonly PayswapInstalledWriteService[] {
+  return adapter.operations
+    .filter((operation) => isPayswapWriteOperationId(operation.operation))
+    .map((operation) => describePayswapInstalledWrite(adapter, operation));
 }

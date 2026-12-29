@@ -38,7 +38,7 @@ import {
   type PayswapOperationEnvironment,
   type PayswapOperationId,
 } from "./operation-ids.js";
-import type { PayswapProviderAdapterRegistry } from "./operation-adapter.js";
+import { isPayswapInstallationBarrier, type PayswapProviderAdapterRegistry } from "./operation-adapter.js";
 import type { PayswapMoney } from "./parties.js";
 import {
   parsePayswapExtensionReleaseRef,
@@ -261,12 +261,20 @@ export function planPayswapWrite(input: PayswapWritePlanningInput): PayswapWrite
   //      取自这里解析到的 adapter —— 它编译自 installed release 记录；绝不取自请求
   //      （请求面没有这个字段）。adapter 带不出一个与 provider 同 id 的合规 release =
   //      没有可运行它的 adapter；内置 adapter 不得带 release。
+  //      安装屏障同理：同一字节包移除后再装是另一次安装 —— 规划带它批准时所依的那一次。
+  //      屏障只在发生过移除/撤销后携带（正的安全整数）；内置 adapter 不得携带。
   const release = releaseToCarry(adapter);
-  if (release === false) return refused("adapter_missing", "adapter");
+  const barrier = adapter.consentBarrier;
+  if (
+    release === false ||
+    (barrier !== undefined && (release === null || !isPayswapInstallationBarrier(barrier)))
+  ) {
+    return refused("adapter_missing", "adapter");
+  }
 
   return {
     kind: "planned",
-    submission: buildSubmission(request, host, money, release),
+    submission: buildSubmission(request, host, money, release, barrier),
   };
 }
 
@@ -302,6 +310,7 @@ function buildSubmission(
   host: PayswapWriteHostContext,
   money: PayswapMoney | null,
   release: PayswapExtensionReleaseRef | null,
+  consentBarrier: number | undefined,
 ): PayswapProviderSubmission {
   const object = request.subject.kind === "existing_object" ? request.subject.object : null;
   const captureMethod = request.subject.kind === "new_collection" ? request.subject.captureMethod : null;
@@ -322,6 +331,8 @@ function buildSubmission(
     // P8.3：已安装 provider 的规划带它将运行于其上的 release（第 7 步自 adapter 派生）。
     // 内置 provider 不带该键 —— 其键面与此前一字不变。
     ...(release === null ? {} : { release }),
+    // P8.3：以及它批准时所依的那一次安装 —— 已发生过移除/撤销时才携带。
+    ...(consentBarrier === undefined ? {} : { consentBarrier }),
     legId: request.intent.legId,
     operationId: `${request.provider}:${request.operation}:${request.intent.legId}`,
     authorizationId: request.authorization.authorizationId,

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Download, FileUp, Plus, Play } from "lucide-react";
 import {
   encodeProviderDraft,
-  examplePayDefinition,
+  examplePayCollectionDefinition,
   inspectProviderDraft,
   previewProviderDraft,
   PAYSWAP_PROVIDER_DEFINITION_LIMITS as limits,
@@ -169,7 +169,7 @@ function DraftEditor({ t }: { t: BuilderText }) {
           type="button"
           variant="outline"
           data-testid="adapter-example"
-          onClick={() => change(examplePayDefinition(), t("copied"))}
+          onClick={() => change(examplePayCollectionDefinition(), t("copied"))}
         >
           {t("example")}
         </Button>

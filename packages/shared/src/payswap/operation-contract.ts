@@ -360,6 +360,16 @@ export interface PayswapProviderSubmission {
    * The authority derives it from the installed release record; a request cannot choose it.
    */
   readonly release?: PayswapExtensionReleaseRef;
+  /**
+   * P8.3 · The installation the plan was approved under: the adapter's `consentBarrier` at
+   * approval, the release-log sequence of the latest removal or revocation of the provider.
+   * The four fields of a release identify its bytes, not its installation, so the same bytes
+   * installed again are another installation and a plan approved under one installation may
+   * run under no other. Present exactly when such an event has happened before approval and
+   * the provider is a namespaced id; absent means the installation that was never removed.
+   * The authority copies it from the adapter it resolves; a request cannot choose it.
+   */
+  readonly consentBarrier?: number;
 }
 
 export function isPayswapSubjectKind(value: unknown): value is PayswapSubjectKind {

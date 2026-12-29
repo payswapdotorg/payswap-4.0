@@ -21,6 +21,10 @@
  *   （`PayswapExtensionReleaseRef`，与 adapter 同 id）；内置 adapter 不得携带。注册表只判
  *   形状与一致性 —— 「是否真是已批准 release」的裁决在 release policy 面；解析不到的
  *   命名空间 id 永远是 `null`，绝不回落到内置 adapter。
+ * - **安装身份（P8.3）**：命名空间 adapter 可携带它装配时所依的安装屏障（`consentBarrier`
+ *   —— 该 provider 最近一次移除或撤销的 release-log 序号）。release 的四个字段标识的是字节，
+ *   不是安装：同一字节包移除后再装是另一次安装。屏障只在发生过此类事件后携带，形状必须是
+ *   正的安全整数；内置 adapter 不得携带。
  */
 
 import type { PayswapProviderSubmitOutcome, PayswapReadBackOutcome } from "./operation-outcome.js";
@@ -47,6 +51,15 @@ export interface PayswapProviderAdapter {
   readonly provider: PayswapProviderId;
   /** 命名空间 adapter 必须携带（且与 `provider` 同 id）；内置 adapter 不得携带。 */
   readonly release?: PayswapExtensionReleaseRef;
+  /**
+   * P8.3 · The installation this adapter was assembled under: the installed release record's
+   * `consentBarrier`, the release-log sequence of the latest removal or revocation of the
+   * provider. The four fields of a release identify its bytes, not its installation: the same
+   * bytes installed again are another installation, and a plan approved under one installation
+   * may run under no other. Carried only once such an event has happened, and never by a
+   * built-in adapter. The host supplies it; the planner copies it into the plan.
+   */
+  readonly consentBarrier?: number;
   /** 该 adapter 真实实现并通过一致性测试的操作（闭集来源）。 */
   readonly supportedOperations: readonly PayswapOperationId[];
   submit(command: PayswapProviderSubmission): Promise<PayswapProviderSubmitOutcome>;
@@ -58,6 +71,14 @@ export const PAYSWAP_ADAPTER_REFUSAL_CODES = [
   "adapter_operation_not_supported",
 ] as const;
 export type PayswapAdapterRefusalCode = (typeof PAYSWAP_ADAPTER_REFUSAL_CODES)[number];
+
+/**
+ * An installation barrier as carried by an adapter and by a plan: absent before any removal
+ * or revocation, and afterwards the positive release-log sequence of the latest one.
+ */
+export function isPayswapInstallationBarrier(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 0;
+}
 
 export interface PayswapProviderAdapterRegistry {
   register(adapter: PayswapProviderAdapter): void;
@@ -82,7 +103,7 @@ export class PayswapAdapterRegistrationError extends Error {
 export function createPayswapProviderAdapterRegistry(): PayswapProviderAdapterRegistry {
   const adapters = new Map<PayswapProviderId, readonly PayswapOperationId[]>();
   const sources = new Map<PayswapProviderId, PayswapProviderAdapter>();
-  /** 身份法则：id 必须合规；命名空间 adapter 的 release 必须合规且同 id；内置不得带 release。 */
+  /** 身份法则：id 必须合规；命名空间 adapter 的 release 必须合规且同 id；内置不得带 release；安装屏障只能由命名空间 adapter 携带，且形状合规。 */
   const releaseOf = (adapter: PayswapProviderAdapter): PayswapExtensionReleaseRef | undefined => {
     const identity = parsePayswapProviderId(adapter.provider);
     if (identity === null) {
@@ -94,6 +115,11 @@ export function createPayswapProviderAdapterRegistry(): PayswapProviderAdapterRe
       if (adapter.release !== undefined) {
         throw new PayswapAdapterRegistrationError(
           `a built-in adapter must not carry a release (${adapter.provider})`,
+        );
+      }
+      if (adapter.consentBarrier !== undefined) {
+        throw new PayswapAdapterRegistrationError(
+          `a built-in adapter must not carry an installation barrier (${adapter.provider})`,
         );
       }
       return undefined;
@@ -112,6 +138,11 @@ export function createPayswapProviderAdapterRegistry(): PayswapProviderAdapterRe
     if (release.providerId !== adapter.provider) {
       throw new PayswapAdapterRegistrationError(
         `an adapter carries a release bound to a different provider id (${adapter.provider})`,
+      );
+    }
+    if (adapter.consentBarrier !== undefined && !isPayswapInstallationBarrier(adapter.consentBarrier)) {
+      throw new PayswapAdapterRegistrationError(
+        `an adapter for a namespaced provider carries a malformed installation barrier (${adapter.provider})`,
       );
     }
     return release;

@@ -18,9 +18,11 @@ import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it } from "vitest";
 import type {
   PayswapExtensionReleaseRef,
+  PayswapOperationId,
   PayswapProviderAdapter,
   PayswapProviderSubmission,
   PayswapProviderSubmitOutcome,
+  PayswapReadBackOutcome,
   PayswapReleaseTrustAnchor,
 } from "@zcode/shared/payswap";
 import { encodeProviderDraft, examplePayDefinition } from "@zcode/shared/payswap-provider-draft";
@@ -125,12 +127,13 @@ describe("P8.3 — the host's answer to “is this release still running?”", (
       policyRevision: 1,
     });
     expect(isReleaseRunning(first)).toBe(true);
-    for (const other of [
+    const others: PayswapExtensionReleaseRef[] = [
       { ...first, version: "1.1.0" },
       { ...first, definitionDigest: "b".repeat(64) },
       { ...first, policyRevision: 2 },
       { ...first, providerId: "other-labs.example-pay" },
-    ]) {
+    ];
+    for (const other of others) {
       expect(isReleaseRunning(other)).toBe(false);
     }
   });
@@ -170,7 +173,7 @@ describe("P8.3 — the host's answer to “is this release still running?”", (
   it("a release whose policy has expired is still installed and not running", () => {
     const { releases, isReleaseRunning } = open(freshPath());
     const first = installedRef(releases, FIRST);
-    clock = new Date(Date.parse(RELEASE_FIXTURE_EXPIRES_AT) + 60_000).toISOString();
+    clock = Date.parse(RELEASE_FIXTURE_EXPIRES_AT) + 60_000;
     try {
       expect(isReleaseRunning(first)).toBe(false);
       // Installed, though: the record is intact; it simply no longer runs.
@@ -217,6 +220,26 @@ describe("P8.3 — the host's answer to “is this release still running?”", (
       isReleaseRunning({ providerId: PROVIDER, version: "1.0.0", definitionDigest: "a".repeat(64), policyRevision: 0 }),
     ).toBe(false);
   });
+
+  it("asked about an installation, it answers for that one: identical bytes installed again are the same release and another installation", () => {
+    const { releases, isReleaseRunning } = open(freshPath());
+    const first = installedRef(releases, FIRST);
+    expect(isReleaseRunning(first, 0)).toBe(true);
+    // A pause and a resume move no barrier: the installation is the same one.
+    releases.pause(PROVIDER);
+    releases.resume(PROVIDER);
+    expect(isReleaseRunning(first, 0)).toBe(true);
+    // Removed, then the same bytes installed again: the release is running, the installation is not.
+    releases.remove(PROVIDER);
+    const again = installedRef(releases, FIRST);
+    expect(again).toEqual(first);
+    expect(isReleaseRunning(again)).toBe(true);
+    expect(isReleaseRunning(again, 0)).toBe(false);
+    const current = releases.resolve(PROVIDER);
+    if (current.kind !== "active") throw new Error("the release must be running");
+    expect(current.consentBarrier).toBeGreaterThan(0);
+    expect(isReleaseRunning(again, current.consentBarrier)).toBe(true);
+  });
 });
 
 describe("P8.3 — joined to the leg port: the record decides before anything is sent", () => {
@@ -228,7 +251,7 @@ describe("P8.3 — joined to the leg port: the record decides before anything is
     kind: "submitted",
     providerRef: { canonicalKind: "collection", providerObjectId: "cs_controlled_1" },
     providerStatus: "pending",
-    acknowledgedAt: RELEASE_FIXTURE_NOW,
+    acknowledgedAt: new Date(RELEASE_FIXTURE_NOW).toISOString(),
   };
 
   /** A plan the authority would derive: every field host-bound, and the release it was approved under. */
@@ -273,19 +296,19 @@ describe("P8.3 — joined to the leg port: the record decides before anything is
   function joined() {
     const { releases, isReleaseRunning } = open(freshPath());
     const calls: PayswapProviderSubmission[] = [];
-    const adapter: PayswapProviderAdapter & { calls: PayswapProviderSubmission[] } = {
-      calls,
+    // `satisfies` keeps the object's own mutable type: the tests set `release` to the release under test.
+    const adapter = {
       provider: PROVIDER,
-      release: undefined as unknown as PayswapExtensionReleaseRef,
-      supportedOperations: [OPERATION],
-      async submit(command) {
+      release: undefined as PayswapExtensionReleaseRef | undefined,
+      supportedOperations: [OPERATION] as readonly PayswapOperationId[],
+      async submit(command: PayswapProviderSubmission): Promise<PayswapProviderSubmitOutcome> {
         calls.push(command);
         return SUBMITTED;
       },
-      async readBack() {
+      async readBack(): Promise<PayswapReadBackOutcome> {
         return { kind: "no-record" };
       },
-    };
+    } satisfies PayswapProviderAdapter;
     const plans = createPayswapPlannedOperationStore();
     const approve = (plan: PayswapProviderSubmission) => {
       plans.forget(KEY);

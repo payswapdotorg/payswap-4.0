@@ -23,7 +23,11 @@
  */
 
 import { DatabaseSync } from "node:sqlite";
-import { parsePayswapExtensionReleaseRef, parsePayswapProviderId } from "@zcode/shared/payswap";
+import {
+  isPayswapInstallationBarrier,
+  parsePayswapExtensionReleaseRef,
+  parsePayswapProviderId,
+} from "@zcode/shared/payswap";
 import type { PayswapProviderObjectRef, PayswapProviderSubmission } from "@zcode/shared/payswap";
 import type { PayswapOperationReservationPort } from "@zcode/shared/payswap";
 import { sha256Hex } from "./durableStateEvidence.js";
@@ -135,6 +139,12 @@ function validateSubmission(value: unknown): PayswapProviderSubmission | null {
     if (release === null || release.providerId !== record.provider) return null;
   } else if (record.release !== undefined) {
     return null;
+  }
+  // P8.3：安装屏障 —— 同一字节包移除后再装是另一次安装。规划只在批准前发生过移除/撤销时
+  // 携带它（正的安全整数），且只有已安装 provider 的规划可以携带；内置三家的规划不得带。
+  // 落库前在这里判一次；腿端口与 adapter 在派发前再判一次。
+  if (record.consentBarrier !== undefined) {
+    if (identity.kind !== "extension" || !isPayswapInstallationBarrier(record.consentBarrier)) return null;
   }
   if (typeof record.attempt !== "number" || !Number.isInteger(record.attempt) || record.attempt <= 0) {
     return null;
