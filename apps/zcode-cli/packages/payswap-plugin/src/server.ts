@@ -198,6 +198,13 @@ export function createPayswapServer(options: PayswapServerOptions = {}): McpServ
       description:
         "For a booking requested through PaySwap, check recorded status by merchantReference. " +
         "If several receipts match, ask which one. Unknown means do not resubmit. " +
+        // 2026-12-29：装好的应用上，"Did booking AC-43 get paid in Example Pay?" 只查了这里，
+        // 然后请商户确认引用 —— 从不去问 provider。点名的 provider 就是下一步。
+        "When the merchant names the provider a booking lives in, or nothing matches here and " +
+        "they name one, look the booking number up through that provider's installed adapter " +
+        "with the `lookup` view of payswap_get_account_overview — the adapter named by the " +
+        "`providerId` its connected account carries, not the provider's display name: no record " +
+        "here means only that PaySwap made no request for it. " +
         "For a current provider check, use the returned provider and paymentReference in the account overview lookup. " +
         "Pass the intentId of a submitted payment request to check whether it is still awaiting " +
         "payment or has been paid. " + REFUSAL_NOTE,
@@ -217,6 +224,15 @@ export function createPayswapServer(options: PayswapServerOptions = {}): McpServ
       title: "Get account overview",
       description:
         "Redacted, evidence-based overview of connected financial accounts. " +
+        // 2026-12-29：已安装 adapter 的账户没有秘密，详情视图恒 read_back_unavailable —— 商户问
+        // "Did booking AC-43 get paid in Example Pay?" 时模型两次都读了详情，从不走 lookup。
+        "The detail view is for built-in providers. An installed adapter's account keeps no " +
+        "secret and answers `read_back_unavailable` there: when the merchant asks whether a " +
+        "booking or payment was paid in a provider whose adapter is installed — 'Did booking " +
+        "AC-43 get paid in Example Pay?' — use the `lookup` view with that booking as the " +
+        "`paymentReference`, never the detail view, and name the adapter by the `providerId` its " +
+        "connected account carries (the namespaced id, such as `example-labs.example-pay`), " +
+        "never by the provider's display name. " +
         "With no connectionId and exactly one connected account, its full detail " +
         "(balance, payment objects, customers, disputes — each with its own status) " +
         "is returned in the same answer; with several connected accounts only the " +

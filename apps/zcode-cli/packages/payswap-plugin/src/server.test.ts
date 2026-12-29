@@ -161,6 +161,28 @@ describe("tool registration (S1 upstream default shape)", () => {
     expect(tool?.annotations?.readOnlyHint).toBe(true);
     expect(description).toMatch(/Read-only\./);
   });
+
+  // 2026-12-29，装好的应用：商户问 "Did booking AC-43 get paid in Example Pay?"，模型两次都去读
+  // 账户详情（已安装 adapter 的账户在那里恒 read_back_unavailable），从不走 lookup 视图。
+  it("the descriptions send a plain 'was this booking paid in <provider>' question to that adapter's lookup view", async () => {
+    const { client, server } = await connectClient({ [FINANCIAL_WORKSPACE_ENV]: "false" });
+    closer = async () => {
+      await client.close();
+      await server.close();
+    };
+    const tools = (await client.listTools()).tools;
+    const overview = tools.find((entry) => entry.name === "payswap_get_account_overview")?.description ?? "";
+    const status = tools.find((entry) => entry.name === "payswap_get_execution_status")?.description ?? "";
+    // The detail view is refused for an adapter's account; the lookup view is the one that reads it.
+    expect(overview).toMatch(/An installed adapter's account keeps no secret and answers `read_back_unavailable` there/);
+    expect(overview).toMatch(/use the `lookup` view with that booking as the `paymentReference`, never the detail view/);
+    // And the adapter is named by its id, not by the provider's display name (seen live: "Example Pay").
+    expect(overview).toMatch(/name the adapter by the `providerId` its connected account carries/);
+    expect(status).toMatch(/not the provider's display name/);
+    // No record in PaySwap is not no payment at the provider.
+    expect(status).toMatch(/look the booking number up through that provider's installed adapter with the `lookup` view/);
+    expect(status).toMatch(/no record here means only that PaySwap made no request for it/);
+  });
 });
 
 describe("typed refusals (P0 addendum §2.1 taxonomy)", () => {
