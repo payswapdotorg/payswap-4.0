@@ -715,6 +715,17 @@ describe("PaySwap P8.3 — a write through an installed release, on the real des
     expect(payer(host, "list").counts.writes).toBe(0);
   });
 
+  it("duplicate: a card still open in an earlier task blocks a later task", async () => {
+    const { host } = await openReviewHost(undefined, false, INTENT_ID, merchant());
+    expect(await repeatBooking(host, "AC-46", "300.00", "earlier")).toMatchObject({ kind: "proposal_issued" });
+    expect(await repeatBooking(host, "AC-46", "300.00", "later")).toMatchObject({
+      kind: "refused", refusal: { code: "collection_approval_pending" },
+    });
+    expect(host.approval.proposals()).toHaveLength(1);
+    expect(host.approval.proposals()[0]!.status).toBe("pending");
+    expect(payer(host, "list").counts.writes).toBe(0);
+  });
+
   it("duplicate: a changed amount needs clarification and an explicit second reference needs its own approval", async () => {
     const { host } = await openReviewHost(undefined, false, INTENT_ID, merchant());
     await requestByBooking(host, "AC-44");
