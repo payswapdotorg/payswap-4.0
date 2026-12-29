@@ -132,6 +132,39 @@ release that is no longer running, and each is stopped here. A removal
 followed by the same package is the one an update cannot catch: the release is
 running and the installation is not.
 
+**Verifying is a read** (decided 29 December 2026, product owner; the field is
+decided in the shared contract, under "An outstanding payment may be verified
+under the release that runs now"). The dispatch check above binds a plan to the
+release and installation it was approved in; it says nothing about reading, and
+a payment made after an update used to stay unknown for as long as the adapter
+ran. `readBack` in `installedWriteAdapter.ts` now tells the two apart:
+
+- **The plan is this payment.** The provider, the idempotency key, the account
+  and the environment are the plan's own — a mismatch is `read_refused:plan_changed`.
+  The plan's release and installation may be earlier ones.
+- **The release is running now.** Asked first, as everywhere. A removed release
+  runs nothing, is registered nowhere, and no read brings it back.
+- **The account permits the lookup for the installation that runs now.** Every
+  read of an installed adapter asks `consents` for the lookup under the record's
+  current barrier, and a refusal is `read_refused:account_not_consented` — unknown
+  (`unknown_do_not_resubmit`), and nothing is submitted. After a removal and
+  reinstall the earlier permission does not carry: the merchant permits again, and
+  the next read verifies the payment. After an update the barrier has not moved and
+  the permission stands.
+- **The lookup is the running release's.** The merchant reviewed and installed
+  it. A release whose lookup cannot say when or for how much a payment settled
+  serves no write at all (`write_read_cannot_close`), so no adapter is registered
+  for it: the read-back answers unknown (`adapter_missing`) with no provider call,
+  and the receipt stays unverified. A provider that says settled without that
+  evidence is answered `settled_without_evidence`, to the same end.
+- **Nothing is submitted.** No grant is read, none is consumed, and the plan
+  still cannot run: the leg port's check is untouched.
+
+**A lost reply is the exception.** Recovering a reference no one recorded stays
+bound to the release and installation that sent the write: only that transport
+can name the object its own key produced. Under a later release or installation
+the recovery answers `read_refused:plan_changed`, and the payment stays unknown.
+
 **Not decided here:** the account's permission for a write — decided below, under
 the registration loop.
 

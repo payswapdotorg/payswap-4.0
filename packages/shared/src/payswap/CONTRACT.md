@@ -177,6 +177,24 @@ approved is decided there too, under the registration loop: the host asks the
 assembled adapter's `askPermission` first, and a refusal is the outcome with
 nothing planned.
 
+**An outstanding payment may be verified under the release that runs now**
+(decided 29 December 2026, product owner). Running and verifying are not the
+same act. A plan runs — is dispatched — only under the release and installation
+it was approved in, as above. Verifying is a read: a payment still outstanding,
+pending or unknown, may be read back through the release that runs now, when
+that release is another one or the installation is a later one. Three things
+authorize it, and the old write approval is none of them: the release is
+running — a removed one runs nothing, and no read reactivates it; the account
+has permitted the lookup for the installation that runs now — after a removal
+and reinstall the earlier permission does not carry, and the merchant permits
+again; and the read is the approved lookup of the release the merchant reviewed.
+The plan is still this payment — provider, key, account and environment — and
+the reconciliation judges the settled amount as it judges any other. Nothing is
+submitted and no grant is consumed; a plan approved under the earlier release
+still cannot run. A lost reply is the exception: its reference is recovered only
+by the release and installation that sent it, because only that transport can
+name the object its own key produced.
+
 PaySwap broker 协议的**唯一共享实现**（w2-01 §6.4(5)）：canonical JSON（RFC 8785）、签名
 响应信封（Ed25519, RFC 8032）、请求行摘要（SHA-256, FIPS 180-4）、五键凭据组、per-boot
 身份铸造、append-only 实例注册表、六操作 per-op params schema + §6.1 请求 schema +

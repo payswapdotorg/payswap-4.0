@@ -1352,6 +1352,34 @@ describe("an approval belongs to one installation", () => {
     expect(h.examplePay.writeCalls).toHaveLength(1);
   });
 
+  it("a payment that settled after an update is read back under the release that runs now, and nothing is submitted", async () => {
+    const h = harness();
+    const plans = createPayswapPlannedOperationStore();
+    // The host binds a read back to its plan store, as the desktop does; the harness alone does not.
+    const bound = () => {
+      const resolved = h.releases.resolve(PROVIDER);
+      if (resolved.kind !== "active") throw new Error("the release must be running");
+      const assembly = createPayswapInstalledWriteAdapter(resolved.release.ref, {
+        ...h.path, resolvePlan: (key) => plans.lookup(key),
+      });
+      if (assembly.kind !== "adapter") throw new Error(`the release must assemble an adapter: ${JSON.stringify(assembly)}`);
+      return assembly.adapter;
+    };
+    const first = h.install(WRITABLE);
+    const joined = h.joined(bound(), plans);
+    joined.approve(first);
+    expect(await joined.dispatch()).toMatchObject({ kind: "submitted" });
+
+    // The update, then the customer pays. The plan names the earlier release; verifying is a read.
+    h.install(WRITABLE_LATER);
+    h.examplePay.settle("col_controlled_1", "2027-01-15T12:05:00.000Z");
+    const reads = h.examplePay.calls.length;
+    expect(await h.joined(bound(), plans).readBack()).toMatchObject({ kind: "settled" });
+    expect(h.examplePay.calls).toHaveLength(reads + 1);
+    // The one write stands: no grant is consumed and nothing is dispatched.
+    expect(h.examplePay.writeCalls).toHaveLength(1);
+  });
+
   it("end to end on the durable production state: granting the account's permissions again cannot revive a payment approved before removal", async () => {
     const root = mkdtempSync(join(tmpdir(), "ps-installed-reinstall-"));
     dirs.push(root);

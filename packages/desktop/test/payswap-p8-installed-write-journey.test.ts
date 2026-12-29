@@ -114,6 +114,36 @@ const WRITABLE = signer.bundle({
     limits: { maxAmountMinor: "50000" },
   },
 });
+/** An update of the same package: another version, the same lookup and checkout, the same publisher. */
+const UPDATED = signer.bundle({
+  definition: encodeProviderDraft({ ...examplePayCollectionDefinition(), version: "1.2.1" }),
+  policyOverrides: {
+    issuedAt: "2026-12-27T12:00:00.000Z",
+    expiresAt: RELEASE_FIXTURE_EXPIRES_AT,
+    regions: ["GH"],
+    version: "1.2.1",
+    revision: 4,
+    limits: { maxAmountMinor: "50000" },
+  },
+});
+/** An update whose lookup says only which payment and whether it is paid — never when, never for how much. */
+const NARROWED = signer.bundle({
+  definition: encodeProviderDraft({
+    ...examplePayCollectionDefinition(),
+    version: "1.2.2",
+    requestedOperations: examplePayCollectionDefinition().requestedOperations.map((requested) =>
+      requested.operation === LOOKUP ? { ...requested, outputFields: ["reference", "status"] } : requested,
+    ),
+  }),
+  policyOverrides: {
+    issuedAt: "2026-12-27T12:00:00.000Z",
+    expiresAt: RELEASE_FIXTURE_EXPIRES_AT,
+    regions: ["GH"],
+    version: "1.2.2",
+    revision: 5,
+    limits: { maxAmountMinor: "50000" },
+  },
+});
 
 const CATALOGUE: readonly PayswapAdapterDestination[] = [
   {
@@ -553,7 +583,7 @@ describe("PaySwap P8.3 — a write through an installed release, on the real des
       windowsHide: true, encoding: "utf8",
     });
     return JSON.parse(data) as {
-      counts: { writes: number; recoveries: number; settlements: number; drop_next: number };
+      counts: { reads: number; writes: number; recoveries: number; settlements: number; drop_next: number };
       payments: Array<{ reference: string; status: string }>;
     };
   }
@@ -711,6 +741,80 @@ describe("PaySwap P8.3 — a write through an installed release, on the real des
     expect(await resumed.client.getExecutionStatus({ merchantReference: "AC-45" }, "resumed-session", OWNER_SCOPE))
       .toMatchObject({ items: [{ status: "pending_at_provider", paymentReference: firstCollection(resumed) }] });
     expect(payer(resumed, "list").counts).toMatchObject({ writes: 1, recoveries: 1 });
+  });
+
+  it("AC-46: a payment that settled after an adapter update is verified under the release that runs now", async () => {
+    const { host } = await openReviewHost();
+    await requestByBooking(host, "AC-46");
+    const paymentReference = firstCollection(host);
+    // The update comes first; the customer pays afterwards, with the desktop closed.
+    install(host, UPDATED);
+    host.installation.runtime.dispose();
+    payer(host, "pay", paymentReference, "300.00");
+    const { host: restarted } = await openReviewHost(host);
+    // Verifying is a read: the plan's release may be an earlier one. The old approval is not reused,
+    // nothing is submitted, and the write count does not move.
+    expect(await restarted.client.getExecutionStatus({ merchantReference: "AC-46" }, "fresh-session", OWNER_SCOPE))
+      .toMatchObject({ items: [{ status: "settled", paymentReference, merchantReference: "AC-46" }] });
+    expect(payer(restarted, "list").counts).toMatchObject({ writes: 1, settlements: 1 });
+  });
+
+  it("AC-47: a removed adapter reads nothing; after a reinstall nothing is verified until the merchant permits again", async () => {
+    const { host } = await openReviewHost();
+    await requestByBooking(host, "AC-47");
+    const paymentReference = firstCollection(host);
+    host.installation.runtime.durableState.installedReleases.remove(PROVIDER);
+    host.installation.runtime.dispose();
+    payer(host, "pay", paymentReference, "300.00");
+    const before = payer(host, "list").counts;
+    // Removed: the provider is never asked, and nothing is verified.
+    const { host: removed } = await openReviewHost(host);
+    expect(payer(removed, "list").counts).toEqual(before);
+    expect(await removed.client.getExecutionStatus({ merchantReference: "AC-47" }, "fresh-session", OWNER_SCOPE))
+      .toMatchObject({ items: [{ paymentReference, status: expect.not.stringMatching(/^settled$/) }] });
+    // The same bytes installed again are another installation: the earlier permission does not carry.
+    install(removed);
+    removed.installation.runtime.dispose();
+    const { host: reinstalled } = await openReviewHost(removed);
+    expect(payer(reinstalled, "list").counts).toEqual(before);
+    expect(await reinstalled.client.getExecutionStatus({ merchantReference: "AC-47" }, "reinstalled-session", OWNER_SCOPE))
+      .toMatchObject({ items: [{ paymentReference, status: expect.not.stringMatching(/^settled$/) }] });
+    // The merchant permits again; the next read verifies the payment, and no write is submitted.
+    await connectAccount(reinstalled);
+    await reconcileDesktopPayments(reinstalled.installation.runtime, () => createPayswapProviderAdapterRegistry(), undefined, NOW_ISO);
+    expect(await reinstalled.client.getExecutionStatus({ merchantReference: "AC-47" }, "permitted-session", OWNER_SCOPE))
+      .toMatchObject({ items: [{ status: "settled", paymentReference, merchantReference: "AC-47" }] });
+    expect(payer(reinstalled, "list").counts).toMatchObject({ writes: 1, settlements: 1 });
+  });
+
+  it("AC-48: a lost reply is not recovered by a later release — the payment stays unknown with one write", async () => {
+    const { host, lost } = await openReviewHost(undefined, true);
+    await requestByBooking(host, "AC-48");
+    expect(lost()).toBe(true);
+    install(host, UPDATED);
+    host.installation.runtime.dispose();
+    const { host: restarted } = await openReviewHost(host);
+    // Only the release and installation that sent the write can name the object its own key produced.
+    expect(payer(restarted, "list").counts).toMatchObject({ writes: 1, recoveries: 0 });
+    expect(await restarted.client.getExecutionStatus({ merchantReference: "AC-48" }, "fresh-session", OWNER_SCOPE))
+      .toMatchObject({ items: [{ status: "unknown_do_not_resubmit", paymentReference: null }] });
+  });
+
+  it("AC-49: a release whose lookup cannot say when or for how much leaves a settled payment unverified", async () => {
+    const { host } = await openReviewHost();
+    await requestByBooking(host, "AC-49");
+    const paymentReference = firstCollection(host);
+    const before = payer(host, "list").counts;
+    install(host, NARROWED);
+    host.installation.runtime.dispose();
+    payer(host, "pay", paymentReference, "300.00");
+    const { host: restarted } = await openReviewHost(host);
+    // A lookup that cannot say when or for how much a payment settled serves no write at all
+    // (`write_read_cannot_close`), so no adapter is registered: the provider is not asked, the
+    // receipt stays unverified, and nothing is submitted.
+    expect(payer(restarted, "list").counts).toMatchObject({ reads: before.reads, writes: 1, settlements: 1 });
+    expect(await restarted.client.getExecutionStatus({ merchantReference: "AC-49" }, "fresh-session", OWNER_SCOPE))
+      .toMatchObject({ items: [{ paymentReference, merchantReference: "AC-49", status: "unknown_do_not_resubmit" }] });
   });
 
   it("AC-44 A: a connected merchant gets a decision using the production account resolver", async () => {
