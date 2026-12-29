@@ -15,7 +15,8 @@ export interface PayswapOutcomeEvent {
 }
 
 export interface PayswapRecordedOutcome {
-  readonly status: PayswapFinalStatus;
+  readonly status: Extract<PayswapFinalStatus,
+    "pending_at_provider" | "settled" | "failed_not_settled" | "unknown_do_not_resubmit" | "contradiction_needs_operator">;
   readonly observation?: PayswapOutcomeEvent;
   readonly verdict?: string;
   readonly closed: boolean;

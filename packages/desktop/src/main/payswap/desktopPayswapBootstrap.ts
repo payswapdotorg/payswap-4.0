@@ -195,6 +195,8 @@ export interface InstallDesktopPayswapConnectionsOptions {
    * accountRuntimeWiring（缺席 = 门保持 fail-closed 锁定）。
    */
   financialWorkspaceActive?: () => boolean;
+  /** Host-only sign-in digest. Never supplied by a tool or session. */
+  readReceiptOwner?: () => Promise<string | null>;
   /**
    * P6 wave V2 —— 协议宿主信任上下文（操作员显式 provision）。缺省 = 不传 →
    * 生产缺省 fail-closed 空集（全部验证答 unable-to-verify 直到显式 provision）。
@@ -277,6 +279,7 @@ export function installDesktopPayswapConnections(
     writeFile: (path, data) => writeFile(path, data, { mode: 0o600 }),
   };
   const runtime = createPayswapDesktopAccountRuntime({
+    ...(options.readReceiptOwner ? { readReceiptOwner: options.readReceiptOwner } : {}),
     releaseTrustAnchors: options.adapterCatalogue?.trustAnchors ?? [],
     keyStore: createPayswapPspKeyStore({
       safeStorage: options.safeStorage ?? safeStorage,

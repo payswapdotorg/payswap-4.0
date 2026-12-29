@@ -133,7 +133,9 @@ function validateSubmission(value: unknown): PayswapProviderSubmission | null {
   // P8.3：已安装 provider 的规划必带 release —— 形状合规且与 provider 同 id（它批准时所依
   // 的那一个）；内置三家的规划不得带。落库前在这里判一次，腿端口在派发前再判一次。
   const identity = parsePayswapProviderId(record.provider);
-  if (record.merchantReference !== undefined && (identity?.kind !== "extension" ||
+  if (record.receiptOwner !== undefined && (record.operation !== "collections.create" ||
+      typeof record.receiptOwner !== "string" || !/^[a-f0-9]{64}$/.test(record.receiptOwner))) return null;
+  if (record.merchantReference !== undefined && (
       record.operation !== "collections.create" || typeof record.merchantReference !== "string" ||
       !/^[A-Za-z0-9][A-Za-z0-9.-]{0,63}$/.test(record.merchantReference))) return null;
   if (identity === null) return null;

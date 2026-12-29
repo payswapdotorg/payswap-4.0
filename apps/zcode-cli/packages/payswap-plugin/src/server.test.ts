@@ -181,7 +181,9 @@ describe("tool registration (S1 upstream default shape)", () => {
     expect(status).toMatch(/not the provider's display name/);
     // No record in PaySwap is not no payment at the provider.
     expect(status).toMatch(/look the booking number up through that provider's installed adapter with the `lookup` view/);
-    expect(status).toMatch(/no record here means only that PaySwap made no request for it/);
+    expect(status).toMatch(/no visible receipt/);
+    expect(status).toMatch(/history='outstanding'/);
+    expect(status).toMatch(/merchantReference first, even in a fresh task/);
   });
 });
 
@@ -372,6 +374,11 @@ describe("compile tool inputSchema rides the v2 wire schema (P5 wave W+, defect 
     const authorize = tools.find((entry) => entry.name === "payswap_request_authorization");
     expect(authorize?.description).toMatch(/payswap_submit_provider_write/);
     expect(authorize?.description).toMatch(/approves or denies/);
+    expect(compile?.description).toContain("Never invent, omit or alter");
+    expect(compile?.description).toContain("merchant to supply a distinct reference");
+    expect(authorize?.description).toContain("existing_collection");
+    expect(authorize?.description).toContain("Never submit, switch accounts or retry");
+    expect(authorize?.description).toContain("collection_approval_pending");
     const submit = tools.find((entry) => entry.name === "payswap_submit_provider_write");
     expect(submit?.description).toContain(`"${PAYSWAP_OPERATION_CONTRACT_VERSION}"`);
     expect(submit?.description).toMatch(/never\s+repeats the provider write/);

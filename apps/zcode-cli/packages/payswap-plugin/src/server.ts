@@ -8,6 +8,7 @@ import {
   payswapAccountOverviewParamsSchema,
   payswapControlSurfaceParamsSchema,
   payswapIntentCompileParamsSchema,
+  payswapExecutionStatusParamsSchema,
   payswapSubmitProviderWriteParamsSchema,
 } from "@zcode/shared/payswap";
 import {
@@ -115,6 +116,8 @@ export function createPayswapServer(options: PayswapServerOptions = {}): McpServ
         // it. On the installed build a plain "create a $25 payment request" never reached
         // the approval card — the collection operation was never named on this surface.
         "For a booking collection, pass the merchant's exact booking number as reference. " +
+        "Keep it unchanged across tasks. Never invent, omit or alter it to bypass a duplicate check. " +
+        "A genuinely additional collection requires the merchant to supply a distinct reference and approve a new card. " +
         "To request a payment — a hosted-checkout collection into the connected account — " +
         "compile with kind 'collect', operation 'collections.create', the amount and " +
         "currency, and no recipientId. " +
@@ -180,7 +183,12 @@ export function createPayswapServer(options: PayswapServerOptions = {}): McpServ
         "never a plugin surface, never the model. " +
         "Every payment request goes through this step: compile the intent (for a collection, " +
         "nominate operation 'collections.create'), call this tool with its intentId, then tell the " +
-        "merchant to approve or deny the card. For a requested Stripe test collection, call " +
+        "merchant to approve or deny only if proposal_issued. On existing_collection, show the existing " +
+        "request or receipt, amount, reference and last recorded status. Identify test mode as simulated. " +
+        "No new card was issued. Stop here. Never submit, switch accounts or retry to bypass this result. " +
+        "For submitted, unknown or contradictory evidence, say do not resubmit and check the original payment. " +
+        "For collection_approval_pending, direct them to the original task. For collection_reference_conflict, " +
+        "check payment history and clarify with the merchant. Only for a newly issued Stripe test collection, call " +
         "payswap_submit_provider_write with this exact proposalId in this turn. It waits for the card. " +
         "If the merchant asked only for a preview or draft, stop before submission. " +
         "Returns a typed refusal unless a proposal can be created. " + REFUSAL_NOTE,
@@ -196,19 +204,18 @@ export function createPayswapServer(options: PayswapServerOptions = {}): McpServ
     {
       title: "Get execution status",
       description:
-        "For a booking requested through PaySwap, check recorded status by merchantReference. " +
-        "If several receipts match, ask which one. Unknown means do not resubmit. " +
-        // 2026-12-29：装好的应用上，"Did booking AC-43 get paid in Example Pay?" 只查了这里，
-        // 然后请商户确认引用 —— 从不去问 provider。点名的 provider 就是下一步。
-        "When the merchant names the provider a booking lives in, or nothing matches here and " +
-        "they name one, look the booking number up through that provider's installed adapter " +
-        "with the `lookup` view of payswap_get_account_overview — the adapter named by the " +
-        "`providerId` its connected account carries, not the provider's display name: no record " +
-        "here means only that PaySwap made no request for it. " +
-        "For a current provider check, use the returned provider and paymentReference in the account overview lookup. " +
+        "For a PaySwap booking, check merchantReference first, even in a fresh task. " +
+        "For payment history use history='all', or history='outstanding' for open requests, across this merchant's tasks. " +
+        "Pass nextOffset back as offset with the same filters until absent. Keep separate receipts separate. " +
+        "If several match, ask which one. Unknown or contradictory means do not resubmit. " +
+        "Test mode never proves real funds moved. A missing match means no visible receipt. Older receipts may only be in their original task. " +
+        "When a receipt names a provider paymentReference, use that exact reference for any requested provider check. " +
+        "Only for a provider-side booking without a PaySwap match, look the booking number up through that provider's installed adapter with the `lookup` view " +
+        "of payswap_get_account_overview using the `providerId` its connected account carries, not the provider's display name. " +
         "Pass the intentId of a submitted payment request to check whether it is still awaiting " +
         "payment or has been paid. " + REFUSAL_NOTE,
       inputSchema: {
+        ...payswapExecutionStatusParamsSchema.shape,
         executionId: z.string().min(1).optional().describe("Identifier of a specific execution."),
         merchantReference: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9.-]{0,63}$/).optional().describe("Merchant booking reference, such as AC-44."),
         intentId: z.string().min(1).optional().describe("Identifier of the owning intent."),
@@ -227,7 +234,8 @@ export function createPayswapServer(options: PayswapServerOptions = {}): McpServ
         // 2026-12-29：已安装 adapter 的账户没有秘密，详情视图恒 read_back_unavailable —— 商户问
         // "Did booking AC-43 get paid in Example Pay?" 时模型两次都读了详情，从不走 lookup。
         "The detail view is for built-in providers. An installed adapter's account keeps no " +
-        "secret and answers `read_back_unavailable` there: when the merchant asks whether a " +
+        "secret and answers `read_back_unavailable` there. For a PaySwap booking, check merchantReference " +
+        "with payswap_get_execution_status before using any provider reference. When the merchant asks whether a " +
         "booking or payment was paid in a provider whose adapter is installed — 'Did booking " +
         "AC-43 get paid in Example Pay?' — use the `lookup` view with that booking as the " +
         "`paymentReference`, never the detail view, and name the adapter by the `providerId` its " +

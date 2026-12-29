@@ -227,7 +227,7 @@ export type PayswapRequestAuthorizationExecutor = (
 
 /** J-FIX-19：执行状态读 seam —— durable 证据投影（read-only 恰一）。 */
 export type PayswapExecutionStatusReader = (
-  params: { executionId?: string; intentId?: string; merchantReference?: string },
+  params: import("@zcode/shared/payswap").PayswapExecutionStatusParams,
   context: PayswapRequestContext,
 ) => Promise<unknown>;
 
@@ -477,7 +477,7 @@ export function createPayswapBrokerDispatch(
         let data: unknown;
         try {
           data = await executionStatusReader(
-            params.data as { executionId?: string; intentId?: string; merchantReference?: string },
+            params.data as import("@zcode/shared/payswap").PayswapExecutionStatusParams,
             {
               sessionId: request.sessionId,
               workspaceKey: request.workspaceKey,

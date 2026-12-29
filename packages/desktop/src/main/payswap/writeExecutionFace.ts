@@ -1,5 +1,6 @@
 import type { PayswapWindowChannel } from "./paymentWindows.js";
 import { recordedPayswapOutcomes } from "./recordedOutcome.js";
+import { bindReceiptToPlan } from "./merchantHistory.js";
 /**
  * PaySwap P8 §6（handoff TL 设计）—— New Task 写管线的桌面 host 链（`submitProviderWrite`）。
  *
@@ -58,6 +59,7 @@ import {
   planPayswapWrite,
 } from "@zcode/shared/payswap";
 import type { PayswapOperationId } from "@zcode/shared/payswap";
+import type { CollectionGuard } from "./collectionGuard.js";
 import { waitForCheckoutCard } from "./waitForCheckoutCard.js";
 import { resolveTransactionForReversal } from "./transactionBinding.js";
 import {
@@ -173,7 +175,9 @@ export function createPayswapProviderWriteFace(deps: {
   readonly writeExecution: PayswapDesktopWriteExecutionDependencies;
   readonly intentRuntime: PayswapIntentRuntime | null;
   readonly durableState: () => PayswapDurableStateProduction;
+  readonly collections?: CollectionGuard;
   readonly windowChannel?: PayswapWindowChannel;
+  readonly readReceiptOwner?: () => Promise<string | null>;
   /** P8.3：已安装 adapter 的写路径（可选；运行时有目录时装配）。法则住 writeExecutionInstalled.ts。 */
   readonly installedWrites?: PayswapInstalledWriteFaceDependencies["installedWrites"];
 }): PayswapProviderWriteFace {
@@ -478,8 +482,8 @@ export function createPayswapProviderWriteFace(deps: {
       }
       return refusal(plan.code, "the write operation was refused at the planning gate", plan.stage);
     }
-    const submission = plan.submission.release && grant.tuple.merchantReference
-      ? { ...plan.submission, merchantReference: grant.tuple.merchantReference } : plan.submission;
+    const submission = await bindReceiptToPlan(plan.submission, grant.tuple, deps.readReceiptOwner);
+    if (!submission) return refusal("account_mismatch", "The signed-in merchant changed. Request fresh approval.");
     // ---- (e) 恢复决策（§2C 指纹空间 = durable 规划表自身的 planDigestOf）----
     const presentedFingerprint = planDigestOf(submission);
     const priorSubmission = durableState.plannedOperations.lookup(submission.idempotencyKey);
@@ -505,9 +509,7 @@ export function createPayswapProviderWriteFace(deps: {
 
     // ---- (f) 租约 claim（跨进程互斥；held = operation_in_flight typed 拒绝）----
     const claim = durableState.reservations.claim({
-      idempotencyKey: submission.idempotencyKey,
-      fingerprint: presentedFingerprint,
-      at: nowMs,
+      idempotencyKey: submission.idempotencyKey, fingerprint: presentedFingerprint, at: nowMs,
     });
     if (claim.status === "held") {
       return refusal(
@@ -530,12 +532,9 @@ export function createPayswapProviderWriteFace(deps: {
     // + 新的指纹感知 claim 法则：同指纹恢复重问 reclaim）。恢复重问在此直接继承
     // 保护状态：未闭合 → 保持 held（竞争键封死）；闭合 → 释放（见 finally）。
     // 先前派发的判据 = durable 证据史（跨进程 —— 重启不减保护）。
-    const priorDispatchedForThisKey = durableState.evidence
-      .records()
-      .some(
-        (record) =>
-          record.kind === "leg-submitted" && record.idempotencyKey === submission.idempotencyKey,
-      );
+    const priorDispatchedForThisKey = durableState.evidence.records().some(
+      (record) => record.kind === "leg-submitted" && record.idempotencyKey === submission.idempotencyKey,
+    );
     const refundScopeRecovery = refundScopeKey !== null && priorDispatchedForThisKey;
     if (refundScopeKey !== null && !refundScopeRecovery) {
       const scopeClaim = durableState.reservations.claim({
@@ -620,6 +619,7 @@ export function createPayswapProviderWriteFace(deps: {
     // 释放判据在 finally **现派** durable 证据史（派发与否由证据回答，绝不留给
     // 调用局部的旗）+ 本轮权威结局（outcomeClosed）。
     let outcomeClosed = false;
+    let releaseBooking: (() => void) | undefined;
     try {
       if (recovery.action === "read_back_before_submit") {
         // 裸读回不能绕过金额对账或持久化。只恢复原操作，写入失败保持未决和预留。
@@ -646,6 +646,9 @@ export function createPayswapProviderWriteFace(deps: {
       if (deps.windowChannel && !deps.windowChannel.owns(context, submission.idempotencyKey)) {
         return refusal("card_target_unresolved", "The original approval window is no longer active.");
       }
+      const reservation = deps.collections?.reserve(submission);
+      if (reservation && typeof reservation !== "function") return refusal(reservation.refusal.code, reservation.refusal.message);
+      releaseBooking = reservation;
       durableState.plannedOperations.put(submission);
 
       // ---- (h)+(i) saga（P7 协调执行引擎 —— 唯一执行路径）。注册表此处再建一次（注册环每次现问）----
@@ -763,6 +766,7 @@ export function createPayswapProviderWriteFace(deps: {
       // executed（对账未全闭合 / 有矛盾）= 未决 → scope 保持 held（裁决 3）。
       return { kind: "executed", legs, finalStatus };
     } finally {
+      releaseBooking?.();
       durableState.reservations.release(submission.idempotencyKey);
       // J-FIX-7 + J-FIX-12 + J-FIX-14：charge 级预留的释放法则 ——
       // - 恢复重问（先前派发的未决效应在保护中）：**只有本轮权威闭合才释放**；
@@ -792,8 +796,3 @@ export function createPayswapProviderWriteFace(deps: {
     }
   };
 }
-/**
- * 批准裁决（TL 设计：批准流 proposal records —— 「exact planned operation」匹配）：
- * identity（intent 绑定 + 腿幂等键 + payer + 金额）逐项一致且 status = approved 的
- * proposal 在场 = approved；否则按最高诚实态回答 missing / denied / expired。
- */

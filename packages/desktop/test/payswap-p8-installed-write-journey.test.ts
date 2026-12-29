@@ -34,11 +34,13 @@
  *    不是已安装写的批准（`approval_not_bound` / `continuation_provider_unknown`）。
  */
 
+import { createReceiptOwnerReader, readExecutionStatus } from "../src/main/payswap/merchantHistory.js";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { createRequire } from "node:module";
 import { execFileSync } from "node:child_process";
 import { copyFile, mkdir } from "node:fs/promises";
+import { createCollectionGuard } from "../src/main/payswap/collectionGuard.js";
 import { reconcileDesktopPayments } from "../src/main/payswap/writeExecutionInstalled.js";
 import { join } from "node:path";
 import type { IpcMain } from "electron";
@@ -268,6 +270,7 @@ async function assemble(
   catalogue: boolean,
   production = false,
   nextId: string = INTENT_ID,
+  history?: { owner: string | null; active: boolean },
 ): Promise<Host> {
   const ledger = createPayswapGrantLedger({ now: () => NOW_MS });
   const secrets = new Map<string, string>();
@@ -295,7 +298,12 @@ async function assemble(
     readWriteCapabilityEvidence: async id => (await installation.runtime.getRuntime()).writeCapabilityEvidence(id),
     now: () => NOW_ISO,
   });
+  let sequence = 0;
   const options: InstallDesktopPayswapConnectionsOptions = {
+    ...(history ? {
+      readReceiptOwner: async () => history.owner,
+      financialWorkspaceActive: () => history.active,
+    } : {}),
     getMainWindowFrameUrl: () => TRUSTED_URL,
     ipcMain: fakeIpcMain(),
     platform: "linux",
@@ -319,7 +327,7 @@ async function assemble(
       mintConnectionId: () => CONNECTION_ID,
       now: () => NOW_ISO,
     },
-    intentRuntimeOptions: { now: () => NOW_ISO, idMinter: () => nextId },
+    intentRuntimeOptions: { now: () => NOW_ISO, idMinter: () => !history || sequence++ === 0 ? nextId : nextId.slice(0, -4) + (0xa000 + sequence).toString(16) },
     intentResolvers: production ? live : {
       resolvePrincipal: (sessionId) => (sessionId === SESSION ? OWNER_SCOPE : null),
       resolveSenderCapability: (connectionId) =>
@@ -588,7 +596,10 @@ describe("PaySwap P8.3 — a write through an installed release, on the real des
     };
   }
 
-  async function openReviewHost(existing?: Host, loseReply = false, nextId: string = INTENT_ID) {
+  async function openReviewHost(
+    existing?: Host, loseReply = false, nextId: string = INTENT_ID,
+    history?: { owner: string | null; active: boolean },
+  ) {
     const dir = existing?.dir ?? await mkdtemp(join(tmpdir(), "payswap-merchant-review-"));
     const pin = "PaySwap-Only-Test-ABCDEFGH123456";
     if (!existing) {
@@ -603,7 +614,7 @@ describe("PaySwap P8.3 — a write through an installed release, on the real des
     // Reopen from disk every time. The old process never gives the new one its map.
     const provider = createDurableExamplePay(join(dir, pin, "A"));
     const examplePay = { ...createPayswapControlledExamplePay(), ...provider };
-    const host = await assemble(dir, examplePay, true, true, nextId);
+    const host = await assemble(dir, examplePay, true, true, nextId, history);
     if (!existing) {
       install(host);
       await connectAccount(host);
@@ -643,6 +654,345 @@ describe("PaySwap P8.3 — a write through an installed release, on the real des
     if (!reference) throw new Error("The service did not receive the request");
     return reference;
   }
+
+  async function repeatBooking(host: Host, reference = "AC-44", amount = "300.00", session = "fresh-session") {
+    const scope = { ...freshTask, workspaceKey: session + "-workspace" };
+    const compiled = await host.client.compileIntent({
+      ...DRAFT, amount, reference, description: "Request GHS " + amount + " for booking " + reference + ".",
+    }, session, scope);
+    if (compiled.kind !== "compiled") throw new Error("No eligible account for the second task");
+    return host.client.requestAuthorization(compiled.intentId, session, scope);
+  }
+
+  it("duplicate: a new task finds the pending request and, after a cold restart, the same paid receipt", async () => {
+    const user = merchant();
+    const { host } = await openReviewHost(undefined, false, INTENT_ID, user);
+    await requestByBooking(host, "AC-44");
+    const paymentReference = firstCollection(host);
+    const counts = payer(host, "list").counts;
+    const answer = await repeatBooking(host);
+    expect(answer).toMatchObject({
+      kind: "existing_collection", status: "pending_at_provider", merchantReference: "AC-44",
+      paymentReference, provider: PROVIDER, mode: "test", amount: "300.00", currency: "GHS",
+    });
+    expect(JSON.stringify(answer)).not.toMatch(/proposalId|challenge|intentId|workspace|idempotencyKey|receiptOwner|https?:/i);
+    expect(host.approval.proposals()).toHaveLength(1);
+    expect(payer(host, "list").counts).toEqual(counts);
+    host.installation.runtime.dispose();
+    payer(host, "pay", paymentReference, "300.00");
+    const { host: next } = await openReviewHost(host, false, "77777880-7777-7e70-9abc-000000000c78", user);
+    const before = payer(next, "list").counts;
+    expect(await repeatBooking(next)).toMatchObject({
+      kind: "existing_collection", status: "settled", paymentReference, settledAt: expect.any(String),
+    });
+    expect(next.approval.proposals()).toHaveLength(0);
+    expect(payer(next, "list").counts).toEqual(before);
+    expect(before.writes).toBe(1);
+  });
+
+  it("duplicate: lost reply stays unknown, even if the merchant asks in a new task", async () => {
+    const { host } = await openReviewHost(undefined, true, INTENT_ID, merchant());
+    await requestByBooking(host, "AC-45");
+    const counts = payer(host, "list").counts;
+    expect(await repeatBooking(host, "AC-45")).toMatchObject({
+      kind: "existing_collection", status: "unknown_do_not_resubmit", paymentReference: null,
+    });
+    expect(host.approval.proposals()).toHaveLength(1);
+    expect(counts.writes).toBe(1);
+    expect(payer(host, "list").counts).toEqual(counts);
+  });
+
+  it("duplicate: simultaneous tasks get only one card, decline permits fresh approval", async () => {
+    const { host } = await openReviewHost(undefined, false, INTENT_ID, merchant());
+    const results = await Promise.all(["left", "right"].map(task => repeatBooking(host, "AC-46", "300.00", task)));
+    expect(results).toContainEqual(expect.objectContaining({ kind: "proposal_issued" }));
+    expect(results).toContainEqual(expect.objectContaining({ kind: "refused",
+      refusal: expect.objectContaining({ code: "collection_approval_pending" }) }));
+    expect(host.approval.proposals()).toHaveLength(1);
+    const [card] = host.approval.proposals();
+    expect(decide(host, { ...card!, challengeSecret: host.secrets.get(card!.challengeId)! }, "deny").status).toBe("denied");
+    expect(await repeatBooking(host, "AC-46")).toMatchObject({ kind: "proposal_issued" });
+    expect(payer(host, "list").counts.writes).toBe(0);
+  });
+
+  it("duplicate: a card still open in an earlier task blocks a later task", async () => {
+    const { host } = await openReviewHost(undefined, false, INTENT_ID, merchant());
+    expect(await repeatBooking(host, "AC-46", "300.00", "earlier")).toMatchObject({ kind: "proposal_issued" });
+    expect(await repeatBooking(host, "AC-46", "300.00", "later")).toMatchObject({
+      kind: "refused", refusal: { code: "collection_approval_pending" },
+    });
+    expect(host.approval.proposals()).toHaveLength(1);
+    expect(host.approval.proposals()[0]!.status).toBe("pending");
+    expect(payer(host, "list").counts.writes).toBe(0);
+  });
+
+  it("duplicate: a changed amount needs clarification and an explicit second reference needs its own approval", async () => {
+    const { host } = await openReviewHost(undefined, false, INTENT_ID, merchant());
+    await requestByBooking(host, "AC-44");
+    expect(await repeatBooking(host, "AC-44", "305.00")).toMatchObject({
+      kind: "refused", refusal: { code: "collection_reference_conflict" },
+    });
+    expect(host.approval.proposals()).toHaveLength(1);
+    await requestByBooking(host, "AC-44-2");
+    expect(host.approval.proposals()).toHaveLength(2);
+    expect(payer(host, "list").counts.writes).toBe(2);
+  });
+
+  it("duplicate: a signed-out task cannot bypass the check, another sign-in never inherits a payment", async () => {
+    const user = merchant();
+    const { host } = await openReviewHost(undefined, false, INTENT_ID, user);
+    await requestByBooking(host, "AC-44");
+    user.owner = null;
+    expect(await repeatBooking(host)).toMatchObject({ kind: "refused", refusal: { code: "collection_check_unavailable" } });
+    user.owner = "b".repeat(64);
+    expect(await repeatBooking(host)).toMatchObject({ kind: "proposal_issued" });
+    expect(payer(host, "list").counts.writes).toBe(1);
+  });
+
+  it("duplicate: approval without submission stays exclusive, inactive financial access hides prior decisions", async () => {
+    const user = merchant();
+    const { host } = await openReviewHost(undefined, false, INTENT_ID, user);
+    expect(await repeatBooking(host)).toMatchObject({ kind: "proposal_issued" });
+    const [card] = host.approval.proposals();
+    const decision = decide(host, { ...card!, challengeSecret: host.secrets.get(card!.challengeId)! }, "approve");
+    expect(decision.status).toBe("approved");
+    expect(await repeatBooking(host, "AC-44", "300.00", "later")).toMatchObject({
+      kind: "refused", refusal: { code: "collection_approval_pending" },
+    });
+    user.active = false;
+    expect(await repeatBooking(host)).toMatchObject({ kind: "refused", refusal: { code: "collection_check_unavailable" } });
+    expect(host.approval.proposals()).toHaveLength(1);
+    expect(payer(host, "list").counts.writes).toBe(0);
+  });
+
+  it("duplicate: invalid references require clarification and surrounding spaces cannot evade a match", async () => {
+    const { host } = await openReviewHost(undefined, false, INTENT_ID, merchant());
+    await requestByBooking(host, "AC-44");
+    expect(await host.client.compileIntent({ ...DRAFT, reference: "AC 44" }, "another", freshTask))
+      .toMatchObject({ kind: "clarification", requests: [{ field: "reference" }] });
+    expect(await repeatBooking(host, " AC-44 ")).toMatchObject({ kind: "existing_collection", merchantReference: "AC-44" });
+    expect(host.approval.proposals()).toHaveLength(1);
+    expect(payer(host, "list").counts.writes).toBe(1);
+  });
+
+  it("duplicate: dispatch rechecks old cards and reserves the booking across different operation keys", async () => {
+    const { host } = await openReviewHost(undefined, false, INTENT_ID, merchant());
+    await requestByBooking(host, "AC-44");
+    const durable = host.installation.runtime.durableState;
+    const event = durable.evidence.records().find(row => row.kind === "leg-submitted")!;
+    const plan = durable.plannedOperations.lookup(event.idempotencyKey)!;
+    const guard = createCollectionGuard(() => durable, () => [], () => true);
+    const late = { ...plan, idempotencyKey: "different-approved-key" };
+    expect(guard.reserve(late)).toMatchObject({ kind: "refused", refusal: { code: "collection_in_progress" } });
+    const fresh = { ...late, merchantReference: "AC-70" };
+    const release = guard.reserve(fresh);
+    if (typeof release !== "function") throw new Error("missing booking reservation");
+    const rival = { ...fresh, idempotencyKey: "second-approved-key" };
+    expect(guard.reserve(rival)).toMatchObject({ kind: "refused" });
+    for (const isolated of [
+      { ...rival, connectedAccountId: "another-connection" }, { ...rival, environment: "live" as const },
+      { ...rival, receiptOwner: "b".repeat(64) }, { ...rival, providerAccountId: "another-account" },
+    ]) {
+      const unlock = guard.reserve(isolated);
+      if (typeof unlock !== "function") throw new Error("unrelated booking was blocked");
+      unlock();
+    }
+    release();
+    const retry = guard.reserve(rival);
+    expect(typeof retry).toBe("function");
+    if (typeof retry === "function") retry();
+    expect(payer(host, "list").counts.writes).toBe(1);
+  });
+
+  it("duplicate: only confirmed failure frees the reference, a missing provider record remains blocked", async () => {
+    const { host } = await openReviewHost(undefined, false, INTENT_ID, merchant());
+    await requestByBooking(host, "AC-44");
+    const durable = host.installation.runtime.durableState;
+    const row = durable.evidence.records().find(entry => entry.kind === "leg-submitted")!;
+    const [card] = host.approval.proposals();
+    const { legId, idempotencyKey } = row;
+    const read = { kind: "read-back", seq: 2, legId, idempotencyKey, outcome: "failed" };
+    const verdict = { kind: "reconciliation-verdict", seq: 3, legId, idempotencyKey,
+      verdict: "failed", readBackEventId: 2, contradiction: false };
+    const check = (log: unknown[], expiresAt = card!.expiresAt) => {
+      const fixture = {
+        store: durable.store, plannedOperations: durable.plannedOperations, evidence: { records: () => log },
+      } as unknown as typeof durable;
+      return createCollectionGuard(() => fixture, () => [{ ...card!, expiresAt }], () => true)
+        .beforeCard(card!.tuple, "test", freshTask.workspaceKey);
+    };
+    expect(check([], 0)).toBeNull();
+    expect(check([row])).toMatchObject({ kind: "existing_collection", status: "submitted" });
+    const guard = createCollectionGuard(() => durable, () => [], () => true);
+    const tuple = card!.tuple;
+    expect(guard.beforeCard({ ...tuple, amount: { ...tuple.amount, value: "300" } }, "test", freshTask.workspaceKey))
+      .toMatchObject({ kind: "existing_collection", amount: "300.00" });
+    expect(guard.beforeCard({ ...tuple, amount: { ...tuple.amount, currency: "USD" } }, "test", freshTask.workspaceKey))
+      .toMatchObject({ kind: "refused", refusal: { code: "collection_reference_conflict" } });
+    expect(check([row, read])).toMatchObject({ kind: "existing_collection", status: "unknown_do_not_resubmit" });
+    expect(check([row, read, { ...verdict, verdict: "no-provider-record" }]))
+      .toMatchObject({ kind: "existing_collection", status: "contradiction_needs_operator" });
+    expect(check([row, read, verdict])).toBeNull();
+  });
+
+  const freshTask = { ...OWNER_SCOPE, workspaceKey: "a-new-draft-workspace" };
+  const merchant = () => ({ owner: "a".repeat(64) as string | null, active: true });
+
+  it("history: AC-44 from a fresh task, pending then settled after restart, without a provider call", async () => {
+    const user = merchant();
+    const { host } = await openReviewHost(undefined, false, INTENT_ID, user);
+    await requestByBooking(host, "AC-44");
+    const paymentReference = firstCollection(host);
+    const before = payer(host, "list").counts;
+    const pending = await host.client.getExecutionStatus({ merchantReference: "AC-44" }, "another-task", freshTask);
+    expect(pending).toMatchObject({ items: [{ kind: "receipt", status: "pending_at_provider",
+      provider: PROVIDER, merchantReference: "AC-44", paymentReference, amount: "300.00", currency: "GHS" }] });
+    expect(JSON.stringify(pending)).not.toMatch(/idempotencyKey|intentId|workspace|operationId|legId|receiptOwner|challenge|approval/i);
+    expect(await host.client.getExecutionStatus({ history: "outstanding" }, "another-task", freshTask)).toEqual(pending);
+    expect(await host.client.getExecutionStatus({ intentId: INTENT_ID }, "another-task", freshTask)).toMatchObject({ items: [] });
+    expect(await host.client.getExecutionStatus({}, "another-task", freshTask)).toMatchObject({ items: [] });
+    expect(payer(host, "list").counts).toEqual(before);
+    host.installation.runtime.dispose();
+    payer(host, "pay", paymentReference, "300.00");
+    const { host: next } = await openReviewHost(host, false, INTENT_ID, user);
+    const after = payer(next, "list").counts;
+    expect(await next.client.getExecutionStatus({ merchantReference: "AC-44" }, "monday", freshTask))
+      .toMatchObject({ items: [{ status: "settled", paymentReference, settledAt: expect.any(String) }] });
+    expect(await next.client.getExecutionStatus({ history: "outstanding" }, "monday", freshTask)).toMatchObject({ items: [] });
+    expect(await next.client.getExecutionStatus({ history: "all" }, "monday", freshTask))
+      .toMatchObject({ items: [{ status: "settled", paymentReference }] });
+    expect(payer(next, "list").counts).toEqual(after);
+    expect(after.writes).toBe(1);
+  });
+
+  it("history: switching users, signing out, disabling financial access and revoking the account hide the receipt", async () => {
+    const user = merchant();
+    const { host } = await openReviewHost(undefined, false, INTENT_ID, user);
+    await requestByBooking(host, "AC-44");
+    const find = () => host.client.getExecutionStatus({ merchantReference: "AC-44" }, "next-task", freshTask);
+    expect(await find()).toMatchObject({ items: [{ merchantReference: "AC-44" }] });
+    user.owner = "b".repeat(64);
+    expect(await find()).toMatchObject({ items: [] });
+    expect(await host.client.getExecutionStatus({ intentId: INTENT_ID }, SESSION, OWNER_SCOPE)).toMatchObject({ items: [] });
+    user.owner = null;
+    expect(await find()).toMatchObject({ items: [] });
+    user.owner = merchant().owner;
+    user.active = false;
+    expect(await find()).toMatchObject({ items: [] });
+    user.active = true;
+    const accounts = (await host.installation.runtime.getRuntime()).accountService;
+    const [connection] = await accounts.listConnections();
+    expect((await accounts.revoke({ connectionId: connection!.connectionId })).kind).toBe("revoked");
+    expect(await find()).toMatchObject({ items: [] });
+  });
+
+  it("history: ambiguous booking labels return both collections and unknown remains outstanding", async () => {
+    const user = merchant();
+    const { host } = await openReviewHost(undefined, false, INTENT_ID, user);
+    await requestByBooking(host, "AC-44");
+    host.installation.runtime.dispose();
+    const { host: next } = await openReviewHost(host, true, "77777880-7777-7e70-9abc-000000000c46", user);
+    await requestByBooking(next, "AC-44-2");
+    // Re-create a legacy pair with the same label without authorizing a duplicate on today's path.
+    const durable = next.installation.runtime.durableState;
+    const previous = {
+      store: durable.store, evidence: durable.evidence,
+      plannedOperations: {
+        lookup: (key: string) => ({ ...durable.plannedOperations.lookup(key)!, merchantReference: "AC-44" }),
+        dispatch: (key: string) => durable.plannedOperations.dispatch(key),
+      },
+    } as unknown as typeof durable;
+    const access = {
+      currentOwner: async () => user.owner, financialActive: () => true,
+      accounts: async () => (await next.installation.runtime.getRuntime()).accountService.listConnections(),
+    };
+    const results = await readExecutionStatus(previous, { merchantReference: "AC-44" }, freshTask, access);
+    expect(results).toMatchObject({ items: [
+      { status: "unknown_do_not_resubmit", paymentReference: null },
+      { status: "pending_at_provider", paymentReference: expect.any(String) },
+    ] });
+    expect(await readExecutionStatus(previous, { history: "outstanding" }, freshTask, access)).toEqual(results);
+    expect(payer(next, "list").counts.writes).toBe(2);
+  });
+
+  it("history: a different sign-in cannot submit a previously approved request", async () => {
+    const user = merchant();
+    const { host } = await openReviewHost(undefined, false, INTENT_ID, user);
+    const { proposalId } = await approveGhs300(host);
+    user.owner = "b".repeat(64);
+    expect(await submit(host, { contractVersion: "6.0.0", proposalId })).toMatchObject({
+      kind: "refused", refusal: { code: "account_mismatch" },
+    });
+    expect(payer(host, "list").counts.writes).toBe(0);
+  });
+
+  it("history: opt-out at the originating workspace closes a receipt to another task", async () => {
+    const { host } = await openReviewHost(undefined, false, INTENT_ID, merchant());
+    await requestByBooking(host, "AC-44");
+    const store = host.installation.runtime.durableState.store;
+    for (const transition of ["opted-in", "opted-out"] as const) {
+      expect(store.recordProtectedDataTransition({
+        transition, principalId: OWNER_SCOPE.principalId, workspaceId: OWNER_SCOPE.workspaceKey,
+        reason: "merchant choice", at: NOW_ISO,
+      }).status).toBe("recorded");
+    }
+    expect(await repeatBooking(host)).toMatchObject({ kind: "refused", refusal: { code: "collection_check_unavailable" } });
+    expect(await host.client.getExecutionStatus({ history: "all" }, "next-task", freshTask)).toMatchObject({ items: [] });
+    expect(await host.client.getExecutionStatus({ merchantReference: "AC-44" }, "next-task", freshTask))
+      .toMatchObject({ items: [] });
+  });
+
+  it("history: the desktop sign-in is issuer-specific and unavailable while the account changes", async () => {
+    const stable = createReceiptOwnerReader(async () => "issuer", async () => "merchant");
+    const other = createReceiptOwnerReader(async () => "other", async () => "merchant");
+    const tag = await stable();
+    expect(tag).toMatch(/^[0-9a-f]{64}$/);
+    expect(await stable()).toBe(tag);
+    expect(await other()).not.toBe(tag);
+    const identities = ["merchant", "other"];
+    expect(await createReceiptOwnerReader(async () => "issuer", async () => identities.shift()!)()).toBeNull();
+    expect(await createReceiptOwnerReader(async () => null, async () => "merchant")()).toBeNull();
+    expect(await createReceiptOwnerReader(async () => "issuer", async () => { throw new Error("signed out"); })()).toBeNull();
+  });
+
+  it("history: access checks precede page size, pagination and returning a receipt", async () => {
+    const user = merchant();
+    const { host } = await openReviewHost(undefined, false, INTENT_ID, user);
+    await requestByBooking(host, "AC-44");
+    const durable = host.installation.runtime.durableState;
+    const event = durable.evidence.records().find(item => item.kind === "leg-submitted")!;
+    const plan = durable.plannedOperations.lookup(event.idempotencyKey)!;
+    const accounts = (await host.installation.runtime.getRuntime()).accountService;
+    const rows = await accounts.listConnections();
+    // Synthetic history over a real approved plan. The 65th newest row belongs to another user.
+    const log = Array.from({ length: 66 }, (_, i) => ({ ...event, idempotencyKey: String(i) }));
+    const history = {
+      store: durable.store,
+      evidence: { records: () => log },
+      plannedOperations: {
+        lookup: (key: string) => ({
+          ...plan, idempotencyKey: key, merchantReference: "AC-" + key,
+          receiptOwner: key === "1" ? "b".repeat(64) : plan.receiptOwner,
+        }),
+        dispatch: () => null,
+      },
+    } as unknown as typeof durable;
+    const access = {
+      currentOwner: async () => user.owner, financialActive: () => true, accounts: async () => rows,
+    };
+    const one = await readExecutionStatus(history, { history: "all" }, freshTask, access);
+    expect(one.items).toHaveLength(64);
+    expect(one).toMatchObject({ nextOffset: 64 });
+    const two = await readExecutionStatus(history, { history: "all", offset: 64 }, freshTask, access);
+    expect(two).toMatchObject({ items: [{ merchantReference: "AC-0" }] });
+    expect(two).not.toHaveProperty("nextOffset");
+    expect(await readExecutionStatus(history, { history: "all" }, freshTask, {
+      ...access, accounts: async () => rows.map(row => ({ ...row, mode: "live" as const })),
+    })).toMatchObject({ items: [] });
+    expect(await readExecutionStatus(history, { history: "all" }, freshTask, {
+      ...access, accounts: async () => { user.owner = "b".repeat(64); return rows; },
+    })).toMatchObject({ items: [] });
+  });
 
   it("AC-44 D: production eligibility through proposal-only approval creates one pending checkout", async () => {
     const { host } = await openReviewHost();

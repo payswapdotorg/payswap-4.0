@@ -357,6 +357,13 @@ describe("payswap plugin bridge wiring (contract §0 migration, §6.2, §7.1; AD
     const statusLine = peer.requests.map((line) => JSON.parse(line) as Record<string, unknown>)
       .find((line) => line.op === "get_execution_status");
     expect(statusLine?.params).toEqual({ executionId: "e-1", merchantReference: "AC-44" });
+    await connection.client.callTool({
+      name: "payswap_get_execution_status", arguments: { history: "outstanding", offset: 64 },
+      _meta: REQUEST_CONTEXT_META,
+    });
+    expect(JSON.parse(peer.requests.at(-1)!)).toMatchObject({
+      op: "get_execution_status", params: { history: "outstanding", offset: 64 },
+    });
   });
 
   it("bridge mode without a session hint: typed bridge_failure(session_hint_missing) — never a business refusal", async () => {

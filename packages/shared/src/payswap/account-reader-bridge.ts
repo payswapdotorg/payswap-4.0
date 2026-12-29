@@ -275,6 +275,8 @@ export type PayswapReaderBridgeRequest =
       readonly resolvedScope: PayswapResolvedIntentScope;
       readonly executionId?: string;
       readonly merchantReference?: string;
+      readonly history?: "all" | "outstanding";
+      readonly offset?: number;
       readonly intentId?: string;
     }
   /**
@@ -477,6 +479,8 @@ export const payswapReaderBridgeRequestSchema = z.discriminatedUnion("op", [
       resolvedScope: payswapResolvedIntentScopeSchema,
       executionId: z.string().min(1).optional(),
       merchantReference: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9.-]{0,63}$/).optional(),
+      history: z.enum(["all", "outstanding"]).optional(),
+      offset: z.number().int().nonnegative().safe().optional(),
       intentId: z.string().min(1).optional(),
     })
     .strict(),

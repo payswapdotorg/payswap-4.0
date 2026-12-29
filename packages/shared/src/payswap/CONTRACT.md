@@ -2310,3 +2310,11 @@ storedBindingJson }`（交还**原始**绑定供裁决，绝不发新授权）�
 - **缺省无锚**：生产装配 `createPayswapDurableStateProduction` 缺省不供给任何锚 —— 可分发包因此不信任任何 release 授权方，用户添加的 provider 在其中没有可装的路径；宿主显式供给 `releaseTrustAnchors` 时同一 bundle 才可装。
 - **不动过去**：收据、证据、计划操作、customer 动作、恢复冻结各有其表；此处任何事件都不写它们。
 - **对任何输入不抛**（库关闭除外 —— 沿用 store 的 `assertOpen` 纪律）；typed 拒绝码闭集：`release_event_input_invalid` / `release_store_tampered` / `release_not_installed` / `release_state_conflict` / `release_revision_revoked`，加上 release 法则自身的拒绝码原样透传。
+
+### Merchant receipt history across tasks
+
+The existing get_execution_status operation accepts a merchantReference across tasks or history set to all or outstanding. An explicit executionId or intentId always stays task-local. The empty request retains its original task-local meaning. A shared receipt row has kind receipt, provider, account label, connection ID, mode, status, amount, currency, nullable provider payment reference and optional merchant reference and settled time. Never include authority, an execution key, origin workspace, receiptOwner or chat text. Return at most 64 matching rows, newest submitted first. Repeat with the same filters and offset equal to nextOffset if present. Keep ambiguous results separate.
+
+### Repeated booking requests
+
+The request_authorization result existing_collection is read-only. It contains a booking, provider, mode, amount, currency, last recorded status and nullable payment reference, with a settlement time when verified. No proposal, operation key or reusable authority is returned. The merchant must supply a distinct reference and approve a fresh card for an additional payment.

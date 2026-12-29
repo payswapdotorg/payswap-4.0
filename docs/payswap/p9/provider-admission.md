@@ -341,3 +341,17 @@ The merchant reference is an optional local label on an approved installed colle
 On startup and explicit reconciliation, use the same active installation registry as a submission. A provider can offer a read-only way to recover an accepted reference by the plan's original request key. Verify the original owner, release, installation, consent, account and amount. Check the recovered object through the approved read profile before recording it. Missing evidence stays unknown. Recovery cannot call submit. A status query reads the recorded verdict only.
 
 In the Windows conformance kit, the Example Pay ledger belongs to the isolated profile and is independent of the desktop process. A separate payer may settle one known GHS checkout or simulate losing the reply after acceptance. Only the host's existing reconciliation path may record a paid receipt. Keep the provider, signer and payer outside distributable builds.
+
+### Merchant receipt history across New Task conversations
+
+A merchant can ask "Did AC-44 get paid?" or list outstanding collections from a different task in the same desktop profile. The host binds the current sign-in to the approved collection and its durable plan. The binding never comes from a tool argument. Both the source and viewing workspace must allow financial data. Only the same active sign-in and a currently connected matching provider account and mode can read the receipt across tasks.
+
+Use get_execution_status with an exact merchantReference or history set to all or outstanding. History contains read-only payment summaries. Filter ownership before matching and paging. Keep multiple matches separate and ask the merchant to disambiguate. A pending, unverified or contradictory request needs follow-up and must never invite resubmission. A missing visible match says nothing about payment elsewhere. A history read has no provider calls or approval effects.
+
+The original workspace remains the boundary for execution identifiers, grants, customer actions and conversation content. Old receipts without proven sign-in ownership stay in their original workspace. No automatic adoption on sign-in. No history lookup can change a payment or authorize a write.
+
+### Repeat collection from a new task
+
+For a merchant-provided booking reference on a signed-in desktop, check the same owner, principal, provider, mode and connected merchant account across tasks before issuing a card. A matching pending or settled collection returns the recorded status and reference. A lost reply, submission without a verdict or conflicting evidence must stop another request. Never infer failure from missing evidence. Do not issue another card while the first is awaiting approval or approved for submission. Recheck before dispatch and preserve existing per-operation recovery.
+
+A changed amount or currency on the same booking needs clarification. Denial, expired approval or confirmed non-settlement allows a fresh approval. A genuinely additional collection needs a distinct reference supplied by the merchant and its own approval. Never invent a reference or switch accounts to evade the check. No earlier grant, task identifier, pay link or chat crosses this boundary. Older unbound receipts remain task-local.
