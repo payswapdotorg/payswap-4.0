@@ -131,6 +131,7 @@ export interface PayswapIntentRuntimeDependencies {
 }
 
 export interface PayswapIntentRuntime {
+  merchantReference?(intentId: string, scope: PayswapIntentScopeResolution): string | undefined;
   /**
    * compile_intent 的编排半（host 解析 → 证据 → 编译 → declare → 投影）。P5 wave W：
    * `resolvedScope` 在场（跨桥的 host 解析结果）→ 直读为 principal 来源（wave F 法则
@@ -203,6 +204,7 @@ export function createPayswapIntentRuntime(
     string,
     {
       readonly intent: PayswapFinancialIntent;
+      readonly merchantReference?: string;
       readonly query: PayswapEligibilityQuery;
       readonly scope: PayswapIntentScopeResolution;
     }
@@ -262,6 +264,9 @@ export function createPayswapIntentRuntime(
     const declared = registry.declare(outcome.intent);
     entries.set(declared.intentId, {
       intent: declared,
+      ...(draft.kind === "collect" && draft.operation === "collections.create" &&
+          typeof draft.reference === "string" && /^[A-Za-z0-9][A-Za-z0-9.-]{0,63}$/.test(draft.reference)
+        ? { merchantReference: draft.reference } : {}),
       query: outcome.eligibilityQuery,
       scope: { principalId: scope.principalId, workspaceKey: scope.workspaceKey },
     });
@@ -605,5 +610,10 @@ export function createPayswapIntentRuntime(
     };
   }
 
-  return { compile, checkEligibility, discoverRoutes, discoverOpportunities, directOperationDecision };
+  function merchantReference(intentId: string, scope: PayswapIntentScopeResolution) {
+    const item = entries.get(intentId);
+    return item && item.scope.principalId === scope.principalId && item.scope.workspaceKey === scope.workspaceKey
+      ? item.merchantReference : undefined;
+  }
+  return { compile, checkEligibility, discoverRoutes, discoverOpportunities, directOperationDecision, merchantReference };
 }

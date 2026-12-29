@@ -153,6 +153,7 @@ export const payswapReaderBridgeExecutionStatusValueSchema = z
             intentId: z.string().min(1).nullable(),
             provider: z.string().min(1).nullable(),
             paymentReference: z.string().min(1).nullable(),
+            merchantReference: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9.-]{0,63}$/).optional(),
           })
           .strict(),
       )

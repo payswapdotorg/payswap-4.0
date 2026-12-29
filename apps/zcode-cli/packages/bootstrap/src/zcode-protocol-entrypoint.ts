@@ -405,7 +405,7 @@ export async function runZCodeProtocolAgent(
               context.workspaceKey === undefined
                 ? Promise.reject(new Error("payswap request authorization: the host resolved no workspace scope"))
                 : activePayswapReaderBridgeClient.requestAuthorization(intentId, context.sessionId, { principalId: PAYSWAP_LOCAL_DESKTOP_PRINCIPAL_ID, workspaceKey: context.workspaceKey }),
-            executionStatusReader: (params: { executionId?: string; intentId?: string }, context: { sessionId: string; workspaceKey?: string }) =>
+            executionStatusReader: (params: { executionId?: string; intentId?: string; merchantReference?: string }, context: { sessionId: string; workspaceKey?: string }) =>
               context.workspaceKey === undefined
                 ? Promise.reject(new Error("payswap execution status: the host resolved no workspace scope"))
                 : activePayswapReaderBridgeClient.getExecutionStatus(params, context.sessionId, { principalId: PAYSWAP_LOCAL_DESKTOP_PRINCIPAL_ID, workspaceKey: context.workspaceKey }),

@@ -134,6 +134,7 @@ const intentIdParams = z
 const executionStatusParams = z
   .object({
     executionId: z.string().min(1).optional(),
+    merchantReference: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9.-]{0,63}$/).optional(),
     intentId: z.string().min(1).optional(),
   })
   .strict();

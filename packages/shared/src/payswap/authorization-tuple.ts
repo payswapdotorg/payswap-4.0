@@ -120,6 +120,7 @@ export const payswapAuthorizationTupleSchema = z
     release: installedReleaseSchema.optional(),
     /** The installation: the record's `consentBarrier` at review; absent = never removed or revoked. */
     consentBarrier: z.number().int().positive().safe().optional(),
+    merchantReference: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9.-]{0,63}$/).optional(),
     /** 墙钟过期（epoch ms）—— 过期的 grant 拒绝（N12）。 */
     expiresAt: z.number().int().positive(),
   })
@@ -150,6 +151,7 @@ const TUPLE_BINDING_FIELDS = [
   "fx",
   "release",
   "consentBarrier",
+  "merchantReference",
   "expiresAt",
 ] as const satisfies readonly (keyof PayswapAuthorizationTuple)[];
 

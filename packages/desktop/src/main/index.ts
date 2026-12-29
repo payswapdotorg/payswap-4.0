@@ -320,7 +320,7 @@ import {
   PAYSWAP_DESKTOP_CUSTOMER_ACTION_CHANNEL,
   PAYSWAP_LOCAL_DESKTOP_PRINCIPAL_ID,
 } from "@zcode/shared/payswap";
-import { createPayswapProviderReadBackPort } from "@zcode/services/node";
+import { reconcileDesktopPayments } from "./payswap/writeExecutionInstalled.js";
 import {
   installPayswapCustomerActionIpc,
   payswapCustomerActionSystemPort,
@@ -2434,15 +2434,9 @@ app.whenReady().then(async () => {
     },
     resolveCheck: async (key) => {
       const state = payswapConnectionsInstallation.runtime.durableState;
-      const reconciliation = await state.reconcileExecution({
-        readBack: createPayswapProviderReadBackPort({
-          adapters: buildPayswapWriteAdapterRegistry(),
-          plans: state.plannedOperations,
-          evidence: state.evidence,
-        }),
-        now: new Date().toISOString(),
-        onlyKey: key,
-      });
+      const reconciliation = await reconcileDesktopPayments(
+        payswapConnectionsInstallation.runtime, buildPayswapWriteAdapterRegistry, key,
+      );
       if (reconciliation.kind === "refused") {
         return { ok: false, code: reconciliation.code };
       }
@@ -2688,15 +2682,7 @@ app.whenReady().then(async () => {
   // 受信 UI 重新看到「等待支付」或已确认收据（journey step 7/9）。
   void payswapConnectionsInstallation.runtime.warmup().then(async () => {
     try {
-      const durableState = payswapConnectionsInstallation.runtime.durableState;
-      await durableState.reconcileExecution({
-        readBack: createPayswapProviderReadBackPort({
-          adapters: buildPayswapWriteAdapterRegistry(),
-          plans: durableState.plannedOperations,
-          evidence: durableState.evidence,
-        }),
-        now: new Date().toISOString(),
-      });
+      await reconcileDesktopPayments(payswapConnectionsInstallation.runtime, buildPayswapWriteAdapterRegistry);
       refreshPaymentWindows();
     } catch (error) {
       // 对账/投影失败 = 诚实保持开放（fail-safe —— 永不阻断启动，也绝不伪终局）。

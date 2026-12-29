@@ -114,6 +114,7 @@ export function createPayswapServer(options: PayswapServerOptions = {}): McpServ
         // First Windows MVP (2026-12-26): the request path is stated where the model reads
         // it. On the installed build a plain "create a $25 payment request" never reached
         // the approval card — the collection operation was never named on this surface.
+        "For a booking collection, pass the merchant's exact booking number as reference. " +
         "To request a payment — a hosted-checkout collection into the connected account — " +
         "compile with kind 'collect', operation 'collections.create', the amount and " +
         "currency, and no recipientId. " +
@@ -195,11 +196,14 @@ export function createPayswapServer(options: PayswapServerOptions = {}): McpServ
     {
       title: "Get execution status",
       description:
-        "Read the current status of an execution (or all executions of an intent). Read-only. " +
+        "For a booking requested through PaySwap, check recorded status by merchantReference. " +
+        "If several receipts match, ask which one. Unknown means do not resubmit. " +
+        "For a current provider check, use the returned provider and paymentReference in the account overview lookup. " +
         "Pass the intentId of a submitted payment request to check whether it is still awaiting " +
         "payment or has been paid. " + REFUSAL_NOTE,
       inputSchema: {
         executionId: z.string().min(1).optional().describe("Identifier of a specific execution."),
+        merchantReference: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9.-]{0,63}$/).optional().describe("Merchant booking reference, such as AC-44."),
         intentId: z.string().min(1).optional().describe("Identifier of the owning intent."),
       },
       annotations: { readOnlyHint: true },
@@ -231,8 +235,10 @@ export function createPayswapServer(options: PayswapServerOptions = {}): McpServ
         // P8.3：lookup 视图 —— 按引用查一笔支付（经商户安装的 adapter）；三视图互斥。
         "To check one payment through an adapter the merchant installed, pass the `lookup` " +
         "view instead (`lookup: { providerId, paymentReference }`, plus `connectionId` when " +
-        "that adapter has several accounts) — for example to answer 'Did booking AC-42 get " +
-        "paid?'. The answer carries only the fields that adapter's release requests and says " +
+        "that adapter has several accounts). For example, 'Did booking AC-42 get paid?' " +
+        "uses lookup when AC-42 is the provider reference. " +
+        "For a PaySwap booking, find the paymentReference with payswap_get_execution_status first. " +
+        "The answer carries only the fields that adapter's release requests and says " +
         "whether it is simulated. A `refused` answer names its reason in `refusal.code` — " +
         "`extension_paused` or `extension_removed` when the adapter is paused or removed, " +
         "`account_not_connected` when it has no account — report it as given, never as a " +

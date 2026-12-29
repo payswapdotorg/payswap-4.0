@@ -663,7 +663,7 @@ export function createPayswapDesktopAccountRuntime(
         // 证据缺席（外来源/旧规划）或工作区不符 = 不可见（诚实 fail-closed —— 不泄露
         // 存在性；两工作区互不可见；重启后属主证据仍在 —— durable 半）。
         executionStatusReader: async (
-          params: { executionId?: string; intentId?: string },
+          params: { executionId?: string; intentId?: string; merchantReference?: string },
           context: { sessionId: string; resolvedScope: PayswapResolvedIntentScope },
         ) => {
           if (context.resolvedScope.principalId !== PAYSWAP_LOCAL_DESKTOP_PRINCIPAL_ID) {
@@ -681,7 +681,9 @@ export function createPayswapDesktopAccountRuntime(
           const owned: typeof submitted = [];
           for (const record of submitted) {
             const plan = durable.plannedOperations.lookup(record.idempotencyKey);
-            if (plan === null || plan.workspaceId !== context.resolvedScope.workspaceKey) {
+            if (plan === null || plan.workspaceId !== context.resolvedScope.workspaceKey ||
+                plan.principalId !== context.resolvedScope.principalId ||
+                (params.merchantReference !== undefined && plan.merchantReference !== params.merchantReference)) {
               continue;
             }
             owned.push(record);
@@ -705,6 +707,7 @@ export function createPayswapDesktopAccountRuntime(
             intentId: string | null;
             provider: string | null;
             paymentReference: string | null;
+            merchantReference?: string;
           }> = [];
           for (const record of owned) {
             if (items.length >= 64) break;
@@ -721,7 +724,9 @@ export function createPayswapDesktopAccountRuntime(
               status: outcomes.get(record.idempotencyKey)?.status ?? "submitted",
               intentId: planIntentId,
               provider: plan?.provider ?? null,
-              paymentReference: providerReferences.get(record.idempotencyKey) ?? null,
+              ...(plan?.merchantReference === undefined ? {} : { merchantReference: plan.merchantReference }),
+              paymentReference: providerReferences.get(record.idempotencyKey) ??
+                (plan?.release ? durable.plannedOperations.dispatch(record.idempotencyKey)?.providerRef.providerObjectId : null) ?? null,
             });
           }
           return { kind: "execution_status" as const, items };

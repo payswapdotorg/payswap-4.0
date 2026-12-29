@@ -48,7 +48,7 @@ interface TestPeer {
 
 async function startTestPeer(): Promise<TestPeer> {
   const dir = await mkdtemp(join(tmpdir(), "payswap-plugin-peer-"));
-  const path = join(dir, "peer.sock");
+  const path = process.platform === "win32" ? "\\\\.\\pipe\\payswap-plugin-test-" + randomUUID() : join(dir, "peer.sock");
   const requests: string[] = [];
   let respond: (line: string) => string = () => "{}";
   const server = net.createServer((socket) => {
@@ -326,7 +326,7 @@ describe("payswap plugin bridge wiring (contract §0 migration, §6.2, §7.1; AD
       payswap_check_eligibility: { intentId: "i-1" },
       payswap_discover_routes: { intentId: "i-1" },
       payswap_request_authorization: { intentId: "i-1" },
-      payswap_get_execution_status: { executionId: "e-1" },
+      payswap_get_execution_status: { executionId: "e-1", merchantReference: "AC-44" },
       payswap_get_account_overview: {},
       payswap_get_control_surface: {},
       // P8 §6：写工具带 schema 合法的请求 —— 请求契约 1:1 原样过桥（params = 请求本体）。
@@ -354,6 +354,9 @@ describe("payswap plugin bridge wiring (contract §0 migration, §6.2, §7.1; AD
     // 写请求过桥 1:1：params 恰为调用方给出的请求本体（桥永不改写、永不补字段）。
     const writeLine = peer.requests.map((line) => JSON.parse(line) as Record<string, unknown>).find((line) => line.op === "submit_provider_write");
     expect(writeLine?.params).toEqual(validWriteRequest());
+    const statusLine = peer.requests.map((line) => JSON.parse(line) as Record<string, unknown>)
+      .find((line) => line.op === "get_execution_status");
+    expect(statusLine?.params).toEqual({ executionId: "e-1", merchantReference: "AC-44" });
   });
 
   it("bridge mode without a session hint: typed bridge_failure(session_hint_missing) — never a business refusal", async () => {
