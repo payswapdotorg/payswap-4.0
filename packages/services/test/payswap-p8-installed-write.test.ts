@@ -60,8 +60,14 @@ import {
   type PayswapPlannedOperationStore,
 } from "../src/payswap/execution/p8ProviderLegPort.js";
 import { createPayswapProviderReadBackPort } from "../src/payswap/execution/p8ReadBackPort.js";
+import {
+  askPayswapInstalledWritePermission,
+  registerPayswapInstalledWriteAdapters,
+  type PayswapInstalledWritePath,
+} from "../src/payswap/installedWriteRegistration.js";
 import { createPayswapConnectionRecordStore } from "../src/payswap/accounts/connectionRecordStore.js";
 import { createPayswapInstalledAdapterAccounts } from "../src/payswap/accounts/installedAdapterAccounts.js";
+import type { PayswapInstalledServiceVerification } from "../src/payswap/accounts/installedAdapterAccounts.js";
 import {
   createPayswapInstalledAdapterReader,
   type PayswapInstalledAdapterAccount,
@@ -74,11 +80,9 @@ import {
   type PayswapInstalledWriteAssembly,
   type PayswapProfileWriteTransport,
 } from "../src/payswap/installedWriteAdapter.js";
-import {
-  askPayswapInstalledWritePermission,
-  registerPayswapInstalledWriteAdapters,
-} from "../src/payswap/installedWriteRegistration.js";
-import { createPayswapControlledExamplePay } from "./helpers/payswapControlledExamplePay.js";
+import { PAYSWAP_CONTROLLED_EXAMPLE_PAY_SERVICE, createPayswapControlledExamplePay } from "./helpers/payswapControlledExamplePay.js";
+import { derivePayswapCapabilityRecord } from "../src/payswap/capability/capabilityRegistry.js";
+import { readPayswapInstalledAccountWriteEvidence } from "../src/payswap/installedEligibility.js";
 import {
   RELEASE_FIXTURE_EXPIRES_AT,
   RELEASE_FIXTURE_NOW,
@@ -187,6 +191,8 @@ interface HarnessOptions {
   readonly resolveAccount?: false;
   /** Runs while the account is being asked: a change made to the record during the request. */
   readonly onAccount?: (releases: ReturnType<typeof createPayswapInstalledReleaseStore>) => void;
+  /** What the provider answers when asked to confirm the account; absent = verified in USD. */
+  readonly verify?: () => PayswapInstalledServiceVerification;
 }
 
 const dirs: string[] = [];
@@ -270,7 +276,8 @@ function harness(options: HarnessOptions = {}) {
     },
   };
   let releases!: ReturnType<typeof createPayswapInstalledReleaseStore>;
-  let dependencies!: PayswapInstalledWriteAdapterDependencies;
+  let dependencies!: PayswapInstalledWriteAdapterDependencies &
+    Pick<PayswapInstalledWritePath, "services" | "connectionStore">;
   const open = () => {
     const store = createPayswapDurableStateStore({ databasePath: path });
     stores.push(store);
@@ -301,6 +308,23 @@ function harness(options: HarnessOptions = {}) {
               return connectionId === undefined ? null : { connectionId };
             },
           }),
+      // The eligibility reader asks the host's service table and the connection records.
+      services: [
+        {
+          service: PAYSWAP_CONTROLLED_EXAMPLE_PAY_SERVICE,
+          simulated: true,
+          verify: async () =>
+            options.verify === undefined
+              ? { kind: "verified" as const, providerAccountId: "acct_controlled_1", currencies: ["USD"] }
+              : options.verify(),
+        },
+      ],
+      connectionStore: {
+        find: async (connectionId: string) =>
+          accountOption !== null && typeof accountOption === "object" && accountOption.connectionId === connectionId
+            ? { ...accountOption, providerId: PROVIDER, status: "connected" as const }
+            : null,
+      },
       now: () => clock,
     };
   };
@@ -620,7 +644,8 @@ describe("the registration loop, and the permission before planning", () => {
     const h = harness();
     h.install(WRITABLE);
     expect(await askPayswapInstalledWritePermission(h.path, PROVIDER, WRITE)).toEqual({ kind: "permitted" });
-    expect(h.asked.consent).toEqual([WRITE, LOOKUP]);
+    // The three decisions, then the provider's confirmation, which reads the write's consent once more.
+    expect(h.asked.consent).toEqual([WRITE, LOOKUP, WRITE]);
 
     // The lookup alone does not permit a write: it could never be read back.
     h.asked.consent.length = 0;
@@ -679,6 +704,117 @@ describe("the registration loop, and the permission before planning", () => {
     h.consented.delete(WRITE);
     await expect(codeOf(h.submit(h.adapter(), ref))).resolves.toBe("account_not_consented");
     expect(h.examplePay.writeCalls).toHaveLength(0);
+  });
+});
+
+describe("the capability evidence of an installed adapter's account", () => {
+  it("is derived from the provider's confirmation, the served write and the account's consent — and is a record a built-in's derivation accepts", async () => {
+    const h = harness();
+    h.install(WRITABLE);
+    const read = await readPayswapInstalledAccountWriteEvidence(h.path, TEST_ACCOUNT.connectionId);
+    expect(read?.providerLimitMinor).toBeNull();
+    expect(read?.evidence).toEqual({
+      providerId: PROVIDER,
+      providerAccountId: "acct_controlled_1",
+      credential: { class: "unknown" },
+      defaultCurrency: null,
+      country: null,
+      operations: [{ operation: WRITE, status: "enabled", currencyAllow: ["USD"] }],
+    });
+    // The same pure derivation a built-in's evidence passes through, and nothing else.
+    const record = derivePayswapCapabilityRecord({
+      providerId: PROVIDER,
+      connectionId: TEST_ACCOUNT.connectionId,
+      outcome: { kind: "verified", providerAccountId: "acct_controlled_1" },
+      writeCapabilityEvidence: read!.evidence,
+      now: NOW,
+    });
+    expect(record?.operations).toEqual([
+      expect.objectContaining({
+        operation: WRITE,
+        status: "enabled",
+        restrictions: [
+          expect.objectContaining({ kind: "currency", allow: ["USD"] }),
+          expect.objectContaining({ kind: "purpose" }),
+          expect.objectContaining({ kind: "recipientKind" }),
+        ],
+      }),
+    ]);
+    expect(record?.evidence.providerAccountId).toBe("acct_controlled_1");
+  });
+
+  it("is absent when the provider is silent, refuses, or names no account — and nothing else supplies it", async () => {
+    const unavailable = harness({ verify: () => ({ kind: "unavailable", detail: "down" }) });
+    unavailable.install(WRITABLE);
+    expect(await readPayswapInstalledAccountWriteEvidence(unavailable.path, TEST_ACCOUNT.connectionId)).toBeNull();
+    await expect(askPayswapInstalledWritePermission(unavailable.path, PROVIDER, WRITE)).resolves.toMatchObject({
+      kind: "refused",
+      code: "account_not_connected",
+    });
+
+    const refused = harness({ verify: () => ({ kind: "auth-failed" }) });
+    refused.install(WRITABLE);
+    expect(await readPayswapInstalledAccountWriteEvidence(refused.path, TEST_ACCOUNT.connectionId)).toBeNull();
+
+    const unnamed = harness({ verify: () => ({ kind: "verified", providerAccountId: "" }) });
+    unnamed.install(WRITABLE);
+    expect(await readPayswapInstalledAccountWriteEvidence(unnamed.path, TEST_ACCOUNT.connectionId)).toBeNull();
+
+    // No connected account, a paused release, or a release with no served write: no evidence.
+    expect(await readPayswapInstalledAccountWriteEvidence(harness({ account: null }).path, TEST_ACCOUNT.connectionId)).toBeNull();
+    const paused = harness();
+    paused.install(WRITABLE);
+    paused.releases.pause(PROVIDER);
+    expect(await readPayswapInstalledAccountWriteEvidence(paused.path, TEST_ACCOUNT.connectionId)).toBeNull();
+    const readOnly = harness();
+    readOnly.install(READ_ONLY);
+    expect(await readPayswapInstalledAccountWriteEvidence(readOnly.path, TEST_ACCOUNT.connectionId)).toBeNull();
+  });
+
+  it("confirms no write the provider confirmed no currency for, and keeps a write the account has not permitted as restricted", async () => {
+    const noCurrency = harness({ verify: () => ({ kind: "verified", providerAccountId: "acct_controlled_1" }) });
+    noCurrency.install(WRITABLE);
+    const read = await readPayswapInstalledAccountWriteEvidence(noCurrency.path, TEST_ACCOUNT.connectionId);
+    expect(read?.evidence.operations).toEqual([
+      { operation: WRITE, status: "restricted", reason: expect.stringContaining("confirmed no currency") },
+    ]);
+    await expect(askPayswapInstalledWritePermission(noCurrency.path, PROVIDER, WRITE)).resolves.toMatchObject({
+      kind: "refused",
+      code: "operation_not_served",
+    });
+
+    // A currency outside the host's verified table is not a confirmed currency.
+    const exotic = harness({ verify: () => ({ kind: "verified", providerAccountId: "acct_controlled_1", currencies: ["XAU", "usd"] }) });
+    exotic.install(WRITABLE);
+    expect((await readPayswapInstalledAccountWriteEvidence(exotic.path, TEST_ACCOUNT.connectionId))?.evidence.operations[0]?.status).toBe("restricted");
+
+    const notConsented = harness({ consented: [LOOKUP] });
+    notConsented.install(WRITABLE);
+    expect((await readPayswapInstalledAccountWriteEvidence(notConsented.path, TEST_ACCOUNT.connectionId))?.evidence.operations).toEqual([
+      { operation: WRITE, status: "restricted", reason: expect.stringContaining("has not permitted") },
+    ]);
+  });
+
+  it("asks the smaller of the policy's limit and the provider's, in minor units, before anything is planned", async () => {
+    const capped = harness({ verify: () => ({ kind: "verified", providerAccountId: "acct_controlled_1", currencies: ["USD"], maxAmountMinor: "2000" }) });
+    capped.install(WRITABLE);
+    await expect(askPayswapInstalledWritePermission(capped.path, PROVIDER, WRITE, undefined, AMOUNT)).resolves.toMatchObject({
+      kind: "refused",
+      code: "amount_over_release_limit",
+    });
+    await expect(
+      askPayswapInstalledWritePermission(capped.path, PROVIDER, WRITE, undefined, { value: "20.00", currency: "USD" }),
+    ).resolves.toEqual({ kind: "permitted" });
+
+    // A provider limit above the policy's leaves the policy's in force: 50000 minor is the fixture's.
+    const generous = harness({ verify: () => ({ kind: "verified", providerAccountId: "acct_controlled_1", currencies: ["USD"], maxAmountMinor: "900000" }) });
+    generous.install(WRITABLE);
+    await expect(
+      askPayswapInstalledWritePermission(generous.path, PROVIDER, WRITE, undefined, { value: "500.00", currency: "USD" }),
+    ).resolves.toEqual({ kind: "permitted" });
+    await expect(
+      askPayswapInstalledWritePermission(generous.path, PROVIDER, WRITE, undefined, { value: "500.01", currency: "USD" }),
+    ).resolves.toMatchObject({ kind: "refused", code: "amount_over_release_limit" });
   });
 });
 

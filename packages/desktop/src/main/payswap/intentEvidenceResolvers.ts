@@ -28,6 +28,7 @@ import type { PayswapAccountService } from "@zcode/services/node";
 import type { PayswapRouteFxConversionEvidence } from "@zcode/services/node";
 import type { PayswapWriteCapabilityEvidence } from "@zcode/services/node";
 import type { PayswapParticipantCapabilityEvidence, PayswapRouteParticipantOffer } from "@zcode/shared/payswap";
+import { isPayswapExtensionProviderId } from "@zcode/shared/payswap";
 import type { PayswapDesktopIntentResolvers } from "./accountRuntimeWiring.js";
 import type { PayswapVerifiedRecipientEvidenceRegistry } from "./recipientEvidenceRegistry.js";
 
@@ -84,6 +85,32 @@ export function createPayswapProductionIntentResolvers(
   const resolveSenderCapability = async (connectionId: string): Promise<PayswapCapabilityRecord | null> => {
     try {
       const accountService = await dependencies.getAccountService();
+      // P8.3（services CONTRACT「The capability record of an installed adapter's account」）：
+      // 已安装 adapter 的账户没有概览读（不留秘密）—— 其写证据只来自已安装写路径，经
+      // 同一个写能力证据读取半（runtime.writeCapabilityEvidence）。连接非 connected /
+      // 读取半缺席 / 证据缺席或 provider 错配 → 无记录（不编造）。记录经与内置 provider
+      // 同一个纯推导产出 —— 不二开词汇表。
+      const installed = (await accountService.listConnections()).find(
+        (row) => row.connectionId === connectionId,
+      );
+      if (installed !== undefined && isPayswapExtensionProviderId(installed.providerId)) {
+        if (installed.status !== "connected" || dependencies.readWriteCapabilityEvidence === undefined) return null;
+        const evidence = await dependencies.readWriteCapabilityEvidence(connectionId);
+        if (
+          evidence === null ||
+          evidence.providerId !== installed.providerId ||
+          evidence.providerAccountId === null
+        ) {
+          return null;
+        }
+        return derivePayswapCapabilityRecord({
+          providerId: installed.providerId,
+          connectionId,
+          outcome: { kind: "verified", providerAccountId: evidence.providerAccountId },
+          writeCapabilityEvidence: evidence,
+          now: dependencies.now(),
+        });
+      }
       const detail = await accountService.getOverviewData({ connectionId });
       if (detail.kind !== "detail") {
         // refused / expired / revoked → 无证据（不编造）。

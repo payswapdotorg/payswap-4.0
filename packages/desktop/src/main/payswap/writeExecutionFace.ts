@@ -53,7 +53,6 @@ import {
 
   evaluatePayswapOperationCapability,
   isPayswapProposalContinuationRequest,
-  parsePayswapProviderId,
   payswapLegIdempotencyKey,
   payswapTupleDigest,
   planPayswapWrite,
@@ -62,6 +61,7 @@ import type { PayswapOperationId } from "@zcode/shared/payswap";
 import { waitForCheckoutCard } from "./waitForCheckoutCard.js";
 import { resolveTransactionForReversal } from "./transactionBinding.js";
 import {
+  continuationProviderOf,
   intentBindingOf,
   matchesCheckoutApproval,
   resolveProposalContinuation,
@@ -91,7 +91,7 @@ import {
   type PayswapIntentRuntime,
 } from "@zcode/services/node";
 // P8.3：已安装 release 的写半（注册环 / 许可先于规划 / 腿端口的 running reader）—— 法则全文住切片。
-import { createWriteLegPort, installedWriteRefusal, resolveWriteAdapters, type PayswapInstalledWriteFaceDependencies } from "./writeExecutionInstalled.js";
+import { createWriteLegPort, installedApprovalRefusal, installedWriteRefusal, resolveWriteAdapters, type PayswapInstalledWriteFaceDependencies } from "./writeExecutionInstalled.js";
 
 /** 宿主权威的连接事实（环境/能力记录 —— 永不从请求采纳）。 */
 export interface PayswapWriteConnectionFacts {
@@ -284,17 +284,14 @@ export function createPayswapProviderWriteFace(deps: {
       : incoming;
     const decisionLeg =
       route.legs.find((candidate) => candidate.legId === intentBinding.legId) ?? null;
-    // J-MVP-1 / 契约 6.0.0：续接路径的 provider 必须是内置 PSP（tuple 的 wire provider 是宽
-    // 字符串 —— 授权面只对已注册 PSP 发卡）。命名空间 id（用户添加的 provider）在当前已签名
-    // release policy 解析到已批准 release 之前同样按未知 provider typed 拒绝，绝不流入绑定面。
-    const continuationTupleLeg = continuationResolved?.tuple.route.legs[0] ?? null;
-    const continuationIdentity =
-      continuationTupleLeg !== null ? parsePayswapProviderId(continuationTupleLeg.provider) : null;
-    const continuationProvider = continuationIdentity?.kind === "core" ? continuationIdentity.providerId : null;
+    // J-MVP-1 / 契约 6.0.0：续接路径的 provider 来自 tuple —— 内置 PSP，或点名了 release 的
+    // 命名空间 provider（P8.3）。点名了用户添加的 provider 却无 release = 未知 provider，不流入
+    // 绑定面；点名的 release 是否仍是现行那个，绑定之后问记录（installedApprovalRefusal）。
+    const continuationProvider = continuationResolved === null ? null : continuationProviderOf(continuationResolved.tuple);
     if (continuationResolved !== null && continuationProvider === null) {
       return refusal(
         "continuation_provider_unknown",
-        "the referenced proposal's provider is not a built-in PSP or an installed, approved provider",
+        "the referenced proposal's provider is not a built-in PSP or names no reviewed release",
       );
     }
     const continuationOperation =
@@ -402,6 +399,10 @@ export function createPayswapProviderWriteFace(deps: {
       return refusal("binding_payer_unsupported", "the authoritative leg payer is not a connected account");
     }
     const payer = leg.payer;
+
+    // ---- (b2) P8.3：批准仍点名记录此刻的 release 与安装（全量请求与续接同问；法则住切片）----
+    const stale = installedApprovalRefusal(deps, grant.tuple, payer.providerId);
+    if (stale !== null) return refusal(stale.code, stale.message);
 
     // ---- (c) host 上下文（全部 host 权威 —— 环境由连接记录派生，请求无权选择）----
     const connectionFacts = await deps.writeExecution.resolveConnectionFacts(payer.connectionId);

@@ -20,11 +20,23 @@
  */
 
 import type {
-  PayswapAdapterDestination,
+  PayswapExtensionReleaseRef,
   PayswapOperationId,
-  PayswapProviderAdapter,
-  PayswapProviderAdapterRegistry,
 } from "@zcode/shared/payswap";
+import {
+  comparePayswapAmount,
+  compilePayswapInstalledRelease,
+  payswapToMinorUnits,
+  type PayswapAdapterDestination,
+  type PayswapProviderAdapter,
+  type PayswapProviderAdapterRegistry,
+} from "@zcode/shared/payswap";
+import type { PayswapConnectionRecordStore } from "./accounts/connectionRecordStore.js";
+import type { PayswapInstalledServiceAccounts } from "./accounts/installedAdapterAccounts.js";
+import {
+  payswapInstalledWriteLimitMinor,
+  readPayswapInstalledAccountWriteEvidence,
+} from "./installedEligibility.js";
 import type {
   PayswapInstalledAdapterReader,
   PayswapInstalledAdapterReaderDependencies,
@@ -39,13 +51,17 @@ import {
 
 /**
  * The host's installed write path: the record, the catalogue's bindings, the account half
- * and the reader's lookup — the same ones the read uses — and the write transports the host
- * can serve. Assembled by the account runtime from what the host supplied.
+ * and the reader's lookup — the same ones the read uses — the write transports the host
+ * can serve, the host's table of services, and the connection records. Assembled by the
+ * account runtime from what the host supplied. The services and the records are here for
+ * the eligibility reader, which asks the provider again (`installedEligibility.ts`).
  */
 export interface PayswapInstalledWritePath {
   readonly installedReleases: Pick<PayswapInstalledReleaseStore, "resolve" | "activeReleases">;
   readonly catalogue: readonly PayswapAdapterDestination[];
   readonly writeTransports: readonly PayswapProfileWriteTransport[];
+  readonly services: readonly PayswapInstalledServiceAccounts[];
+  readonly connectionStore: Pick<PayswapConnectionRecordStore, "find">;
   readonly accounts: PayswapInstalledAdapterReaderDependencies["accounts"];
   readonly lookup: PayswapInstalledAdapterReader["lookup"];
 }
@@ -90,13 +106,16 @@ export function registerPayswapInstalledWriteAdapters(
  * planned or a card is issued. The release is resolved and compiled again here, as everywhere:
  * a provider that is not running answers `release_not_running`, one that does not serve the
  * write on this host answers `operation_not_served`, and the account's own decisions answer
- * after them. Nothing is sent.
+ * after them. Then the provider is asked what it confirms for the account: a provider that no
+ * longer confirms it, or that confirmed no currency for the write, refuses; and when the amount
+ * is known, the smaller of the policy's limit and the provider's answers. Nothing is sent.
  */
 export async function askPayswapInstalledWritePermission(
   path: PayswapInstalledWritePath,
   providerId: string,
   operation: PayswapOperationId,
   connectionId?: string,
+  amount?: { readonly value: string; readonly currency: string },
 ): Promise<PayswapInstalledWritePermission> {
   const current = path.installedReleases.resolve(providerId);
   if (current.kind !== "active") {
@@ -117,5 +136,83 @@ export async function askPayswapInstalledWritePermission(
       message: `${operation} is not a write this release serves on this host`,
     };
   }
-  return assembly.askPermission(operation, connectionId);
+  const permission = await assembly.askPermission(operation, connectionId);
+  if (permission.kind === "refused") return permission;
+
+  // What the provider confirms for this account, asked again now.
+  const account = connectionId ?? (await onlyAccount(path, providerId));
+  if (account === undefined) {
+    return {
+      kind: "refused",
+      code: "account_not_connected",
+      message: `'${providerId}': no connected account is permitted for this write`,
+    };
+  }
+  const evidenced = await readPayswapInstalledAccountWriteEvidence(path, account);
+  if (evidenced === null) {
+    return {
+      kind: "refused",
+      code: "account_not_connected",
+      message: `'${assembly.serves[0]?.operation.profile ?? providerId}': the provider no longer confirms the account, or confirmed nothing it can collect in`,
+    };
+  }
+  const compiled = compilePayswapInstalledRelease(current.release, path.catalogue);
+  const entry = evidenced.evidence.operations.find((candidate) => candidate.operation === operation);
+  if (compiled.kind === "refused" || entry === undefined || entry.status !== "enabled") {
+    return {
+      kind: "refused",
+      code: "operation_not_served",
+      message: entry?.reason ?? `${operation} is not evidenced for this account by its provider`,
+    };
+  }
+  if (amount === undefined) return { kind: "permitted" };
+  const limit = payswapInstalledWriteLimitMinor(compiled.adapter, evidenced);
+  if (limit === null) return { kind: "permitted" };
+  const minor = payswapToMinorUnits(amount);
+  if (!minor.ok) {
+    return {
+      kind: "refused",
+      code: "amount_conversion_refused",
+      message: `${amount.value} ${amount.currency} cannot be sent as this profile's amount (${minor.code})`,
+    };
+  }
+  if (comparePayswapAmount(minor.value, limit) > 0) {
+    return {
+      kind: "refused",
+      code: "amount_over_release_limit",
+      message: `${minor.value} ${amount.currency} is over the ${limit} this release and the provider permit for one write`,
+    };
+  }
+  return { kind: "permitted" };
+}
+
+/** The one connected account of a provider, when the question named none. */
+async function onlyAccount(path: PayswapInstalledWritePath, providerId: string): Promise<string | undefined> {
+  const resolved = await path.accounts.connected(providerId);
+  return resolved.kind === "account" ? resolved.account.connectionId : undefined;
+}
+
+/** What an approval of an installed provider's write names: the release and the installation it was reviewed under. */
+export interface PayswapInstalledApprovalBinding {
+  readonly release: PayswapExtensionReleaseRef;
+  /** Absent when the provider was never removed or revoked — the installation that was never ended. */
+  readonly consentBarrier?: number;
+}
+
+/**
+ * What a card for a namespaced provider's write must name, read from the record now: the
+ * running release and its barrier, or null when the release is not running. Asked once,
+ * after the permission and before the card (shared CONTRACT, "The release a write is
+ * approved under"); it decides nothing and sends nothing.
+ */
+export function readPayswapInstalledApprovalBinding(
+  path: Pick<PayswapInstalledWritePath, "installedReleases">,
+  providerId: string,
+): PayswapInstalledApprovalBinding | null {
+  const current = path.installedReleases.resolve(providerId);
+  if (current.kind !== "active") return null;
+  return {
+    release: current.release.ref,
+    ...(current.consentBarrier === 0 ? {} : { consentBarrier: current.consentBarrier }),
+  };
 }

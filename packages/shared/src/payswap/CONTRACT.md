@@ -154,6 +154,20 @@ account's permissions again is not a payment approval: a plan approved before a
 removal stays refused, and the merchant approves afresh. The contract version
 does not move for this field either.
 
+**The approval names both, before the card is shown** (decided 29 December
+2026). A plan takes its release from the adapter as it is at planning, so an
+approval given under one release would otherwise approve a plan under another —
+new bytes after an update, or a new installation after a removal — which the
+merchant never saw. The authorization tuple of a write through an installed
+release therefore carries the same two fields: `release` and `consentBarrier`,
+the record's answer at the moment the card is issued. Both are optional for the
+reason `checkout` is: a built-in provider's tuple has neither key, and a tuple
+already written keeps its bytes and its digest. Being inside the tuple, they are
+inside its digest, the grant and the card. The authorization face derives them
+from the record — after the account's permission, before `issueProposal` — and
+nothing a caller sends supplies them. Where the grant is used, both write routes
+compare them with the record again; those laws are in the desktop contract.
+
 **Checked again where it matters.** The plan is checked at the store and at
 dispatch, in services; the laws are in that module's contract. This section
 decides the field and its one source. How an installed release becomes the
