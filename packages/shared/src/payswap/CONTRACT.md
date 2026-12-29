@@ -158,8 +158,10 @@ does not move for this field either.
 dispatch, in services; the laws are in that module's contract. This section
 decides the field and its one source. How an installed release becomes the
 adapter that carries it is decided there too, under the rule for a compiled write
-above. **Not decided here:** how the account's permission for a write is asked
-before a plan is approved.
+above. How the account's permission for a write is asked before a plan is
+approved is decided there too, under the registration loop: the host asks the
+assembled adapter's `askPermission` first, and a refusal is the outcome with
+nothing planned.
 
 PaySwap broker 协议的**唯一共享实现**（w2-01 §6.4(5)）：canonical JSON（RFC 8785）、签名
 响应信封（Ed25519, RFC 8032）、请求行摘要（SHA-256, FIPS 180-4）、五键凭据组、per-boot

@@ -3863,6 +3863,28 @@ export {
   type PayswapProfileReadRequest,
   type PayswapProfileReadTransport,
 } from "#src/payswap/index.js";
+// PaySwap P8.3: a write through an installed release. The adapter re-resolves and recompiles
+// on every call; the registration loop keeps the host's write registry in step with the
+// active set on every build; the running reader is the leg port's production answer. The
+// account's permission for a write is asked before planning and before a card, by the same
+// code that asks it before sending.
+export {
+  askPayswapInstalledWritePermission,
+  createPayswapInstalledWriteAdapter,
+  createPayswapReleaseRunningReader,
+  registerPayswapInstalledWriteAdapters,
+  PAYSWAP_INSTALLED_WRITE_FAILURE_CODES,
+  type PayswapInstalledWriteAdapterDependencies,
+  type PayswapInstalledWriteAssembly,
+  type PayswapInstalledWriteFailureCode,
+  type PayswapInstalledWritePath,
+  type PayswapInstalledWritePermission,
+  type PayswapProfileWriteAnswer,
+  type PayswapProfileWriteRequest,
+  type PayswapProfileWriteTransport,
+  type PayswapRegisteredInstalledWrite,
+  type PayswapUnservedWrite,
+} from "#src/payswap/index.js";
 export {
   createPayswapDurableStateProduction,
   type PayswapDurableStateProduction,

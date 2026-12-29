@@ -67,6 +67,7 @@ import type {
   PayswapDurableStateProduction,
   PayswapInstalledServiceAccounts,
   PayswapProfileReadTransport,
+  PayswapProfileWriteTransport,
 } from "@zcode/services/node";
 
 /** E2E 观察桥的进程内挂点（仅 shouldEnableE2ETestBridge 为真时存在）。 */
@@ -161,6 +162,11 @@ export interface InstallDesktopPayswapConnectionsOptions {
      */
     services?: readonly PayswapInstalledServiceAccounts[];
     transports?: readonly PayswapProfileReadTransport[];
+    /**
+     * P8.3：已安装 adapter 的写 transport —— 每个可服务的 service 与写 profile 一枚
+     * （宿主供给；发行版不供给 = 不注册任何写 adapter）。
+     */
+    writeTransports?: readonly PayswapProfileWriteTransport[];
   };
   /** 主窗口 URL 的现读来源（生产受信 origin；空/无窗口 = fail-closed 全拒）。 */
   getMainWindowFrameUrl: () => string;
@@ -321,6 +327,9 @@ export function installDesktopPayswapConnections(
               : {}),
             ...(options.adapterCatalogue.transports !== undefined
               ? { transports: options.adapterCatalogue.transports }
+              : {}),
+            ...(options.adapterCatalogue.writeTransports !== undefined
+              ? { writeTransports: options.adapterCatalogue.writeTransports }
               : {}),
           },
         }),

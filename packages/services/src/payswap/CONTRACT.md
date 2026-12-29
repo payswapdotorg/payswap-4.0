@@ -132,8 +132,8 @@ release that is no longer running, and each is stopped here. A removal
 followed by the same package is the one an update cannot catch: the release is
 running and the installation is not.
 
-**Not decided here:** how the desktop host hands the reader to a leg port for
-an installed adapter; the account's permission for a write.
+**Not decided here:** the account's permission for a write — decided below, under
+the registration loop.
 
 ## P8.3 · A write through an installed release
 
@@ -207,11 +207,50 @@ its code in the note, and never a status: a paused release, an account that
 withdrew its permission and a transport that did not answer all leave the leg
 open; none says the payment failed.
 
-**Not decided here:** handing the reader and this adapter to a leg port in the
-desktop host; the registration loop that keeps the registry in step with the
-active set; the account's permission for a write asked before a plan is
-approved; the payer contact of a hosted collection; a real transport for
-`hosted-collection-v1`.
+**The registration loop, and the permission before planning** (decided 29
+December 2026). Three questions were left open above: how the desktop host hands
+the running reader to a leg port, what keeps the registry in step with the active
+set, and how the account's permission for a write is asked before a plan is
+approved. They are answered in the desktop write face, by one function and one
+question asked twice.
+
+*The loop.* `registerPayswapInstalledWriteAdapters` in
+`installedWriteRegistration.ts` runs each time the write face builds its registry
+— at planning, again at dispatch and again before a read back — over the host's
+installed write path: the record's `activeReleases`, the catalogue's bindings, the
+write transports, the account half and the reader's lookup. For every active
+release it asks `createPayswapInstalledWriteAdapter` and registers what answers
+`adapter`; what answers `none` or `not-running` registers nothing. So installation
+and removal decide which adapter runs at the next question, exactly as they do for
+a read: nothing is subscribed, cached or kept between calls, and a release paused,
+updated, revoked or removed between two builds is absent from the second. The
+host binds `resolveAccount` to its own plan store, as a built-in's adapter is
+bound. A host that supplies no write transports registers none, so the
+distributable build, which supplies none, registers none.
+
+*The reader handed to the port.* The write face builds every leg port with
+`createPayswapReleaseRunningReader(durableState.installedReleases)`. A host that
+assembles no answer has refused; the production host assembles it always, and the
+built-in providers are never asked.
+
+*The permission before planning.* `askPermission(operation, connectionId)` on the
+assembled adapter is the same three decisions `submit` asks — the release running
+and serving the write, the account connected and in test mode, the account having
+permitted the write and the lookup — asked by the same code, before anything is
+planned. The write face asks it first, for a namespaced provider, and a refusal is
+the outcome: `release_not_running`, `operation_not_served`, `account_not_connected`,
+`account_ambiguous`, `account_mode_mismatch`, `account_not_consented` or
+`transport_unavailable`, each with zero provider calls and nothing planned. A
+paused release therefore answers `release_not_running` where an empty registry
+would have said `adapter_missing`. The permission is asked twice, before planning
+and again before sending; the second ask is not redundant, because the account may
+withdraw its permission between them. Eligibility is not authorization: a
+permitted write still passes the planning gate, the grant and the approval.
+
+**Not decided here:** a capability record for an installed adapter's account,
+which the authority stack before the write face requires of every provider; the
+authorization face's card for a namespaced provider; the payer contact of a hosted
+collection; a real transport for `hosted-collection-v1`.
 
 PaySwap P2.2 的账户服务模块（deliverable 06 §2.2「PSP account & credential
 management」；deliverable 05 §5 认证面的 host-service 半）。法则（schema/模板/

@@ -152,11 +152,35 @@ export interface PayswapUnservedWrite {
   readonly reason: PayswapInstalledWriteUnservedReason | "transport_unavailable";
 }
 
+/**
+ * The account's permission for one write, asked before a plan is approved: permitted, or
+ * the one typed reason that stops it. Nothing is sent either way.
+ */
+export type PayswapInstalledWritePermission =
+  | { readonly kind: "permitted" }
+  | {
+      readonly kind: "refused";
+      readonly code: PayswapInstalledWriteFailureCode;
+      readonly message: string;
+    };
+
+type ServedWrite = Extract<PayswapInstalledWriteService, { readonly kind: "served" }>;
+
 export type PayswapInstalledWriteAssembly =
   | {
       readonly kind: "adapter";
       readonly adapter: PayswapProviderAdapter;
-      readonly serves: readonly Extract<PayswapInstalledWriteService, { readonly kind: "served" }>[];
+      readonly serves: readonly ServedWrite[];
+      /**
+       * The account's permission for one write of this release, asked before a plan is
+       * approved: the same three decisions `submit` asks, by the same code, with the
+       * release asked again. Eligibility is not authorization — a permitted write still
+       * passes the planning gate, the grant and the approval.
+       */
+      readonly askPermission: (
+        operation: PayswapOperationId,
+        connectionId?: string,
+      ) => Promise<PayswapInstalledWritePermission>;
     }
   | { readonly kind: "none"; readonly unserved: readonly PayswapUnservedWrite[] }
   | { readonly kind: "not-running"; readonly code: PayswapInstalledWriteFailureCode; readonly detail: string };
@@ -249,10 +273,120 @@ export function createPayswapInstalledWriteAdapter(
     );
 
   /** What this host serves of the compiled release's writes, each with the lookup that reads it back. */
-  function servedWrites(adapter: PayswapCompiledAdapter) {
+  function servedWrites(adapter: PayswapCompiledAdapter): ServedWrite[] {
     return describePayswapInstalledWrites(adapter).flatMap((entry) =>
       entry.kind === "served" && transportFor(adapter, entry.operation) !== undefined ? [entry] : [],
     );
+  }
+
+  /**
+   * The three decisions, each asked, with the release asked again once they are answered:
+   * the account connected — the one named, or the only one — and in test mode; its consent
+   * to the write; its consent to the lookup, without which the write could never be read
+   * back. One code answers before planning and at dispatch. Nothing here sends.
+   */
+  async function decide(
+    current: Extract<Running, { readonly kind: "running" }>,
+    service: ServedWrite,
+    connectionId: string | undefined,
+  ): Promise<
+    | {
+        readonly kind: "permitted";
+        readonly account: PayswapInstalledAdapterAccount;
+        readonly transport: PayswapProfileWriteTransport;
+      }
+    | Extract<PayswapInstalledWritePermission, { readonly kind: "refused" }>
+  > {
+    const { adapter: compiled } = current;
+    const { operation, read } = service;
+    const sequence = current.sequence;
+    const resolvedAccount = await dependencies.accounts.connected(compiled.providerId, connectionId);
+    if (resolvedAccount.kind === "none") {
+      return {
+        kind: "refused",
+        code: "account_not_connected",
+        message:
+          connectionId === undefined
+            ? `no account of '${compiled.providerId}' is connected`
+            : `no connected account of '${compiled.providerId}' answers to '${connectionId}'`,
+      };
+    }
+    if (resolvedAccount.kind === "ambiguous") {
+      return {
+        kind: "refused",
+        code: "account_ambiguous",
+        message: `'${compiled.providerId}' has ${resolvedAccount.count} connected accounts and the plan names none of them`,
+      };
+    }
+    const account = resolvedAccount.account;
+    if (connectionId !== undefined && account.connectionId !== connectionId) {
+      return {
+        kind: "refused",
+        code: "account_not_connected",
+        message: `the plan names account '${connectionId}', which is not connected`,
+      };
+    }
+    if (account.mode !== "test") {
+      return {
+        kind: "refused",
+        code: "account_mode_mismatch",
+        message: `'${compiled.providerId}' is a ${compiled.mode} release and runs only against a test account`,
+      };
+    }
+    const decision = { account, adapter: compiled, consentBarrier: current.consentBarrier };
+    const permitted = await dependencies.accounts.consents({ ...decision, operation });
+    // A write that cannot be read back must not start: recovery is a lookup, and the
+    // lookup is the account's own decision too.
+    const readable = await dependencies.accounts.consents({ ...decision, operation: read });
+    const latest = running();
+    if (latest.kind === "not-running") return { kind: "refused", code: latest.code, message: latest.detail };
+    if (latest.sequence !== sequence) {
+      return { kind: "refused", code: "extension_changed", message: "The adapter changed during this request." };
+    }
+    if (!permitted) {
+      return {
+        kind: "refused",
+        code: "account_not_consented",
+        message: `the account has not permitted ${operation.operation} for '${compiled.providerId}'`,
+      };
+    }
+    if (!readable) {
+      return {
+        kind: "refused",
+        code: "account_not_consented",
+        message: `the account has not permitted ${PAYSWAP_PAYMENT_LOOKUP.operation} for '${compiled.providerId}', so nothing could read this ${operation.operation} back`,
+      };
+    }
+    const transport = transportFor(compiled, operation);
+    if (transport === undefined) {
+      return {
+        kind: "refused",
+        code: "transport_unavailable",
+        message: `this host cannot reach ${compiled.service} for ${operation.profile}`,
+      };
+    }
+    return { kind: "permitted", account, transport };
+  }
+
+  /** The account's permission for one write, asked before anything is planned. Nothing is sent. */
+  async function askPermission(
+    operation: PayswapOperationId,
+    connectionId?: string,
+  ): Promise<PayswapInstalledWritePermission> {
+    const current = running();
+    if (current.kind === "not-running") return { kind: "refused", code: current.code, message: current.detail };
+    const service = servedWrites(current.adapter).find((entry) => entry.operation.operation === operation);
+    if (service === undefined) {
+      return {
+        kind: "refused",
+        code: "operation_not_served",
+        message: `${operation} is not a write this release serves on this host`,
+      };
+    }
+    const permission = await decide(current, service, connectionId);
+    // Permitted is bare: the account and the transport are the dispatch's business, not the
+    // planning gate's.
+    return permission.kind === "permitted" ? { kind: "permitted" } : permission;
   }
 
   const first = running();
@@ -310,7 +444,7 @@ export function createPayswapInstalledWriteAdapter(
         `${command.operation} is not a write this release serves on this host`,
       );
     }
-    const { operation, read } = service;
+    const { operation } = service;
     const profile = resolvePayswapProviderProfile(operation.profile);
     if (profile === null) return failed("adapter_unavailable", `${operation.profile} is not a reviewed profile`);
 
@@ -354,63 +488,9 @@ export function createPayswapInstalledWriteAdapter(
     }
 
     // ---- three decisions, each asked; the release asked again once they are answered ----
-    const sequence = current.sequence;
-    function releaseMoved(): Refusal | null {
-      const latest = running();
-      if (latest.kind === "not-running") return failed(latest.code, latest.detail);
-      return latest.sequence === sequence
-        ? null
-        : failed("extension_changed", "The adapter changed during this request.");
-    }
-    const resolvedAccount = await dependencies.accounts.connected(compiled.providerId, command.connectedAccountId);
-    if (resolvedAccount.kind === "none") {
-      return failed(
-        "account_not_connected",
-        `no connected account of '${compiled.providerId}' answers to '${command.connectedAccountId}'`,
-      );
-    }
-    if (resolvedAccount.kind === "ambiguous") {
-      return failed(
-        "account_ambiguous",
-        `'${compiled.providerId}' has ${resolvedAccount.count} connected accounts and the plan names none of them`,
-      );
-    }
-    const account = resolvedAccount.account;
-    if (account.connectionId !== command.connectedAccountId) {
-      return failed(
-        "account_not_connected",
-        `the plan names account '${command.connectedAccountId}', which is not connected`,
-      );
-    }
-    if (account.mode !== "test") {
-      return failed(
-        "account_mode_mismatch",
-        `'${compiled.providerId}' is a ${compiled.mode} release and runs only against a test account`,
-      );
-    }
-    const decision = { account, adapter: compiled, consentBarrier: current.consentBarrier };
-    const permitted = await dependencies.accounts.consents({ ...decision, operation });
-    // A write that cannot be read back must not start: recovery is a lookup, and the
-    // lookup is the account's own decision too.
-    const readable = await dependencies.accounts.consents({ ...decision, operation: read });
-    const moved = releaseMoved();
-    if (moved !== null) return moved;
-    if (!permitted) {
-      return failed(
-        "account_not_consented",
-        `the account has not permitted ${operation.operation} for '${compiled.providerId}'`,
-      );
-    }
-    if (!readable) {
-      return failed(
-        "account_not_consented",
-        `the account has not permitted ${PAYSWAP_PAYMENT_LOOKUP.operation} for '${compiled.providerId}', so nothing could read this ${operation.operation} back`,
-      );
-    }
-    const transport = transportFor(compiled, operation);
-    if (transport === undefined) {
-      return failed("transport_unavailable", `this host cannot reach ${compiled.service} for ${operation.profile}`);
-    }
+    const permission = await decide(current, service, command.connectedAccountId);
+    if (permission.kind === "refused") return failed(permission.code, permission.message);
+    const { account, transport } = permission;
 
     // ---- sent: from here nothing is a failure ----
     let answer: PayswapProfileWriteAnswer;
@@ -485,6 +565,7 @@ export function createPayswapInstalledWriteAdapter(
   return {
     kind: "adapter",
     serves,
+    askPermission,
     adapter: {
       provider: release.providerId,
       release,

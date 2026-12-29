@@ -80,7 +80,6 @@ import {
 } from "./writeFaceOutcomeHelpers.js";
 import {
   createPayswapExecutionAuthority,
-  createPayswapProviderLegPort,
   createPayswapProviderReadBackPort,
   planDigestOf,
   verifyPayswapDecisionBinding,
@@ -91,6 +90,8 @@ import {
   type PayswapExecutionEvidenceInput,
   type PayswapIntentRuntime,
 } from "@zcode/services/node";
+// P8.3：已安装 release 的写半（注册环 / 许可先于规划 / 腿端口的 running reader）—— 法则全文住切片。
+import { createWriteLegPort, installedWriteRefusal, resolveWriteAdapters, type PayswapInstalledWriteFaceDependencies } from "./writeExecutionInstalled.js";
 
 /** 宿主权威的连接事实（环境/能力记录 —— 永不从请求采纳）。 */
 export interface PayswapWriteConnectionFacts {
@@ -173,6 +174,8 @@ export function createPayswapProviderWriteFace(deps: {
   readonly intentRuntime: PayswapIntentRuntime | null;
   readonly durableState: () => PayswapDurableStateProduction;
   readonly windowChannel?: PayswapWindowChannel;
+  /** P8.3：已安装 adapter 的写路径（可选；运行时有目录时装配）。法则住 writeExecutionInstalled.ts。 */
+  readonly installedWrites?: PayswapInstalledWriteFaceDependencies["installedWrites"];
 }): PayswapProviderWriteFace {
   const now = deps.writeExecution.now ?? (() => new Date().toISOString());
 
@@ -447,6 +450,9 @@ export function createPayswapProviderWriteFace(deps: {
     });
     const hostContext = assembled.hostContext;
     const transaction = assembled.transaction;
+    // ---- (c2) P8.3：命名空间 provider —— 账户许可先于规划（法则住切片；许可不是授权）----
+    const notPermitted = await installedWriteRefusal(deps, request, payer.connectionId);
+    if (notPermitted !== null) return refusal(notPermitted.code, notPermitted.message);
     // ---- (d) 规划（纯函数 —— 全部门在此复核）----
     const plan = planPayswapWrite({
       request,
@@ -457,7 +463,7 @@ export function createPayswapProviderWriteFace(deps: {
           input.intent.legId,
         ),
       computeDisclosureDigest: () => payswapTupleDigest(grant.tuple),
-      adapters: deps.writeExecution.resolveAdapterRegistry(),
+      adapters: resolveWriteAdapters(deps, () => deps.writeExecution.resolveAdapterRegistry()),
     });
     if (plan.kind === "refused") {
       // 审批臂（TL 设计 4(k)）：无已批准 proposal = approval_required（永不执行）；
@@ -641,8 +647,8 @@ export function createPayswapProviderWriteFace(deps: {
       }
       durableState.plannedOperations.put(submission);
 
-      // ---- (h)+(i) saga（P7 协调执行引擎 —— 唯一执行路径）----
-      const adapter = deps.writeExecution.resolveAdapterRegistry().resolve(request.provider);
+      // ---- (h)+(i) saga（P7 协调执行引擎 —— 唯一执行路径）。注册表此处再建一次（注册环每次现问）----
+      const adapter = resolveWriteAdapters(deps, () => deps.writeExecution.resolveAdapterRegistry()).resolve(request.provider);
       if (adapter === null) {
         return refusal("adapter_missing", "no provider adapter is registered for this provider");
       }
@@ -683,14 +689,8 @@ export function createPayswapProviderWriteFace(deps: {
       const saga = durableState.createExecutionSaga({
         authority,
         ledger: deps.writeExecution.grantLedger(),
-        port: createPayswapProviderLegPort({
-          adapter,
-          plans: durableState.plannedOperations,
-          // §2A：派发事实先入册（腿端口法则），动作投递在其后 —— 投递故障不追改结局。
-          ...(deps.writeExecution.deliverCustomerAction === undefined
-            ? {}
-            : { deliverCustomerAction: deps.writeExecution.deliverCustomerAction }),
-        }),
+        // 腿端口携 running reader（P8.3；§2A 顺序法则不变）—— 法则住切片。
+        port: createWriteLegPort(deps, adapter, deps.writeExecution.deliverCustomerAction),
       });
       // stage 5「逐腿重导绿」：裁决取决策记录自带的同批 settlementVerdict；收窄失败 =
       // 不带裁决 → 引擎自答 typed execution_leg_ineligible / verdict_missing（fail-closed）。
@@ -709,7 +709,7 @@ export function createPayswapProviderWriteFace(deps: {
       // ---- (j) 权威读回对账（verdict 之后；纯读侧 + 追加）----
       const reconciled = await durableState.reconcileExecution({
         readBack: createPayswapProviderReadBackPort({
-          adapters: deps.writeExecution.resolveAdapterRegistry(),
+          adapters: resolveWriteAdapters(deps, () => deps.writeExecution.resolveAdapterRegistry()),
           plans: durableState.plannedOperations,
           evidence: durableState.evidence,
         }),

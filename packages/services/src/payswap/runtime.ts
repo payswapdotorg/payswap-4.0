@@ -66,6 +66,8 @@ import {
   type PayswapInstalledAdapterReader,
   type PayswapProfileReadTransport,
 } from "./installedAdapterReader.js";
+import type { PayswapProfileWriteTransport } from "./installedWriteAdapter.js";
+import type { PayswapInstalledWritePath } from "./installedWriteRegistration.js";
 import type { PayswapInstalledReleaseStore } from "./installedReleaseStore.js";
 import type { PayswapWriteCapabilityEvidence } from "./capability/writeCapabilityEvidence.js";
 import { createPaystackAccountReadBackPort } from "./providers/paystack/readBackAccount.js";
@@ -134,7 +136,7 @@ export type { PayswapCustodianBridge } from "./accounts/accountService.js";
  * simulated transport，也不发明任何服务账户。
  */
 export interface PayswapInstalledAdapterAssembly {
-  readonly installedReleases: Pick<PayswapInstalledReleaseStore, "resolve">;
+  readonly installedReleases: Pick<PayswapInstalledReleaseStore, "resolve" | "activeReleases">;
   /** The host's catalogue. An installed release compiles only against it. */
   readonly catalogue: readonly PayswapAdapterDestination[];
   /** One per service whose accounts this host can hold. */
@@ -142,6 +144,11 @@ export interface PayswapInstalledAdapterAssembly {
   readonly consents: PayswapAdapterConsentStore;
   /** One per service and profile this host can serve. */
   readonly transports: readonly PayswapProfileReadTransport[];
+  /**
+   * One per service and write profile this host can serve. Absent, or empty, registers no
+   * write adapter for any installed release: the distributable build supplies none.
+   */
+  readonly writeTransports?: readonly PayswapProfileWriteTransport[];
 }
 
 export interface PayswapAccountRuntime {
@@ -175,6 +182,11 @@ export interface PayswapAccountRuntime {
    * read-only：三项决定每次现问，永不写连接状态（单一写者不变）。
    */
   readonly installedAdapterReader: PayswapInstalledAdapterReader | null;
+  /**
+   * P8.3：已安装 adapter 的写路径（同一记录 / 目录 / 账户半 / lookup，加宿主供给的写
+   * transport）。写面每次构建注册表时在其上跑注册环。`installedAdapters` 缺席 = null。
+   */
+  readonly installedAdapterWrites: PayswapInstalledWritePath | null;
 }
 
 /**
@@ -358,15 +370,31 @@ export function createPayswapAccountRuntime(
     ...(installedAccounts === undefined ? {} : { installedAccounts }),
   });
   // P8.3：reader 面 —— 绑到上面的同一个账户半；transport 与目录只来自宿主供给。
+  // 写路径同理（注册环在其上跑 —— 法则见 services CONTRACT「The registration loop」）：
+  // 同一记录、目录与账户半，lookup 即上面 reader 的 lookup，写 transport 只来自宿主供给。
+  const installedPath =
+    assembly !== undefined && installedAccounts !== undefined
+      ? { assembly, accounts: installedAccounts.accounts }
+      : null;
   const installedAdapterReader =
-    assembly === undefined || installedAccounts === undefined
+    installedPath === null
       ? null
       : createPayswapInstalledAdapterReader({
-          installedReleases: assembly.installedReleases,
-          catalogue: assembly.catalogue,
-          transports: assembly.transports,
-          accounts: installedAccounts.accounts,
+          installedReleases: installedPath.assembly.installedReleases,
+          catalogue: installedPath.assembly.catalogue,
+          transports: installedPath.assembly.transports,
+          accounts: installedPath.accounts,
         });
+  const installedAdapterWrites: PayswapInstalledWritePath | null =
+    installedPath === null || installedAdapterReader === null
+      ? null
+      : {
+          installedReleases: installedPath.assembly.installedReleases,
+          catalogue: installedPath.assembly.catalogue,
+          writeTransports: installedPath.assembly.writeTransports ?? [],
+          accounts: installedPath.accounts,
+          lookup: installedAdapterReader.lookup,
+        };
   // P8 wave J GAP-1（法则 6）：写能力证据读取半 —— 与读回端口同一凭据端口
   // （custodianCredentialPort）与同一 transport（apiClient —— 托管下为标记路由
   // wrapper）。Stripe 落地；未注册的 provider 答 null（写半无证据，不猜）。
@@ -478,5 +506,6 @@ export function createPayswapAccountRuntime(
     writeCapabilityEvidence: writeCapabilityEvidenceDispatch,
     transactionEvidence,
     installedAdapterReader,
+    installedAdapterWrites,
   };
 }
