@@ -100,6 +100,14 @@ grant, a link or an execution handle. A decline is announced the same way and
 sends nothing. The decision reaches the continuation before the card is
 dismissed (`cardPush`), so an outcome that lands first still has its place.
 
+A checkout remains attached to the task and trusted window channel that issued it.
+Opening another window must leave the first approval usable. Only the matching
+principal, workspace, session and channel may join an in-flight result or replay
+the proposal. The host sends the result only to the issuing window while it still
+owns that task. A missing owner or uncertain reply never authorizes a new attempt.
+Finish asynchronous card preparation before checking the window and the booking
+a final time. No await separates that final check from issuing the card.
+
 **A plugin is available from the next task** (decided 29 December 2026, product
 owner). The enabled set and its configuration are read once per agent process,
 so a plugin enabled while tasks are open was invisible to them until the
@@ -386,3 +394,5 @@ The desktop binds new collection approvals to an optional receiptOwner derived f
 ### Repeated booking requests
 
 Check the host-bound booking against the same merchant and account immediately before issuing a card and before a new dispatch. A new task or intent does not make a new payment. Keep the second check and reservation synchronous. A pending card or approved request remains exclusive until submission, expiry or invalidation. Unknown, contradictory and submitted requests stay blocked. Only authoritative non-settlement clears an earlier submission.
+
+When the host loses the reply to an approval and cannot confirm what happened, both host and agent retries for that proposal return the uncertainty in the same runtime. Use the status reader for reconciliation.

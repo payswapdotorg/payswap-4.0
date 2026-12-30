@@ -487,8 +487,9 @@ export function createPayswapDesktopAccountRuntime(
 
   // The one write face, built per call under the runtime that runs now. Both the agent's
   // `submit_provider_write` and the host's own continuation of an approved card go through it.
-  let boundOwner: PayswapWindowChannel | undefined;
-  const runWrite = async (request: PayswapSubmitProviderWriteParams, scope: PayswapContinuationScope) => {
+  const runWrite = async (
+    request: PayswapSubmitProviderWriteParams, scope: PayswapContinuationScope, boundOwner?: PayswapWindowChannel,
+  ) => {
     if (scope.principalId !== PAYSWAP_LOCAL_DESKTOP_PRINCIPAL_ID) {
       throw new Error("payswap provider write: the resolved principal does not own the desktop connection store");
     }
@@ -518,6 +519,7 @@ export function createPayswapDesktopAccountRuntime(
       return getDurableState();
     },
     dispose: () => {
+      continuation?.dispose();
       durableState?.close();
       durableState = null;
     },
@@ -541,9 +543,6 @@ export function createPayswapDesktopAccountRuntime(
             onWarmupError: options.onWarmupError,
           }),
     serve(port, owner) {
-      // The window whose task is served now; its channel is the write face's, and its
-      // refresh reaches every card host.
-      if (owner) boundOwner = owner;
       return servePayswapReaderBridge({
         port,
         accountOverviewReader: async () => {
@@ -685,7 +684,7 @@ export function createPayswapDesktopAccountRuntime(
                   sessionId: context.sessionId,
                   principalId: context.resolvedScope.principalId,
                   workspaceKey: context.resolvedScope.workspaceKey,
-                });
+                }, owner);
               },
               // J-FIX-19（handoff 2026-12-16 §1）：request_authorization face —— host
               // 派生 direct 决策并经既有 approval host 发卡（D12.6 生产发卡路径）；face
@@ -708,6 +707,7 @@ export function createPayswapDesktopAccountRuntime(
                       return createPayswapRequestAuthorizationFace({
                         intentRuntime: intentRuntime!,
                         issueProposal: options.requestAuthorizationIssuer!.issueProposal,
+                        bindWindow: continuation.bindWindow,
                         ...(collections ? { collections } : {}),
                         ...(options.readReceiptOwner ? { readReceiptOwner: options.readReceiptOwner } : {}),
                         resolveConnectionFacts:

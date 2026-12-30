@@ -52,6 +52,7 @@ export interface PayswapRequestAuthorizationContext {
 export interface PayswapRequestAuthorizationFaceDependencies {
   readonly collections?: CollectionGuard;
   readonly windowChannel?: PayswapWindowChannel;
+  readonly bindWindow?: (proposalId: string, owner: PayswapWindowChannel) => void;
   readonly readReceiptOwner?: () => Promise<string | null>;
   /** direct 决策面（scope 隔离原样 —— J-FIX-15）。 */
   readonly intentRuntime: PayswapIntentRuntime;
@@ -311,6 +312,18 @@ export function createPayswapRequestAuthorizationFace(
       expiresAt: nowMs + (deps.tupleTtlMs ?? 3_600_000),
     };
     // ---- 受信卡目标（J-FIX-20 §2：webContentsId 由宿主解析 —— 固定 id 永不回到本面）----
+    // The card in the merchant's own terms: the host's records name the provider and the
+    // account; the booking and the purpose come from the tuple. A failed read costs the card
+    // its names, never its issuance.
+    const presentation = await deps.present?.({
+      connectionId: leg.payer.connectionId,
+      providerId: facts.providerId,
+      mode: facts.mode,
+      purpose: tuple.purpose,
+    }).then(
+      (found) => (found ? { ...found, ...(merchantReference ? { booking: merchantReference } : {}) } : null),
+      () => null,
+    );
     const cardTargetWebContentsId =
       deps.resolveCardTarget === undefined || deps.resolveCardTarget === null
         ? null
@@ -344,19 +357,6 @@ export function createPayswapRequestAuthorizationFace(
       const existing = deps.collections.beforeCard(tuple, facts.mode, context.workspaceKey);
       if (existing) return existing;
     }
-    // The card in the merchant's own terms: the host's records name the provider and the
-    // account; the booking and the purpose come from the tuple. A failed read costs the card
-    // its names, never its issuance.
-    const presentation = await deps.present?.({
-      connectionId: leg.payer.connectionId,
-      providerId: facts.providerId,
-      mode: facts.mode,
-      purpose: tuple.purpose,
-    }).then(
-      (found) => (found ? { ...found, ...(merchantReference ? { booking: merchantReference } : {}) } : null),
-      () => null,
-    );
-
     const issued = deps.issueProposal({
       tuple,
       workspaceId: context.workspaceKey,
@@ -376,6 +376,7 @@ export function createPayswapRequestAuthorizationFace(
       };
     }
     deps.windowChannel?.issued(context, operationKey, issued.proposalId);
+    if (deps.windowChannel) deps.bindWindow?.(issued.proposalId, deps.windowChannel);
     // ---- 零凭据 wire（操作身份 + material terms）----
     return {
       kind: "proposal_issued",

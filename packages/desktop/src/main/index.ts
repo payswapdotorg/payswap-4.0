@@ -2276,8 +2276,8 @@ app.whenReady().then(async () => {
         logger.error(`[payswap] the approved request could not be continued (${proposalId}): ${String(error)}`);
         payswapApprovalRegistration.settle({
           proposalId,
-          outcome: "failed",
-          message: "The approved request could not be continued. Ask for its status in the task that requested it.",
+          outcome: "unknown",
+          message: "Unable to confirm this request. Check its status and do not resubmit.",
         });
       });
     },

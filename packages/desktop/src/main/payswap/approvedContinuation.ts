@@ -6,6 +6,7 @@ import {
   type PayswapSubmitProviderWriteParams,
   type PayswapWriteOutcomeWire,
 } from "@zcode/shared/payswap";
+import type { PayswapWindowChannel } from "./paymentWindows.js";
 import { payswapCardDeniedSettlement, payswapCardSettlementOf } from "./cardSettlement.js";
 
 /** The scope every write face call runs under (writeExecutionFace's context). */
@@ -18,6 +19,7 @@ export interface PayswapContinuationScope {
 type Run = (
   request: PayswapSubmitProviderWriteParams,
   scope: PayswapContinuationScope,
+  owner?: PayswapWindowChannel,
 ) => Promise<PayswapWriteOutcomeWire>;
 
 /** How long an agent's submit waits for a card nobody has decided yet. */
@@ -49,6 +51,21 @@ export function createApprovedProposalContinuation(deps: {
   readonly waitMs?: number;
   readonly pause?: () => Promise<void>;
 }) {
+  let disposed = false;
+  const owners = new Map<string, PayswapWindowChannel>();
+  const unavailable = (): PayswapWriteOutcomeWire => ({
+    kind: "refused", refusal: { code: "card_target_unresolved", message: "Return to the task that requested approval." },
+  });
+
+  function owns(row: PayswapProposalRecord, task: PayswapContinuationScope, channel?: PayswapWindowChannel) {
+    if (disposed || task.principalId !== row.issuingPrincipal || task.workspaceKey !== row.workspaceId ||
+        (row.targetSessionId && task.sessionId !== row.targetSessionId)) return false;
+    const issued = owners.get(row.proposalId);
+    if (!issued) return !channel || !row.targetSessionId;
+    const key = row.tuple.route.legs[0]?.idempotencyKey;
+    return issued === channel && !!key && issued.resolve(task) === row.targetWebContentsId && issued.owns(task, key);
+  }
+
   const inFlight = new Map<string, Promise<PayswapWriteOutcomeWire>>();
   const finished = new Map<string, PayswapWriteOutcomeWire>();
   const announced = new Set<string>();
@@ -62,7 +79,13 @@ export function createApprovedProposalContinuation(deps: {
   function start(proposalId: string, run: () => Promise<PayswapWriteOutcomeWire>) {
     const running = inFlight.get(proposalId);
     if (running) return running;
-    const flight = run()
+    const flight = Promise.resolve().then(run)
+      .catch((): PayswapWriteOutcomeWire => ({
+        kind: "refused", refusal: {
+          code: "continuation_unknown",
+          message: "Unable to confirm this request. Check its status and do not resubmit.",
+        },
+      }))
       .then((outcome) => {
         finished.set(proposalId, outcome);
         return outcome;
@@ -97,35 +120,38 @@ export function createApprovedProposalContinuation(deps: {
   }
 
   return {
-    /**
-     * An agent's write. A proposal continuation joins the execution in flight; once that is
-     * done, the face answers again from the ledger — the truth as it stands now, never a
-     * second provider write. Anything else is the face's own.
-     */
-    async submit(request: PayswapSubmitProviderWriteParams, scope: PayswapContinuationScope) {
-      if (!isPayswapProposalContinuationRequest(request)) return deps.run(request, scope);
+    bindWindow(proposalId: string, owner: PayswapWindowChannel) {
+      if (!owners.has(proposalId)) owners.set(proposalId, owner);
+    },
+    dispose() { disposed = true; owners.clear(); },
+    /** Join an active write. Later submissions can read the ledger through the write face
+     * unless a host exception left it uncertain whether the request was recorded. */
+    async submit(request: PayswapSubmitProviderWriteParams, scope: PayswapContinuationScope, owner?: PayswapWindowChannel) {
+      if (!isPayswapProposalContinuationRequest(request)) return deps.run(request, scope, owner);
       const proposalId = request.proposalId;
-      const running = inFlight.get(proposalId);
-      if (running) return running;
       let current = record(proposalId);
-      if (!current) return deps.run(request, scope);
+      if (!current?.targetSessionId) return deps.run(request, scope, owner);
+      // Check the caller before revealing a pending decision or sharing a result.
+      if (!owns(current, scope, owner)) return unavailable();
       if (current.status === "pending") current = await waitForDecision(proposalId);
-      // Undecided after the wait, or decided against: the face answers with its own typed reason.
-      if (current?.status !== "approved") return deps.run(request, scope);
-      const issuing = scopeOf(current) ?? scope;
-      // Not `once`: the face answers from the ledger each time, which is never a second write.
-      return start(proposalId, () => deps.run(request, issuing));
+      if (!current || !owns(current, scope, owner)) return unavailable();
+      if (current.status !== "approved") return deps.run(request, scope, owner);
+      const previous = finished.get(proposalId);
+      if (previous?.kind === "refused" && previous.refusal.code === "continuation_unknown") return previous;
+      const result = await start(proposalId, () => deps.run(request, scope, owner));
+      return owns(current, scope, owner) ? result : unavailable();
     },
 
-    /** The merchant approved the card: continue the approved request where it was asked, and say what became of it once. */
     async approved(proposalId: string) {
       const current = record(proposalId);
       if (!current || current.status !== "approved") return null;
-      if (!current.targetSessionId) return null;
+      const scope = scopeOf(current);
+      const owner = owners.get(proposalId);
+      if (!scope || !owns(current, scope, owner)) return null;
       const outcome = await once(proposalId, () =>
-        deps.run({ proposalId, contractVersion: PAYSWAP_OPERATION_CONTRACT_VERSION }, scopeOf(current)!),
+        deps.run({ proposalId, contractVersion: PAYSWAP_OPERATION_CONTRACT_VERSION }, scope, owner),
       );
-      if (!announced.has(proposalId)) {
+      if (!announced.has(proposalId) && owns(current, scope, owner)) {
         announced.add(proposalId);
         deps.settled(payswapCardSettlementOf(outcome, current));
       }
@@ -134,6 +160,10 @@ export function createApprovedProposalContinuation(deps: {
 
     /** The merchant declined the card: nothing is sent, and the card says so. */
     denied(proposalId: string) {
+      const row = record(proposalId);
+      if (row?.status !== "denied") return;
+      const scope = scopeOf(row);
+      if (scope && !owns(row, scope, owners.get(proposalId))) return;
       deps.settled(payswapCardDeniedSettlement(proposalId));
     },
   };

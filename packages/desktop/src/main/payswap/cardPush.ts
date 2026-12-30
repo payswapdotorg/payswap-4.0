@@ -72,6 +72,7 @@ export function withPayswapCardPush(
       if (verdict.status === "issued") {
         port.sendTo(input.target.webContentsId, {
           kind: "payswap-card-issued",
+          ...(input.target.sessionId ? { taskSessionId: input.target.sessionId } : {}),
           payload: verdict.cardPayload,
         });
       }
@@ -92,7 +93,12 @@ export function withPayswapCardPush(
     },
     /** What became of a decided card, shown where the card was. */
     settle(settlement) {
-      port.broadcast({ kind: "payswap-card-settled", settlement });
+      const card = host.proposals().find(row => row.proposalId === settlement.proposalId);
+      if (card?.targetKind !== "card_instance" || !card.targetWebContentsId) return;
+      port.sendTo(card.targetWebContentsId, {
+        kind: "payswap-card-settled", settlement,
+        ...(card.targetSessionId ? { taskSessionId: card.targetSessionId } : {}),
+      });
     },
     invalidateProposal(proposalId) {
       host.invalidateProposal(proposalId);

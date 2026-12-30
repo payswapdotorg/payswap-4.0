@@ -35,7 +35,7 @@ import type {
 import { Button } from "@/components/ui/button.js";
 import { useOptionalPlatform } from "@/hooks/usePlatform.js";
 import { useZCodeIntl } from "@/i18n/IntlProvider.js";
-import { payswapCardStore, usePayswapCards } from "@/payswap/payswapCardStore.js";
+import { cardVisibleInTask, payswapCardStore, usePayswapCards } from "@/payswap/payswapCardStore.js";
 import { payswapCardHeadline, payswapCardRows } from "@/payswap/authorizationCardPresentation.js";
 
 /** Mounted once per window: feeds main's card events into the store. Renders nothing. */
@@ -49,7 +49,7 @@ export function PayswapCardFeed(): null {
 }
 
 /** The cards and their outcomes, laid out in flow wherever the host mounts them. */
-export function PayswapAuthorizationCards(): React.ReactNode {
+export function PayswapAuthorizationCards({ sessionId = null }: { sessionId?: string | null } = {}): React.ReactNode {
   const { cards, settlements } = usePayswapCards();
   const platform = useOptionalPlatform();
   const resolve = useCallback(
@@ -76,13 +76,15 @@ export function PayswapAuthorizationCards(): React.ReactNode {
     },
     [platform],
   );
-  if (cards.size === 0 && settlements.size === 0) return null;
+  const visibleCards = [...cards.values()].filter(item => cardVisibleInTask(item, sessionId));
+  const visibleResults = [...settlements.values()].filter(item => cardVisibleInTask(item, sessionId));
+  if (!visibleCards.length && !visibleResults.length) return null;
   return (
     <div data-testid="payswap-authorization-cards" className="flex w-full shrink-0 flex-col gap-2">
-      {[...cards.values()].map((payload) => (
+      {visibleCards.map((payload) => (
         <PayswapAuthorizationCard key={payload.proposalId} payload={payload} onResolve={resolve} />
       ))}
-      {[...settlements.values()].map((settlement) => (
+      {visibleResults.map((settlement) => (
         <PayswapCardSettlementNotice key={"settled:" + settlement.proposalId} settlement={settlement} />
       ))}
     </div>

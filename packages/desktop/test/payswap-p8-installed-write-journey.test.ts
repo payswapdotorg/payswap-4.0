@@ -42,6 +42,7 @@ import { execFileSync } from "node:child_process";
 import { copyFile, mkdir } from "node:fs/promises";
 import { createCollectionGuard } from "../src/main/payswap/collectionGuard.js";
 import { reconcileDesktopPayments } from "../src/main/payswap/writeExecutionInstalled.js";
+import { createPaymentWindows } from "../src/main/payswap/paymentWindows.js";
 import { join } from "node:path";
 import type { IpcMain } from "electron";
 import {
@@ -724,6 +725,37 @@ describe("PaySwap P8.3 — a write through an installed release, on the real des
     expect(host.approval.proposals()).toHaveLength(1);
     expect(host.approval.proposals()[0]!.status).toBe("pending");
     expect(payer(host, "list").counts.writes).toBe(0);
+  });
+
+  it("review: opening a second window cannot strand the first window's approved checkout", async () => {
+    const { host } = await openReviewHost(undefined, false, INTENT_ID, merchant());
+    const windows = createPaymentWindows(() => [1, 2].map(id => ({
+      id, sessionId: SESSION, workspaces: new Set([OWNER_SCOPE.workspaceKey]),
+    })), () => true, OWNER_SCOPE.principalId);
+    const connect = (id: number) => {
+      const ports = createTappedPairedPorts();
+      openServers.push(host.installation.runtime.serve(ports.server, windows.attach(id)));
+      const client = createPayswapReaderBridgeClient({ port: ports.client, timeoutMs: 5_000 });
+      openClients.push(client);
+      return client;
+    };
+    const first = connect(1);
+    const compiled = await first.compileIntent({ ...DRAFT, reference: "AC-77" }, SESSION, OWNER_SCOPE);
+    if (compiled.kind !== "compiled") throw new Error("expected compiled collection");
+    const issued = await first.requestAuthorization(compiled.intentId, SESSION, OWNER_SCOPE);
+    expect(issued).toMatchObject({ kind: "proposal_issued" });
+    const proposalId = (issued as { proposalId: string }).proposalId;
+    const card = host.approval.proposals().find(row => row.proposalId === proposalId)!;
+    expect(card.targetWebContentsId).toBe(1);
+    const second = connect(2);
+    const challengeSecret = host.secrets.get(card.challengeId)!;
+    expect(decide(host, { proposalId, challengeId: card.challengeId, challengeSecret }, "approve").status).toBe("approved");
+    const outcome = await host.installation.runtime.approvals!.continueApproved(proposalId);
+    expect(["executed", "reconciled"]).toContain(outcome?.kind);
+    expect(payer(host, "list").counts.writes).toBe(1);
+    const request = { proposalId, contractVersion: "6.0.0" as const };
+    expect(await second.submitProviderWrite(request, SESSION, OWNER_SCOPE)).toMatchObject({ kind: "refused" });
+    expect(payer(host, "list").counts.writes).toBe(1);
   });
 
   it("approval continues the request: the host itself submits once, and a later agent call returns the same outcome", async () => {

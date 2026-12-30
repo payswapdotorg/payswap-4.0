@@ -56,6 +56,23 @@ function harness(record: PayswapProposalRecord, answer = executed, waitMs = 60) 
 }
 
 describe("approval continues the request — one execution per approved proposal", () => {
+  it("review: another task cannot submit under the issuing task's scope", async () => {
+    const h = harness(proposal("approved"));
+    const result = await h.continuation.submit({ proposalId: "p1", contractVersion: "6.0.0" }, OTHER);
+    expect(result.kind).toBe("refused");
+    expect(h.runs).toHaveLength(0);
+  });
+
+  it("review: an unrelated task cannot join the approval's in-flight result", async () => {
+    const h = harness(proposal("approved"));
+    const clicked = h.continuation.approved("p1");
+    const result = await h.continuation.submit({ proposalId: "p1", contractVersion: "6.0.0" },
+      { ...ISSUING, sessionId: "other" });
+    expect(result.kind).toBe("refused");
+    expect(await clicked).toEqual(executed);
+    expect(h.runs).toHaveLength(1);
+  });
+
   it("the host continues an approved card in the task that asked, exactly once, and says what became of it", async () => {
     const h = harness(proposal("approved"));
     const first = await h.continuation.approved("p1");
@@ -119,6 +136,24 @@ describe("approval continues the request — one execution per approved proposal
     expect(h.runs[0]!.scope).toEqual(OTHER);
   });
 
+  it("an interrupted approval is reported as uncertain and neither host nor agent replays it", async () => {
+    let calls = 0;
+    const notices: unknown[] = [];
+    const continuation = createApprovedProposalContinuation({
+      proposals: () => [proposal("approved")],
+      run: async () => { calls++; throw new Error("reply interrupted"); },
+      settled: event => notices.push(event),
+    });
+    await continuation.approved("p1");
+    await continuation.approved("p1");
+    expect(await continuation.submit({ proposalId: "p1", contractVersion: "6.0.0" }, ISSUING))
+      .toMatchObject({ kind: "refused", refusal: { code: "continuation_unknown" } });
+    expect(calls).toBe(1);
+    expect(notices).toEqual([expect.objectContaining({
+      outcome: "unknown", message: expect.stringContaining("do not resubmit"),
+    })]);
+  });
+
   it("a request that is not a proposal continuation is the face's own, untouched", async () => {
     const h = harness(proposal("approved"));
     await h.continuation.submit({ contractVersion: "6.0.0", operation: "refunds.create" } as never, ISSUING);
@@ -179,14 +214,17 @@ describe("the decision reaches the host before the card leaves, and the outcome 
       handleApprovalResolution: () => ({ status }) as never,
       invalidateProposal() {},
       revokePendingProposals: () => [],
-      proposals: () => [],
+      proposals: () => [proposal("approved")],
       grants: () => [],
       grantLedger: () => ({}) as never,
       authorizeOperation: () => ({}) as never,
     } as unknown as PayswapDesktopApprovalHost;
     const host = withPayswapCardPush(base, {
-      sendTo: (_id, event) => events.push(event),
-      broadcast: (event) => events.push(event),
+      sendTo: (id, event) => { expect(id).toBe(1); events.push(event); },
+      broadcast: (event) => {
+        expect(event.kind).not.toBe("payswap-card-settled");
+        events.push(event);
+      },
       decided: (proposalId, decision) => decisions.push([proposalId, decision]),
     });
     return { host, events, decisions };
@@ -208,10 +246,12 @@ describe("the decision reaches the host before the card leaves, and the outcome 
     expect(unknown.decisions).toEqual([]);
     expect(unknown.events).toEqual([]);
   });
-  it("what became of the card is broadcast to every card host as typed data", () => {
+  it("only the issuing window receives a settlement and an unknown target gets nothing", () => {
     const w = wrapped("approved");
+    w.host.settle({ proposalId: "absent", outcome: "submitted", message: "Sent.", paymentReference: "col_2" });
+    expect(w.events).toHaveLength(0);
     w.host.settle({ proposalId: "p1", outcome: "submitted", message: "Sent.", paymentReference: "col_1", simulated: true });
-    expect(w.events).toEqual([{ kind: "payswap-card-settled",
+    expect(w.events).toEqual([{ kind: "payswap-card-settled", taskSessionId: SESSION,
       settlement: { proposalId: "p1", outcome: "submitted", message: "Sent.", paymentReference: "col_1", simulated: true } }]);
   });
 });

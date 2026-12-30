@@ -2334,3 +2334,7 @@ The existing get_execution_status operation accepts a merchantReference across t
 ### Repeated booking requests
 
 The request_authorization result existing_collection is read-only. It contains a booking, provider, mode, amount, currency, last recorded status and nullable payment reference, with a settlement time when verified. No proposal, operation key or reusable authority is returned. The merchant must supply a distinct reference and approve a fresh card for an additional payment.
+
+### Checkout card visibility
+
+The desktop supplies the issuing task session on the card and result events. It stays outside the signed payment terms. Only the originating window receives the provider reference. The composer selects the matching session even when it remounts or another task is open in the same window. New Task history remains a separate authorized receipt query.

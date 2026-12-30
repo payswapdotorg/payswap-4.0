@@ -118,3 +118,7 @@ one line from the host (`payswap-card-settled`): the outcome class as a heading,
 the host's sentence, the provider's reference when known, and a dismiss button.
 A simulated adapter's line always says that no real money moved — the word is
 the host's, never the renderer's guess.
+
+### Checkout card visibility
+
+The desktop supplies the issuing task session on the card and result events. It stays outside the signed payment terms. Only the originating window receives the provider reference. The composer selects the matching session even when it remounts or another task is open in the same window. New Task history remains a separate authorized receipt query.

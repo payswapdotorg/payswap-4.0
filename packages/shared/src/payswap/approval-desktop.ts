@@ -75,10 +75,10 @@ export const PAYSWAP_DESKTOP_CARD_CHANNEL = "payswap:card" as const;
  * 卡面消除（T7 item 3 / N18 —— pending 消失时 renderer 同步撤卡）。
  */
 export type PayswapDesktopCardEvent =
-  | { kind: "payswap-card-issued"; payload: PayswapAuthorizationCardPayload }
+  | { kind: "payswap-card-issued"; taskSessionId?: string; payload: PayswapAuthorizationCardPayload }
   | { kind: "payswap-card-dismissed"; proposalId: string }
   /** What the host did with an approved card, or why it did nothing — shown where the card was. */
-  | { kind: "payswap-card-settled"; settlement: PayswapCardSettlement };
+  | { kind: "payswap-card-settled"; taskSessionId?: string; settlement: PayswapCardSettlement };
 
 /** desktop 渲染层卡组件的消费面（host 派生卡 payload —— Class-B 内容来源法则）。 */
 export type { PayswapAuthorizationCardPayload };

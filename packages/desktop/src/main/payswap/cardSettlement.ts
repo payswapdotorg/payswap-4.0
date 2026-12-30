@@ -39,7 +39,8 @@ export function payswapCardSettlementOf(
       };
     }
     case "refused":
-      return { ...base, outcome: "refused", message: outcome.refusal.message + suffix };
+      return { ...base, outcome: outcome.refusal.code === "continuation_unknown" ? "unknown" : "refused",
+        message: outcome.refusal.message + suffix };
     case "approval_required":
       return { ...base, outcome: "refused", message: outcome.message + suffix };
     case "halted":

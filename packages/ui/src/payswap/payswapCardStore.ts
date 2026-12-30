@@ -16,9 +16,16 @@ import {
 } from "@zcode/shared/payswap-approval-card";
 import type { PayswapDesktopCardEvent } from "@zcode/shared/payswap";
 
+type ForTask<T> = T & { readonly taskSessionId?: string };
+
+export function cardVisibleInTask(item: { readonly taskSessionId?: string }, sessionId: string | null) {
+  // Older card envelopes have no task binding. New Task drafts have a null session.
+  return item.taskSessionId === undefined || (!!sessionId && sessionId === item.taskSessionId);
+}
+
 export interface PayswapCardState {
-  readonly cards: ReadonlyMap<string, PayswapAuthorizationCardPayload>;
-  readonly settlements: ReadonlyMap<string, PayswapCardSettlement>;
+  readonly cards: ReadonlyMap<string, ForTask<PayswapAuthorizationCardPayload>>;
+  readonly settlements: ReadonlyMap<string, ForTask<PayswapCardSettlement>>;
 }
 
 const empty: PayswapCardState = { cards: new Map(), settlements: new Map() };
@@ -37,11 +44,13 @@ export const payswapCardStore = {
   /** One event from main. Cards are shown as sent; outcomes replace the card they belong to. */
   apply(event: PayswapDesktopCardEvent) {
     if (!event || typeof event !== "object") return;
+    if ("taskSessionId" in event && (typeof event.taskSessionId !== "string" || !event.taskSessionId.trim())) return;
+    const target = "taskSessionId" in event ? { taskSessionId: event.taskSessionId } : {};
     if (event.kind === "payswap-card-issued") {
       const parsed = payswapAuthorizationCardPayloadSchema.safeParse(event.payload);
       if (!parsed.success) return;
       const cards = new Map(state.cards);
-      cards.set(parsed.data.proposalId, parsed.data);
+      cards.set(parsed.data.proposalId, { ...parsed.data, ...target });
       const settlements = new Map(state.settlements);
       settlements.delete(parsed.data.proposalId);
       commit({ cards, settlements });
@@ -54,7 +63,7 @@ export const payswapCardStore = {
       const parsed = payswapCardSettlementSchema.safeParse(event.settlement);
       if (!parsed.success) return;
       const settlements = new Map(state.settlements);
-      settlements.set(parsed.data.proposalId, { ...parsed.data });
+      settlements.set(parsed.data.proposalId, { ...parsed.data, ...target });
       commit({ cards: state.cards, settlements });
     }
   },
