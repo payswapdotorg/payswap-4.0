@@ -44,10 +44,13 @@ export function payswapCardSettlementOf(
     case "approval_required":
       return { ...base, outcome: "refused", message: outcome.message + suffix };
     case "halted":
+      // A halt carries unclosed legs — the request may or may not have reached the
+      // provider, so the card says uncertain, never "not sent". The ledger stays the
+      // authority; ask for status (or read back) to settle it.
       return {
         ...base,
-        outcome: "failed",
-        message: (outcome.note ?? "The request stopped before it was sent.") + suffix,
+        outcome: "unknown",
+        message: (outcome.note ?? "The request could not be confirmed. Check its status and do not resubmit.") + suffix,
       };
   }
 }

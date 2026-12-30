@@ -179,7 +179,9 @@ describe("what the card says became of it", () => {
   it("a live or test provider's result carries no such word", () => {
     expect(payswapCardSettlementOf(settled, { proposalId: "p1" })).not.toHaveProperty("simulated");
     expect(payswapCardSettlementOf(awaiting, { proposalId: "p1" })).toMatchObject({ outcome: "refused" });
-    expect(payswapCardSettlementOf({ kind: "halted", legs: [], notAttempted: [] }, { proposalId: "p1" })).toMatchObject({ outcome: "failed" });
+    // A halt carries unclosed legs: uncertain, never "not sent" (live AC-80, 30 Dec — the
+    // provider held the request while the reply was lost, and the card said otherwise).
+    expect(payswapCardSettlementOf({ kind: "halted", legs: [], notAttempted: [] }, { proposalId: "p1" })).toMatchObject({ outcome: "unknown" });
   });
 });
 
