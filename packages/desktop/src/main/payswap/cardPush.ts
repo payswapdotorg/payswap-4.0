@@ -23,6 +23,7 @@
  */
 
 import type {
+  PayswapCardSettlement,
   PayswapDesktopApprovalHost,
   PayswapDesktopCardEvent,
 } from "@zcode/shared/payswap";
@@ -34,7 +35,19 @@ export interface PayswapCardPushPort {
   sendTo(webContentsId: number, event: PayswapDesktopCardEvent): void;
   /** 广播发（消除事件 —— 所有卡宿主按 proposalId 匹配）。 */
   broadcast(event: PayswapDesktopCardEvent): void;
+  /**
+   * The merchant's decision, as the host recorded it (desktop CONTRACT, "Approval continues
+   * the request"): approval continues the request where it was asked; a decline sends nothing.
+   */
+  decided?(proposalId: string, decision: "approve" | "deny"): void;
 }
+
+/** The host with card push, and the ways a decided card's outcome reaches the card surface. */
+export type PayswapCardPushHost = PayswapDesktopApprovalHost & {
+  settle(settlement: PayswapCardSettlement): void;
+  /** Every rendered card surface leaves the screen at once (the Financial workspace went off). */
+  hideAll(reason: "financial-mode-inactive"): void;
+};
 
 function proposalIdOfPayload(payload: unknown): string {
   if (typeof payload === "object" && payload !== null && "proposalId" in payload) {
@@ -51,7 +64,7 @@ function proposalIdOfPayload(payload: unknown): string {
 export function withPayswapCardPush(
   host: PayswapDesktopApprovalHost,
   port: PayswapCardPushPort,
-): PayswapDesktopApprovalHost {
+): PayswapCardPushHost {
   return {
     trustedAppOrigins() {
       return host.trustedAppOrigins();
@@ -61,6 +74,7 @@ export function withPayswapCardPush(
       if (verdict.status === "issued") {
         port.sendTo(input.target.webContentsId, {
           kind: "payswap-card-issued",
+          ...(input.target.sessionId ? { taskSessionId: input.target.sessionId } : {}),
           payload: verdict.cardPayload,
         });
       }
@@ -71,10 +85,22 @@ export function withPayswapCardPush(
       if (verdict.status === "approved" || verdict.status === "denied") {
         const proposalId = proposalIdOfPayload(input.payload);
         if (proposalId) {
+          // The decision first, the dismissal after: the continuation may finish before the
+          // card leaves, and its outcome must still be shown for this proposal.
+          port.decided?.(proposalId, verdict.status === "approved" ? "approve" : "deny");
           port.broadcast({ kind: "payswap-card-dismissed", proposalId });
         }
       }
       return verdict;
+    },
+    /** What became of a decided card, shown where the card was. */
+    settle(settlement) {
+      const card = host.proposals().find(row => row.proposalId === settlement.proposalId);
+      if (card?.targetKind !== "card_instance" || !card.targetWebContentsId) return;
+      port.sendTo(card.targetWebContentsId, {
+        kind: "payswap-card-settled", settlement,
+        ...(card.targetSessionId ? { taskSessionId: card.targetSessionId } : {}),
+      });
     },
     invalidateProposal(proposalId) {
       host.invalidateProposal(proposalId);
@@ -86,6 +112,14 @@ export function withPayswapCardPush(
         port.broadcast({ kind: "payswap-card-dismissed", proposalId: proposal.proposalId });
       }
       return revoked;
+    },
+    /**
+     * Every rendered card and outcome must leave the screen at once (roadmap: an opt-out
+     * "immediately invalidates rendered protected surfaces") — main calls this when the
+     * Financial workspace is switched off, after withdrawing the pending proposals.
+     */
+    hideAll(reason: "financial-mode-inactive") {
+      port.broadcast({ kind: "payswap-cards-cleared", reason });
     },
     proposals() {
       return host.proposals();

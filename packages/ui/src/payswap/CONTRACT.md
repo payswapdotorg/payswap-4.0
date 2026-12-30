@@ -90,3 +90,47 @@ P2.2 slice 8 增补（连接 UI —— ADR-P2-2 Decision 4 的 renderer 呈现�
 - 桥接面：`IPlatformService.payswapConnectionRpc`（shared 类型面）经
   desktopPlatform → preload `payswapConnectionRpc` → desktop main 的连接通道
   （slice 7 法则执法）；无桥（web/远控）= 不可用说明，不渲染表单。
+
+## The authorization card (decided 29 December 2026, product owner)
+
+**The card sits in the conversation flow.** The card is laid out in flow above
+the composer (`ConversationComposer`), never as an overlay over the
+conversation; with no card it renders nothing. Its state lives at application
+level — `payswapCardStore`, fed once per window by `PayswapCardFeed` from
+main's pushes — so a card issued in one task is still there when the merchant
+returns to it, whatever remounts in between. Main's pushes stay the single
+authority: a malformed push is dropped, a `payswap-card-dismissed` removes the
+card, and the component never clears a card on its own.
+
+**The card names what is approved** (the field is decided in the shared
+contract, under the same name). With a `presentation` the card reads: the
+request line, then Amount, Provider, Account, Booking, Purpose, Maximum fee,
+Environment and Approval expires, each from the host's payload
+(`authorizationCardPresentation`); it shows no internal identifier — neither
+the recipient's principal nor the account's id — and a purpose is shown by its
+label, or by its own code when the catalogue has none. Without a `presentation`
+it shows the projection rows as before (which carry the expiry for a checkout).
+The account's name is the merchant's to give: the permissions form carries an
+account name (`adapter-account-name`), sent with the operations on connect and
+on save, and shown on every card for that account. The card keeps its controls
+inside a short window: the card is compact by design — two term pairs per
+line, values truncated — the card column is bounded and scrolls within itself
+(`payswap-authorization-cards`), and when a card appears the composer brings
+its controls into view with the smallest scroll that reveals them (a decision
+the merchant cannot see is no decision). The desktop e2e proves Decline and
+Approve reachable at 720 × 400.
+
+**The Financial workspace switching off clears the surfaces.** A
+`payswap-cards-cleared` push from main empties the store at once — cards and
+outcomes leave the screen together, and a later opt-in starts empty (roadmap:
+an opt-out "immediately invalidates rendered protected surfaces").
+
+**What became of the card is shown where it was.** A decided card is replaced by
+one line from the host (`payswap-card-settled`): the outcome class as a heading,
+the host's sentence, the provider's reference when known, and a dismiss button.
+A simulated adapter's line always says that no real money moved — the word is
+the host's, never the renderer's guess.
+
+### Checkout card visibility
+
+The desktop supplies the issuing task session on the card and result events. It stays outside the signed payment terms. Only the originating window receives the provider reference. The composer selects the matching session even when it remounts or another task is open in the same window. New Task history remains a separate authorized receipt query.

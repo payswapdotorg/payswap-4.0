@@ -607,6 +607,44 @@ describe("P1.7 Class-B authorization card payload (§1.6.0, N14)", () => {
       canonicalJsonStringify(issued.cardPayload),
     );
   });
+
+  // 2026-12-29 (product owner): the card showed an internal identifier and omitted the account,
+  // the booking, the fee and the environment; approval then needed the merchant to say so.
+  it("the card carries the merchant's names from the record, beside a projection that is unchanged", () => {
+    const clock = controlledClock();
+    const { flow } = createCardInstanceFlow({ now: clock.now });
+    const tuple = sampleTuple();
+    const presentation = {
+      provider: "Example Pay", account: "My Guest House", booking: "AC-44",
+      purpose: "business_payment", environment: "simulated" as const,
+    };
+    const issued = flow.issueProposal({
+      tuple,
+      workspaceId: "ws-a",
+      target: { kind: "card_instance", webContentsId: 9, principal: tuple.principal, sessionId: "task-that-asked" },
+      presentation,
+    });
+    if (issued.status !== "issued") throw new Error("fixture issuance failed");
+    expect(issued.cardPayload.presentation).toEqual(presentation);
+    expect(issued.proposal.presentation).toEqual(presentation);
+    // The record remembers the task that asked, so the host can continue the request there.
+    expect(issued.proposal.targetSessionId).toBe("task-that-asked");
+    // The names are display only: the projection stays byte-equal to the tuple (N14).
+    expect(canonicalJsonStringify(issued.cardPayload.authorization)).toBe(
+      canonicalJsonStringify(buildPayswapAuthorizationCardPayload({ proposal: issued.proposal, challenge: issued.cardPayload.challenge }).authorization),
+    );
+    expect(canonicalJsonStringify(buildPayswapAuthorizationCardPayload({ proposal: issued.proposal, challenge: issued.cardPayload.challenge }))).toBe(
+      canonicalJsonStringify(issued.cardPayload),
+    );
+    // A card issued without names has no such key at all, exactly as before.
+    const plain = flow.issueProposal({
+      tuple, workspaceId: "ws-a",
+      target: { kind: "card_instance", webContentsId: 9, principal: tuple.principal },
+    });
+    if (plain.status !== "issued") throw new Error("fixture issuance failed");
+    expect("presentation" in plain.cardPayload).toBe(false);
+    expect("targetSessionId" in plain.proposal).toBe(false);
+  });
 });
 
 // ---------------------------------------------------------------------------

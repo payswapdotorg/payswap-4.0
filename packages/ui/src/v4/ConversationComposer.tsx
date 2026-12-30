@@ -3,6 +3,7 @@ import {
   WorkspaceHookPendingIndicator,
   WorkspaceMcpPendingIndicator,
 } from "@/v4/WorkspaceHookPendingBanner.js";
+import { PayswapAuthorizationCards } from "@/payswap/PayswapAuthorizationCardHost.js";
 import { StoreContext } from "@/store/StoreProvider.js";
 import { toTelemetryUiMode } from "@/lib/appTelemetry.js";
 import { ComposerSubmissionPendingContext } from "@/project-sidebar/index.js";
@@ -2736,6 +2737,9 @@ function ConversationComposerImpl({
         className="hidden"
         onChange={attachmentsApi.handleAttachmentInputChange}
       />
+      {/* PaySwap 授权卡在会话流内（输入框之上）—— ui CONTRACT "The card sits in the conversation
+          flow"：卡与其结局随输入区排版，永不遮住对话；无卡时不渲染任何内容。 */}
+      <PayswapAuthorizationCards sessionId={sessionId} />
       {visibleError ? (
         // 仅展示附件错误会漏掉会话级 lastError，任务失败后也应在输入框上方显示原因。
         // 这里复用旧 ChatErrorBanner 壳，只接收 SessionPane 已归一化后的当前错误。

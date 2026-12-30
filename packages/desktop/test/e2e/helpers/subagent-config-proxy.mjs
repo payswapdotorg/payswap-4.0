@@ -2,19 +2,31 @@ import { spawn } from "node:child_process";
 import { appendFile, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 // 非 CLI 进程（Electron/Host、存储准备 Worker）只加载模块，不拦截原始入口。
 if (process.argv.includes("app-server") && process.argv.includes("--stdio")) {
   // 仅由本组 WDIO 预加载的透明 stdio 代理。真实 Host/CLI 完成保存、解析和执行；
   // 故障位于传输边界，不修改业务对象，也不记录其他 RPC 的鉴权或模型凭据。
-  const preload = `--import=${JSON.stringify(fileURLToPath(import.meta.url))}`;
+  // Node 24（windows）经 --import 装载的本模块 import.meta.url 可能是非规范形
+  // file:/C:/…（单斜杠；本机 2026-12-30 实证）—— 直接 pathToFileURL 会把它当
+  // 相对路径拼成 file:///…/file:/C:/…。一律先 fileURLToPath 取真实路径再规范成
+  // URL；剥离同时接受规范化 URL、单斜杠 URL、裸路径三种 --import 形式（含各自的
+  // 引号形），任何一代 NODE_OPTIONS 都不递归。
+  const selfPath = fileURLToPath(import.meta.url);
+  const selfUrl = pathToFileURL(selfPath).href;
+  const preload = [selfUrl, import.meta.url, selfPath].map(
+    (self) => `--import=${JSON.stringify(self)}`,
+  );
   const child = spawn(process.execPath, process.argv.slice(1), {
     stdio: ["pipe", "pipe", "inherit"],
     // 只移除当前代理预加载，保留覆盖采集等其他 Node 参数，防止递归启动代理。
     env: {
       ...process.env,
-      NODE_OPTIONS: (process.env.NODE_OPTIONS ?? "").replace(preload, "").trim(),
+      NODE_OPTIONS: preload.reduce(
+        (acc, needle) => acc.replace(needle, ""),
+        process.env.NODE_OPTIONS ?? "",
+      ).trim(),
     },
   });
   const root = process.env.ZCODE_E2E_ARTIFACT_DIR;

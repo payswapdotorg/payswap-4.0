@@ -44,6 +44,7 @@ import {
 } from "../src/payswap/accounts/installedAdapterAccounts.js";
 import { createPayswapDurableStateProduction } from "../src/payswap/durableStateProduction.js";
 import { createPayswapInstalledAdapterReader } from "../src/payswap/installedAdapterReader.js";
+import { readPayswapInstalledReleaseEnvironment } from "../src/payswap/installedWriteRegistration.js";
 import { createPayswapControlledExamplePay } from "./helpers/payswapControlledExamplePay.js";
 import {
   RELEASE_FIXTURE_EXPIRES_AT,
@@ -426,6 +427,32 @@ describe("consent is per operation and bound to the account", () => {
     expect(current().kind === "consent" && coversPayswapAdapterConsent(current().consent, create)).toBe(true);
   });
 
+  it("the merchant may name the account when permissions are saved; that name is what a card shows", async () => {
+    const h = harness();
+    h.install(FIRST);
+    const id = await h.connect([LOOKUP]);
+    const named = () => h.accountService.listConnections().then((rows) => rows.find((row) => row.connectionId === id)!.displayName);
+    expect(await named()).not.toBe("My Guest House");
+    await expect(
+      h.accountService.consent({ connectionId: id, enabledOperations: [LOOKUP], displayName: "  My Guest House  " }),
+    ).resolves.toMatchObject({ kind: "connected", connection: { connectionId: id, displayName: "My Guest House" } });
+    expect(await named()).toBe("My Guest House");
+    // Saving again without a name keeps it; an empty name is refused and changes nothing.
+    expect(codeOf(await h.accountService.consent({ connectionId: id, enabledOperations: [LOOKUP], displayName: "   " }))).toBe("validation_failed");
+    await h.accountService.consent({ connectionId: id, enabledOperations: [LOOKUP] });
+    expect(await named()).toBe("My Guest House");
+  });
+
+  it("a release's environment is read from the catalogue entry it was compiled against, and only while it runs", () => {
+    const h = harness();
+    const providerId = examplePayDefinition().providerId;
+    const path = { installedReleases: h.runtime.installedReleases, catalogue: CATALOGUE };
+    expect(readPayswapInstalledReleaseEnvironment(path, providerId)).toBeNull();
+    h.install(FIRST);
+    expect(readPayswapInstalledReleaseEnvironment(path, providerId)).toBe(CATALOGUE[0]!.simulated ? "simulated" : "test");
+    expect(readPayswapInstalledReleaseEnvironment({ ...path, catalogue: [] }, providerId)).toBe("test");
+  });
+
   it("refuses consent for an unknown connection, and never for a built-in one", async () => {
     const h = harness();
     h.install(FIRST);
@@ -670,6 +697,17 @@ describe("the Settings channel", () => {
     ).toEqual({ ok: true, op: "consent", result: { kind: "connected", connection: PROJECTION } });
     expect(calls[1]).toEqual([
       "consent", { connectionId: "conn_1", enabledOperations: [LOOKUP, COLLECTION], expectedSequence: 9 },
+    ]);
+    // The merchant's name rides the consent through the channel to the service — it is what
+    // every authorization card shows (shared CONTRACT, "The card names what is approved").
+    expect(
+      await host.handleConnectionRequest({
+        ipcEvent: trustedEvent(),
+        payload: { op: "consent", connectionId: "conn_1", enabledOperations: [LOOKUP], displayName: "My Guest House" },
+      }),
+    ).toEqual({ ok: true, op: "consent", result: { kind: "connected", connection: PROJECTION } });
+    expect(calls[2]).toEqual([
+      "consent", { connectionId: "conn_1", enabledOperations: [LOOKUP], displayName: "My Guest House" },
     ]);
   });
 

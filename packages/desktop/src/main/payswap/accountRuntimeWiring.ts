@@ -82,10 +82,13 @@ import {
 import type {
   PayswapAdapterDestination,
   PayswapAdapterLookupInput,
+  PayswapCardSettlement,
   PayswapControlSurfaceAssembleResultWire,
   PayswapProtocolTrustContext,
   PayswapResolvedIntentScope,
+  PayswapSubmitProviderWriteParams,
   PayswapVerifiedRecipientEvidence,
+  PayswapWriteOutcomeWire,
 } from "@zcode/shared/payswap";
 import type {
   PayswapParticipantCapabilityEvidence,
@@ -109,6 +112,7 @@ import {
   type PayswapProtocolRuntime,
   type PayswapRouteFxConversionEvidence,
   getZCodeDataRootDir,
+  readPayswapInstalledReleaseEnvironment,
 } from "@zcode/services/node";
 import { randomBytes } from "node:crypto";
 import { warmupPayswapPspRuntimeEnv, type PayswapPspWarmupResult } from "./accountWarmup.js";
@@ -122,6 +126,12 @@ import {
 import { createCollectionGuard } from "./collectionGuard.js";
 import { createPayswapRequestAuthorizationFace } from "./authorizationRequestFace.js";
 import type { PayswapDesktopApprovalHost } from "@zcode/shared/payswap";
+// Approval continues the request: one execution per approved card, and the card's own names.
+import {
+  createApprovedProposalContinuation,
+  type PayswapContinuationScope,
+} from "./approvedContinuation.js";
+import { presentPayswapCard } from "./cardPresentation.js";
 
 /** host 从已解析会话解析出的意图作用域（D4 —— 永不来自模型输入）。 */
 export interface PayswapDesktopIntentScopeResolution {
@@ -253,6 +263,16 @@ export interface PayswapDesktopAccountRuntimeOptions {
    */
   writeExecution?: PayswapDesktopWriteExecutionDependencies;
   /**
+   * What became of a decided card, shown where the card was (desktop CONTRACT, "Approval
+   * continues the request"). Absent = the card simply disappears after the decision.
+   */
+  cardSettled?: (settlement: PayswapCardSettlement) => void;
+  /**
+   * How long an agent's `submit_provider_write` waits for a card nobody has decided yet
+   * (default 120 s — inside the plugin's MCP tool timeout and the bridge's write budget).
+   */
+  decisionWaitMs?: number;
+  /**
    * J-FIX-19（handoff 2026-12-16 §1）：request_authorization 的**发卡半** —— 既有
    * approval host 的 issueProposal（D12.6 生产发卡路径：proposal 铸造 + 卡推送住
    * host）。face 的其余派生（direct 决策/route/leg/账户/material terms/digest/操作键）
@@ -317,6 +337,14 @@ export interface PayswapDesktopAccountRuntime {
    * `setDataBaseDir` 之后的 CLI 数据根）；进程退出时 `dispose()` close。
    */
   readonly durableState: PayswapDurableStateProduction;
+  /**
+   * Approval continues the request (desktop CONTRACT): the host's own continuation of a card
+   * the merchant approved, and the notice of one declined. Present when the write face is wired.
+   */
+  readonly approvals?: {
+    continueApproved(proposalId: string): Promise<PayswapWriteOutcomeWire | null>;
+    denied(proposalId: string): void;
+  };
   /** 关闭 durable 装配（应用退出/测试重启面；幂等）。 */
   dispose(): void;
 }
@@ -457,16 +485,53 @@ export function createPayswapDesktopAccountRuntime(
     return current.runtime;
   }
 
+  // The one write face, built per call under the runtime that runs now. Both the agent's
+  // `submit_provider_write` and the host's own continuation of an approved card go through it.
+  const runWrite = async (
+    request: PayswapSubmitProviderWriteParams, scope: PayswapContinuationScope, boundOwner?: PayswapWindowChannel,
+  ) => {
+    if (scope.principalId !== PAYSWAP_LOCAL_DESKTOP_PRINCIPAL_ID) {
+      throw new Error("payswap provider write: the resolved principal does not own the desktop connection store");
+    }
+    const { installedAdapterWrites } = await ensureRuntime();
+    return createPayswapProviderWriteFace({
+      writeExecution: options.writeExecution!,
+      ...(collections ? { collections } : {}),
+      ...(options.readReceiptOwner ? { readReceiptOwner: options.readReceiptOwner } : {}),
+      ...(boundOwner ? { windowChannel: boundOwner } : {}),
+      intentRuntime,
+      durableState: () => getDurableState(),
+      ...(installedAdapterWrites === null ? {} : { installedWrites: installedAdapterWrites }),
+    })(request, scope).finally(() => boundOwner?.refresh());
+  };
+  const continuation = options.writeExecution
+    ? createApprovedProposalContinuation({
+        proposals: options.writeExecution.approvalProposals,
+        run: runWrite,
+        settled: (settlement) => options.cardSettled?.(settlement),
+        ...(options.decisionWaitMs !== undefined ? { waitMs: options.decisionWaitMs } : {}),
+      })
+    : undefined;
+
   return {
     protocolRuntime,
     get durableState(): PayswapDurableStateProduction {
       return getDurableState();
     },
     dispose: () => {
+      continuation?.dispose();
       durableState?.close();
       durableState = null;
     },
     getRuntime: () => ensureRuntime(),
+    ...(continuation
+      ? {
+          approvals: {
+            continueApproved: (proposalId: string) => continuation.approved(proposalId),
+            denied: (proposalId: string) => continuation.denied(proposalId),
+          },
+        }
+      : {}),
     get runtimeRebuilds(): number {
       return rebuilds;
     },
@@ -604,31 +669,22 @@ export function createPayswapDesktopAccountRuntime(
         // （桥请求闭集恰一个写 op 1:1；服务端永不接受第二个写面）。writeExecution 缺席 =
         // 写面不接线（桥的诚实 reader_error）。face 内先过属主门，再按 host 链组合
         // （绑定 → 规划 → 恢复 → 租约 → durable put → saga → 读回对账 → 五臂结局）。
-        ...(options.writeExecution === undefined
+        ...(options.writeExecution === undefined || continuation === undefined
           ? {}
           : {
-              // P8.3：写面携现行运行时的已安装 adapter 写路径（法则 10 的写半；无目录 =
-              // null = 不装配）。属主门在 ensureRuntime 之前（与查支付 face 同序）。
+              // A proposal continuation is the one execution of an approved card — the host's
+              // continuation and the agent's call share it; anything else is the face's own.
               submitProviderWrite: async (request, context) => {
                 if (context.resolvedScope.principalId !== PAYSWAP_LOCAL_DESKTOP_PRINCIPAL_ID) {
                   throw new Error(
                     "payswap provider write: the resolved principal does not own the desktop connection store",
                   );
                 }
-                const { installedAdapterWrites } = await ensureRuntime();
-                return createPayswapProviderWriteFace({
-                  writeExecution: options.writeExecution!,
-                  ...(collections ? { collections } : {}),
-                  ...(options.readReceiptOwner ? { readReceiptOwner: options.readReceiptOwner } : {}),
-                  ...(owner ? { windowChannel: owner } : {}),
-                  intentRuntime,
-                  durableState: () => getDurableState(),
-                  ...(installedAdapterWrites === null ? {} : { installedWrites: installedAdapterWrites }),
-                })(request, {
+                return continuation.submit(request, {
                   sessionId: context.sessionId,
                   principalId: context.resolvedScope.principalId,
                   workspaceKey: context.resolvedScope.workspaceKey,
-                }).finally(() => owner?.refresh());
+                }, owner);
               },
               // J-FIX-19（handoff 2026-12-16 §1）：request_authorization face —— host
               // 派生 direct 决策并经既有 approval host 发卡（D12.6 生产发卡路径）；face
@@ -651,6 +707,7 @@ export function createPayswapDesktopAccountRuntime(
                       return createPayswapRequestAuthorizationFace({
                         intentRuntime: intentRuntime!,
                         issueProposal: options.requestAuthorizationIssuer!.issueProposal,
+                        bindWindow: continuation.bindWindow,
                         ...(collections ? { collections } : {}),
                         ...(options.readReceiptOwner ? { readReceiptOwner: options.readReceiptOwner } : {}),
                         resolveConnectionFacts:
@@ -658,6 +715,16 @@ export function createPayswapDesktopAccountRuntime(
                         resolveCardTarget: owner?.resolve ?? options.resolveCardTarget ?? null,
                         ...(owner ? { windowChannel: owner } : {}),
                         ...(installedAdapterWrites === null ? {} : { installedWrites: installedAdapterWrites }),
+                        // The card's names: the account's own, the provider's made readable,
+                        // and how the release reaches its provider.
+                        present: async (input) =>
+                          presentPayswapCard(input, {
+                            accounts: async () => (await ensureRuntime()).accountOverviewReader(),
+                            environmentOf: (providerId, mode) =>
+                              installedAdapterWrites === null
+                                ? mode === "live" ? "live" : "test"
+                                : readPayswapInstalledReleaseEnvironment(installedAdapterWrites, providerId) ?? "test",
+                          }),
                       })(intentId, {
                         sessionId: context.sessionId,
                         principalId: context.resolvedScope.principalId,

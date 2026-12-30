@@ -1095,6 +1095,8 @@ describe("direct PSP operation decision path (J-FIX-15) — the §4 mandatory ac
         resolveRecipientEvidence: () => null,
       },
       requestAuthorizationIssuer: approvalHost,
+      // An agent's call waits for an undecided card; this bridge client's budget is 5 s.
+      decisionWaitMs: 200,
       // J-FIX-20（§2）：受信卡目标解析（测试单窗口面 —— 卡绑定到解析出的 webContentsId）。
       resolveCardTarget: () => 1,
       writeExecution: {
@@ -1406,6 +1408,16 @@ describe("direct PSP operation decision path (J-FIX-15) — the §4 mandatory ac
       const wire2 = issued2 as { kind: "proposal_issued"; proposalId: string };
       const challenge2 = issuedChallenges.at(-1)!;
       expect(challenge2.proposalId).toBe(wire2.proposalId);
+
+      // ---- 正臂：agent 的调用在卡未决时就开始等待；商户批准后 host 派生全部绑定事实并
+      // 恰好派发一次（等待期间零派发 —— desktop CONTRACT "Approval continues the request"）----
+      const waiting = client.submitProviderWrite(
+        { contractVersion: "6.0.0", proposalId: wire2.proposalId } as never,
+        "sess-direct-law",
+        SCOPE,
+      );
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(submitted).toHaveLength(0);
       const approveVerdict = approvalHost.handleApprovalResolution({
         ipcEvent: trustedCardFrameEvent(),
         payload: {
@@ -1418,12 +1430,7 @@ describe("direct PSP operation decision path (J-FIX-15) — the §4 mandatory ac
       expect(approveVerdict.status, JSON.stringify(approveVerdict)).toBe("approved");
       expect(approvalHost.grants()).toHaveLength(1);
 
-      // ---- 正臂：只带 proposalId 的续接 —— host 派生全部绑定事实并恰好派发一次 ----
-      const outcome = await client.submitProviderWrite(
-        { contractVersion: "6.0.0", proposalId: wire2.proposalId } as never,
-        "sess-direct-law",
-        SCOPE,
-      );
+      const outcome = await waiting;
       expect(
         outcome.kind === "reconciled" || outcome.kind === "executed",
         JSON.stringify(outcome),

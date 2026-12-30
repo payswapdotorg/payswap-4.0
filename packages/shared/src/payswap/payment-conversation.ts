@@ -101,7 +101,7 @@ export function isPaymentContinuation(input: string): boolean {
 
 /** What a merchant is told when PaySwap cannot take a payment task. It carries no account data. */
 export const PAYSWAP_SETUP_GUIDANCE =
-  "PaySwap is turned off, so I can't handle a payment request here. To enable it: Settings → Plugins → PaySwap → Advanced details → Configuration, switch Financial workspace on and save. Then connect Stripe in Settings → Payment connections and ask again. Never paste keys in chat.";
+  "I can’t confirm payment access in this profile. In Settings → Plugins, enable PaySwap. Then open Advanced details → Configuration and turn on Financial workspace if you want to allow payment tasks. Save and ask again. Manage provider accounts in Settings → Payment connections. Never paste keys in chat.";
 
 /** The setup guidance when PaySwap cannot take a payment task, or undefined when it can. */
 export function financialAccessGuidance(read: (() => boolean) | undefined): string | undefined {

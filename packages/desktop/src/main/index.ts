@@ -2263,6 +2263,24 @@ app.whenReady().then(async () => {
   const payswapApprovalRegistration = installDesktopPayswapApproval({
     getMainWindowFrameUrl: () => payswapEntry.href,
     financialMode: payswapFinancialMode,
+    // Approval continues the request (desktop CONTRACT): the host itself continues an
+    // approved card in the task that asked, so the merchant never reports the approval.
+    onDecided: (proposalId, decision) => {
+      const approvals = payswapConnectionsInstallation?.runtime.approvals;
+      if (!approvals) return;
+      if (decision === "deny") {
+        approvals.denied(proposalId);
+        return;
+      }
+      approvals.continueApproved(proposalId).catch((error: unknown) => {
+        logger.error(`[payswap] the approved request could not be continued (${proposalId}): ${String(error)}`);
+        payswapApprovalRegistration.settle({
+          proposalId,
+          outcome: "unknown",
+          message: "Approved — outcome unconfirmed. Check the payment status before taking further action.",
+        });
+      });
+    },
   });
   // PaySwap P2.2 账户连接通道（ADR-P2-2 Decision 4）：受监督账户运行时（slice 6）
   // + 连接 IPC（slice 7）的入口装配。注册无 boot 副作用（不触键 store、不装配
@@ -2347,12 +2365,21 @@ app.whenReady().then(async () => {
     return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`;
   }
   // 设置也可能被另一窗口修改。只在授权状态改变时广播失效，不轮询账本。
+  // 关闭即撤：Financial workspace 被切走的那一刻，仍在屏上的授权卡（连同其结局
+  // 提示）必须立即消失（roadmap：opt-out "immediately invalidates rendered
+  // protected surfaces"）—— 先撤销 pending（typed 消除广播），再整屏清除结局。
   let lastConsent = false;
   const consentTimer = setInterval(() => {
     if (paymentSessions.size === 0) return;
     let active = false;
     try { active = payswapFinancialMode().active; } catch { /* fail closed */ }
     if (active === lastConsent) return;
+    if (!active && lastConsent) {
+      try {
+        payswapApprovalRegistration.host.revokePendingProposals();
+        payswapApprovalRegistration.host.hideAll("financial-mode-inactive");
+      } catch { /* fail closed — 下一次 refresh 仍会清空列表面 */ }
+    }
     lastConsent = active;
     refreshPaymentWindows();
   }, 1000);
@@ -2574,6 +2601,8 @@ app.whenReady().then(async () => {
     // host 的 issueProposal（D12.6 生产发卡路径）；绑定派生住装配（intentRuntime 同
     // 源 —— host 在呈卡前派生全部事实，调用方永不自供）。
     requestAuthorizationIssuer: payswapApprovalRegistration.host,
+    // What became of a decided card is shown where the card was (approval continuation).
+    cardSettled: (settlement) => payswapApprovalRegistration.settle(settlement),
     // J-MVP-8（Fix B）：protected-data opt-in 的 live 读 —— 同一 S2 旗（用户在
     // Settings 里显式开启金融工作区 = protected-data opt-in 的权威事实）。首次
     // 控制面受读时落账 "opted-in"（wiring 内 fail-closed：旗缺席/未开 = 不记录）。

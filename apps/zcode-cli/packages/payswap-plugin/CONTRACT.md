@@ -39,6 +39,12 @@ refusal 码与表面纪律见 [src/contract.ts](src/contract.ts) 与 P0 附录
 - **Class A only**：`ui.surfaces[]` 只声明信息性表面；authorization 卡是 Class B，由
   host 渲染，永不声明为插件表面（N25）。面板是静态骨架：零外部依赖，不渲染任何占位
   金融数据；面板数据管线随 Wave 2+ 落地。
+- **工具描述只承诺宿主做的事**（2026-12-29，产品负责人）：批准后由 host 自行续接已批准
+  的请求，模型永不要求商户回报批准；`payswap_submit_provider_write` 对未决卡在宿主内
+  等待商户的决定（有界 120 s），因此 manifest 的 gateway server 携 `timeoutMs: 150000`
+  ——agent 侧 MCP 工具默认 30 s 会先把等待打成超时。描述永不提供宿主答案未携带的链接
+  或按钮（模拟的 adapter 没有 "Copy payment link"），模拟渠道照实说"模拟、不动真实资金"
+  （`src/server.test.ts` 钉住这些句子）。
 - **构建必定产出** `contract.ts` 的 `PAYSWAP_PLUGIN_OUTPUTS`
   （`.zcode-plugin/plugin.json` + `dist/server.mjs`）。官方定义的 `requiredSeedPaths`、
   seed 完整性检查与此对齐；`dist/` 是构建产物（git 忽略），打包时由

@@ -99,6 +99,8 @@ export interface PayswapInstalledAdapterAccounts {
     readonly connectionId: string;
     readonly enabledOperations: readonly string[];
     readonly expectedSequence?: number;
+    /** A new name for the account, when the merchant gives one; otherwise it keeps its name. */
+    readonly displayName?: string;
   }) => Promise<PayswapConnectResult>;
   readonly refreshEvidence: (record: PayswapConnectionRecord) => Promise<PayswapRefreshResult>;
 }
@@ -323,8 +325,18 @@ export function createPayswapInstalledAdapterAccounts(
       if (input.expectedSequence !== undefined && input.expectedSequence !== current.sequence) return stale();
       const selection = selectPayswapAdapterConsent(current.adapter, input.enabledOperations);
       if (selection.kind === "refused") return refusedResult("validation_failed", selectionMessage(selection));
+      // The account's name is the merchant's word for it — what the authorization card shows.
+      const displayName = input.displayName?.trim();
+      if (input.displayName !== undefined && !displayName) {
+        return refusedResult("validation_failed", "The account name cannot be empty.");
+      }
       grant(current.adapter, record.connectionId, selection.operations, current.consentBarrier);
-      return { kind: "connected", connection: projectPayswapConnectionStatus(record) };
+      const named =
+        displayName !== undefined && displayName !== record.displayName
+          ? { ...record, displayName, updatedAt: now() }
+          : record;
+      if (named !== record) await connectionStore.upsert(named);
+      return { kind: "connected", connection: projectPayswapConnectionStatus(named) };
     },
 
     async refreshEvidence(record) {

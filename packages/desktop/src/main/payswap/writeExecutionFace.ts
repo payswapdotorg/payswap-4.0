@@ -84,6 +84,7 @@ import {
   createPayswapExecutionAuthority,
   createPayswapProviderReadBackPort,
   planDigestOf,
+  readPayswapInstalledReleaseEnvironment,
   verifyPayswapDecisionBinding,
   buildPayswapExecutionAttemptInput,
   type PayswapCapabilityRecord,
@@ -740,15 +741,14 @@ export function createPayswapProviderWriteFace(deps: {
           "the execution recorded its outcome, but the authoritative reconciliation could not run; do not resubmit",
         );
       }
-      const ownReconciledLegs = reconciled.legs.filter(
-        (candidate) => candidate.idempotencyKey === submission.idempotencyKey,
-      );
+      const ownReconciledLegs = reconciled.legs.filter((candidate) => candidate.idempotencyKey === submission.idempotencyKey);
       const finalStatus = deriveExecutedFinalStatus({
         legs: verdict.legs,
         reconciledLegs: ownReconciledLegs,
         readBackEvents: latestReadBackEvents(durableState, submission.idempotencyKey),
         submission,
         nowIso,
+        simulated: deps.installedWrites !== undefined && readPayswapInstalledReleaseEnvironment(deps.installedWrites, submission.provider) === "simulated",
       });
       const legs = verdict.legs.map(projectLeg);
       const allClosed =

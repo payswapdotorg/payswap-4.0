@@ -51,6 +51,42 @@ const displayFxSchema = z
   })
   .strict();
 
+/**
+ * The card in the merchant's own terms (shared CONTRACT, "The card names what is approved"):
+ * the provider, the connected account's name, the booking, the purpose and the environment.
+ * Host-derived when the card is issued; display only — outside the tuple, its digest and the
+ * grant. A simulated adapter is one that reaches no network; "test" is a provider's sandbox.
+ */
+export const payswapCardPresentationSchema = z
+  .object({
+    provider: z.string().min(1),
+    account: z.string().min(1),
+    booking: z.string().min(1).optional(),
+    purpose: z.string().min(1),
+    environment: z.enum(["simulated", "test", "live"]),
+  })
+  .strict();
+
+export type PayswapCardPresentation = z.infer<typeof payswapCardPresentationSchema>;
+
+/**
+ * What became of a decided card, pushed where the card was (desktop CONTRACT, "Approval
+ * continues the request"). Typed host data: the outcome class, one sentence the host composes
+ * from the write face's answer, and the provider's reference when one is known. Never a grant,
+ * a link or an execution handle.
+ */
+export const payswapCardSettlementSchema = z
+  .object({
+    proposalId: z.string().min(1),
+    outcome: z.enum(["submitted", "pending", "settled", "unknown", "refused", "failed", "denied"]),
+    message: z.string().min(1),
+    paymentReference: z.string().min(1).nullable().optional(),
+    simulated: z.boolean().optional(),
+  })
+  .strict();
+
+export type PayswapCardSettlement = z.infer<typeof payswapCardSettlementSchema>;
+
 export const payswapAuthorizationCardPayloadSchema = z
   .object({
     kind: z.literal("payswap-authorization"),
@@ -71,6 +107,8 @@ export const payswapAuthorizationCardPayloadSchema = z
         expiresAt: z.number().int().positive(),
       })
       .strict(),
+    /** Absent on a card issued before the law; then the card shows the projection alone. */
+    presentation: payswapCardPresentationSchema.optional(),
     /** 一次性 challenge（只发给该卡实例；§1.6.2 item 1）。 */
     challenge: z
       .object({ challengeId: z.string().min(1), secret: z.string().min(1) })
@@ -114,6 +152,7 @@ function computeSummary(tuple: PayswapAuthorizationTuple): string {
 export interface PayswapCardProposalSource {
   proposalId: string;
   tuple: PayswapAuthorizationTuple;
+  presentation?: PayswapCardPresentation;
 }
 
 /**
@@ -130,6 +169,7 @@ export function buildPayswapAuthorizationCardPayload(input: {
     proposalId: proposal.proposalId,
     summary: computeSummary(proposal.tuple),
     authorization: payswapTupleDisplayProjection(proposal.tuple),
+    ...(proposal.presentation ? { presentation: { ...proposal.presentation } } : {}),
     challenge: { challengeId: challenge.challengeId, secret: challenge.secret },
     options: [
       { optionId: "approve", label: "Approve" },

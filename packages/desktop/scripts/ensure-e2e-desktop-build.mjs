@@ -89,6 +89,9 @@ export const E2E_DESKTOP_BUILD_ENV_NAMES = [
   "ZCODE_BASE_URL",
   "ZCODE_COMMIT",
   "ZCODE_CUA_HELPER_BUILD_ID",
+  // vite.config.ts 的生产 sourcemap 开关（2026-11-17 内存受限构建机旋钮）：off 与
+  // hidden 产物的 .map 集合不同 —— 必须参与缓存指纹，否则 off 构建会复用 hidden 缓存。
+  "ZCODE_DESKTOP_BUILD_SOURCEMAPS",
   "ZCODE_ENDPOINT_ORIGIN",
   "ZCODE_ENV",
   "ZCODE_E2E_COVERAGE",

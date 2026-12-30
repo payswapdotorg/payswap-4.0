@@ -141,13 +141,14 @@ export const payswapConnectionRpcRequestSchema = z.discriminatedUnion("op", [
       op: z.literal("list"),
     })
     .strict(),
-  /** P8.3：更新一个已连接账户对一个已安装 adapter 的许可（以最新的决定为准）。 */
+  /** P8.3：更新一个已连接账户对一个已安装 adapter 的许可（以最新的决定为准）；可同时给账户一个名字。 */
   z
     .object({
       op: z.literal("consent"),
       connectionId: z.string().min(1),
       enabledOperations,
       expectedSequence: z.number().int().positive().optional(),
+      displayName: z.string().trim().min(1).max(120).optional(),
     })
     .strict(),
 ]);
@@ -235,6 +236,8 @@ export interface PayswapConnectionRpcServiceFace {
     connectionId: string;
     enabledOperations: readonly string[];
     expectedSequence?: number;
+    /** A new name for the account when the merchant gives one. */
+    displayName?: string;
   }): Promise<PayswapConnectResult>;
 }
 
@@ -341,6 +344,12 @@ export function createPayswapDesktopConnectionHost(
               enabledOperations: request.data.enabledOperations,
               ...(request.data.expectedSequence !== undefined
                 ? { expectedSequence: request.data.expectedSequence }
+                : {}),
+              // The merchant's name for the account travels with the consent — it is what
+              // every authorization card shows (shared CONTRACT, "The card names what is
+              // approved").
+              ...(request.data.displayName !== undefined
+                ? { displayName: request.data.displayName }
                 : {}),
             });
             break;
