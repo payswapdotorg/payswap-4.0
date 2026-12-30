@@ -52,5 +52,12 @@ export function payswapCardRows(
       value: text("payswap.card.environment." + presentation.environment),
       testId: "payswap-card-environment",
     },
+    // The roadmap's card law: expiry is shown with the terms — the wall clock the
+    // approval was issued with, in the merchant's own reading of it.
+    {
+      label: text("payswap.card.expires"),
+      value: new Date(payload.authorization.expiresAt).toLocaleString(),
+      testId: "payswap-card-expiry",
+    },
   ];
 }

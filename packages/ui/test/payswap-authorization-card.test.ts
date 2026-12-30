@@ -18,6 +18,7 @@ const MESSAGES: Record<string, string> = {
   "payswap.card.environment": "Environment",
   "payswap.card.environment.simulated": "Simulated — no real money moves",
   "payswap.card.request": "Request {currency} {value}",
+  "payswap.card.expires": "Approval expires",
   "payswap.purpose.business_payment": "Business payment",
 };
 const text = (key: string, values?: Record<string, string | number>) =>
@@ -47,7 +48,7 @@ describe("the card names what is approved, in the merchant's terms", () => {
   const parsed = payload("p1", { provider: "Example Pay", account: "My Guest House", booking: "AC-44", purpose: "business_payment", environment: "simulated" });
   if (!parsed.presentation) throw new Error("Expected merchant-facing card fields");
   const card = { ...parsed, presentation: parsed.presentation };
-  it("reads: request, amount, provider, account, booking, purpose, maximum fee, environment", () => {
+  it("reads: request, amount, provider, account, booking, purpose, maximum fee, environment, expiry", () => {
     expect(payswapCardHeadline(card, text)).toBe("Request GHS 300.00");
     expect(payswapCardRows(card, text).map((row) => [row.label, row.value])).toEqual([
       ["Amount", "300.00 GHS"],
@@ -57,7 +58,14 @@ describe("the card names what is approved, in the merchant's terms", () => {
       ["Purpose", "Business payment"],
       ["Maximum fee", "GHS 0.00"],
       ["Environment", "Simulated — no real money moves"],
+      ["Approval expires", new Date(card.authorization.expiresAt).toLocaleString()],
     ]);
+  });
+  it("says when the approval expires, in both paths", () => {
+    const rows = payswapCardRows(card, text);
+    const expiry = rows.find((row) => row.testId === "payswap-card-expiry");
+    expect(expiry?.label).toBe("Approval expires");
+    expect(expiry?.value).toBe(new Date(card.authorization.expiresAt).toLocaleString());
   });
   it("never shows an internal identifier: neither the recipient's principal nor the account's id", () => {
     const shown = payswapCardRows(card, text).map((row) => row.value).join("\n");
@@ -112,6 +120,17 @@ describe("cards and outcomes live at application level", () => {
     expect(cardVisibleInTask(receipt, "other")).toBe(false);
     expect(cardVisibleInTask(receipt, null)).toBe(false);
     payswapCardStore.dismiss("task-card");
+  });
+
+  it("switching the Financial workspace off clears every card and outcome at once", () => {
+    payswapCardStore.apply({ kind: "payswap-card-issued", payload: payload("off-1") });
+    payswapCardStore.apply({
+      kind: "payswap-card-settled",
+      settlement: { proposalId: "off-2", outcome: "submitted", message: "Sent." },
+    });
+    payswapCardStore.apply({ kind: "payswap-cards-cleared", reason: "financial-mode-inactive" });
+    expect(payswapCardStore.state.cards.size).toBe(0);
+    expect(payswapCardStore.state.settlements.size).toBe(0);
   });
 
   it("subscribers are told on every change", () => {

@@ -80,7 +80,12 @@ export function PayswapAuthorizationCards({ sessionId = null }: { sessionId?: st
   const visibleResults = [...settlements.values()].filter(item => cardVisibleInTask(item, sessionId));
   if (!visibleCards.length && !visibleResults.length) return null;
   return (
-    <div data-testid="payswap-authorization-cards" className="flex w-full shrink-0 flex-col gap-2">
+    // Bounded region: several cards or a tall card scroll inside their own column instead
+    // of pushing the composer's controls out of a short window (desktop e2e, 720×400).
+    <div
+      data-testid="payswap-authorization-cards"
+      className="flex max-h-[min(60dvh,320px)] w-full shrink-0 flex-col gap-2 overflow-y-auto overscroll-contain"
+    >
       {visibleCards.map((payload) => (
         <PayswapAuthorizationCard key={payload.proposalId} payload={payload} onResolve={resolve} />
       ))}
@@ -120,16 +125,18 @@ function PayswapAuthorizationCard({
   return (
     <section
       data-testid="payswap-authorization-card"
-      className="pointer-events-auto min-w-0 [overflow-wrap:anywhere] rounded-xl border border-border bg-surface p-4 shadow-lg"
+      // Compact by design: the card must keep its controls inside a short window (the
+      // desktop e2e proves Decline/Approve reachable at 720×400 without scrolling).
+      className="pointer-events-auto min-w-0 [overflow-wrap:anywhere] rounded-xl border border-border bg-surface px-3 py-2.5 shadow-lg"
       aria-live="polite"
       aria-label={label("payswap.card.title")}
     >
-      <h2 className="text-ui-base font-semibold text-foreground">{label("payswap.card.title")}</h2>
+      <h2 className="text-ui-sm font-semibold text-foreground">{label("payswap.card.title")}</h2>
       {/* host 计算的摘要行（permission-prompt 的 summary 同位 —— 内容 origin = host）。 */}
-      <p data-testid="payswap-card-summary" className="mt-1 text-ui-sm text-foreground">
+      <p data-testid="payswap-card-summary" className="mt-0.5 text-ui-sm text-foreground">
         {payswapCardHeadline(payload, label)}
       </p>
-      <dl className="mt-3 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 text-ui-sm">
+      <dl className="mt-2 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-0.5 text-ui-sm @md/composer:grid-cols-[auto_minmax(0,1fr)_auto_minmax(0,1fr)]">
         {presentation ? (
           payswapCardRows({ ...payload, presentation }, label).map((row) => (
             <Row key={row.testId} {...row} />
@@ -170,11 +177,11 @@ function PayswapAuthorizationCard({
         )}
       </dl>
       {checkout && (
-        <p className="mt-3 text-ui-sm text-foreground" data-testid="payswap-checkout-instructions">
+        <p className="mt-2 text-ui-sm text-foreground" data-testid="payswap-checkout-instructions">
           {label("payswap.card.nextStep")}
         </p>
       )}
-      <div className="mt-4 flex flex-wrap justify-end gap-2">
+      <div className="mt-2.5 flex flex-wrap justify-end gap-2">
         <Button
           type="button"
           variant="outline"
@@ -219,17 +226,17 @@ function PayswapCardSettlementNotice({ settlement }: { settlement: PayswapCardSe
     <section
       data-testid="payswap-card-settled"
       data-outcome={settlement.outcome}
-      className="min-w-0 [overflow-wrap:anywhere] rounded-xl border border-border bg-surface p-4 text-ui-sm text-foreground"
+      className="min-w-0 [overflow-wrap:anywhere] rounded-xl border border-border bg-surface px-3 py-2.5 text-ui-sm text-foreground"
       aria-live="polite"
     >
       <p className="font-semibold">{label("payswap.card.settled." + settlement.outcome)}</p>
-      <p className="mt-1">{settlement.message}</p>
+      <p className="mt-0.5">{settlement.message}</p>
       {settlement.paymentReference ? (
-        <p className="mt-1 text-foreground-subtle">
+        <p className="mt-0.5 text-foreground-subtle">
           {intl.formatMessage({ id: "payswap.card.reference" }, { reference: settlement.paymentReference })}
         </p>
       ) : null}
-      <div className="mt-3 flex justify-end">
+      <div className="mt-2 flex justify-end">
         <Button
           type="button"
           variant="outline"

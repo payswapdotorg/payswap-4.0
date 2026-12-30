@@ -2277,7 +2277,7 @@ app.whenReady().then(async () => {
         payswapApprovalRegistration.settle({
           proposalId,
           outcome: "unknown",
-          message: "Unable to confirm this request. Check its status and do not resubmit.",
+          message: "Approved — outcome unconfirmed. Check the payment status before taking further action.",
         });
       });
     },
@@ -2365,12 +2365,21 @@ app.whenReady().then(async () => {
     return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`;
   }
   // 设置也可能被另一窗口修改。只在授权状态改变时广播失效，不轮询账本。
+  // 关闭即撤：Financial workspace 被切走的那一刻，仍在屏上的授权卡（连同其结局
+  // 提示）必须立即消失（roadmap：opt-out "immediately invalidates rendered
+  // protected surfaces"）—— 先撤销 pending（typed 消除广播），再整屏清除结局。
   let lastConsent = false;
   const consentTimer = setInterval(() => {
     if (paymentSessions.size === 0) return;
     let active = false;
     try { active = payswapFinancialMode().active; } catch { /* fail closed */ }
     if (active === lastConsent) return;
+    if (!active && lastConsent) {
+      try {
+        payswapApprovalRegistration.host.revokePendingProposals();
+        payswapApprovalRegistration.host.hideAll("financial-mode-inactive");
+      } catch { /* fail closed — 下一次 refresh 仍会清空列表面 */ }
+    }
     lastConsent = active;
     refreshPaymentWindows();
   }, 1000);

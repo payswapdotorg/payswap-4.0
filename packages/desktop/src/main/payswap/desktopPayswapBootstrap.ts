@@ -110,8 +110,13 @@ export interface InstallDesktopPayswapApprovalOptions {
   onDecided?: (proposalId: string, decision: "approve" | "deny") => void;
 }
 
-/** The registration, plus the one way a decided card's outcome reaches the card surface. */
-export type DesktopPayswapApprovalInstallation = PayswapDesktopApprovalIpcRegistration & {
+// The registration with its full card-push host (settle/hideAll) — the base IPC
+// registration only promises the plain approval host.
+export type DesktopPayswapApprovalInstallation = Omit<
+  PayswapDesktopApprovalIpcRegistration,
+  "host"
+> & {
+  host: ReturnType<typeof withPayswapCardPush>;
   settle(settlement: PayswapCardSettlement): void;
 };
 
@@ -156,7 +161,9 @@ export function installDesktopPayswapApproval(
       channel: PAYSWAP_DESKTOP_APPROVAL_IPC_CHANNEL,
     };
   }
-  return { ...registration, settle: (settlement) => host.settle(settlement) };
+  // `host` is re-exposed with its full card-push type (settle/hideAll) — the
+  // registration type only promises the base approval host.
+  return { ...registration, host, settle: (settlement) => host.settle(settlement) };
 }
 
 // ---------------------------------------------------------------------------

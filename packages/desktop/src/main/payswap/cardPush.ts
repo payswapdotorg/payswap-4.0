@@ -42,9 +42,11 @@ export interface PayswapCardPushPort {
   decided?(proposalId: string, decision: "approve" | "deny"): void;
 }
 
-/** The host with card push, and the one way a decided card's outcome reaches the card surface. */
+/** The host with card push, and the ways a decided card's outcome reaches the card surface. */
 export type PayswapCardPushHost = PayswapDesktopApprovalHost & {
   settle(settlement: PayswapCardSettlement): void;
+  /** Every rendered card surface leaves the screen at once (the Financial workspace went off). */
+  hideAll(reason: "financial-mode-inactive"): void;
 };
 
 function proposalIdOfPayload(payload: unknown): string {
@@ -110,6 +112,14 @@ export function withPayswapCardPush(
         port.broadcast({ kind: "payswap-card-dismissed", proposalId: proposal.proposalId });
       }
       return revoked;
+    },
+    /**
+     * Every rendered card and outcome must leave the screen at once (roadmap: an opt-out
+     * "immediately invalidates rendered protected surfaces") — main calls this when the
+     * Financial workspace is switched off, after withdrawing the pending proposals.
+     */
+    hideAll(reason: "financial-mode-inactive") {
+      port.broadcast({ kind: "payswap-cards-cleared", reason });
     },
     proposals() {
       return host.proposals();

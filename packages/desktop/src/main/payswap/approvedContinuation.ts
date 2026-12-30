@@ -83,7 +83,7 @@ export function createApprovedProposalContinuation(deps: {
       .catch((): PayswapWriteOutcomeWire => ({
         kind: "refused", refusal: {
           code: "continuation_unknown",
-          message: "Unable to confirm this request. Check its status and do not resubmit.",
+          message: "Approved — outcome unconfirmed. Check the payment status before taking further action.",
         },
       }))
       .then((outcome) => {

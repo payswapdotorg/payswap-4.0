@@ -99,6 +99,14 @@ the face's answer, and the provider's reference when one is known — never a
 grant, a link or an execution handle. A decline is announced the same way and
 sends nothing. The decision reaches the continuation before the card is
 dismissed (`cardPush`), so an outcome that lands first still has its place.
+An outcome nobody can confirm is uncertain, never "not sent": a halted reply or
+a host exception answers "Approved — outcome unconfirmed. Check the payment
+status before taking further action." — what happened is unknown, so the card
+says what to do next, and the ledger stays the authority. The Financial
+workspace switching off takes the surfaces with it: main withdraws the pending
+proposals and then broadcasts `payswap-cards-cleared`, so every rendered card
+and outcome leaves the screen at once (roadmap: an opt-out "immediately
+invalidates rendered protected surfaces").
 
 A checkout remains attached to the task and trusted window channel that issued it.
 Opening another window must leave the first approval usable. Only the matching

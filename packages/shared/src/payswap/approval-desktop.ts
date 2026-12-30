@@ -78,7 +78,13 @@ export type PayswapDesktopCardEvent =
   | { kind: "payswap-card-issued"; taskSessionId?: string; payload: PayswapAuthorizationCardPayload }
   | { kind: "payswap-card-dismissed"; proposalId: string }
   /** What the host did with an approved card, or why it did nothing — shown where the card was. */
-  | { kind: "payswap-card-settled"; taskSessionId?: string; settlement: PayswapCardSettlement };
+  | { kind: "payswap-card-settled"; taskSessionId?: string; settlement: PayswapCardSettlement }
+  /**
+   * Every rendered card surface must disappear at once (roadmap: an opt-out "immediately
+   * invalidates rendered protected surfaces") — main broadcasts this when the Financial
+   * workspace is switched off while cards or their outcomes are on screen.
+   */
+  | { kind: "payswap-cards-cleared"; reason: "financial-mode-inactive" };
 
 /** desktop 渲染层卡组件的消费面（host 派生卡 payload —— Class-B 内容来源法则）。 */
 export type { PayswapAuthorizationCardPayload };

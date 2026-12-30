@@ -65,6 +65,11 @@ export const payswapCardStore = {
       const settlements = new Map(state.settlements);
       settlements.set(parsed.data.proposalId, { ...parsed.data, ...target });
       commit({ cards: state.cards, settlements });
+    } else if (event.kind === "payswap-cards-cleared") {
+      // The Financial workspace was switched off: rendered protected surfaces leave the
+      // screen at once (roadmap law). Nothing is kept — a later opt-in starts empty.
+      if (state.cards.size === 0 && state.settlements.size === 0) return;
+      commit(empty);
     }
   },
   dismiss(proposalId: string) {

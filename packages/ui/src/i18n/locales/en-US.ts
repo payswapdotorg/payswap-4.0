@@ -1571,7 +1571,7 @@ const enUS: Record<string, string> = {
   "payswap.card.settled.submitted": "Approved — request sent",
   "payswap.card.settled.pending": "Approved — awaiting payment",
   "payswap.card.settled.settled": "Approved — paid",
-  "payswap.card.settled.unknown": "Approved — sent, outcome not yet confirmed",
+  "payswap.card.settled.unknown": "Approved — outcome unconfirmed",
   "payswap.card.settled.refused": "Approved — not sent",
   "payswap.card.settled.failed": "Approved — could not be sent",
   "payswap.card.settled.denied": "Declined",

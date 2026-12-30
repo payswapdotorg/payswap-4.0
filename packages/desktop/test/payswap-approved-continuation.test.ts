@@ -150,7 +150,13 @@ describe("approval continues the request — one execution per approved proposal
       .toMatchObject({ kind: "refused", refusal: { code: "continuation_unknown" } });
     expect(calls).toBe(1);
     expect(notices).toEqual([expect.objectContaining({
-      outcome: "unknown", message: expect.stringContaining("do not resubmit"),
+      outcome: "unknown", message: expect.stringContaining("outcome unconfirmed"),
+    })]);
+    expect(notices).toEqual([expect.objectContaining({
+      message: expect.stringContaining("Check the payment status before taking further action"),
+    })]);
+    expect(notices).toEqual([expect.not.objectContaining({
+      message: expect.stringContaining("do not resubmit"),
     })]);
   });
 
@@ -255,5 +261,10 @@ describe("the decision reaches the host before the card leaves, and the outcome 
     w.host.settle({ proposalId: "p1", outcome: "submitted", message: "Sent.", paymentReference: "col_1", simulated: true });
     expect(w.events).toEqual([{ kind: "payswap-card-settled", taskSessionId: SESSION,
       settlement: { proposalId: "p1", outcome: "submitted", message: "Sent.", paymentReference: "col_1", simulated: true } }]);
+  });
+  it("switching the Financial workspace off clears every card surface at once", () => {
+    const w = wrapped("approved");
+    w.host.hideAll("financial-mode-inactive");
+    expect(w.events).toEqual([{ kind: "payswap-cards-cleared", reason: "financial-mode-inactive" }]);
   });
 });

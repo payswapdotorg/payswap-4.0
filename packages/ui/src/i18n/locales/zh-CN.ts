@@ -1456,7 +1456,7 @@ const zhCN: Record<string, string> = {
   "payswap.card.settled.submitted": "已批准 — 请求已发送",
   "payswap.card.settled.pending": "已批准 — 等待付款",
   "payswap.card.settled.settled": "已批准 — 已付款",
-  "payswap.card.settled.unknown": "已批准 — 已发送，结果尚未确认",
+  "payswap.card.settled.unknown": "已批准 — 结果尚未确认",
   "payswap.card.settled.refused": "已批准 — 未发送",
   "payswap.card.settled.failed": "已批准 — 无法发送",
   "payswap.card.settled.denied": "已拒绝",

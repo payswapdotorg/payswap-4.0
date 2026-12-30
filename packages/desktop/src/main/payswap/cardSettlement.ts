@@ -45,12 +45,15 @@ export function payswapCardSettlementOf(
       return { ...base, outcome: "refused", message: outcome.message + suffix };
     case "halted":
       // A halt carries unclosed legs — the request may or may not have reached the
-      // provider, so the card says uncertain, never "not sent". The ledger stays the
-      // authority; ask for status (or read back) to settle it.
+      // provider, so the card says uncertain, never "not sent" (the product owner's
+      // wording, 30 Dec: what happened is unknown, so say what to do next). The
+      // ledger stays the authority; asking for status (or read-back) settles it.
       return {
         ...base,
         outcome: "unknown",
-        message: (outcome.note ?? "The request could not be confirmed. Check its status and do not resubmit.") + suffix,
+        message: outcome.note
+          ? outcome.note + " Check the payment status before taking further action." + suffix
+          : "Approved — outcome unconfirmed. Check the payment status before taking further action." + suffix,
       };
   }
 }

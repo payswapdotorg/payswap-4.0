@@ -216,6 +216,48 @@ async function grantCount(): Promise<number> {
   return (await payswapBridge<unknown[]>("grants")).length;
 }
 
+/** The geometry an approval control must satisfy: inside the viewport, on top, in flow. */
+async function approvalControlReach(testId: string): Promise<{
+  ok: boolean;
+  why: string;
+  innerHeight: number;
+  button: { top: number; bottom: number } | null;
+  card: { top: number; bottom: number } | null;
+  composer: { top: number; bottom: number } | null;
+  hit: string;
+  inOverlay: boolean;
+}> {
+  return browser.execute((id: string) => {
+    const button = document.querySelector<HTMLElement>(`[data-testid="${id}"]`);
+    if (!button) return { ok: false, why: "missing", innerHeight: window.innerHeight, button: { top: 0, bottom: 0 },
+      card: null, composer: null, hit: "", inOverlay: false };
+    const box = (element: Element | null) => {
+      if (!element) return null;
+      const rect = element.getBoundingClientRect();
+      return { top: Math.round(rect.top), bottom: Math.round(rect.bottom) };
+    };
+    const rect = button.getBoundingClientRect();
+    const hit = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
+    // In flow: inside the viewport, not covered, and no overlay panel involved.
+    const overlay = document.querySelector('[data-testid="payswap-payment-cards"]');
+    const inOverlay = overlay !== null && overlay.contains(button);
+    const reasons = [
+      rect.top < 0 ? "above the viewport" : "",
+      rect.bottom > window.innerHeight ? "below the viewport" : "",
+      !button.contains(hit) ? "covered" : "",
+      !overlay ? "overlay panel missing" : "",
+      inOverlay ? "inside the overlay panel" : "",
+    ].filter(Boolean);
+    return {
+      ok: reasons.length === 0, why: reasons.join(", "), innerHeight: window.innerHeight,
+      button: box(button), card: box(button.closest('[data-testid="payswap-authorization-card"]')),
+      composer: box(document.querySelector('[data-testid="payswap-card-deny"]')?.closest(".chat-composer-region") ?? null),
+      hit: hit ? `${hit.tagName.toLowerCase()}[${hit.getAttribute("data-testid") ?? hit.className}]` : "none",
+      inOverlay,
+    };
+  }, testId);
+}
+
 describe("P1.8 D12.7：PaySwap 桌面批准通道真实窗口臂", () => {
   before(async function () {
     // 冷启动 + 延迟静态服务（沙箱 wide-module-tree 缓解）下工作区就绪可超过 60s。
@@ -301,16 +343,12 @@ describe("P1.8 D12.7：PaySwap 桌面批准通道真实窗口臂", () => {
     try {
       await browser.waitUntil(async () => browser.execute(() => window.innerHeight <= 420), { timeout: 8_000 });
       for (const target of [TID_CARD_DENY, TID_CARD_APPROVE]) {
-        const reachable = await browser.execute((id: string) => {
-          const button = document.querySelector<HTMLElement>(`[data-testid="${id}"]`)!;
-          const rect = button.getBoundingClientRect();
-          const hit = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
-          // In flow: inside the viewport, not covered, and no overlay panel involved.
-          const overlay = document.querySelector('[data-testid="payswap-payment-cards"]');
-          return rect.top >= 0 && rect.bottom <= window.innerHeight && button.contains(hit) &&
-            overlay !== null && !overlay.contains(button);
-        }, target);
-        expect(reachable).toBe(true);
+        const reach = await approvalControlReach(target);
+        // expect-webdriverio's expect carries no message; the geometry travels in the error.
+        if (!reach.ok) {
+          throw new Error(`approval control ${target} not reachable in a short window: ${JSON.stringify(reach)}`);
+        }
+        expect(reach.ok).toBe(true);
       }
     } finally {
       await browser.electron.execute((electron, id: number, state: typeof bounds) => {
