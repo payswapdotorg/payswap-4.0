@@ -96,6 +96,21 @@ export const payswapAuthorizationTupleSchema = z
     purpose: z.string().min(1),
     route: z.object({ legs: z.array(legSchema).min(1) }).strict(),
     checkout: payswapCheckoutTermsSchema.optional(),
+    /**
+     * P8 M3 (decided 30 December 2026, product owner): the original payment a
+     * `refunds.create` approval returns — canonical kind and provider object id,
+     * resolved by the face from the host's own evidence ledger before the card is
+     * shown, never from the wire (shared CONTRACT, "A refund names the payment it
+     * returns"). Absent for a collection tuple; inside the digest, the grant and
+     * the card like `checkout`.
+     */
+    target: z
+      .object({
+        canonicalKind: z.enum(["charge", "collection"]),
+        providerObjectId: z.string().min(1),
+      })
+      .strict()
+      .optional(),
     fees: z.object({ maxTotalFees: exactDecimalSchema }).strict(),
     fx: fxSchema.optional(),
     /** P7 wave A (handoff sec.7): intent binding {intentId, intentRevision, factsDigest} -
@@ -149,6 +164,7 @@ const TUPLE_BINDING_FIELDS = [
   "route",
   "fees",
   "checkout",
+  "target",
   "fx",
   "release",
   "consentBarrier",

@@ -19,6 +19,8 @@ const MESSAGES: Record<string, string> = {
   "payswap.card.environment.simulated": "Simulated — no real money moves",
   "payswap.card.request": "Request {currency} {value}",
   "payswap.card.expires": "Approval expires",
+  "payswap.card.original": "Original payment",
+  "payswap.card.refund": "Refund {currency} {value}",
   "payswap.purpose.business_payment": "Business payment",
 };
 const text = (key: string, values?: Record<string, string | number>) =>
@@ -66,6 +68,21 @@ describe("the card names what is approved, in the merchant's terms", () => {
     const expiry = rows.find((row) => row.testId === "payswap-card-expiry");
     expect(expiry?.label).toBe("Approval expires");
     expect(expiry?.value).toBe(new Date(card.authorization.expiresAt).toLocaleString());
+  });
+  it("a refund card says Refund, names the payment it returns, and never says Request", () => {
+    const base = payload("p10", {
+      provider: "Stripe", account: "Main", purpose: "business_payment", environment: "test",
+      original: "ch_original_25",
+    });
+    const refund = {
+      ...base,
+      authorization: { ...base.authorization, amount: { value: "5.00", currency: "USD" } },
+    };
+    if (!refund.presentation) throw new Error("expected merchant-facing card fields");
+    expect(payswapCardHeadline(refund, text)).toBe("Refund USD 5.00");
+    const rows = payswapCardRows(refund, text);
+    expect(rows.find((row) => row.testId === "payswap-card-original")?.value).toBe("ch_original_25");
+    expect(payswapCardHeadline(refund, text)).not.toContain("Request");
   });
   it("never shows an internal identifier: neither the recipient's principal nor the account's id", () => {
     const shown = payswapCardRows(card, text).map((row) => row.value).join("\n");

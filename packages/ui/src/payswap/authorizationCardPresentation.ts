@@ -24,6 +24,8 @@ export function payswapPurposeLabel(code: string, text: PayswapCardText): string
 export function payswapCardHeadline(payload: PayswapAuthorizationCardPayload, text: PayswapCardText): string {
   const { amount, checkout } = payload.authorization;
   if (payload.presentation) {
+    // A refund returns money: the headline says so, never "Request".
+    if (payload.presentation.original) return text("payswap.card.refund", { currency: amount.currency, value: amount.value });
     return text("payswap.card.request", { currency: amount.currency, value: amount.value });
   }
   return checkout
@@ -42,6 +44,10 @@ export function payswapCardRows(
     { label: text("payswap.card.amount"), value: `${amount.value} ${amount.currency}`, testId: "payswap-card-amount" },
     { label: text("payswap.card.provider"), value: presentation.provider, testId: "payswap-card-provider" },
     { label: text("payswap.card.account"), value: presentation.account, testId: "payswap-card-account" },
+    // The original payment a refund returns, in the reference the receipt already used.
+    ...(presentation.original
+      ? [{ label: text("payswap.card.original"), value: presentation.original, testId: "payswap-card-original" }]
+      : []),
     ...(presentation.booking
       ? [{ label: text("payswap.card.booking"), value: presentation.booking, testId: "payswap-card-booking" }]
       : []),

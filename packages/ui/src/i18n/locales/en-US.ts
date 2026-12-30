@@ -1563,6 +1563,8 @@ const enUS: Record<string, string> = {
   "payswap.card.provider": "Provider",
   "payswap.card.account": "Account",
   "payswap.card.booking": "Booking",
+  "payswap.card.original": "Original payment",
+  "payswap.card.refund": "Refund {currency} {value}",
   "payswap.card.maxFee": "Maximum fee",
   "payswap.card.environment": "Environment",
   "payswap.card.environment.simulated": "Simulated — no real money moves",

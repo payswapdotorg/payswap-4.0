@@ -123,6 +123,11 @@ export function createPayswapServer(options: PayswapServerOptions = {}): McpServ
         "To request a payment — a hosted-checkout collection into the connected account — " +
         "compile with kind 'collect', operation 'collections.create', the amount and " +
         "currency, and no recipientId. " +
+        "To refund part of a payment the merchant received, compile with kind 'refund', " +
+        "operation 'refunds.create', the amount and currency to return (never more than " +
+        "the merchant asked for), senderConnectionId, and no recipientId; then request " +
+        "authorization with originalPaymentReference = the original payment's exact " +
+        "provider reference from its receipt. " +
         "Pass senderConnectionId = a connected account's connectionId from payswap_get_account_overview, " +
         "and recipientId only for a payment to a recipient the host has verified: " +
         "an identifier that resolves to verified-recipient evidence on the host " +
@@ -191,6 +196,10 @@ export function createPayswapServer(options: PayswapServerOptions = {}): McpServ
         "For submitted, unknown or contradictory evidence, say do not resubmit and check the original payment. " +
         "For collection_approval_pending, direct them to the original task. For collection_reference_conflict, " +
         "check payment history and clarify with the merchant. " +
+        "For a refund (the intent nominates refunds.create), pass originalPaymentReference: the exact " +
+        "provider reference of the original payment from its receipt (payswap_get_execution_status). " +
+        "If the merchant did not name which payment to refund, ask first — the host binds the card to " +
+        "that payment and refuses an unknown reference typed. " +
         "After proposal_issued, the host continues the approved request by itself the moment the merchant approves — " +
         "never ask the merchant to report the approval. To report the outcome in this turn, call " +
         "payswap_submit_provider_write with this exact proposalId right away: it waits for the card's decision " +
@@ -199,6 +208,14 @@ export function createPayswapServer(options: PayswapServerOptions = {}): McpServ
         "Returns a typed refusal unless a proposal can be created. " + REFUSAL_NOTE,
       inputSchema: {
         intentId: z.string().min(1).describe("Identifier of the compiled intent to authorize."),
+        originalPaymentReference: z
+          .string()
+          .min(1)
+          .optional()
+          .describe(
+            "Provider reference of the original payment to refund (required for a refunds.create intent). " +
+              "Take it from the payment's receipt — never invent or shorten it.",
+          ),
       },
     },
     toolHandler(TOOL_NAMES[3]) as never,

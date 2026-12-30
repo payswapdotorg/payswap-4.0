@@ -187,11 +187,15 @@ export function buildContinuationRequest(input: {
   readonly message: string;
 } {
   const { continuation } = input;
-  if (input.legProviderOperation !== "collections.create") {
+  // P8 M3：refunds.create 续接与 collections.create 同栈（shared CONTRACT "A refund
+  // names the payment it returns"）—— tuple 携 target 原支付绑定，主体物化为
+  // existing_object；其余操作仍 typed 拒绝（绝不从 tuple 反推它没携带的事实）。
+  const refund = input.legProviderOperation === "refunds.create";
+  if (input.legProviderOperation !== "collections.create" && !refund) {
     return {
       kind: "refused",
       code: "continuation_operation_unsupported",
-      message: `proposal continuation is provisioned for collections.create only (got '${input.legProviderOperation}')`,
+      message: `proposal continuation is provisioned for collections.create and refunds.create only (got '${input.legProviderOperation}')`,
     };
   }
   const tupleLeg = continuation.tuple.route.legs[0];
@@ -207,6 +211,16 @@ export function buildContinuationRequest(input: {
       kind: "refused",
       code: "continuation_intent_missing",
       message: "the referenced proposal's authorization tuple carries no intent binding",
+    };
+  }
+  // 退款必须绑定原支付：绑定在授权面发卡前完成（tuple digest 之内）—— 续接面只
+  // 物化它，绝不在执行时发明目标；缺失 = typed 拒绝。
+  const refundTarget = refund ? continuation.tuple.target : undefined;
+  if (refund && !refundTarget) {
+    return {
+      kind: "refused",
+      code: "continuation_refund_target_missing",
+      message: "the referenced proposal's authorization carries no target payment and cannot be continued as a refund",
     };
   }
   // provider 身份法则（契约 6.0.0）：tuple 腿的 wire provider 是宽字符串。内置三家与
@@ -225,7 +239,7 @@ export function buildContinuationRequest(input: {
   }
   const request: PayswapOperationRequest = {
     contractVersion: PAYSWAP_OPERATION_CONTRACT_VERSION,
-    operation: "collections.create",
+    operation: input.legProviderOperation,
     provider,
     environment: input.environment,
     principal: {
@@ -237,11 +251,22 @@ export function buildContinuationRequest(input: {
       providerAccountId: continuation.tuple.source.accountId,
       capabilityRevision: input.legCapabilityRevision,
     },
-    subject: {
-      kind: "new_collection",
-      money: continuation.tuple.amount,
-      captureMethod: "automatic",
-    },
+    // 收款 = new_collection（automatic 捕获）；退款 = existing_object 绑定 tuple 的
+    // target 原支付，金额 = tuple 金额（是否 ≤ 剩余可退由执行时的事务门现读裁决）。
+    subject: refundTarget
+      ? {
+          kind: "existing_object",
+          object: {
+            canonicalKind: refundTarget.canonicalKind,
+            providerObjectId: refundTarget.providerObjectId,
+          },
+          money: continuation.tuple.amount,
+        }
+      : {
+          kind: "new_collection",
+          money: continuation.tuple.amount,
+          captureMethod: "automatic",
+        },
     fees: {
       basis: "none",
       amount: { value: "0.00", currency: continuation.tuple.amount.currency },

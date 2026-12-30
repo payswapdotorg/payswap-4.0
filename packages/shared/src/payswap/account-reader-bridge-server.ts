@@ -91,6 +91,7 @@ export interface PayswapReaderBridgeServerOptions {
   requestAuthorization?(
     intentId: string,
     context: { sessionId: string; resolvedScope: PayswapResolvedIntentScope },
+    original?: { readonly originalPaymentReference?: string },
   ): Promise<unknown>;
   /**
    * J-FIX-19：**get_execution_status face** —— durable 证据史/规划表的执行状态投影
@@ -257,10 +258,16 @@ export function servePayswapReaderBridge(
               });
               return;
             }
-            value = await options.requestAuthorization(parsed.intentId, {
-              sessionId: parsed.sessionId,
-              resolvedScope: parsed.resolvedScope,
-            });
+            value = await options.requestAuthorization(
+              parsed.intentId,
+              {
+                sessionId: parsed.sessionId,
+                resolvedScope: parsed.resolvedScope,
+              },
+              parsed.originalPaymentReference === undefined
+                ? undefined
+                : { originalPaymentReference: parsed.originalPaymentReference },
+            );
           } else if (parsed.op === "get_execution_status") {
             if (options.executionStatusReader === undefined) {
               // J-FIX-19：执行状态 face 未接线是配置事实 —— 诚实 reader_error。

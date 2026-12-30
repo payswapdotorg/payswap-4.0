@@ -1448,6 +1448,8 @@ const zhCN: Record<string, string> = {
   "payswap.card.provider": "支付渠道",
   "payswap.card.account": "账户",
   "payswap.card.booking": "预订",
+  "payswap.card.original": "原支付",
+  "payswap.card.refund": "退款 {currency} {value}",
   "payswap.card.maxFee": "最高费用",
   "payswap.card.environment": "环境",
   "payswap.card.environment.simulated": "模拟 — 不涉及真实资金",

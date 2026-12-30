@@ -262,6 +262,13 @@ export type PayswapReaderBridgeRequest =
       readonly sessionId: string;
       readonly resolvedScope: PayswapResolvedIntentScope;
       readonly intentId: string;
+      /**
+       * P8 M3: the original payment a refund returns, named by the merchant's
+       * conversation (its provider reference). The face resolves it against the
+       * host's own evidence ledger — never trusted as a binding fact itself
+       * (shared CONTRACT, "A refund names the payment it returns").
+       */
+      readonly originalPaymentReference?: string;
     }
   /**
    * J-FIX-19：get_execution_status —— durable 证据投影（read-only 恰一）；
@@ -465,6 +472,8 @@ export const payswapReaderBridgeRequestSchema = z.discriminatedUnion("op", [
       sessionId: sessionIdSchema,
       resolvedScope: payswapResolvedIntentScopeSchema,
       intentId: z.string().min(1),
+      // P8 M3：退款的原支付点名 —— 查找键（face 在宿主证据账本里解析），不是绑定字段。
+      originalPaymentReference: z.string().min(1).optional(),
     })
     .strict(),
   // J-FIX-19：执行状态读（§1 checkpoint「Resolve execution status from durable

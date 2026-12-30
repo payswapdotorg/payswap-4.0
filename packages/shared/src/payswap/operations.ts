@@ -131,6 +131,13 @@ const intentIdParams = z
   })
   .strict();
 
+// P8 M3：授权请求携退款的原支付点名（provider reference）—— 它是**查找键**，不是
+// 绑定字段：face 在宿主自己的证据账本里解析它，unknown = typed 拒绝（shared
+// CONTRACT "A refund names the payment it returns"）。
+const requestAuthorizationParams = intentIdParams.extend({
+  originalPaymentReference: z.string().min(1).optional(),
+});
+
 export const payswapExecutionStatusParamsSchema = z
   .object({
     executionId: z.string().min(1).optional(),
@@ -200,7 +207,7 @@ export const PAYSWAP_OPERATION_PARAMS_SCHEMAS: Readonly<Record<PayswapBrokerOp, 
   compile_intent: payswapIntentCompileParamsSchema,
   check_eligibility: intentIdParams,
   discover_routes: intentIdParams,
-  request_authorization: intentIdParams,
+  request_authorization: requestAuthorizationParams,
   get_execution_status: payswapExecutionStatusParamsSchema,
   get_account_overview: payswapAccountOverviewParamsSchema,
   /** P8 §6 —— 写路径唯一准入/派发 op：wire 形状 = P8 请求契约本体（closed
