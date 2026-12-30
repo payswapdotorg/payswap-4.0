@@ -144,6 +144,7 @@ export const PAYSWAP_INSTALLED_WRITE_FAILURE_CODES = [
   "capture_method_unsupported",
   "environment_mismatch",
   "amount_required",
+  "target_required",
   "amount_conversion_refused",
   "amount_over_release_limit",
   "account_not_connected",
@@ -456,8 +457,8 @@ export function createPayswapInstalledWriteAdapter(
     const profile = resolvePayswapProviderProfile(operation.profile);
     if (profile === null) return failed("adapter_unavailable", `${operation.profile} is not a reviewed profile`);
 
-    // ---- the plan against what the profile serves: a hosted checkout the provider captures itself ----
-    if (command.captureMethod !== "automatic") {
+    // ---- the plan against what the profile serves ----
+    if (command.operation === "collections.create" && command.captureMethod !== "automatic") {
       return failed(
         "capture_method_unsupported",
         `${operation.profile} is a hosted checkout the provider captures on the customer's authorization; the plan asks for ${command.captureMethod ?? "no capture method"}`,
@@ -469,27 +470,38 @@ export function createPayswapInstalledWriteAdapter(
         `'${release.providerId}' is a ${compiled.mode} release and does not run a ${command.environment} plan`,
       );
     }
-    if (command.amount === null) {
-      return failed("amount_required", `${operation.profile} takes its amount from the plan, and the plan carries none`);
+    const rawInputs: Record<string, string> = {};
+    if (operation.inputs.includes("paymentReference")) {
+      if (command.object === null || command.object.providerObjectId.trim().length === 0) {
+        return failed("target_required", `${operation.profile} takes its target reference from the plan, and the plan carries none`);
+      }
+      rawInputs.paymentReference = command.object.providerObjectId;
     }
-    const minor = payswapToMinorUnits(command.amount);
-    if (!minor.ok) {
-      return failed(
-        "amount_conversion_refused",
-        `${command.amount.value} ${command.amount.currency} cannot be sent as this profile's amount (${minor.code})`,
-      );
-    }
-    if (compiled.maxAmountMinor !== null && comparePayswapAmount(minor.value, compiled.maxAmountMinor) > 0) {
-      return failed(
-        "amount_over_release_limit",
-        `${minor.value} ${command.amount.currency} is over the ${compiled.maxAmountMinor} this release's policy permits`,
-      );
+    if (operation.inputs.includes("amountMinor") || operation.inputs.includes("currency")) {
+      if (command.amount === null) {
+        return failed("amount_required", `${operation.profile} takes its amount from the plan, and the plan carries none`);
+      }
+      const minor = payswapToMinorUnits(command.amount);
+      if (!minor.ok) {
+        return failed(
+          "amount_conversion_refused",
+          `${command.amount.value} ${command.amount.currency} cannot be sent as this profile's amount (${minor.code})`,
+        );
+      }
+      if (compiled.maxAmountMinor !== null && comparePayswapAmount(minor.value, compiled.maxAmountMinor) > 0) {
+        return failed(
+          "amount_over_release_limit",
+          `${minor.value} ${command.amount.currency} is over the ${compiled.maxAmountMinor} this release's policy permits`,
+        );
+      }
+      rawInputs.amountMinor = minor.value;
+      rawInputs.currency = command.amount.currency;
     }
     const inputs = projectPayswapProfileFields({
       profile,
       side: "inputs",
       selectedFields: operation.inputs,
-      values: { amountMinor: minor.value, currency: command.amount.currency },
+      values: rawInputs,
     });
     if (inputs.kind === "refused") {
       return failed("amount_conversion_refused", `${inputs.issue.path}: ${inputs.issue.detail}`);
@@ -591,7 +603,8 @@ export function createPayswapInstalledWriteAdapter(
       if (!candidate || !/^[A-Za-z0-9._-]{1,128}$/.test(candidate)) return unknown("read_refused:no_reference");
       providerRef = { canonicalKind: profile.objectKind, providerObjectId: candidate };
     }
-    if (!providerRef || providerRef.canonicalKind !== profile.objectKind) return unknown("read_refused:no_reference");
+    const allowedKinds = new Set([profile.objectKind, ...servedWrites(compiled).map((w) => resolvePayswapProviderProfile(w.operation.profile)?.objectKind).filter(Boolean)]);
+    if (!providerRef || !allowedKinds.has(providerRef.canonicalKind)) return unknown("read_refused:no_reference");
 
     let result: PayswapInstalledLookupResult;
     try {

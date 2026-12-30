@@ -113,6 +113,16 @@ export interface PayswapRequestAuthorizationFaceDependencies {
       }) => Promise<{ readonly canonicalKind: "charge" | "collection"; readonly providerObjectId: string } | null>)
     | null;
   /** tuple 过期上界（缺省 1h —— 与批准流proposal 语义一致）。 */
+  /**
+   * PaySwap P8.4: resolve a pending collection on this connection for separate capture
+   * (`collections.confirm`). Absent / unknown / already settled = typed `capture_target_unknown`.
+   */
+  readonly resolveCaptureTarget?:
+    | ((input: {
+        readonly connectionId: string;
+        readonly providerReference: string;
+      }) => Promise<{ readonly canonicalKind: "collection"; readonly providerObjectId: string } | null>)
+    | null;
   readonly tupleTtlMs?: number;
   /**
    * P8.3：已安装 adapter 的写路径（可选；现行运行时有目录时装配）。在位时，发卡前对
@@ -244,8 +254,28 @@ export function createPayswapRequestAuthorizationFace(
     // ---- P8 M3：退款绑定原支付（shared CONTRACT "A refund names the payment it
     // returns"）—— 商户的对话只点名 provider reference；绑定事实由宿主自己的证据
     // 账本解析（本连接、已结算），unknown = typed 拒绝，绝不出卡。
+    const capture = leg.providerOperation === "collections.confirm";
     const refund = leg.providerOperation === "refunds.create";
-    let refundTarget: { readonly canonicalKind: "charge" | "collection"; readonly providerObjectId: string } | undefined;
+    let boundTarget: { readonly canonicalKind: "charge" | "collection"; readonly providerObjectId: string } | undefined;
+    if (capture) {
+      const reference = original?.originalPaymentReference?.trim() ?? "";
+      const resolved =
+        reference && deps.resolveCaptureTarget
+          ? await deps.resolveCaptureTarget({ connectionId: leg.payer.connectionId, providerReference: reference })
+          : null;
+      if (!resolved) {
+        return {
+          kind: "refused",
+          refusal: {
+            code: "capture_target_unknown",
+            message: reference
+              ? `No pending order with reference '${reference}' was found on this account; check the order status or name its exact reference first.`
+              : "Name the pending order to capture — its provider reference from the receipt — before capture can be requested.",
+          },
+        };
+      }
+      boundTarget = resolved;
+    }
     if (refund) {
       const reference = original?.originalPaymentReference?.trim() ?? "";
       const resolved =
@@ -263,7 +293,7 @@ export function createPayswapRequestAuthorizationFace(
           },
         };
       }
-      refundTarget = resolved;
+      boundTarget = resolved;
     }
     // ---- P8.3：已安装 adapter 的账户许可先于发卡 ----
     // 命名空间 provider：release 现行且服务该 write、账户许可了该 write 与其 lookup ——
@@ -343,7 +373,7 @@ export function createPayswapRequestAuthorizationFace(
           provider: "stripe", environment: "sandbox", usage: "single", captureMethod: "automatic", feeScope: "payswap",
         } as const,
       } : {}),
-      ...(refundTarget ? { target: refundTarget } : {}),
+      ...(boundTarget ? { target: boundTarget } : {}),
       fees: { maxTotalFees: cost?.feeCeilingTotal ?? "0.00" },
       intent: {
         intentId: obligation.intentId,
@@ -368,7 +398,7 @@ export function createPayswapRequestAuthorizationFace(
     ).then((found) =>
       // A refund card names the payment it returns, in the reference the merchant
       // already knows from the receipt (shared CONTRACT, "A refund names the payment").
-      found && refundTarget ? { ...found, original: refundTarget.providerObjectId } : found,
+      found && boundTarget ? { ...found, original: boundTarget.providerObjectId, ...(capture ? { action: "capture" as const } : {}) } : found,
     );
     const cardTargetWebContentsId =
       deps.resolveCardTarget === undefined || deps.resolveCardTarget === null

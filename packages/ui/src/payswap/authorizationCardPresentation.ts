@@ -24,8 +24,9 @@ export function payswapPurposeLabel(code: string, text: PayswapCardText): string
 export function payswapCardHeadline(payload: PayswapAuthorizationCardPayload, text: PayswapCardText): string {
   const { amount, checkout } = payload.authorization;
   if (payload.presentation) {
-    // A refund returns money: the headline says so, never "Request".
-    if (payload.presentation.original) return text("payswap.card.refund", { currency: amount.currency, value: amount.value });
+    // A capture or refund names its action explicitly, never "Request".
+    if (payload.presentation.action === "capture") return text("payswap.card.capture", { currency: amount.currency, value: amount.value });
+    if (payload.presentation.action === "refund" || payload.presentation.original) return text("payswap.card.refund", { currency: amount.currency, value: amount.value });
     return text("payswap.card.request", { currency: amount.currency, value: amount.value });
   }
   return checkout

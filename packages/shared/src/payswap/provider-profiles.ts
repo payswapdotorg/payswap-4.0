@@ -45,7 +45,12 @@ export const PAYSWAP_PROFILE_PAYMENT_STATUSES: readonly PayswapReadBackOutcome["
   "unknown",
 ];
 
-export const PAYSWAP_PROVIDER_PROFILE_IDS = ["payment-lookup-v1", "hosted-collection-v1"] as const;
+export const PAYSWAP_PROVIDER_PROFILE_IDS = [
+  "payment-lookup-v1",
+  "hosted-collection-v1",
+  "order-capture-v1",
+  "payment-refund-v1",
+] as const;
 export type PayswapProviderProfileId = (typeof PAYSWAP_PROVIDER_PROFILE_IDS)[number];
 
 export interface PayswapProfileField {
@@ -140,6 +145,56 @@ export const PAYSWAP_PROVIDER_PROFILES: readonly PayswapProviderProfile[] = Obje
         status: "pending",
         checkoutActionUrl: "https://checkout.example.test/col_example001",
         expiresAt: "2026-12-27T12:30:00.000Z",
+      },
+    ),
+  }),
+  profile({
+    id: "order-capture-v1",
+    operation: "collections.confirm",
+    objectKind: "collection",
+    inputs: [field("paymentReference", "string", { material: true })],
+    outputs: [
+      field("reference", "string", { mandatory: true }),
+      field("status", "status", { mandatory: true }),
+      field("amountMinor", "integer"),
+      field("currency", "currency"),
+      field("settledAt", "timestamp"),
+    ],
+    example: example(
+      { paymentReference: "5O190127TN364715T" },
+      {
+        reference: "5O190127TN364715T",
+        status: "settled",
+        amountMinor: "4000",
+        currency: "USD",
+        settledAt: "2026-12-30T12:00:00.000Z",
+      },
+    ),
+  }),
+  profile({
+    id: "payment-refund-v1",
+    operation: "refunds.create",
+    objectKind: "refund",
+    inputs: [
+      field("paymentReference", "string", { material: true }),
+      field("amountMinor", "integer", { material: true }),
+      field("currency", "currency", { material: true }),
+    ],
+    outputs: [
+      field("reference", "string", { mandatory: true }),
+      field("status", "status", { mandatory: true }),
+      field("amountMinor", "integer"),
+      field("currency", "currency"),
+      field("settledAt", "timestamp"),
+    ],
+    example: example(
+      { paymentReference: "5O190127TN364715T", amountMinor: "800", currency: "USD" },
+      {
+        reference: "1JU08902781691411",
+        status: "settled",
+        amountMinor: "800",
+        currency: "USD",
+        settledAt: "2026-12-30T12:05:00.000Z",
       },
     ),
   }),

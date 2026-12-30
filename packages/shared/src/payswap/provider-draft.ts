@@ -65,6 +65,50 @@ export function examplePayCollectionDefinition(): PayswapProviderDefinition {
   };
 }
 
+/**
+ * P8.4 PayPal sandbox definition authored through the adapter creator: seller lookup,
+ * hosted order creation, separately authorised capture after buyer approval, and partial
+ * refund bound to the settled order.
+ */
+export function paypalSandboxDefinition(): PayswapProviderDefinition {
+  return {
+    schemaVersion: 1,
+    publisher: "paypal-sandbox",
+    providerId: "paypal-sandbox.paypal",
+    version: "1.0.0",
+    requestedOperations: [
+      {
+        operation: "payment_objects.read",
+        environment: "sandbox",
+        profile: "payment-lookup-v1",
+        inputFields: ["paymentReference"],
+        outputFields: ["reference", "amountMinor", "currency", "status", "settledAt"],
+      },
+      {
+        operation: "collections.create",
+        environment: "sandbox",
+        profile: "hosted-collection-v1",
+        inputFields: ["amountMinor", "currency"],
+        outputFields: ["reference", "status", "checkoutActionUrl"],
+      },
+      {
+        operation: "collections.confirm",
+        environment: "sandbox",
+        profile: "order-capture-v1",
+        inputFields: ["paymentReference"],
+        outputFields: ["reference", "status", "amountMinor", "currency", "settledAt"],
+      },
+      {
+        operation: "refunds.create",
+        environment: "sandbox",
+        profile: "payment-refund-v1",
+        inputFields: ["paymentReference", "amountMinor", "currency"],
+        outputFields: ["reference", "status", "amountMinor", "currency", "settledAt"],
+      },
+    ],
+  };
+}
+
 export function encodeProviderDraft(definition: PayswapProviderDefinition): Uint8Array {
   return new TextEncoder().encode(JSON.stringify(definition, null, 2) + "\n");
 }

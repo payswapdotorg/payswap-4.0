@@ -125,7 +125,7 @@ import {
 // 全部绑定事实（direct 决策/route/leg/账户/material terms/digest/稳定操作键）。
 import { createCollectionGuard } from "./collectionGuard.js";
 import { createPayswapRequestAuthorizationFace } from "./authorizationRequestFace.js";
-import { createPayswapRefundTargetResolver } from "./refundTarget.js";
+import { createPayswapCaptureTargetResolver, createPayswapRefundTargetResolver } from "./refundTarget.js";
 import type { PayswapDesktopApprovalHost } from "@zcode/shared/payswap";
 // Approval continues the request: one execution per approved card, and the card's own names.
 import {
@@ -717,9 +717,8 @@ export function createPayswapDesktopAccountRuntime(
                         resolveCardTarget: owner?.resolve ?? options.resolveCardTarget ?? null,
                         ...(owner ? { windowChannel: owner } : {}),
                         ...(installedAdapterWrites === null ? {} : { installedWrites: installedAdapterWrites }),
-                        // P8 M3: a refund is bound to the original payment the host itself
-                        // recorded (shared CONTRACT, "A refund names the payment it
-                        // returns") — the resolver lives in its own slice.
+                        // P8 M3/M4: capture and refund targets are bound from the host ledger.
+                        resolveCaptureTarget: createPayswapCaptureTargetResolver(getDurableState),
                         resolveRefundTarget: createPayswapRefundTargetResolver(getDurableState),
                         // The card's names: the account's own, the provider's made readable,
                         // and how the release reaches its provider.

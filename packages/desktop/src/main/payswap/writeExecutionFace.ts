@@ -320,7 +320,7 @@ export function createPayswapProviderWriteFace(deps: {
           provider: continuationProvider!,
           operation: continuationOperation!,
           principalId: continuationResolved.grant.principal,
-          subjectMoney: continuationResolved.tuple.amount,
+          subjectMoney: continuationOperation === "collections.confirm" ? null : continuationResolved.tuple.amount,
           beneficiaryId: null,
           authorizationId: continuationResolved.grant.authorizationId,
           capabilityRevision:
@@ -445,7 +445,7 @@ export function createPayswapProviderWriteFace(deps: {
       connectionMode: connectionFacts.mode,
       environment,
       request,
-      legPurpose: leg.eligibilityQuery.constraints.purpose,
+      legPurpose: leg.eligibilityQuery.constraints.purpose, legCurrency: leg.amount.currency,
       nowIso,
       nowMs,
       storedPlanAttempt: storedPlan?.attempt,
