@@ -133,6 +133,7 @@
   "packages/desktop/test/payswap-p8-installed-lookup-journey.test.ts",
   "packages/desktop/test/payswap-p8-installed-write-journey.test.ts",
   "packages/desktop/test/payswap-p8-paypal-adapter-journey.test.ts",
+  "packages/desktop/test/payswap-p8-paystack-adapter-journey.test.ts",
   "packages/desktop/test/payswap-p8d3-production-journey.test.ts",
   "packages/desktop/test/payswap-participant-ref-resolver.test.ts",
   "packages/desktop/test/payswap-paypal-connection-ipc.test.ts",

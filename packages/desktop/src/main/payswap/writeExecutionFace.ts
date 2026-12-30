@@ -627,7 +627,7 @@ export function createPayswapProviderWriteFace(deps: {
         const key = submission.idempotencyKey;
         const reconciliation = await durableState.reconcileExecution({
           readBack: createPayswapProviderReadBackPort({
-            adapters: deps.writeExecution.resolveAdapterRegistry(),
+            adapters: resolveWriteAdapters(deps, () => deps.writeExecution.resolveAdapterRegistry()),
             plans: durableState.plannedOperations,
             evidence: durableState.evidence,
           }),
