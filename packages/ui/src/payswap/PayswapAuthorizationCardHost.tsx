@@ -78,13 +78,22 @@ export function PayswapAuthorizationCards({ sessionId = null }: { sessionId?: st
   );
   const visibleCards = [...cards.values()].filter(item => cardVisibleInTask(item, sessionId));
   const visibleResults = [...settlements.values()].filter(item => cardVisibleInTask(item, sessionId));
+  const regionRef = useRef<HTMLDivElement | null>(null);
+  const hasCards = visibleCards.length > 0;
+  useEffect(() => {
+    // A card appears where the merchant is reading: bring its controls into view
+    // (smallest scroll that reveals them — in a short window the composer sits
+    // below the fold, and a decision the merchant cannot see is no decision).
+    if (hasCards) regionRef.current?.scrollIntoView({ block: "nearest" });
+  }, [hasCards]);
   if (!visibleCards.length && !visibleResults.length) return null;
   return (
     // Bounded region: several cards or a tall card scroll inside their own column instead
     // of pushing the composer's controls out of a short window (desktop e2e, 720×400).
     <div
+      ref={regionRef}
       data-testid="payswap-authorization-cards"
-      className="flex max-h-[min(60dvh,320px)] w-full shrink-0 flex-col gap-2 overflow-y-auto overscroll-contain"
+      className="flex max-h-[min(70dvh,340px)] w-full shrink-0 flex-col gap-2 overflow-y-auto overscroll-contain"
     >
       {visibleCards.map((payload) => (
         <PayswapAuthorizationCard key={payload.proposalId} payload={payload} onResolve={resolve} />
@@ -136,7 +145,9 @@ function PayswapAuthorizationCard({
       <p data-testid="payswap-card-summary" className="mt-0.5 text-ui-sm text-foreground">
         {payswapCardHeadline(payload, label)}
       </p>
-      <dl className="mt-2 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-0.5 text-ui-sm @md/composer:grid-cols-[auto_minmax(0,1fr)_auto_minmax(0,1fr)]">
+      {/* 两个名值对一行的紧凑网格（值 truncate）—— 短窗口里整卡连按钮必须落在
+          视口内（desktop e2e 720×400 的可达臂）；窄容器各自 minmax(0,1fr)。 */}
+      <dl className="mt-2 grid grid-cols-[auto_minmax(0,1fr)_auto_minmax(0,1fr)] gap-x-3 gap-y-0.5 text-ui-sm">
         {presentation ? (
           payswapCardRows({ ...payload, presentation }, label).map((row) => (
             <Row key={row.testId} {...row} />
