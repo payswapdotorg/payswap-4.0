@@ -192,6 +192,8 @@ export interface PayswapCapabilityGateInput {
   readonly expectedProviderId: string;
   readonly expectedRevision?: number;
   readonly money?: PayswapMoney;
+  /** Host-resolved currency for amountless operations (e.g. collections.confirm). */
+  readonly currency?: string;
   /** host 的费用报价（不是模型给的）—— feeCap 限制的唯一输入。 */
   readonly fee?: PayswapMoney;
   /**
@@ -363,7 +365,7 @@ function evaluateRestriction(
       return null;
     }
     case "currency": {
-      const currency = input.money?.currency;
+      const currency = input.money?.currency ?? input.currency;
       if (currency === undefined) {
         return refused("capability_currency_unknown", "currency", "currency restriction declared but no amount presented");
       }

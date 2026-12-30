@@ -45,3 +45,36 @@ export function createPayswapRefundTargetResolver(getDurableState: () => Payswap
     return null;
   };
 }
+
+/**
+ * PaySwap P8.4: resolve a pending collection on this connection for separate capture
+ * (`collections.confirm`). A capture may only target an unsettled `collections.create`
+ * dispatched on this connection — never an unknown, cross-account, failed, or already-settled order.
+ */
+export function createPayswapCaptureTargetResolver(getDurableState: () => PayswapDurableStateProduction) {
+  return async ({
+    connectionId,
+    providerReference,
+  }: {
+    readonly connectionId: string;
+    readonly providerReference: string;
+  }): Promise<{ readonly canonicalKind: "collection"; readonly providerObjectId: string } | null> => {
+    const durable = getDurableState();
+    const outcomes = recordedPayswapOutcomes(durable.evidence.records());
+    let pendingMatch = false;
+    for (const record of durable.evidence.records()) {
+      if ((record.kind !== "leg-outcome" && record.kind !== "read-back") ||
+          record.providerRef !== providerReference) continue;
+      const key = record.idempotencyKey;
+      if (!key) continue;
+      const plan = durable.plannedOperations.lookup(key);
+      if (plan === null || plan.connectedAccountId !== connectionId) continue;
+      const status = outcomes.get(key)?.status;
+      if (status === "settled") return null;
+      if (plan.operation === "collections.create" && (status === "pending_at_provider")) {
+        pendingMatch = true;
+      }
+    }
+    return pendingMatch ? { canonicalKind: "collection", providerObjectId: providerReference } : null;
+  };
+}

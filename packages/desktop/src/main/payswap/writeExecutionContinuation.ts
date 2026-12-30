@@ -37,11 +37,28 @@ export function matchesCheckoutApproval(
   // P8.3：an installed adapter's approval names its release; the request must be that
   // provider's, for the approved account, in test mode, for the approved money.
   if (tuple.release !== undefined) {
-    return request.provider === tuple.release.providerId &&
+    const base = request.provider === tuple.release.providerId &&
       account.providerId === tuple.release.providerId && account.status === "connected" &&
       account.mode === "test" && request.account.connectionId === tuple.source.connectionId &&
-      request.account.providerAccountId === tuple.source.accountId && subject.kind === "new_collection" &&
-      subject.money?.value === tuple.amount.value && subject.money.currency === tuple.amount.currency;
+      request.account.providerAccountId === tuple.source.accountId;
+    if (!base) return false;
+    if (request.operation === "collections.create") {
+      return subject.kind === "new_collection" &&
+        subject.money?.value === tuple.amount.value && subject.money.currency === tuple.amount.currency;
+    }
+    if (request.operation === "collections.confirm") {
+      return subject.kind === "existing_object" && tuple.target !== undefined &&
+        subject.object.canonicalKind === tuple.target.canonicalKind &&
+        subject.object.providerObjectId === tuple.target.providerObjectId &&
+        subject.money === undefined;
+    }
+    if (request.operation === "refunds.create") {
+      return subject.kind === "existing_object" && tuple.target !== undefined &&
+        subject.object.canonicalKind === tuple.target.canonicalKind &&
+        subject.object.providerObjectId === tuple.target.providerObjectId &&
+        subject.money?.value === tuple.amount.value && subject.money.currency === tuple.amount.currency;
+    }
+    return false;
   }
   if (!terms) return !(request.provider === "stripe" && request.operation === "collections.create");
   return request.operation === "collections.create" && request.provider === terms.provider &&
@@ -190,12 +207,13 @@ export function buildContinuationRequest(input: {
   // P8 M3：refunds.create 续接与 collections.create 同栈（shared CONTRACT "A refund
   // names the payment it returns"）—— tuple 携 target 原支付绑定，主体物化为
   // existing_object；其余操作仍 typed 拒绝（绝不从 tuple 反推它没携带的事实）。
+  const capture = input.legProviderOperation === "collections.confirm";
   const refund = input.legProviderOperation === "refunds.create";
-  if (input.legProviderOperation !== "collections.create" && !refund) {
+  if (input.legProviderOperation !== "collections.create" && !capture && !refund) {
     return {
       kind: "refused",
       code: "continuation_operation_unsupported",
-      message: `proposal continuation is provisioned for collections.create and refunds.create only (got '${input.legProviderOperation}')`,
+      message: `proposal continuation is provisioned for collections.create, collections.confirm and refunds.create only (got '${input.legProviderOperation}')`,
     };
   }
   const tupleLeg = continuation.tuple.route.legs[0];
@@ -215,8 +233,15 @@ export function buildContinuationRequest(input: {
   }
   // 退款必须绑定原支付：绑定在授权面发卡前完成（tuple digest 之内）—— 续接面只
   // 物化它，绝不在执行时发明目标；缺失 = typed 拒绝。
-  const refundTarget = refund ? continuation.tuple.target : undefined;
-  if (refund && !refundTarget) {
+  const boundTarget = refund || capture ? continuation.tuple.target : undefined;
+  if (capture && !boundTarget) {
+    return {
+      kind: "refused",
+      code: "continuation_capture_target_missing",
+      message: "the referenced proposal's authorization carries no target order and cannot be continued as a capture",
+    };
+  }
+  if (refund && !boundTarget) {
     return {
       kind: "refused",
       code: "continuation_refund_target_missing",
@@ -253,14 +278,14 @@ export function buildContinuationRequest(input: {
     },
     // 收款 = new_collection（automatic 捕获）；退款 = existing_object 绑定 tuple 的
     // target 原支付，金额 = tuple 金额（是否 ≤ 剩余可退由执行时的事务门现读裁决）。
-    subject: refundTarget
+    subject: boundTarget
       ? {
           kind: "existing_object",
           object: {
-            canonicalKind: refundTarget.canonicalKind,
-            providerObjectId: refundTarget.providerObjectId,
+            canonicalKind: boundTarget.canonicalKind,
+            providerObjectId: boundTarget.providerObjectId,
           },
-          money: continuation.tuple.amount,
+          ...(refund ? { money: continuation.tuple.amount } : {}),
         }
       : {
           kind: "new_collection",

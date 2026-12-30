@@ -106,6 +106,8 @@ export interface PayswapWriteHostContext {
    * 限制的唯一输入；请求没有 purpose 字段（契约 3.0.0 / I24）。
    */
   readonly purpose?: string;
+  /** Host-resolved currency for amountless operations such as collections.confirm. */
+  readonly currency?: string;
   readonly approval: PayswapApprovalVerdict;
   /** 该 grant 下的第几次提交 —— 由账本/证据决定，不是计数器。 */
   readonly attempt: number;
@@ -186,6 +188,7 @@ export function planPayswapWrite(input: PayswapWritePlanningInput): PayswapWrite
     expectedProviderId: request.provider,
     expectedRevision: request.account.capabilityRevision,
     ...(money === null ? {} : { money }),
+    ...(host.currency === undefined ? {} : { currency: host.currency }),
     ...(host.fee === null ? {} : { fee: host.fee }),
     ...(host.accountCountry === undefined ? {} : { accountCountry: host.accountCountry }),
     ...(host.purpose === undefined ? {} : { purpose: host.purpose }),

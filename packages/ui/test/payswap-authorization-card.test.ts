@@ -20,6 +20,7 @@ const MESSAGES: Record<string, string> = {
   "payswap.card.request": "Request {currency} {value}",
   "payswap.card.expires": "Approval expires",
   "payswap.card.original": "Original payment",
+  "payswap.card.capture": "Capture {currency} {value}",
   "payswap.card.refund": "Refund {currency} {value}",
   "payswap.purpose.business_payment": "Business payment",
 };
@@ -170,5 +171,22 @@ describe("cards and outcomes live at application level", () => {
     payswapCardStore.apply({ kind: "payswap-card-dismissed", proposalId: "a3" });
     unsubscribe();
     expect(changes).toBe(2);
+  });
+
+  it("renders Capture headline and Original payment row for a capture card (P8.4)", () => {
+    const card = payload("prop-capture", {
+      provider: "Paypal",
+      account: "PayPal Sandbox Store",
+      original: "5O190127PP0001",
+      action: "capture",
+      purpose: "business_payment",
+      environment: "simulated",
+    });
+    expect(payswapCardHeadline(card, text)).toBe("Capture GHS 300.00");
+    const rows = payswapCardRows(
+      card as Parameters<typeof payswapCardRows>[0],
+      text,
+    );
+    expect(rows.find((r) => r.testId === "payswap-card-original")?.value).toBe("5O190127PP0001");
   });
 });

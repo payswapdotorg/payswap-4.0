@@ -62,8 +62,10 @@ export const payswapCardPresentationSchema = z
     provider: z.string().min(1),
     account: z.string().min(1),
     booking: z.string().min(1).optional(),
-    // The original payment a refund returns, named as the merchant's conversation names it.
+    // The original payment a capture or refund binds, named as the merchant's conversation names it.
     original: z.string().min(1).optional(),
+    // Host-derived card verb when the operation is not a collection request.
+    action: z.enum(["request", "capture", "refund"]).optional(),
     purpose: z.string().min(1),
     environment: z.enum(["simulated", "test", "live"]),
   })

@@ -339,6 +339,7 @@ export async function assemblePayswapWriteHostContext(input: {
   readonly environment: "sandbox" | "live";
   readonly request: PayswapOperationRequest;
   readonly legPurpose: string | undefined;
+  readonly legCurrency?: string;
   readonly nowIso: string;
   readonly nowMs: number;
   readonly storedPlanAttempt: number | undefined;
@@ -396,6 +397,7 @@ export async function assemblePayswapWriteHostContext(input: {
     // 资格引擎逐类裁决的同一批约束）。请求没有 purpose 字段；缺省修复（§6 首次端到端
     // 走通时暴露）：不供给则记录带 purpose 限制时能力门答 capability_purpose_unknown。
     ...(input.legPurpose === undefined ? {} : { purpose: input.legPurpose }),
+    ...(input.legCurrency === undefined ? {} : { currency: input.legCurrency }),
     beneficiary,
     ...(transaction !== null ? { transaction } : {}),
     fee: null,

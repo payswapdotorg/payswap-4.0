@@ -62,12 +62,14 @@ function check(requestedOperations: unknown, overrides: Record<string, unknown> 
 
 describe("the profile catalogue", () => {
   it("is closed: two profiles, each serving one operation, deeply frozen", () => {
-    expect(profiles.PAYSWAP_PROVIDER_PROFILE_IDS).toEqual(["payment-lookup-v1", "hosted-collection-v1"]);
+    expect(profiles.PAYSWAP_PROVIDER_PROFILE_IDS).toEqual(["payment-lookup-v1", "hosted-collection-v1", "order-capture-v1", "payment-refund-v1"]);
     expect(profiles.PAYSWAP_PROVIDER_PROFILE_CATALOGUE_VERSION).toBe(1);
     const catalogue = profiles.PAYSWAP_PROVIDER_PROFILES;
     expect(catalogue.map((profile) => [profile.id, profile.operation])).toEqual([
       ["payment-lookup-v1", "payment_objects.read"],
       ["hosted-collection-v1", "collections.create"],
+      ["order-capture-v1", "collections.confirm"],
+      ["payment-refund-v1", "refunds.create"],
     ]);
     for (const profile of catalogue) {
       expect(Object.isFrozen(profile), profile.id).toBe(true);
