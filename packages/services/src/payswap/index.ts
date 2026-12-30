@@ -569,3 +569,25 @@ export {
   type PayswapControlSurfaceAssemblyResult,
   type PayswapControlSurfaceAuthorityReaders,
 } from "./controlSurfaceAssembly.js";
+
+export {
+  PAYSWAP_PAYPAL_SANDBOX_API_BASE,
+  PAYSWAP_PAYPAL_SANDBOX_BINDING_BYTES,
+  PAYSWAP_PAYPAL_SANDBOX_BINDING_DIGEST,
+  PAYSWAP_PAYPAL_SANDBOX_PROVIDER_ID,
+  PAYSWAP_PAYPAL_SANDBOX_SERVICE,
+  PAYSWAP_PAYSTACK_SANDBOX_API_BASE,
+  PAYSWAP_PAYSTACK_SANDBOX_BINDING_BYTES,
+  PAYSWAP_PAYSTACK_SANDBOX_BINDING_DIGEST,
+  PAYSWAP_PAYSTACK_SANDBOX_PROVIDER_ID,
+  PAYSWAP_PAYSTACK_SANDBOX_SERVICE,
+  PAYSWAP_SANDBOX_ADAPTER_CATALOGUE_BINDINGS,
+} from "./sandboxAdapterCatalogue.js";
+export {
+  createPaypalSandboxInstalledTransport,
+  type PaypalSandboxInstalledTransportDeps,
+} from "./providers/paypal/sandboxInstalledTransport.js";
+export {
+  createPaystackSandboxInstalledTransport,
+  type PaystackSandboxInstalledTransportDeps,
+} from "./providers/paystack/sandboxInstalledTransport.js";

@@ -88,6 +88,12 @@ import { createStripeAccountDataReadPort } from "./providers/stripe/readAccountD
 import { createStripeAccountReadBackPort } from "./providers/stripe/readBackAccount.js";
 import { createStripeWriteCapabilityEvidencePort } from "./providers/stripe/writeCapabilityEvidence.js";
 import { createStripeTransactionEvidencePort } from "./providers/stripe/transactionEvidence.js";
+import { createPaypalSandboxInstalledTransport } from "./providers/paypal/sandboxInstalledTransport.js";
+import { createPaystackSandboxInstalledTransport } from "./providers/paystack/sandboxInstalledTransport.js";
+import {
+  PAYSWAP_PAYPAL_SANDBOX_PROVIDER_ID,
+  PAYSWAP_PAYSTACK_SANDBOX_PROVIDER_ID,
+} from "./sandboxAdapterCatalogue.js";
 import {
   readStripeRefundCapacity,
   type StripeRefundReceipt,
@@ -156,6 +162,14 @@ export interface PayswapInstalledAdapterAssembly {
    * write adapter for any installed release: the distributable build supplies none.
    */
   readonly writeTransports?: readonly PayswapProfileWriteTransport[];
+  /**
+   * When true, the runtime assembles real non-simulated PayPal Sandbox and Paystack
+   * Sandbox installed-adapter services, read/write transports, and transaction evidence
+   * over this runtime's own connectionStore, credentialPort, custodianBridge, and apiClient.
+   */
+  readonly enableSandboxProviderTransports?: boolean;
+  readonly paystackSandboxPayerEmail?: string;
+  readonly paypalSandboxApiBase?: string;
 }
 
 export interface PayswapAccountRuntime {
@@ -348,7 +362,51 @@ export function createPayswapAccountRuntime(
   });
   // P8.3（法则 7）：已安装 adapter 的账户半 —— 绑到同一个连接记录 store；账户服务
   // 经它认识 namespaced provider。缺席 = 不装配（下方不传，行为与此前一字不变）。
-  const assembly = dependencies.installedAdapters;
+  const rawAssembly = dependencies.installedAdapters;
+  const paypalSandboxTransport =
+    rawAssembly?.enableSandboxProviderTransports === true
+      ? createPaypalSandboxInstalledTransport({
+          connectionStore,
+          credentialPort: custodianCredentialPort,
+          ...(custodianBridge ? { custodianBridge } : {}),
+          ...(apiClient ? { apiClient } : {}),
+          ...(rawAssembly.paypalSandboxApiBase ? { apiBase: rawAssembly.paypalSandboxApiBase } : {}),
+        })
+      : null;
+  const paystackSandboxTransport =
+    rawAssembly?.enableSandboxProviderTransports === true
+      ? createPaystackSandboxInstalledTransport({
+          connectionStore,
+          credentialPort: custodianCredentialPort,
+          ...(custodianBridge ? { custodianBridge } : {}),
+          ...(apiClient ? { apiClient } : {}),
+          ...(dependencies.paystackApiBase ? { apiBase: dependencies.paystackApiBase } : {}),
+          ...(rawAssembly.paystackSandboxPayerEmail
+            ? { defaultPayerEmail: rawAssembly.paystackSandboxPayerEmail }
+            : {}),
+        })
+      : null;
+  const assembly: PayswapInstalledAdapterAssembly | undefined =
+    rawAssembly === undefined
+      ? undefined
+      : {
+          ...rawAssembly,
+          services: [
+            ...rawAssembly.services,
+            ...(paypalSandboxTransport ? [paypalSandboxTransport.accounts] : []),
+            ...(paystackSandboxTransport ? [paystackSandboxTransport.accounts] : []),
+          ],
+          transports: [
+            ...rawAssembly.transports,
+            ...(paypalSandboxTransport ? [paypalSandboxTransport.readTransport] : []),
+            ...(paystackSandboxTransport ? [paystackSandboxTransport.readTransport] : []),
+          ],
+          writeTransports: [
+            ...(rawAssembly.writeTransports ?? []),
+            ...(paypalSandboxTransport ? paypalSandboxTransport.writeTransports : []),
+            ...(paystackSandboxTransport ? paystackSandboxTransport.writeTransports : []),
+          ],
+        };
   const installedAccounts =
     assembly === undefined
       ? undefined
@@ -487,6 +545,28 @@ export function createPayswapAccountRuntime(
   }): Promise<PayswapResolvedTransaction | null> => {
     const record = await connectionStore.find(input.connectionId);
     if (record === null || record.status === "revoked" || record.providerId !== input.providerId) return null;
+    if (
+      input.providerId === PAYSWAP_PAYPAL_SANDBOX_PROVIDER_ID &&
+      paypalSandboxTransport !== null &&
+      record.mode === "test" &&
+      record.status === "connected"
+    ) {
+      return paypalSandboxTransport.resolveTransaction({
+        providerObjectId: input.providerObjectId,
+        canonicalKind: input.canonicalKind,
+      });
+    }
+    if (
+      input.providerId === PAYSWAP_PAYSTACK_SANDBOX_PROVIDER_ID &&
+      paystackSandboxTransport !== null &&
+      record.mode === "test" &&
+      record.status === "connected"
+    ) {
+      return paystackSandboxTransport.resolveTransaction({
+        providerObjectId: input.providerObjectId,
+        canonicalKind: input.canonicalKind,
+      });
+    }
     const secretKind = record.secretKinds[0];
     if (secretKind === undefined) return null;
     const secret = await custodianCredentialPort.load(
