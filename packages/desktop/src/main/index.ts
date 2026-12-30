@@ -301,6 +301,7 @@ import {
   createPayswapProductionIntentResolvers,
   createPayswapRecipientEvidenceRegistry,
   createDesktopPayswapFinancialModeReader,
+  loadPayswapReleaseTrustAnchors,
   type PayswapDesktopConnectionsInstallation,
 } from "./payswap/index.js";
 import { provisionDesktopCustodianBridge } from "./payswap/custodianClient.js";
@@ -312,7 +313,7 @@ import {
   createPayswapProviderAdapterRegistry,
   payswapPspSecretCredentialKey,
 } from "@zcode/shared/payswap";
-import { createStripeWriteAdapter, CUSTODIAN_SECRET_MARKER } from "@zcode/services/node";
+import { createStripeWriteAdapter, CUSTODIAN_SECRET_MARKER, PAYSWAP_SANDBOX_ADAPTER_CATALOGUE_BINDINGS } from "@zcode/services/node";
 import { createStripeWriteCustodianApiClient } from "./payswap/stripeWriteCustodianTransport.js";
 import {
   buildPayswapCustomerActionCardPayload,
@@ -2590,6 +2591,14 @@ app.whenReady().then(async () => {
         ? { custodianBridge: custodianProvisioning.bridge }
         : {}),
       credentialCustody: process.platform === "win32" ? "custodian-required" : "legacy",
+    },
+    adapterCatalogue: {
+      trustAnchors: loadPayswapReleaseTrustAnchors(getAppConfigDir()),
+      bindings: PAYSWAP_SANDBOX_ADAPTER_CATALOGUE_BINDINGS,
+      enableSandboxProviderTransports: true,
+      ...(process.env.ZCODE_PAYSWAP_PAYSTACK_SANDBOX_PAYER_EMAIL
+        ? { paystackSandboxPayerEmail: process.env.ZCODE_PAYSWAP_PAYSTACK_SANDBOX_PAYER_EMAIL }
+        : {}),
     },
     intentResolvers: payswapIntentResolvers,
     onWarmupError: (error) => {

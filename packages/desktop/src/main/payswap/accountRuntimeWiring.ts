@@ -302,17 +302,13 @@ export interface PayswapDesktopAccountRuntimeOptions {
 
 /** P8.3：已安装 adapter 的账户路径的宿主供给半（durable 半由受监督运行时自己补上）。 */
 export interface PayswapDesktopInstalledAdapters {
-  /** The host's catalogue. An installed release compiles only against it. */
   readonly catalogue: readonly PayswapAdapterDestination[];
-  /** One per service whose accounts this host can hold. None are invented. */
   readonly services?: readonly PayswapInstalledServiceAccounts[];
-  /** One per service and profile this host can serve. The distributable build registers none simulated. */
   readonly transports?: readonly PayswapProfileReadTransport[];
-  /**
-   * One per service and write profile this host can serve. Absent registers no write adapter
-   * for any installed release; the distributable build supplies none.
-   */
   readonly writeTransports?: readonly PayswapProfileWriteTransport[];
+  readonly enableSandboxProviderTransports?: boolean;
+  readonly paystackSandboxPayerEmail?: string;
+  readonly paypalSandboxApiBase?: string;
 }
 
 export interface PayswapDesktopAccountRuntime {
@@ -470,8 +466,8 @@ export function createPayswapDesktopAccountRuntime(
                 // 法则 10：durable 半取自本受监督运行时的同一装配（此刻才解析 dataRoot ——
                 // D3 惰性时序不变：首请求/预热才触达，安装仍无 boot 副作用）。
                 installedAdapters: {
+                  ...options.installedAdapters,
                   installedReleases: getDurableState().installedReleases,
-                  catalogue: options.installedAdapters.catalogue,
                   services: options.installedAdapters.services ?? [],
                   consents: getDurableState().adapterConsents,
                   transports: options.installedAdapters.transports ?? [],
