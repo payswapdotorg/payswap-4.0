@@ -61,7 +61,7 @@ function slotFromMarkerAuthorization(authorization: string): string | null {
 }
 
 export interface PayswapStripeWriteCustodianTransportInput {
-  readonly bridge: PayswapCustodianBridge;
+  readonly bridge: Pick<PayswapCustodianBridge, "get" | "stripePost">;
 }
 
 /** 托管路由的 ApiClient（注入 createStripeWriteAdapter 的 apiClient 缝）。 */

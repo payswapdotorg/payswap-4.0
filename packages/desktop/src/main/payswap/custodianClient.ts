@@ -306,7 +306,7 @@ export function provisionDesktopCustodianBridge(
       return { status: reply.status ?? 0, body: reply.body ?? "" };
     },
     /** J-MVP-2（Fix B）：Stripe 写面托管 POST（Checkout Session create —— 服务端
-     *  URL 闭集恰一枚 /v1/checkout/sessions；Bearer 从槽现读，明文绝不经桌面；
+     *  仅限 Checkout 与受限测试退款；Bearer 从槽现读，明文绝不经桌面；
      *  Idempotency-Key/Stripe-Account 形状校验后只进对应头）。有应答的 4xx/5xx 以
      *  status 透传（适配器按结局映射）；传输面失败/门拒 → status 0 语义（unknown
      *  ≠ failed —— 可能已生效的 POST 绝不报失败）。 */

@@ -1239,6 +1239,12 @@ namespace PayswapBrokerPeerHelper
             {
                 return true;
             }
+            const string refundPrefix = "/v1/refunds/";
+            if (path.StartsWith(refundPrefix, StringComparison.Ordinal))
+            {
+                string id = path.Substring(refundPrefix.Length);
+                return id.Length <= 128 && System.Text.RegularExpressions.Regex.IsMatch(id, @"\Are_[a-zA-Z0-9]+\z");
+            }
             foreach (string prefix in StripeObjectPathPrefixes)
             {
                 if (path.StartsWith(prefix, StringComparison.Ordinal))
@@ -3064,19 +3070,39 @@ namespace PayswapBrokerPeerHelper
             }
         }
 
-        /** J-MVP-2（Fix B）—— Stripe 写面托管 POST：恰一枚 URL（服务端闭集：
-            https://api.stripe.com/v1/checkout/sessions —— Checkout Session create，
-            automatic 收款的主机托管页路径）；Bearer 从命名槽现读（明文绝不经桌面、
-            绝不出现在日志）；Idempotency-Key / Stripe-Account 形状校验后只进对应头；
-            form body 有界透传（≤ 8KB，非秘密材料：金额/币种/落地面/操作元数据）。
-            应答 {v:1,status,body}（body 转义）—— 4xx/5xx 以 status 透传（unknown ≠
-            failed 的映射在适配层）。任何越界 = network-free egress-forbidden。 */
+        // 仅开放测试账户的指定金额原路退款。表单严格匹配宿主的 URLSearchParams，
+        // 拒绝重复字段、全额默认、其他支付对象及改写目的地的参数。
+        private static bool StripeRefundPostAllowed(string key, string account, string idem, string body)
+        {
+            if (key == null || !(key.StartsWith("sk_test_", StringComparison.Ordinal) ||
+                key.StartsWith("rk_test_", StringComparison.Ordinal)) ||
+                !IsSafeStripeAccountHeader(account) || !IsSafeIdempotencyKeyHeader(idem) ||
+                string.IsNullOrEmpty(body) || body.Length > 8192) return false;
+            var expected = new HashSet<string>(StringComparer.Ordinal) {
+                "charge", "amount", "metadata%5Bpayswap_operation_id%5D", "metadata%5Bpayswap_leg_id%5D",
+                "metadata%5Bpayswap_authorization_id%5D", "metadata%5Bpayswap_intent_id%5D",
+                "metadata%5Bpayswap_idempotency_key%5D"
+            };
+            foreach (string pair in body.Split('&'))
+            {
+                string[] kv = pair.Split('=');
+                if (kv.Length != 2 || !expected.Remove(kv[0]) || kv[1].Length == 0) return false;
+                string value = kv[1];
+                if (kv[0] == "charge" && (value.Length > 128 ||
+                    !System.Text.RegularExpressions.Regex.IsMatch(value, @"\Ach_[a-zA-Z0-9]+\z"))) return false;
+                if (kv[0] == "amount" && !System.Text.RegularExpressions.Regex.IsMatch(value, @"\A[1-9][0-9]{0,7}\z")) return false;
+                if (kv[0] == "metadata%5Bpayswap_idempotency_key%5D" && value != Uri.EscapeDataString(idem)) return false;
+            }
+            return expected.Count == 0;
+        }
+
+        // 仅允许 Checkout Session 与以上受限退款。密钥只从服务端槽读取。
         private static void ServeCustodianStripePost(NamedPipeServerStream pipe, string opLine)
         {
             string path = ExtractJsonString(opLine, "\"path\":\"");
-            if (path == null || path != "/v1/checkout/sessions")
+            if (path != "/v1/checkout/sessions" && path != "/v1/refunds")
             {
-                Diag("custodian:stripe-post-egress-forbidden path=" + (path == null ? "null" : path));
+                Diag("custodian:stripe-post-egress-forbidden");
                 WritePipeLine(pipe, "{\"v\":1,\"status\":0,\"body\":\"egress-forbidden\"}");
                 return;
             }
@@ -3111,6 +3137,11 @@ namespace PayswapBrokerPeerHelper
             {
                 Diag("custodian:stripe-post-no-key");
                 WritePipeLine(pipe, "{\"v\":1,\"status\":0,\"body\":\"no-key\"}");
+                return;
+            }
+            if (path == "/v1/refunds" && !StripeRefundPostAllowed(key, account, idem, body))
+            {
+                WritePipeLine(pipe, "{\"v\":1,\"status\":0,\"body\":\"egress-forbidden\"}");
                 return;
             }
             try
@@ -3525,8 +3556,8 @@ namespace PayswapBrokerPeerHelper
                 }
                 else if (op == "stripe-post")
                 {
-                    // J-MVP-2（Fix B）：Stripe 写面托管 POST（服务端 URL 闭集恰一枚
-                    // /v1/checkout/sessions）。Idempotency-Key / Stripe-Account 形状
+                    // Stripe 写面托管 POST 只开放 Checkout 和受限测试退款。
+                    // Idempotency-Key / Stripe-Account 形状
                     // 校验在服务端强制 —— argv 只携带非秘密材料。
                     string path = RequireArgument(parsed, "--path");
                     string slot = RequireArgument(parsed, "--slot");

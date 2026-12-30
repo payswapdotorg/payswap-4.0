@@ -1,4 +1,5 @@
 import type { PayswapWindowChannel } from "./paymentWindows.js";
+import { pendingCapture } from "./refundTarget.js";
 import { recordedPayswapOutcomes } from "./recordedOutcome.js";
 import { bindReceiptToPlan } from "./merchantHistory.js";
 /**
@@ -457,7 +458,7 @@ export function createPayswapProviderWriteFace(deps: {
     const hostContext = assembled.hostContext;
     const transaction = assembled.transaction;
     // ---- (c2) P8.3：命名空间 provider —— 账户许可先于规划（法则住切片；许可不是授权）----
-    const notPermitted = await installedWriteRefusal(deps, request, payer.connectionId);
+    const notPermitted = await installedWriteRefusal(deps, request, payer.connectionId, grant.tuple.amount);
     if (notPermitted !== null) return refusal(notPermitted.code, notPermitted.message);
     // ---- (d) 规划（纯函数 —— 全部门在此复核）----
     const plan = planPayswapWrite({
@@ -610,15 +611,7 @@ export function createPayswapProviderWriteFace(deps: {
         );
       }
     }
-    // J-FIX-12（#192 裁决 3）+ J-FIX-14 + J-FIX-18（handoff 2026-12-16 §3）：scope
-    // 预留的释放法则 ——
-    // - 本次恢复重问（继承保护）：闭合 → 释放；未闭合 → 保持 held。
-    // - 首次尝试：闭合 → 释放；**未派发（durable 证据史无本键的 leg-submitted ——
-    //   规划入册旗在 saga 之前置位，决非派发证明；引擎的 pre-dispatch typed 拒绝
-    //   = 可证明零 provider 触达 → 必须释放自身预留，绝不滞留保护）** → 释放；
-    //   派发后未决 → 保持 held。
-    // 释放判据在 finally **现派** durable 证据史（派发与否由证据回答，绝不留给
-    // 调用局部的旗）+ 本轮权威结局（outcomeClosed）。
+    // 仅在未派发或对账已闭合时释放退款预留，未决派发一直占用。
     let outcomeClosed = false;
     let releaseBooking: (() => void) | undefined;
     try {
@@ -647,6 +640,11 @@ export function createPayswapProviderWriteFace(deps: {
       if (deps.windowChannel && !deps.windowChannel.owns(context, submission.idempotencyKey)) {
         return refusal("card_target_unresolved", "The original approval window is no longer active.");
       }
+      if (submission.operation === "collections.confirm" && !pendingCapture(durableState, {
+        providerId: submission.provider, providerAccountId: submission.providerAccountId,
+        connectionId: payer.connectionId, providerReference: submission.object?.providerObjectId ?? "",
+        amount: grant.tuple.amount, owner: grant.tuple.receiptOwner, principalId: submission.principalId,
+      })) return refusal("capture_target_unknown", "This pending order no longer matches the approved amount and currency.");
       const reservation = deps.collections?.reserve(submission);
       if (reservation && typeof reservation !== "function") return refusal(reservation.refusal.code, reservation.refusal.message);
       releaseBooking = reservation;

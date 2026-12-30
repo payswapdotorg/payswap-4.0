@@ -96,8 +96,8 @@ export interface PayswapCustodianBridge {
   /** v1.3 token+data 代理：token 交换 + 数据 GET 服务端完成（access_token 瞬态）。 */
   tokenGet(tokenUrl: string, userSlot: string, passSlot: string, dataUrl: string): Promise<{ status: number; body: string }>;
   /**
-   * J-MVP-2（Fix B）：Stripe 写面托管 POST —— 恰一枚 URL（服务端闭集：
-   * https://api.stripe.com/v1/checkout/sessions）；Bearer 从命名槽现读（明文
+   * Stripe 写面托管 POST —— 服务端仅放行 Checkout 与受限测试退款。
+   * Bearer 从命名槽现读（明文
    * 绝不经桌面）；Idempotency-Key / Stripe-Account 经服务端形状校验后只进对应头。
    * body = 非秘密 form 体（金额/币种/落地面 —— 有界透传，绝不携带凭据材料）。
    * 缺席（可选方法）= 该桥版本不提供 Stripe 写面（桌面写 transport 装配时诚实

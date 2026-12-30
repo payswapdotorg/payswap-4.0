@@ -1,80 +1,99 @@
-import type { PayswapDurableStateProduction } from "@zcode/services/node";
+import type { PayswapAccountRuntime, PayswapDurableStateProduction } from "@zcode/services/node";
+import { payswapToMinorUnits, type PayswapMoney, type PayswapProviderSubmission } from "@zcode/shared/payswap";
 import { recordedPayswapOutcomes } from "./recordedOutcome.js";
 
-/**
- * PaySwap P8 M3（2026-12-30 PO；法则住 shared CONTRACT "A refund names the payment
- * it returns"；PO 评审补充 2026-12-30：**"点名"永不能自证资格**）：退款目标解析半
- * —— 以商户对话点名的 provider reference，在宿主自己的 durable 事实里找到
- * **本连接、已对账结算**的原支付。三重资格，缺一即 null：
- * 1. 证据（leg-outcome/read-back）与派发记录同指该引用；
- * 2. 该键的计划属于**此连接**（connectedAccountId 相等 —— 别家账户的支付永远
- *    解析不出）；
- * 3. 该键的 recorded 对账结局是 **settled**（pending/unknown/failed 的支付不可退
- *    —— 资格由宿主的权威对账链回答，绝不由引用本身宣称）。
- * absence / 跨账户 / 未结算 = null —— face 答 typed `refund_target_unknown`，绝不
- * 出卡。纯读取：零凭据材料、零 provider 触达；绑定事实永不来自调用方。
- */
-export function createPayswapRefundTargetResolver(getDurableState: () => PayswapDurableStateProduction) {
-  return async ({
-    connectionId,
-    providerReference,
-  }: {
-    readonly connectionId: string;
-    readonly providerReference: string;
-  }): Promise<{ readonly canonicalKind: "charge" | "collection"; readonly providerObjectId: string } | null> => {
-    const durable = getDurableState();
-    const outcomes = recordedPayswapOutcomes(durable.evidence.records());
-    for (const record of durable.evidence.records()) {
-      if ((record.kind !== "leg-outcome" && record.kind !== "read-back") ||
-          record.providerRef !== providerReference) continue;
-      const key = record.idempotencyKey;
-      if (!key) continue;
-      const plan = durable.plannedOperations.lookup(key);
-      if (plan === null || plan.connectedAccountId !== connectionId) continue;
-      if (outcomes.get(key)?.status !== "settled") continue;
-      const ref = durable.plannedOperations.dispatch(key)?.providerRef;
-      return {
-        canonicalKind:
-          ref !== undefined && ref.providerObjectId === providerReference &&
-            (ref.canonicalKind === "charge" || ref.canonicalKind === "collection")
-            ? ref.canonicalKind
-            : "collection",
-        providerObjectId: providerReference,
-      };
+export interface PaymentTargetInput {
+  readonly connectionId: string;
+  readonly providerId: string;
+  readonly providerAccountId: string;
+  readonly providerReference: string;
+  readonly principalId: string;
+  readonly owner?: string | null;
+  readonly amount: PayswapMoney;
+}
+
+type State = PayswapDurableStateProduction;
+
+function sameAmount(a: PayswapMoney | null | undefined, b: PayswapMoney): boolean {
+  if (!a || a.currency !== b.currency) return false;
+  const left = payswapToMinorUnits(a);
+  const right = payswapToMinorUnits(b);
+  return left.ok && right.ok && left.value === right.value;
+}
+
+// 只信同一商户的原收款计划、派发引用及对应的对账裁决。退款的结算不能证明收款。
+function payment(state: State, input: PaymentTargetInput) {
+  const rows = state.evidence.records();
+  const outcomes = recordedPayswapOutcomes(rows);
+  const keys = new Set<string>();
+  for (const row of rows) {
+    if ((row.kind === "leg-outcome" || row.kind === "read-back") &&
+        row.providerRef === input.providerReference && row.idempotencyKey) {
+      keys.add(row.idempotencyKey);
     }
-    return null;
+  }
+  let original: { plan: PayswapProviderSubmission; kind: "charge" | "collection"; pending: boolean } | undefined;
+  let captured: PayswapMoney | undefined;
+  for (const key of keys) {
+    const plan = state.plannedOperations.lookup(key);
+    if (!plan || plan.connectedAccountId !== input.connectionId || plan.provider !== input.providerId ||
+        plan.providerAccountId !== input.providerAccountId || plan.principalId !== input.principalId ||
+        (plan.receiptOwner && plan.receiptOwner !== input.owner) || plan.environment !== "sandbox") continue;
+    const ref = state.plannedOperations.dispatch(key)?.providerRef;
+    const outcome = outcomes.get(key);
+    const observed = outcome?.observation;
+    if ((observed?.providerRef && observed.providerRef !== input.providerReference) ||
+        !ref || ref.providerObjectId !== input.providerReference ||
+        !outcome || outcome.observation?.legId !== plan.legId) return null;
+    if (plan.operation === "collections.create") {
+      if (original || !plan.amount || plan.amount.currency !== input.amount.currency ||
+          (ref.canonicalKind !== "charge" && ref.canonicalKind !== "collection")) return null;
+      const pending = outcome.status === "pending_at_provider";
+      if (!pending && (outcome.status !== "settled" ||
+          !sameAmount(outcome.observation.settledAmount, plan.amount))) return null;
+      original = { plan, kind: ref.canonicalKind, pending };
+    } else if (plan.operation === "collections.confirm" && outcome.status !== "failed_not_settled") {
+      if (captured || outcome.status !== "settled" || !outcome.observation.settledAmount ||
+          ref.canonicalKind !== "collection" || plan.object?.canonicalKind !== "collection" ||
+          plan.object.providerObjectId !== input.providerReference) return null;
+      captured = outcome.observation.settledAmount;
+    } else if (plan.operation !== "collections.confirm") return null;
+  }
+  if (!original || (captured && !sameAmount(original.plan.amount, captured))) return null;
+  return { ...original, pending: original.pending && !captured };
+}
+
+export function createPayswapRefundTargetResolver(
+  getState: () => State,
+  capacity?: PayswapAccountRuntime["stripeRefundCapacity"],
+) {
+  return async (input: PaymentTargetInput) => {
+    const receipt = payment(getState(), input);
+    if (!receipt || receipt.pending) return null;
+    const providerObjectId = input.providerReference;
+    if (receipt.plan.provider === "stripe" && receipt.kind === "collection") {
+      // 收据指向 Checkout Session。只允许当前账户读回的真实 Charge 进入授权。
+      try {
+        const verified = await capacity?.({ plan: receipt.plan, session: providerObjectId });
+        if (!verified || verified.pending) return null;
+        const request = payswapToMinorUnits(input.amount);
+        const available = payswapToMinorUnits({ ...input.amount, value: verified.refundable });
+        if (!request.ok || !available.ok || BigInt(request.value) > BigInt(available.value)) return null;
+        return { canonicalKind: "charge" as const, providerObjectId: verified.charge };
+      } catch {
+        return null;
+      }
+    }
+    return { canonicalKind: receipt.kind, providerObjectId };
   };
 }
 
-/**
- * PaySwap P8.4: resolve a pending collection on this connection for separate capture
- * (`collections.confirm`). A capture may only target an unsettled `collections.create`
- * dispatched on this connection — never an unknown, cross-account, failed, or already-settled order.
- */
-export function createPayswapCaptureTargetResolver(getDurableState: () => PayswapDurableStateProduction) {
-  return async ({
-    connectionId,
-    providerReference,
-  }: {
-    readonly connectionId: string;
-    readonly providerReference: string;
-  }): Promise<{ readonly canonicalKind: "collection"; readonly providerObjectId: string } | null> => {
-    const durable = getDurableState();
-    const outcomes = recordedPayswapOutcomes(durable.evidence.records());
-    let pendingMatch = false;
-    for (const record of durable.evidence.records()) {
-      if ((record.kind !== "leg-outcome" && record.kind !== "read-back") ||
-          record.providerRef !== providerReference) continue;
-      const key = record.idempotencyKey;
-      if (!key) continue;
-      const plan = durable.plannedOperations.lookup(key);
-      if (plan === null || plan.connectedAccountId !== connectionId) continue;
-      const status = outcomes.get(key)?.status;
-      if (status === "settled") return null;
-      if (plan.operation === "collections.create" && (status === "pending_at_provider")) {
-        pendingMatch = true;
-      }
-    }
-    return pendingMatch ? { canonicalKind: "collection", providerObjectId: providerReference } : null;
-  };
+export function pendingCapture(state: State, input: PaymentTargetInput) {
+  const receipt = payment(state, input);
+  if (!receipt?.pending || receipt.kind !== "collection" || !sameAmount(receipt.plan.amount, input.amount)) return null;
+  return { canonicalKind: "collection" as const, providerObjectId: input.providerReference };
+}
+
+export function createPayswapCaptureTargetResolver(getState: () => State) {
+  return async (input: PaymentTargetInput) => pendingCapture(getState(), input);
 }

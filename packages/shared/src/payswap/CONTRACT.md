@@ -193,6 +193,19 @@ provider's own books bound what remains. The card shows the original payment
 in the merchant's terms (`presentation.original`) beside the projection's law
 above.
 
+A capture must match the pending order's full amount and currency both before
+the card and at dispatch. Its object-only provider request inherits those terms
+from the order. The original collection plan, dispatch and reconciliation must
+agree on the same provider, connected account and provider account. If a receipt
+has a merchant owner, only that owner can use it. A settled refund is never an
+original payment. A separately captured order remains eligible for a refund
+when its capture reconciles to the original order and amount.
+
+For a Stripe sandbox Checkout Session receipt, the card shows the Session
+reference the merchant named. The host verifies the paid Session, its original
+plan metadata, the PaymentIntent, the captured Charge and the refund history.
+Only the verified Charge ID becomes the refund target in the signed tuple.
+
 **Checked again where it matters.** The plan is checked at the store and at
 dispatch, in services; the laws are in that module's contract. This section
 decides the field and its one source. How an installed release becomes the

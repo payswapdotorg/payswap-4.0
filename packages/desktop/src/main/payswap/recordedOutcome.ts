@@ -10,6 +10,7 @@ export interface PayswapOutcomeEvent {
   readonly contradiction?: boolean;
   readonly verdict?: string;
   readonly outcome?: string;
+  readonly providerRef?: string;
   readonly settledAt?: string;
   readonly settledAmount?: { readonly value: string; readonly currency: string };
 }

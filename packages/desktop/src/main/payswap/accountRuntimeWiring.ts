@@ -705,7 +705,7 @@ export function createPayswapDesktopAccountRuntime(
                           "payswap request authorization: the resolved principal does not own the desktop workspace",
                         );
                       }
-                      const { installedAdapterWrites } = await ensureRuntime();
+                      const { installedAdapterWrites, stripeRefundCapacity } = await ensureRuntime();
                       return createPayswapRequestAuthorizationFace({
                         intentRuntime: intentRuntime!,
                         issueProposal: options.requestAuthorizationIssuer!.issueProposal,
@@ -719,7 +719,7 @@ export function createPayswapDesktopAccountRuntime(
                         ...(installedAdapterWrites === null ? {} : { installedWrites: installedAdapterWrites }),
                         // P8 M3/M4: capture and refund targets are bound from the host ledger.
                         resolveCaptureTarget: createPayswapCaptureTargetResolver(getDurableState),
-                        resolveRefundTarget: createPayswapRefundTargetResolver(getDurableState),
+                        resolveRefundTarget: createPayswapRefundTargetResolver(getDurableState, stripeRefundCapacity),
                         // The card's names: the account's own, the provider's made readable,
                         // and how the release reaches its provider.
                         present: async (input) =>
