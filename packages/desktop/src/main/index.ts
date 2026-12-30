@@ -2263,6 +2263,24 @@ app.whenReady().then(async () => {
   const payswapApprovalRegistration = installDesktopPayswapApproval({
     getMainWindowFrameUrl: () => payswapEntry.href,
     financialMode: payswapFinancialMode,
+    // Approval continues the request (desktop CONTRACT): the host itself continues an
+    // approved card in the task that asked, so the merchant never reports the approval.
+    onDecided: (proposalId, decision) => {
+      const approvals = payswapConnectionsInstallation?.runtime.approvals;
+      if (!approvals) return;
+      if (decision === "deny") {
+        approvals.denied(proposalId);
+        return;
+      }
+      approvals.continueApproved(proposalId).catch((error: unknown) => {
+        logger.error(`[payswap] the approved request could not be continued (${proposalId}): ${String(error)}`);
+        payswapApprovalRegistration.settle({
+          proposalId,
+          outcome: "failed",
+          message: "The approved request could not be continued. Ask for its status in the task that requested it.",
+        });
+      });
+    },
   });
   // PaySwap P2.2 账户连接通道（ADR-P2-2 Decision 4）：受监督账户运行时（slice 6）
   // + 连接 IPC（slice 7）的入口装配。注册无 boot 副作用（不触键 store、不装配
@@ -2574,6 +2592,8 @@ app.whenReady().then(async () => {
     // host 的 issueProposal（D12.6 生产发卡路径）；绑定派生住装配（intentRuntime 同
     // 源 —— host 在呈卡前派生全部事实，调用方永不自供）。
     requestAuthorizationIssuer: payswapApprovalRegistration.host,
+    // What became of a decided card is shown where the card was (approval continuation).
+    cardSettled: (settlement) => payswapApprovalRegistration.settle(settlement),
     // J-MVP-8（Fix B）：protected-data opt-in 的 live 读 —— 同一 S2 旗（用户在
     // Settings 里显式开启金融工作区 = protected-data opt-in 的权威事实）。首次
     // 控制面受读时落账 "opted-in"（wiring 内 fail-closed：旗缺席/未开 = 不记录）。

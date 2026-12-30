@@ -216,3 +216,18 @@ export function readPayswapInstalledApprovalBinding(
     ...(current.consentBarrier === 0 ? {} : { consentBarrier: current.consentBarrier }),
   };
 }
+
+/**
+ * How the running release reaches its provider, for the card's environment line: a simulated
+ * adapter — one the host's catalogue marks as reaching no network — is "simulated"; any other
+ * installed release is a test provider. Null when the release is not running.
+ */
+export function readPayswapInstalledReleaseEnvironment(
+  path: Pick<PayswapInstalledWritePath, "installedReleases" | "catalogue">,
+  providerId: string,
+): "simulated" | "test" | null {
+  const current = path.installedReleases.resolve(providerId);
+  if (current.kind !== "active") return null;
+  const entry = path.catalogue.find((candidate) => candidate.bindingDigest === current.release.bindingDigest);
+  return entry?.simulated ? "simulated" : "test";
+}

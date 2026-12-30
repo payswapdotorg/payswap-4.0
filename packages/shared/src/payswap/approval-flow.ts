@@ -47,6 +47,7 @@ import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import {
   buildPayswapAuthorizationCardPayload,
   type PayswapAuthorizationCardPayload,
+  type PayswapCardPresentation,
 } from "./approval-card.js";
 import {
   classifyPayswapApprovalEventInput,
@@ -83,12 +84,21 @@ export interface PayswapProposalRecord {
   /** 签发 bearer（desktop 卡实例或 server operator session）。 */
   targetKind: "card_instance" | "operator_session";
   targetWebContentsId?: number;
+  /** operator_session 的会话；卡实例上 = 签发它的任务会话（批准后由 host 续接时所需）。 */
   targetSessionId?: string;
+  /** The card in the merchant's own terms, composed by the host when the card is issued. */
+  presentation?: PayswapCardPresentation;
 }
 
 /** 发卡对象（desktop：卡实例 = §1.6.2 item 1 的 webContents；server：operator session）。 */
 export type PayswapApprovalBearer =
-  | { kind: "card_instance"; webContentsId: number; principal: string }
+  | {
+      kind: "card_instance";
+      webContentsId: number;
+      principal: string;
+      /** The task that asked for the card; the host continues the approved request in it. */
+      sessionId?: string;
+    }
   | { kind: "operator_session"; sessionId: string; principal: string };
 
 export type PayswapProposalIssueVerdict =
@@ -190,6 +200,8 @@ export interface PayswapApprovalFlow {
     tuple: PayswapAuthorizationTuple;
     workspaceId: string;
     target: PayswapApprovalBearer;
+    /** The card in the merchant's own terms; display only, kept beside the tuple on the record. */
+    presentation?: PayswapCardPresentation;
   }): PayswapProposalIssueVerdict;
   resolveApproval(input: {
     event: unknown;
@@ -230,7 +242,7 @@ export function createPayswapApprovalFlow(options: PayswapApprovalFlowOptions): 
   }
 
   return {
-    issueProposal({ tuple, workspaceId, target }) {
+    issueProposal({ tuple, workspaceId, target, presentation }) {
       // 0. 金融模式门（最外层 —— T3 卡臂）：非 S2 → 无卡可 pending（零副作用：
       // 不评估 tuple、不签 challenge、不写 ledger）。
       if (!readFinancialMode().active) {
@@ -262,14 +274,16 @@ export function createPayswapApprovalFlow(options: PayswapApprovalFlowOptions): 
         targetKind: target.kind,
         ...(target.kind === "card_instance"
           ? { targetWebContentsId: target.webContentsId }
-          : { targetSessionId: target.sessionId }),
+          : {}),
+        ...(target.sessionId ? { targetSessionId: target.sessionId } : {}),
+        ...(presentation ? { presentation: { ...presentation } } : {}),
       };
       proposals.set(proposalId, record);
       return {
         status: "issued",
         proposal: record,
         cardPayload: buildPayswapAuthorizationCardPayload({
-          proposal: { proposalId, tuple },
+          proposal: { proposalId, tuple, ...(presentation ? { presentation } : {}) },
           challenge,
         }),
       };

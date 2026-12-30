@@ -64,6 +64,8 @@ export function PayswapAdapterAccountForm({
     entry.operations.map((op) => op.operation).filter((name) => account?.adapterOperations?.includes(name)),
   );
   const [busy, setBusy] = useState(false);
+  // The account's name in the merchant's own words — what every authorization card shows.
+  const [name, setName] = useState(() => account?.displayName ?? "");
 
   function toggle(operation: string, checked: boolean) {
     setEnabled((previous) =>
@@ -79,14 +81,16 @@ export function PayswapAdapterAccountForm({
     if (!request || busy) return;
     setBusy(true);
     try {
+      const displayName = name.trim();
       const selection = {
         enabledOperations: [...request.enabledOperations],
         ...(request.expectedSequence !== undefined ? { expectedSequence: request.expectedSequence } : {}),
+        ...(displayName ? { displayName } : {}),
       };
       const response = await rpc(
         account
           ? { op: "consent", connectionId: account.connectionId, ...selection }
-          : { ...request, enabledOperations: [...request.enabledOperations] },
+          : { ...request, ...selection },
       );
       const result = response.ok ? response.result : null;
       const connected =
@@ -113,6 +117,20 @@ export function PayswapAdapterAccountForm({
         {account ? t("permissions") + " · " + account.displayName : t("accountHeading")} · {entry.providerId} · {entry.version}
       </h4>
       <p className="text-ui-sm text-foreground-subtle">{t(account ? "permissionsHint" : "accountHint")}</p>
+      <label className="block space-y-1">
+        <span className="font-medium">{t("accountName")}</span>
+        <input
+          type="text"
+          data-testid="adapter-account-name"
+          value={name}
+          maxLength={120}
+          disabled={busy}
+          placeholder={t("accountNamePlaceholder")}
+          onChange={(event) => setName(event.target.value)}
+          className="w-full rounded-md border border-border bg-background px-3 py-1.5 text-ui-base text-foreground"
+        />
+        <span className="block text-ui-sm text-foreground-subtle">{t("accountNameHint")}</span>
+      </label>
       <ul className="space-y-3">
         {entry.operations.map((operation) => (
           <li key={operation.operation} className="space-y-1" data-testid="adapter-account-operation-row">

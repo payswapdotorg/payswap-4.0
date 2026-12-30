@@ -18,7 +18,8 @@
         "PAYSWAP_FINANCIAL_WORKSPACE": "${user_config.financialWorkspace}"
       },
       "isolation": "workspace",
-      "alwaysLoad": true
+      "alwaysLoad": true,
+      "timeoutMs": 150000
     }
   },
   "ui": {

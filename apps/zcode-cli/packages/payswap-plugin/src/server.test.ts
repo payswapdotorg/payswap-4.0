@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, readdirSync, statSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -184,6 +184,36 @@ describe("tool registration (S1 upstream default shape)", () => {
     expect(status).toMatch(/no visible receipt/);
     expect(status).toMatch(/history='outstanding'/);
     expect(status).toMatch(/merchantReference first, even in a fresh task/);
+  });
+
+  // 2026-12-29，装好的应用：十二次回答里七次让商户去 "Copy payment link"，而模拟的 adapter 没有这个
+  // 动作；批准卡之后模型还要商户回来说 "I approved the card"。
+  it("the descriptions offer no link the answer does not carry, and never ask the merchant to report an approval", async () => {
+    const { client, server } = await connectClient({ [FINANCIAL_WORKSPACE_ENV]: "false" });
+    closer = async () => {
+      await client.close();
+      await server.close();
+    };
+    const tools = (await client.listTools()).tools;
+    for (const tool of tools) expect(tool.description ?? "").not.toMatch(/Copy payment link/i);
+    const authorization = tools.find((entry) => entry.name === "payswap_request_authorization")?.description ?? "";
+    const submit = tools.find((entry) => entry.name === "payswap_submit_provider_write")?.description ?? "";
+    // Approval continues the request; the model reports it by waiting, never by asking.
+    expect(authorization).toMatch(/the host continues the approved request by itself/);
+    expect(authorization).toMatch(/never ask the merchant to report the approval/);
+    expect(submit).toMatch(/waits for the merchant's decision/);
+    expect(submit).toMatch(/never ask the merchant to report the approval/);
+    // A payment is described as the host's answer describes it: simulated is said, actions are not invented.
+    for (const description of [authorization, submit]) {
+      expect(description).toMatch(/a simulated provider moves no real money/);
+      expect(description).toMatch(/never offer a link or a button the answer does not carry/);
+    }
+    // The host's wait for a card's decision is bounded at 120 s; the agent's MCP client would
+    // cut the call at its 30 s default unless the server entry carries a longer timeout.
+    const manifest = JSON.parse(readFileSync(join(PLUGIN_ROOT, ".zcode-plugin", "plugin.json"), "utf8")) as {
+      mcpServers: { gateway: { timeoutMs?: number } };
+    };
+    expect(manifest.mcpServers.gateway.timeoutMs).toBeGreaterThanOrEqual(150_000);
   });
 });
 

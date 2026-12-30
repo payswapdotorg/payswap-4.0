@@ -76,6 +76,51 @@ or consumed and the write count never moves: a plan approved under the earlier
 release still cannot run. A lost reply is the exception — its reference is
 recovered only by the release and installation that sent the write.
 
+**Approval continues the request** (decided 29 December 2026, product owner; the
+card's names are decided in the shared contract, under "The card names what is
+approved"). When the merchant approves a card, the host itself continues the
+approved proposal through the write face — the same face `submit_provider_write`
+calls, built under the runtime that runs now, in the task that asked for the
+card, which the proposal record now carries as `targetSessionId`. The merchant
+never reports the approval, and the agent is never waited on. One execution per
+approved proposal: `createApprovedProposalContinuation` holds one promise per
+proposal, and the host's continuation and any agent call for that proposal —
+arriving while the card is undecided, while the request is in flight, or after
+it finished — return that one outcome; the evidence log underneath stays the
+authority across restarts. An agent's call for an undecided card waits for the
+decision, bounded, and a card still undecided at the end of the wait is left to
+the face's own `approval_required`, which says the host will continue by itself.
+The scope is the task that asked: the intent was compiled there and only there
+does the face find it. A proposal whose record carries no task — issued before
+this law — is continued only by the agent's call, under the caller's scope. What
+became of the card is pushed where the card was as typed data
+(`payswap-card-settled`): the outcome class, one sentence the host composes from
+the face's answer, and the provider's reference when one is known — never a
+grant, a link or an execution handle. A decline is announced the same way and
+sends nothing. The decision reaches the continuation before the card is
+dismissed (`cardPush`), so an outcome that lands first still has its place.
+
+**A plugin is available from the next task** (decided 29 December 2026, product
+owner). The enabled set and its configuration are read once per agent process,
+so a plugin enabled while tasks are open was invisible to them until the
+application was reopened. After every plugin change a task can see — enabled or
+disabled, installed, uninstalled, updated, configured or reset — the agent
+service retires the idle agent processes (`ZCodeAgentProcessManager.disposeIdle`),
+and the next request in each workspace starts a process under the configuration
+that runs now. Idle means alive, no request in flight and storage start-up
+settled (`zCodeAgentProcessIsIdle`); a process mid-task is left alone and keeps
+its configuration until it is idle. A dry run changes nothing and retires
+nothing. A process that starts while the change is being recorded starts under
+the configuration it read; the next idle retirement covers it.
+
+**Simulated is said** (decided 29 December 2026, product owner). A simulated
+adapter's outcome is described as simulated by the host, not by the model: the
+write face's final status sentence begins "Simulated — no real money moved."
+for a plan whose provider's running release the catalogue marks simulated
+(`readPayswapInstalledReleaseEnvironment`), and the card's outcome line says the
+same. A model's tool descriptions may only describe a payment as the host's
+answer does and may offer no link or button the answer does not carry.
+
 Payment approvals use the originating window’s reader port. Main validates the current frame, principal, workspace, session and consent before issuing a card or dispatching an approved request. Customer-action notifications carry no checkout data. The renderer requests an owner-filtered snapshot and submits an action ID for open/copy. Main resolves the URL from durable state and validates it again. Open/copy additionally recheck the Session expiry inside main at click time (the renderer's disabled button is never the authority); an expired Session answers typed `customer_action_expired`. An explicit check request resolves the action ID through the same owner-filtered snapshot and runs the existing reconciliation scoped to that operation's idempotency key; concurrent checks converge on one in-flight read-back with zero provider writes. Full navigation cancels the old approvals and clears the session. A retained host can accept fresh requests when the trusted renderer syncs again. Window destruction detaches the channel. See [customer journey acceptance](../../../../../docs/payswap/p8/windows-payment-journeys.md#preview-2-regression-contract).
 
 PaySwap 桌面 main 进程 payswap 装配（ADR-12 D12.7 批准通道「the real IPC mapping,

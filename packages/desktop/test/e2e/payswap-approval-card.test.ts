@@ -289,7 +289,8 @@ describe("P1.8 D12.7：PaySwap 桌面批准通道真实窗口臂", () => {
     expect(await $('[data-testid="payswap-checkout-expiry"]').getAttribute("datetime"))
       .toBe(new Date(issueInput.tuple.expiresAt).toISOString());
 
-    // 缩短真实窗口，确认按钮能滚动到可点击区域并为输入框留出空间。
+    // 缩短真实窗口：卡在会话流内（输入框之上，ui CONTRACT "The card sits in the conversation
+    // flow"），不遮住对话也无需滚动即可点到按钮。
     const bounds = await browser.electron.execute((electron, id: number) => {
       const win = electron.BrowserWindow.fromWebContents(electron.webContents.fromId(id)!)!;
       const original = { size: win.getContentSize(), min: win.getMinimumSize() };
@@ -301,14 +302,13 @@ describe("P1.8 D12.7：PaySwap 桌面批准通道真实窗口臂", () => {
       await browser.waitUntil(async () => browser.execute(() => window.innerHeight <= 420), { timeout: 8_000 });
       for (const target of [TID_CARD_DENY, TID_CARD_APPROVE]) {
         const reachable = await browser.execute((id: string) => {
-          const panel = document.querySelector<HTMLElement>('[data-testid="payswap-payment-cards"]')!;
           const button = document.querySelector<HTMLElement>(`[data-testid="${id}"]`)!;
-          panel.scrollTop = panel.scrollHeight;
-          const box = panel.getBoundingClientRect();
           const rect = button.getBoundingClientRect();
           const hit = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
-          return panel.scrollTop > 0 && rect.top >= box.top && rect.bottom <= box.bottom + 1 &&
-            box.bottom <= window.innerHeight - 120 && button.contains(hit);
+          // In flow: inside the viewport, not covered, and no overlay panel involved.
+          const overlay = document.querySelector('[data-testid="payswap-payment-cards"]');
+          return rect.top >= 0 && rect.bottom <= window.innerHeight && button.contains(hit) &&
+            overlay !== null && !overlay.contains(button);
         }, target);
         expect(reachable).toBe(true);
       }

@@ -7,6 +7,7 @@
 import type {
   PayswapApprovalVerdict,
   PayswapFinalStatus,
+  PayswapFinalStatusView,
   PayswapResolvedBeneficiary,
   PayswapResolvedTransaction,
   PayswapWriteHostContext,
@@ -116,13 +117,30 @@ function resultKindOf(
  * （derivePayswapFinalStatus 的判定次序原样：contradiction > settled > pending >
  * indeterminate > 提交侧）。
  */
-export function deriveExecutedFinalStatus(input: {
+interface ExecutedFinalStatusInput {
   readonly legs: readonly PayswapExecutedLegRecord[];
   readonly reconciledLegs: ReadonlyArray<{ readonly verdict: string; readonly contradiction: boolean }>;
   readonly readBackEvents: ReadonlyArray<{ readonly outcome: string; readonly settledAmount?: { readonly value: string; readonly currency: string }; readonly settledAt?: string; readonly providerRef?: string }>;
   readonly submission: { readonly operation: string; readonly object: { readonly canonicalKind: string } | null };
   readonly nowIso: string;
-}) {
+  /** The plan's provider is a simulated adapter: its confirmation moves no real money. */
+  readonly simulated?: boolean;
+}
+
+/**
+ * A simulated adapter's outcome says so (ui CONTRACT, "Simulated is said"): the status is
+ * the provider's answer, the money is not real — never "funds moved" without that word.
+ */
+export function deriveExecutedFinalStatus(input: ExecutedFinalStatusInput): PayswapFinalStatusView {
+  const view = deriveExecutedFinalStatusBase(input);
+  if (!input.simulated) return view;
+  return {
+    ...view,
+    userMessage: `Simulated — no real money moved. ${view.userMessage.replace(/confirms the funds moved\./, "confirms the payment.")}`,
+  };
+}
+
+function deriveExecutedFinalStatusBase(input: ExecutedFinalStatusInput) {
   const submittedOutcome = (leg: PayswapExecutedLegRecord): PayswapProviderSubmitOutcome => ({
     kind: "submitted",
     providerRef: {

@@ -34,7 +34,7 @@ import {
 } from "@zcode/shared/payswap";
 import { createPayswapAdapterInstaller, getAppConfigDir } from "@zcode/services/node";
 import { installAdapterIpc } from "./adapterInstallIpc.js";
-import type { PayswapAdapterDestination, PayswapReleaseTrustAnchor } from "@zcode/shared/payswap";
+import type { PayswapAdapterDestination, PayswapCardSettlement, PayswapReleaseTrustAnchor } from "@zcode/shared/payswap";
 import { shouldEnableE2ETestBridge } from "@zcode/shared";
 import {
   installPayswapDesktopApprovalIpc,
@@ -102,7 +102,18 @@ export interface InstallDesktopPayswapApprovalOptions {
   financialMode?: () => { active: boolean };
   /** E2E 观察桥开关（缺省 = shouldEnableE2ETestBridge(process.env)）。 */
   e2eBridgeEnabled?: boolean;
+  /**
+   * The merchant's decision on a card, as the host recorded it (desktop CONTRACT, "Approval
+   * continues the request"): approval continues the request where it was asked, a decline
+   * sends nothing. Absent = the card only disappears.
+   */
+  onDecided?: (proposalId: string, decision: "approve" | "deny") => void;
 }
+
+/** The registration, plus the one way a decided card's outcome reaches the card surface. */
+export type DesktopPayswapApprovalInstallation = PayswapDesktopApprovalIpcRegistration & {
+  settle(settlement: PayswapCardSettlement): void;
+};
 
 /**
  * desktop main 入口的单一装配调用：注册批准 IPC 通道 + 卡面推送 + （测试模式）
@@ -110,7 +121,7 @@ export interface InstallDesktopPayswapApprovalOptions {
  */
 export function installDesktopPayswapApproval(
   options: InstallDesktopPayswapApprovalOptions,
-): PayswapDesktopApprovalIpcRegistration {
+): DesktopPayswapApprovalInstallation {
   const financialMode = options.financialMode ?? createDesktopPayswapFinancialModeReader();
   const baseHost = createPayswapDesktopApprovalHost({
     getMainWindowFrameUrl: options.getMainWindowFrameUrl,
@@ -130,6 +141,7 @@ export function installDesktopPayswapApproval(
         }
       }
     },
+    ...(options.onDecided ? { decided: options.onDecided } : {}),
   });
   const registration = installPayswapDesktopApprovalIpc({
     ipcMain,
@@ -144,7 +156,7 @@ export function installDesktopPayswapApproval(
       channel: PAYSWAP_DESKTOP_APPROVAL_IPC_CHANNEL,
     };
   }
-  return registration;
+  return { ...registration, settle: (settlement) => host.settle(settlement) };
 }
 
 // ---------------------------------------------------------------------------
@@ -214,6 +226,8 @@ export interface InstallDesktopPayswapConnectionsOptions {
    * 缺席 = 桥的 `requestAuthorization` face 不接线 —— 诚实 reader_error）。
    */
   requestAuthorizationIssuer?: Pick<PayswapDesktopApprovalHost, "issueProposal">;
+  /** What became of a decided card, shown where the card was (forwarded to the runtime). */
+  cardSettled?: (settlement: PayswapCardSettlement) => void;
   /**
    * J-FIX-20（handoff 2026-12-17 §2）：受信卡目标解析 —— 发卡半的 webContentsId 权威
    * 源（桌面启动按 workspace/session 解析受信窗口；null = 不可解析 → 不发卡）。
@@ -313,6 +327,7 @@ export function installDesktopPayswapConnections(
     ...(options.requestAuthorizationIssuer !== undefined
       ? { requestAuthorizationIssuer: options.requestAuthorizationIssuer }
       : {}),
+    ...(options.cardSettled !== undefined ? { cardSettled: options.cardSettled } : {}),
     // J-FIX-20（handoff 2026-12-17 §2）：受信卡目标解析同名转发（缺席 = 发卡半
     // fail-closed —— typed card_target_unresolved，不发卡）。
     ...(options.resolveCardTarget !== undefined

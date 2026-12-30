@@ -8,59 +8,50 @@
  *   host 计算的类型化数据（`payswapAuthorizationCardPayloadSchema`），renderer 按数据
  *   渲染，**不使用**任何插件/工具自报 display 位；每个展示值都来自 host 的 proposal
  *   记录（§1.6.0 的「有意 delta」）。
- * - **challenge 骑卡**：一次性 challenge 只存在于 host↔本组件层（§1.6.2 item 1）；
- *   点击 approve/deny 时随结构化事件回传 —— 组件不解释、不缓存到其它面。
- * - **卡面消除的权威在 main**：dismissed 推送（T7 item 3 / N18 / 决议后）是撤卡的
- *   单一来源；本地 approved/denied 返回值只做冗余移除（幂等 —— pending 的权威在
- *   host，渲染层永不自行下卡/上卡）。
+ * - **The card names what is approved**（shared CONTRACT）：有 presentation 时，卡以商户
+ *   自己的话列出 —— 请求金额、支付渠道、账户名、预订号、用途、最高费用、环境 ——
+ *   永不显示内部标识（收款方 principal / 账户 id）。presentation 缺席（本法则之前签发
+ *   的卡）时只显示投影行。
+ * - **The card sits in the conversation flow**（ui CONTRACT）：卡在会话流内（输入框之上）
+ *   排版，永不遮住对话；状态住应用级 store（`payswapCardStore`），组件重挂不丢卡。
+ * - **Approval continues the request**（desktop CONTRACT）：批准后 host 自行续接；结果以
+ *   `payswap-card-settled` 推回原位，这里显示为一行结局，可关闭。
+ * - **challenge 骑卡**：一次性 challenge 只存在于 host↔本组件层；点击 approve/deny 时
+ *   随结构化事件回传 —— 组件不解释、不缓存到其它面。
+ * - **卡面消除的权威在 main**：dismissed 推送是撤卡的单一来源；本地 approved/denied
+ *   返回值只做冗余移除（幂等）。
  * - **malformed 推送 fail-closed**：schema 校验失败的 payload 直接丢弃（不渲染）。
  * - 仅桌面平台有桥（platform.onPayswapCard）；无桥/无平台 → 不渲染（web 无卡面）。
  */
 
-import { useCallback, useEffect, useRef, useState } from "react";
-// 浏览器安全路径：卡 payload schema 只依赖 zod —— 从精确子路径导入，绝不经
+import { useCallback, useEffect, useRef } from "react";
+// 浏览器安全路径：卡 payload / 结局 schema 只依赖 zod —— 从精确子路径导入，绝不经
 // "@zcode/shared/payswap" 桶入口（桶内 broker/identity 模块有模块级 Buffer/node
 // 用法，会拖死浏览器 renderer 的 chunk 求值）。
-import {
-  payswapAuthorizationCardPayloadSchema,
-  type PayswapAuthorizationCardPayload,
+import type {
+  PayswapAuthorizationCardPayload,
+  PayswapCardSettlement,
 } from "@zcode/shared/payswap-approval-card";
-import type { PayswapDesktopCardEvent } from "@zcode/shared/payswap";
 import { Button } from "@/components/ui/button.js";
 import { useOptionalPlatform } from "@/hooks/usePlatform.js";
 import { useZCodeIntl } from "@/i18n/IntlProvider.js";
+import { payswapCardStore, usePayswapCards } from "@/payswap/payswapCardStore.js";
+import { payswapCardHeadline, payswapCardRows } from "@/payswap/authorizationCardPresentation.js";
 
-interface PendingCard {
-  payload: PayswapAuthorizationCardPayload;
-}
-
-export function PayswapAuthorizationCardHost(): React.ReactNode {
+/** Mounted once per window: feeds main's card events into the store. Renders nothing. */
+export function PayswapCardFeed(): null {
   const platform = useOptionalPlatform();
-  const [cards, setCards] = useState<Map<string, PendingCard>>(() => new Map());
-
   useEffect(() => {
     if (!platform?.onPayswapCard) return;
-    return platform.onPayswapCard((event: PayswapDesktopCardEvent) => {
-      if (!event || typeof event !== "object") return;
-      if (event.kind === "payswap-card-issued") {
-        const parsed = payswapAuthorizationCardPayloadSchema.safeParse(event.payload);
-        if (!parsed.success) return; // fail-closed：malformed 推送不渲染。
-        setCards((prev) => {
-          const next = new Map(prev);
-          next.set(parsed.data.proposalId, { payload: parsed.data });
-          return next;
-        });
-      } else if (event.kind === "payswap-card-dismissed") {
-        setCards((prev) => {
-          if (!prev.has(event.proposalId)) return prev;
-          const next = new Map(prev);
-          next.delete(event.proposalId);
-          return next;
-        });
-      }
-    });
+    return platform.onPayswapCard(payswapCardStore.apply);
   }, [platform]);
+  return null;
+}
 
+/** The cards and their outcomes, laid out in flow wherever the host mounts them. */
+export function PayswapAuthorizationCards(): React.ReactNode {
+  const { cards, settlements } = usePayswapCards();
+  const platform = useOptionalPlatform();
   const resolve = useCallback(
     async (payload: PayswapAuthorizationCardPayload, decision: "approve" | "deny") => {
       try {
@@ -77,12 +68,7 @@ export function PayswapAuthorizationCardHost(): React.ReactNode {
           "status" in verdict &&
           (verdict.status === "approved" || verdict.status === "denied")
         ) {
-          setCards((prev) => {
-            if (!prev.has(payload.proposalId)) return prev;
-            const next = new Map(prev);
-            next.delete(payload.proposalId);
-            return next;
-          });
+          payswapCardStore.apply({ kind: "payswap-card-dismissed", proposalId: payload.proposalId });
         }
       } catch {
         // IPC 失败不撤卡 —— pending 的权威在 main；推送会同步真实状态。
@@ -90,16 +76,21 @@ export function PayswapAuthorizationCardHost(): React.ReactNode {
     },
     [platform],
   );
-
-  if (cards.size === 0) return null;
+  if (cards.size === 0 && settlements.size === 0) return null;
   return (
-    <div className="flex shrink-0 flex-col gap-2">
-      {[...cards.values()].map(({ payload }) => (
+    <div data-testid="payswap-authorization-cards" className="flex w-full shrink-0 flex-col gap-2">
+      {[...cards.values()].map((payload) => (
         <PayswapAuthorizationCard key={payload.proposalId} payload={payload} onResolve={resolve} />
+      ))}
+      {[...settlements.values()].map((settlement) => (
+        <PayswapCardSettlementNotice key={"settled:" + settlement.proposalId} settlement={settlement} />
       ))}
     </div>
   );
 }
+
+/** The name the card component has had since D12.7; it is the in-flow list now. */
+export const PayswapAuthorizationCardHost = PayswapAuthorizationCards;
 
 function PayswapAuthorizationCard({
   payload,
@@ -110,11 +101,13 @@ function PayswapAuthorizationCard({
 }): React.ReactNode {
   const { intl } = useZCodeIntl();
   const { checkout, amount, expiresAt, source } = payload.authorization;
+  const presentation = payload.presentation;
   const merchant = source.accountId.length > 4 ? "••••" + source.accountId.slice(-4) : "••••";
   const busyRef = useRef(false);
   const approveLabel =
     payload.options.find((option) => option.optionId === "approve")?.label ?? "Approve";
   const denyLabel = payload.options.find((option) => option.optionId === "deny")?.label ?? "Deny";
+  const label = (key: string, values?: Record<string, string | number>) => intl.formatMessage({ id: key }, values);
 
   const handleClick = (decision: "approve" | "deny") => {
     if (busyRef.current) return; // 单发：一次性 challenge 不接受连击。
@@ -127,52 +120,56 @@ function PayswapAuthorizationCard({
       data-testid="payswap-authorization-card"
       className="pointer-events-auto min-w-0 [overflow-wrap:anywhere] rounded-xl border border-border bg-surface p-4 shadow-lg"
       aria-live="polite"
-      aria-label={intl.formatMessage({ id: "payswap.card.title" })}
+      aria-label={label("payswap.card.title")}
     >
-      <h2 className="text-ui-base font-semibold text-foreground">
-        {intl.formatMessage({ id: "payswap.card.title" })}
-      </h2>
+      <h2 className="text-ui-base font-semibold text-foreground">{label("payswap.card.title")}</h2>
       {/* host 计算的摘要行（permission-prompt 的 summary 同位 —— 内容 origin = host）。 */}
       <p data-testid="payswap-card-summary" className="mt-1 text-ui-sm text-foreground">
-        {checkout
-          ? intl.formatMessage({ id: "payswap.card.receive" }, { currency: amount.currency, value: amount.value })
-          : payload.summary}
+        {payswapCardHeadline(payload, label)}
       </p>
       <dl className="mt-3 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 text-ui-sm">
-        <dt className="text-foreground-subtle">{intl.formatMessage({ id: "payswap.card.amount" })}</dt>
-        <dd data-testid="payswap-card-amount" className="font-semibold text-foreground">
-          {payload.authorization.amount.value} {payload.authorization.amount.currency}
-        </dd>
-        <dt className="text-foreground-subtle">
-          {intl.formatMessage({ id: checkout ? "payswap.card.testMerchant" : "payswap.card.recipient" })}
-        </dt>
-        <dd className="truncate text-foreground">
-          {checkout ? merchant : payload.authorization.recipient.recipientId}
-        </dd>
-        <dt className="text-foreground-subtle">{intl.formatMessage({ id: "payswap.card.purpose" })}</dt>
-        <dd className="truncate text-foreground">{payload.authorization.purpose}</dd>
-        <dt className="text-foreground-subtle">
-          {intl.formatMessage({ id: checkout ? "payswap.card.addedFee" : "payswap.card.fees" })}
-        </dt>
-        <dd className="text-foreground">
-          {payload.authorization.fees.maxTotalFees} {payload.authorization.amount.currency}
-        </dd>
-        {checkout && (
+        {presentation ? (
+          payswapCardRows({ ...payload, presentation }, label).map((row) => (
+            <Row key={row.testId} {...row} />
+          ))
+        ) : (
           <>
-            <dt className="text-foreground-subtle">{intl.formatMessage({ id: "payswap.card.stripeFee" })}</dt>
-            <dd>{intl.formatMessage({ id: "payswap.card.unquoted" })}</dd>
-            <dt className="text-foreground-subtle">{intl.formatMessage({ id: "payswap.card.expires" })}</dt>
-            <dd>
-              <time data-testid="payswap-checkout-expiry" dateTime={new Date(expiresAt).toISOString()}>
-                {new Date(expiresAt).toLocaleString()}
-              </time>
+            <dt className="text-foreground-subtle">{label("payswap.card.amount")}</dt>
+            <dd data-testid="payswap-card-amount" className="font-semibold text-foreground">
+              {amount.value} {amount.currency}
             </dd>
+            <dt className="text-foreground-subtle">
+              {label(checkout ? "payswap.card.testMerchant" : "payswap.card.recipient")}
+            </dt>
+            <dd className="truncate text-foreground">
+              {checkout ? merchant : payload.authorization.recipient.recipientId}
+            </dd>
+            <dt className="text-foreground-subtle">{label("payswap.card.purpose")}</dt>
+            <dd className="truncate text-foreground">{payload.authorization.purpose}</dd>
+            <dt className="text-foreground-subtle">
+              {label(checkout ? "payswap.card.addedFee" : "payswap.card.fees")}
+            </dt>
+            <dd className="text-foreground">
+              {payload.authorization.fees.maxTotalFees} {amount.currency}
+            </dd>
+            {checkout && (
+              <>
+                <dt className="text-foreground-subtle">{label("payswap.card.stripeFee")}</dt>
+                <dd>{label("payswap.card.unquoted")}</dd>
+                <dt className="text-foreground-subtle">{label("payswap.card.expires")}</dt>
+                <dd>
+                  <time data-testid="payswap-checkout-expiry" dateTime={new Date(expiresAt).toISOString()}>
+                    {new Date(expiresAt).toLocaleString()}
+                  </time>
+                </dd>
+              </>
+            )}
           </>
         )}
       </dl>
       {checkout && (
         <p className="mt-3 text-ui-sm text-foreground" data-testid="payswap-checkout-instructions">
-          {intl.formatMessage({ id: "payswap.card.nextStep" })}
+          {label("payswap.card.nextStep")}
         </p>
       )}
       <div className="mt-4 flex flex-wrap justify-end gap-2">
@@ -195,6 +192,49 @@ function PayswapAuthorizationCard({
           }}
         >
           {approveLabel}
+        </Button>
+      </div>
+    </section>
+  );
+}
+
+function Row({ label, value, testId }: { label: string; value: string; testId: string }) {
+  return (
+    <>
+      <dt className="text-foreground-subtle">{label}</dt>
+      <dd data-testid={testId} className="truncate text-foreground">
+        {value}
+      </dd>
+    </>
+  );
+}
+
+/** What the host did with a decided card — one line where the card was, until dismissed. */
+function PayswapCardSettlementNotice({ settlement }: { settlement: PayswapCardSettlement }): React.ReactNode {
+  const { intl } = useZCodeIntl();
+  const label = (key: string) => intl.formatMessage({ id: key });
+  return (
+    <section
+      data-testid="payswap-card-settled"
+      data-outcome={settlement.outcome}
+      className="min-w-0 [overflow-wrap:anywhere] rounded-xl border border-border bg-surface p-4 text-ui-sm text-foreground"
+      aria-live="polite"
+    >
+      <p className="font-semibold">{label("payswap.card.settled." + settlement.outcome)}</p>
+      <p className="mt-1">{settlement.message}</p>
+      {settlement.paymentReference ? (
+        <p className="mt-1 text-foreground-subtle">
+          {intl.formatMessage({ id: "payswap.card.reference" }, { reference: settlement.paymentReference })}
+        </p>
+      ) : null}
+      <div className="mt-3 flex justify-end">
+        <Button
+          type="button"
+          variant="outline"
+          data-testid="payswap-card-settled-dismiss"
+          onClick={() => payswapCardStore.dismiss(settlement.proposalId)}
+        >
+          {label("payswap.card.dismiss")}
         </Button>
       </div>
     </section>

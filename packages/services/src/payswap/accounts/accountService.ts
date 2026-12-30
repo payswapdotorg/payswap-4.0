@@ -223,6 +223,8 @@ export interface PayswapAccountService {
     connectionId: string;
     enabledOperations: readonly string[];
     expectedSequence?: number;
+    /** A new name for the account when the merchant gives one. */
+    displayName?: string;
   }): Promise<PayswapConnectResult>;
   /** 撤销连接（delete-local-only；幂等，补清残留秘密）。 */
   revoke(input: { connectionId: string }): Promise<PayswapRevokeResult>;

@@ -467,6 +467,7 @@ export {
 export {
   askPayswapInstalledWritePermission,
   readPayswapInstalledApprovalBinding,
+  readPayswapInstalledReleaseEnvironment,
   registerPayswapInstalledWriteAdapters,
   type PayswapInstalledApprovalBinding,
   type PayswapInstalledWritePath,

@@ -49,7 +49,9 @@ import { renderPanelHtml } from "./panels.ts";
 
 const REFUSAL_NOTE =
   "Use only PaySwap for payments. For missing details ask in plain text and wait for the user. " +
-  "Never print or construct URLs, keys or provider identifiers. Direct the merchant to Copy payment link on the PaySwap card. " +
+  "Never print or construct URLs, keys or provider identifiers. Describe a payment exactly as the host's answer does: " +
+  "a simulated provider moves no real money, and only an answer that names a payer action offers one — never offer " +
+  "a link or a button the answer does not carry. " +
   "Use only the same proposal to finish a request. Never create another proposal to retry. " +
   "Answers come from the authenticated host broker when the financial workspace is armed; otherwise a typed refusal is returned.";
 
@@ -188,8 +190,11 @@ export function createPayswapServer(options: PayswapServerOptions = {}): McpServ
         "No new card was issued. Stop here. Never submit, switch accounts or retry to bypass this result. " +
         "For submitted, unknown or contradictory evidence, say do not resubmit and check the original payment. " +
         "For collection_approval_pending, direct them to the original task. For collection_reference_conflict, " +
-        "check payment history and clarify with the merchant. Only for a newly issued Stripe test collection, call " +
-        "payswap_submit_provider_write with this exact proposalId in this turn. It waits for the card. " +
+        "check payment history and clarify with the merchant. " +
+        "After proposal_issued, the host continues the approved request by itself the moment the merchant approves — " +
+        "never ask the merchant to report the approval. To report the outcome in this turn, call " +
+        "payswap_submit_provider_write with this exact proposalId right away: it waits for the card's decision " +
+        "and returns the same result the host produces. Otherwise say the card is waiting for their decision and stop. " +
         "If the merchant asked only for a preview or draft, stop before submission. " +
         "Returns a typed refusal unless a proposal can be created. " + REFUSAL_NOTE,
       inputSchema: {
@@ -306,12 +311,14 @@ export function createPayswapServer(options: PayswapServerOptions = {}): McpServ
       title: "Submit a provider write operation",
       description:
         "Submit an approved PaySwap provider write operation (the New Task write path) to the " +
-        "host execution authority. Two accepted forms. (1) Preferred for a checkout card: " +
+        "host execution authority. Two accepted forms. (1) Preferred after a card: " +
         '{"contractVersion", "proposalId"} with contractVersion "' + PAYSWAP_OPERATION_CONTRACT_VERSION +
         '" — pass the proposalId ' +
-        "returned by payswap_request_authorization. For a requested Stripe test collection call it " +
-        "even while its card is pending. The host waits briefly and only executes after approval. " +
-        "On approval_required wait for an explicit user reply. On denial stop. For other operations wait for approval before calling. " +
+        "returned by payswap_request_authorization, and call it right away while the card is pending: the host " +
+        "waits for the merchant's decision (up to two minutes) and executes only after approval — one execution, " +
+        "the same the host continues by itself when you do not call. On approval_required the card is still " +
+        "undecided and the host will continue it by itself once approved: say so and stop; never ask the merchant " +
+        "to report the approval. On denial stop. For other operations wait for approval before calling. " +
         "the host itself derives every binding fact (route, leg, account, amount, grant, " +
         "idempotency key) from the approved proposal — never fabricate any other field. " +
         "Submitting the same approved proposal again is answered from the ledger and never " +

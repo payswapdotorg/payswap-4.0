@@ -5539,7 +5539,7 @@ export function createZCodeAgentService(
 
     async installPlugin(params: ZCodeAgentInstallPluginParams) {
       const client = await getPluginManagementClient();
-      return client.request(
+      const result = await client.request(
         zcodeProtocolMethods.pluginsInstall,
         {
           workspace: buildWorkspaceRef(params),
@@ -5552,6 +5552,8 @@ export function createZCodeAgentService(
         zcodePluginsInstallResultSchema,
         { timeoutMs: PLUGIN_MANAGEMENT_REQUEST_TIMEOUT_MS },
       );
+      if (!params.dryRun) processManager.disposeIdle();
+      return result;
     },
 
     async cancelPluginOperation(params: ZCodeAgentCancelPluginOperationParams) {
@@ -5566,7 +5568,7 @@ export function createZCodeAgentService(
 
     async uninstallPlugin(params: ZCodeAgentUninstallPluginParams) {
       const client = await getPluginManagementClient();
-      return client.request(
+      const result = await client.request(
         zcodeProtocolMethods.pluginsUninstall,
         {
           workspace: buildWorkspaceRef(params),
@@ -5578,11 +5580,13 @@ export function createZCodeAgentService(
         zcodePluginsUninstallResultSchema,
         { timeoutMs: PLUGIN_MANAGEMENT_REQUEST_TIMEOUT_MS },
       );
+      processManager.disposeIdle();
+      return result;
     },
 
     async updatePlugin(params: ZCodeAgentUpdatePluginParams) {
       const client = await getPluginManagementClient();
-      return client.request(
+      const result = await client.request(
         zcodeProtocolMethods.pluginsUpdate,
         {
           workspace: buildWorkspaceRef(params),
@@ -5592,11 +5596,13 @@ export function createZCodeAgentService(
         zcodePluginsInstallResultSchema,
         { timeoutMs: PLUGIN_MANAGEMENT_REQUEST_TIMEOUT_MS },
       );
+      processManager.disposeIdle();
+      return result;
     },
 
     async restoreBuiltinPlugin(params: ZCodeAgentRestoreBuiltinPluginParams) {
       const client = await getPluginManagementClient();
-      return client.request(
+      const result = await client.request(
         zcodeProtocolMethods.pluginsRestoreBuiltin,
         {
           workspace: buildWorkspaceRef(params),
@@ -5605,11 +5611,13 @@ export function createZCodeAgentService(
         zcodePluginsRestoreBuiltinResultSchema,
         { timeoutMs: PLUGIN_MANAGEMENT_REQUEST_TIMEOUT_MS },
       );
+      processManager.disposeIdle();
+      return result;
     },
 
     async configurePlugin(params: ZCodeAgentConfigurePluginParams) {
       const client = await getPluginManagementClient();
-      return client.request(
+      const result = await client.request(
         zcodeProtocolMethods.pluginsConfigure,
         {
           workspace: buildWorkspaceRef(params),
@@ -5622,11 +5630,13 @@ export function createZCodeAgentService(
         zcodePluginsConfigureResultSchema,
         { timeoutMs: PLUGIN_MANAGEMENT_REQUEST_TIMEOUT_MS },
       );
+      if (!params.dryRun) processManager.disposeIdle();
+      return result;
     },
 
     async resetPluginConfig(params: ZCodeAgentResetPluginConfigParams) {
       const client = await getPluginManagementClient();
-      return client.request(
+      const result = await client.request(
         zcodeProtocolMethods.pluginsResetConfig,
         {
           workspace: buildWorkspaceRef(params),
@@ -5636,6 +5646,8 @@ export function createZCodeAgentService(
         zcodePluginsConfigureResultSchema,
         { timeoutMs: PLUGIN_MANAGEMENT_REQUEST_TIMEOUT_MS },
       );
+      processManager.disposeIdle();
+      return result;
     },
 
     async validatePlugin(params: ZCodeAgentValidatePluginParams) {
@@ -5669,7 +5681,7 @@ export function createZCodeAgentService(
 
     async setPluginEnabled(params: ZCodeAgentSetPluginEnabledParams) {
       const client = await getPluginManagementClient();
-      return client.request(
+      const result = await client.request(
         zcodeProtocolMethods.pluginsSetEnabled,
         {
           workspace: buildWorkspaceRef(params),
@@ -5681,6 +5693,11 @@ export function createZCodeAgentService(
         zcodePluginsSetEnabledResultSchema,
         { timeoutMs: PLUGIN_MANAGEMENT_REQUEST_TIMEOUT_MS },
       );
+      // The enabled set is read once per agent process. Retire the idle ones so the next task
+      // in every workspace starts under the configuration that runs now, with the plugin's
+      // tools present from its first message instead of after a reopen of the application.
+      processManager.disposeIdle();
+      return result;
     },
 
     async listAutomations(params: ZCodeAgentWorkspaceTarget) {

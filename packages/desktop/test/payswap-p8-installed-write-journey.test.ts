@@ -726,6 +726,51 @@ describe("PaySwap P8.3 — a write through an installed release, on the real des
     expect(payer(host, "list").counts.writes).toBe(0);
   });
 
+  it("approval continues the request: the host itself submits once, and a later agent call returns the same outcome", async () => {
+    const { host } = await openReviewHost(undefined, false, INTENT_ID, merchant());
+    const compiled = await host.client.compileIntent({
+      ...DRAFT, reference: "AC-64", description: "Request GHS 300 for booking AC-64.",
+    }, SESSION, OWNER_SCOPE);
+    if (compiled.kind !== "compiled") throw new Error("No eligible account for AC-64");
+    const issued = await host.client.requestAuthorization(compiled.intentId, SESSION, OWNER_SCOPE);
+    expect(issued).toMatchObject({ kind: "proposal_issued" });
+    const { proposalId } = issued as { proposalId: string };
+    const card = host.approval.proposals().find((row) => row.proposalId === proposalId)!;
+    // The card names what is approved, in the merchant's terms, and remembers the task that asked.
+    expect(card.targetSessionId).toBe(SESSION);
+    expect(card.presentation).toMatchObject({
+      provider: "Example Pay", booking: "AC-64", purpose: "business_payment", environment: "simulated",
+    });
+    expect(typeof card.presentation?.account).toBe("string");
+    const challengeSecret = host.secrets.get(card.challengeId)!;
+    expect(decide(host, { proposalId, challengeId: card.challengeId, challengeSecret }, "approve").status).toBe("approved");
+    const approvals = host.installation.runtime.approvals!;
+    const first = await approvals.continueApproved(proposalId);
+    expect(first).not.toBeNull();
+    const status = (first as { finalStatus: { status: string; userMessage: string } }).finalStatus;
+    expect(["pending_at_provider", "provider_acknowledged_not_settled", "submitted_awaiting_readback"]).toContain(status.status);
+    expect(status.userMessage).toMatch(/^Simulated — no real money moved\./);
+    expect(payer(host, "list").counts.writes).toBe(1);
+    expect(await approvals.continueApproved(proposalId)).toEqual(first);
+    // A later agent call is answered from the ledger — never a second write — with a status
+    // that is still open (the recorded outcome is not closed until a verdict settles it).
+    const later = await submit(host, { contractVersion: "6.0.0", proposalId });
+    expect(["executed", "reconciled"]).toContain((later as { kind: string }).kind);
+    expect(["unknown_do_not_resubmit", "pending_at_provider", "provider_acknowledged_not_settled", "submitted_awaiting_readback"])
+      .toContain((later as { finalStatus: { status: string } }).finalStatus.status);
+    expect(payer(host, "list").counts.writes).toBe(1);
+    // A decline announces itself and sends nothing.
+    const declined = await host.client.requestAuthorization((await host.client.compileIntent({
+      ...DRAFT, reference: "AC-65", description: "Request GHS 300 for booking AC-65.",
+    }, SESSION, OWNER_SCOPE) as { intentId: string }).intentId, SESSION, OWNER_SCOPE);
+    const declinedCard = host.approval.proposals().find((row) => row.proposalId === (declined as { proposalId: string }).proposalId)!;
+    expect(decide(host, { proposalId: declinedCard.proposalId, challengeId: declinedCard.challengeId,
+      challengeSecret: host.secrets.get(declinedCard.challengeId)! }, "deny").status).toBe("denied");
+    approvals.denied(declinedCard.proposalId);
+    expect(await approvals.continueApproved(declinedCard.proposalId)).toBeNull();
+    expect(payer(host, "list").counts.writes).toBe(1);
+  });
+
   it("duplicate: a changed amount needs clarification and an explicit second reference needs its own approval", async () => {
     const { host } = await openReviewHost(undefined, false, INTENT_ID, merchant());
     await requestByBooking(host, "AC-44");

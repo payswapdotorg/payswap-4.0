@@ -195,6 +195,22 @@ still cannot run. A lost reply is the exception: its reference is recovered only
 by the release and installation that sent it, because only that transport can
 name the object its own key produced.
 
+**The card names what is approved** (decided 29 December 2026, product owner).
+A card that showed an internal identifier, and omitted the account, the
+booking, the fee and the environment, asked the merchant to approve something
+they could not read. A proposal record therefore carries a `presentation`
+beside its tuple: the provider's name, the connected account's name, the
+booking, the purpose and the environment — simulated, test or live — and the
+card payload carries it beside the projection. Both are host-derived when the
+card is issued (how, is in the desktop contract) and nothing a tool or a model
+sends supplies any of it; the schema is strict and has no display field. It is
+display only: outside the tuple, outside its digest and outside the grant, so a
+tuple already issued keeps its bytes and the projection stays byte-equal to the
+tuple (N14). Absent, the card shows the projection alone, as a card issued
+before this law does. The record also carries the task that asked for the card
+(`targetSessionId`), so that the host can continue the approved request there;
+that law is in the desktop contract.
+
 PaySwap broker 协议的**唯一共享实现**（w2-01 §6.4(5)）：canonical JSON（RFC 8785）、签名
 响应信封（Ed25519, RFC 8032）、请求行摘要（SHA-256, FIPS 180-4）、五键凭据组、per-boot
 身份铸造、append-only 实例注册表、六操作 per-op params schema + §6.1 请求 schema +

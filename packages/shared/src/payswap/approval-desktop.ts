@@ -36,7 +36,11 @@
  *   proposal 的事件得到 typed proposal_unknown，fail-closed）。
  */
 
-import type { PayswapAuthorizationCardPayload } from "./approval-card.js";
+import type {
+  PayswapAuthorizationCardPayload,
+  PayswapCardPresentation,
+  PayswapCardSettlement,
+} from "./approval-card.js";
 import {
   createPayswapApprovalFlow,
   createPayswapCardInstanceChallengeStore,
@@ -72,7 +76,9 @@ export const PAYSWAP_DESKTOP_CARD_CHANNEL = "payswap:card" as const;
  */
 export type PayswapDesktopCardEvent =
   | { kind: "payswap-card-issued"; payload: PayswapAuthorizationCardPayload }
-  | { kind: "payswap-card-dismissed"; proposalId: string };
+  | { kind: "payswap-card-dismissed"; proposalId: string }
+  /** What the host did with an approved card, or why it did nothing — shown where the card was. */
+  | { kind: "payswap-card-settled"; settlement: PayswapCardSettlement };
 
 /** desktop 渲染层卡组件的消费面（host 派生卡 payload —— Class-B 内容来源法则）。 */
 export type { PayswapAuthorizationCardPayload };
@@ -152,6 +158,8 @@ export type PayswapDesktopCardInstanceTarget = {
   kind: "card_instance";
   webContentsId: number;
   principal: string;
+  /** The task that asked; the host continues the approved request in it. */
+  sessionId?: string;
 };
 
 /** 发卡裁决（与 server host 同款扁平形状 —— 渲染层只拿 proposalId + 卡面）。 */
@@ -174,6 +182,8 @@ export interface PayswapDesktopApprovalHost {
     tuple: PayswapAuthorizationTuple;
     workspaceId: string;
     target: PayswapDesktopCardInstanceTarget;
+    /** The card in the merchant's own terms; display only. */
+    presentation?: PayswapCardPresentation;
   }): PayswapDesktopProposalIssueVerdict;
   /** 真实 IPC 映射 + 法则解析（desktop-payswap 的 ipcMain.handle 处理体）。 */
   handleApprovalResolution(input: {
@@ -235,7 +245,7 @@ export function createPayswapDesktopApprovalHost(
       return derivePayswapTrustedAppOrigins(options.getMainWindowFrameUrl());
     },
 
-    issueProposal({ tuple, workspaceId, target }) {
+    issueProposal({ tuple, workspaceId, target, presentation }) {
       const verdict = flow.issueProposal({
         tuple,
         workspaceId,
@@ -243,7 +253,9 @@ export function createPayswapDesktopApprovalHost(
           kind: "card_instance",
           webContentsId: target.webContentsId,
           principal: target.principal,
+          ...(target.sessionId ? { sessionId: target.sessionId } : {}),
         },
+        ...(presentation ? { presentation } : {}),
       });
       if (verdict.status === "issued") {
         return {

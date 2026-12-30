@@ -185,7 +185,31 @@ type AgentProcessCleanupReason =
   | "protocol-close"
   | "request-timeout"
   | "workspace-dispose"
-  | "workspace-dispose-retry";
+  | "workspace-dispose-retry"
+  | "config-changed"
+  | "config-changed-retry";
+
+/**
+ * A process is idle — safe to retire, so that its workspace restarts under the configuration
+ * that runs now — when it is alive, no request is in flight and its storage start-up has
+ * settled. A custom Agent's start request can settle before its database preparation does;
+ * no request in flight does not by itself mean idle.
+ */
+export function zCodeAgentProcessIsIdle(
+  managed: {
+    readonly exited: boolean;
+    readonly client: {
+      readonly pendingOperationRequestCount: number;
+      readonly storageStartup: { readonly isWaiting: boolean };
+    };
+  },
+): boolean {
+  return (
+    !managed.exited &&
+    managed.client.pendingOperationRequestCount === 0 &&
+    !managed.client.storageStartup.isWaiting
+  );
+}
 
 interface AgentProcessTerminationIntent {
   kind: "expected" | "watchdog_recycle";
@@ -784,10 +808,7 @@ export class ZCodeAgentProcessManager {
         return;
       }
       // 自定义 Agent 的旧启动请求可能先结清，再继续数据库准备；无在飞 RPC 不代表迁移空闲。
-      if (
-        managed.client.pendingOperationRequestCount > 0 ||
-        managed.client.storageStartup.isWaiting
-      ) {
+      if (!zCodeAgentProcessIsIdle(managed)) {
         return;
       }
       log("ZCode agent process idle timeout; reclaiming", {
@@ -1590,6 +1611,38 @@ export class ZCodeAgentProcessManager {
         reason: error instanceof Error ? error.message : String(error),
       };
     }
+  }
+
+  /**
+   * 让现在空闲的 agent 进程全部退场，使各工作区的下一次请求按此刻的配置重新启动
+   * （桌面：插件启用/禁用之后 —— 启用集每个进程只读一次，留着旧进程 = 新任务看不到
+   * 刚启用的插件）。有在飞 RPC 或存储启动未就绪的进程不动；共享一个物理进程的多个
+   * 工作区只退场一次。返回退场的进程数。
+   */
+  disposeIdle(): number {
+    if (this.disposed) return 0;
+    const idle = new Set<ManagedZCodeAgentProcess>();
+    // Deleting an entry while iterating a Map skips it if not yet visited — intended here.
+    for (const [workspaceKey, managed] of this.processesByWorkspaceKey) {
+      if (idle.has(managed) || !zCodeAgentProcessIsIdle(managed)) continue;
+      this.processesByWorkspaceKey.delete(workspaceKey);
+      idle.add(managed);
+    }
+    for (const managed of idle) {
+      this.clearIdleTimer(managed);
+      log("ZCode agent process retired; configuration changed", {
+        pid: managed.child.pid,
+        runtimeIdentity: managed.runtimeIdentity.identity,
+      });
+      this.reportRuntimeUnavailable(managed);
+      void this.cleanupManagedProcessWithRetry(
+        managed,
+        "config-changed",
+        "config-changed-retry",
+        "configuration change",
+      ).catch(() => undefined);
+    }
+    return idle.size;
   }
 
   async disposeWorkspace(params: {

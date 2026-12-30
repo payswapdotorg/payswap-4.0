@@ -31,6 +31,7 @@ import {
 } from "@zcode/shared/payswap";
 import type {
   PayswapAuthorizationTuple,
+  PayswapCardPresentation,
   PayswapDesktopCardInstanceTarget,
   PayswapDesktopProposalIssueVerdict,
 } from "@zcode/shared/payswap";
@@ -59,7 +60,19 @@ export interface PayswapRequestAuthorizationFaceDependencies {
     tuple: PayswapAuthorizationTuple;
     workspaceId: string;
     target: PayswapDesktopCardInstanceTarget;
+    presentation?: PayswapCardPresentation;
   }) => PayswapDesktopProposalIssueVerdict;
+  /**
+   * The card in the merchant's own terms (shared CONTRACT, "The card names what is approved"):
+   * the provider's name and the connected account's name, read from the host's records. Absent,
+   * or a failed read, leaves the card with the projection alone — never a refusal.
+   */
+  readonly present?: (input: {
+    readonly connectionId: string;
+    readonly providerId: string;
+    readonly mode: "test" | "live";
+    readonly purpose: string;
+  }) => Promise<PayswapCardPresentation | null>;
   /**
    * 连接事实读取半（账户 providerAccountId 的权威来源 —— source.accountId；
    * J-FIX-3 同源读回身份）。连接缺席/未连接/读取半缺席 = typed 拒绝（intent_unknown
@@ -331,6 +344,18 @@ export function createPayswapRequestAuthorizationFace(
       const existing = deps.collections.beforeCard(tuple, facts.mode, context.workspaceKey);
       if (existing) return existing;
     }
+    // The card in the merchant's own terms: the host's records name the provider and the
+    // account; the booking and the purpose come from the tuple. A failed read costs the card
+    // its names, never its issuance.
+    const presentation = await deps.present?.({
+      connectionId: leg.payer.connectionId,
+      providerId: facts.providerId,
+      mode: facts.mode,
+      purpose: tuple.purpose,
+    }).then(
+      (found) => (found ? { ...found, ...(merchantReference ? { booking: merchantReference } : {}) } : null),
+      () => null,
+    );
 
     const issued = deps.issueProposal({
       tuple,
@@ -339,7 +364,10 @@ export function createPayswapRequestAuthorizationFace(
         kind: "card_instance",
         webContentsId: cardTargetWebContentsId,
         principal: context.principalId,
+        // The task that asked: the host continues the approved request in it.
+        sessionId: context.sessionId,
       },
+      ...(presentation ? { presentation } : {}),
     });
     if (issued.status === "issue_refused") {
       return {

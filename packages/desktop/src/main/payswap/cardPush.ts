@@ -23,6 +23,7 @@
  */
 
 import type {
+  PayswapCardSettlement,
   PayswapDesktopApprovalHost,
   PayswapDesktopCardEvent,
 } from "@zcode/shared/payswap";
@@ -34,7 +35,17 @@ export interface PayswapCardPushPort {
   sendTo(webContentsId: number, event: PayswapDesktopCardEvent): void;
   /** 广播发（消除事件 —— 所有卡宿主按 proposalId 匹配）。 */
   broadcast(event: PayswapDesktopCardEvent): void;
+  /**
+   * The merchant's decision, as the host recorded it (desktop CONTRACT, "Approval continues
+   * the request"): approval continues the request where it was asked; a decline sends nothing.
+   */
+  decided?(proposalId: string, decision: "approve" | "deny"): void;
 }
+
+/** The host with card push, and the one way a decided card's outcome reaches the card surface. */
+export type PayswapCardPushHost = PayswapDesktopApprovalHost & {
+  settle(settlement: PayswapCardSettlement): void;
+};
 
 function proposalIdOfPayload(payload: unknown): string {
   if (typeof payload === "object" && payload !== null && "proposalId" in payload) {
@@ -51,7 +62,7 @@ function proposalIdOfPayload(payload: unknown): string {
 export function withPayswapCardPush(
   host: PayswapDesktopApprovalHost,
   port: PayswapCardPushPort,
-): PayswapDesktopApprovalHost {
+): PayswapCardPushHost {
   return {
     trustedAppOrigins() {
       return host.trustedAppOrigins();
@@ -71,10 +82,17 @@ export function withPayswapCardPush(
       if (verdict.status === "approved" || verdict.status === "denied") {
         const proposalId = proposalIdOfPayload(input.payload);
         if (proposalId) {
+          // The decision first, the dismissal after: the continuation may finish before the
+          // card leaves, and its outcome must still be shown for this proposal.
+          port.decided?.(proposalId, verdict.status === "approved" ? "approve" : "deny");
           port.broadcast({ kind: "payswap-card-dismissed", proposalId });
         }
       }
       return verdict;
+    },
+    /** What became of a decided card, shown where the card was. */
+    settle(settlement) {
+      port.broadcast({ kind: "payswap-card-settled", settlement });
     },
     invalidateProposal(proposalId) {
       host.invalidateProposal(proposalId);

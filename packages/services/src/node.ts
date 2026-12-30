@@ -3873,6 +3873,7 @@ export {
   createPayswapInstalledWriteAdapter,
   createPayswapReleaseRunningReader,
   readPayswapInstalledApprovalBinding,
+  readPayswapInstalledReleaseEnvironment,
   registerPayswapInstalledWriteAdapters,
   PAYSWAP_INSTALLED_WRITE_FAILURE_CODES,
   type PayswapInstalledApprovalBinding,
