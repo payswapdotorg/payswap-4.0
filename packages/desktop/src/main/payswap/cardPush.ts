@@ -65,6 +65,8 @@ export function withPayswapCardPush(
   host: PayswapDesktopApprovalHost,
   port: PayswapCardPushPort,
 ): PayswapCardPushHost {
+  // 退出后异步回执仍可能到达。原提案不能借重新授权把旧引用推回界面。
+  const withdrawn = new Set<string>();
   return {
     trustedAppOrigins() {
       return host.trustedAppOrigins();
@@ -95,6 +97,7 @@ export function withPayswapCardPush(
     },
     /** What became of a decided card, shown where the card was. */
     settle(settlement) {
+      if (withdrawn.has(settlement.proposalId)) return;
       const card = host.proposals().find(row => row.proposalId === settlement.proposalId);
       if (card?.targetKind !== "card_instance" || !card.targetWebContentsId) return;
       port.sendTo(card.targetWebContentsId, {
@@ -119,6 +122,7 @@ export function withPayswapCardPush(
      * Financial workspace is switched off, after withdrawing the pending proposals.
      */
     hideAll(reason: "financial-mode-inactive") {
+      for (const row of host.proposals()) withdrawn.add(row.proposalId);
       port.broadcast({ kind: "payswap-cards-cleared", reason });
     },
     proposals() {

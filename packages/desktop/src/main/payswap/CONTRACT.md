@@ -404,3 +404,5 @@ The desktop binds new collection approvals to an optional receiptOwner derived f
 Check the host-bound booking against the same merchant and account immediately before issuing a card and before a new dispatch. A new task or intent does not make a new payment. Keep the second check and reservation synchronous. A pending card or approved request remains exclusive until submission, expiry or invalidation. Unknown, contradictory and submitted requests stay blocked. Only authoritative non-settlement clears an earlier submission.
 
 When the host loses the reply to an approval and cannot confirm what happened, both host and agent retries for that proposal return the uncertainty in the same runtime. Use the status reader for reconciliation.
+
+When access ends, withdraw existing cards and notices. A late result for a withdrawn proposal must never restore it, including after a new opt-in. Durable receipts stay available through authorized status requests.

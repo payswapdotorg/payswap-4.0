@@ -79,21 +79,20 @@ export function PayswapAuthorizationCards({ sessionId = null }: { sessionId?: st
   const visibleCards = [...cards.values()].filter(item => cardVisibleInTask(item, sessionId));
   const visibleResults = [...settlements.values()].filter(item => cardVisibleInTask(item, sessionId));
   const regionRef = useRef<HTMLDivElement | null>(null);
-  const hasCards = visibleCards.length > 0;
+  const firstItem = visibleCards[0]?.proposalId ?? visibleResults[0]?.proposalId;
   useEffect(() => {
-    // A card appears where the merchant is reading: bring its controls into view
-    // (smallest scroll that reveals them — in a short window the composer sits
-    // below the fold, and a decision the merchant cannot see is no decision).
-    if (hasCards) regionRef.current?.scrollIntoView({ block: "nearest" });
-  }, [hasCards]);
-  if (!visibleCards.length && !visibleResults.length) return null;
+    const region = regionRef.current;
+    if (!region || !firstItem) return;
+    // 只在首张卡变化时重置列表。操作区固定在卡内，缩窗不依赖首次挂载时的滚动位置。
+    region.scrollTop = 0;
+    region.scrollIntoView({ block: "nearest" });
+  }, [firstItem]);
+  if (!firstItem) return null;
   return (
-    // Bounded region: several cards or a tall card scroll inside their own column instead
-    // of pushing the composer's controls out of a short window (desktop e2e, 720×400).
     <div
       ref={regionRef}
       data-testid="payswap-authorization-cards"
-      className="flex max-h-[min(70dvh,340px)] w-full shrink-0 flex-col gap-2 overflow-y-auto overscroll-contain"
+      className="flex max-h-[min(46dvh,400px)] w-full shrink-0 flex-col gap-2 overflow-y-auto overscroll-contain"
     >
       {visibleCards.map((payload) => (
         <PayswapAuthorizationCard key={payload.proposalId} payload={payload} onResolve={resolve} />
@@ -134,9 +133,7 @@ function PayswapAuthorizationCard({
   return (
     <section
       data-testid="payswap-authorization-card"
-      // Compact by design: the card must keep its controls inside a short window (the
-      // desktop e2e proves Decline/Approve reachable at 720×400 without scrolling).
-      className="pointer-events-auto min-w-0 [overflow-wrap:anywhere] rounded-xl border border-border bg-surface px-3 py-2.5 shadow-lg"
+      className="pointer-events-auto flex max-h-[min(46dvh,400px)] min-w-0 shrink-0 flex-col [overflow-wrap:anywhere] rounded-xl border border-border bg-surface px-3 py-2.5 shadow-lg"
       aria-live="polite"
       aria-label={label("payswap.card.title")}
     >
@@ -145,54 +142,64 @@ function PayswapAuthorizationCard({
       <p data-testid="payswap-card-summary" className="mt-0.5 text-ui-sm text-foreground">
         {payswapCardHeadline(payload, label)}
       </p>
-      {/* 两个名值对一行的紧凑网格（值 truncate）—— 短窗口里整卡连按钮必须落在
-          视口内（desktop e2e 720×400 的可达臂）；窄容器各自 minmax(0,1fr)。 */}
-      <dl className="mt-2 grid grid-cols-[auto_minmax(0,1fr)_auto_minmax(0,1fr)] gap-x-3 gap-y-0.5 text-ui-sm">
-        {presentation ? (
-          payswapCardRows({ ...payload, presentation }, label).map((row) => (
-            <Row key={row.testId} {...row} />
-          ))
-        ) : (
-          <>
-            <dt className="text-foreground-subtle">{label("payswap.card.amount")}</dt>
-            <dd data-testid="payswap-card-amount" className="font-semibold text-foreground">
-              {amount.value} {amount.currency}
-            </dd>
-            <dt className="text-foreground-subtle">
-              {label(checkout ? "payswap.card.testMerchant" : "payswap.card.recipient")}
-            </dt>
-            <dd className="truncate text-foreground">
-              {checkout ? merchant : payload.authorization.recipient.recipientId}
-            </dd>
-            <dt className="text-foreground-subtle">{label("payswap.card.purpose")}</dt>
-            <dd className="truncate text-foreground">{payload.authorization.purpose}</dd>
-            <dt className="text-foreground-subtle">
-              {label(checkout ? "payswap.card.addedFee" : "payswap.card.fees")}
-            </dt>
-            <dd className="text-foreground">
-              {payload.authorization.fees.maxTotalFees} {amount.currency}
-            </dd>
-            {checkout && (
-              <>
-                <dt className="text-foreground-subtle">{label("payswap.card.stripeFee")}</dt>
-                <dd>{label("payswap.card.unquoted")}</dd>
-                <dt className="text-foreground-subtle">{label("payswap.card.expires")}</dt>
-                <dd>
-                  <time data-testid="payswap-checkout-expiry" dateTime={new Date(expiresAt).toISOString()}>
-                    {new Date(expiresAt).toLocaleString()}
-                  </time>
-                </dd>
-              </>
-            )}
-          </>
+      <div
+        data-testid="payswap-card-terms"
+        tabIndex={0}
+        role="region"
+        aria-label={label("payswap.card.title")}
+        className="min-h-0 overflow-y-auto overscroll-contain"
+      >
+        <dl className="mt-2 grid grid-cols-[minmax(0,2fr)_minmax(0,3fr)] @min-[540px]/composer:grid-cols-[auto_minmax(0,1fr)_auto_minmax(0,1fr)] gap-x-3 gap-y-0.5 text-ui-sm">
+          {presentation ? (
+            payswapCardRows({ ...payload, presentation }, label).map((row) => (
+              <Row key={row.testId} {...row} />
+            ))
+          ) : (
+            <>
+              <dt className="text-foreground-subtle">{label("payswap.card.amount")}</dt>
+              <dd data-testid="payswap-card-amount" className="font-semibold text-foreground">
+                {amount.value} {amount.currency}
+              </dd>
+              <dt className="text-foreground-subtle">
+                {label(checkout ? "payswap.card.testMerchant" : "payswap.card.recipient")}
+              </dt>
+              <dd className="min-w-0 text-foreground">
+                {checkout ? merchant : payload.authorization.recipient.recipientId}
+              </dd>
+              <dt className="text-foreground-subtle">{label("payswap.card.purpose")}</dt>
+              <dd className="min-w-0 text-foreground">{payload.authorization.purpose}</dd>
+              <dt className="text-foreground-subtle">
+                {label(checkout ? "payswap.card.addedFee" : "payswap.card.fees")}
+              </dt>
+              <dd className="text-foreground">
+                {payload.authorization.fees.maxTotalFees} {amount.currency}
+              </dd>
+            </>
+          )}
+          {checkout && (
+            <>
+              <dt className="text-foreground-subtle">{label("payswap.card.stripeFee")}</dt>
+              <dd>{label("payswap.card.unquoted")}</dd>
+            </>
+          )}
+          {!presentation && (
+            <>
+              <dt className="text-foreground-subtle">{label("payswap.card.expires")}</dt>
+              <dd>
+                <time data-testid="payswap-checkout-expiry" dateTime={new Date(expiresAt).toISOString()}>
+                  {new Date(expiresAt).toLocaleString()}
+                </time>
+              </dd>
+            </>
+          )}
+        </dl>
+        {checkout && (
+          <p className="mt-2 text-ui-sm text-foreground" data-testid="payswap-checkout-instructions">
+            {label("payswap.card.nextStep")}
+          </p>
         )}
-      </dl>
-      {checkout && (
-        <p className="mt-2 text-ui-sm text-foreground" data-testid="payswap-checkout-instructions">
-          {label("payswap.card.nextStep")}
-        </p>
-      )}
-      <div className="mt-2.5 flex flex-wrap justify-end gap-2">
+      </div>
+      <div className="mt-2.5 flex shrink-0 flex-wrap justify-end gap-2">
         <Button
           type="button"
           variant="outline"
@@ -222,7 +229,7 @@ function Row({ label, value, testId }: { label: string; value: string; testId: s
   return (
     <>
       <dt className="text-foreground-subtle">{label}</dt>
-      <dd data-testid={testId} className="truncate text-foreground">
+      <dd data-testid={testId} className="min-w-0 text-foreground">
         {value}
       </dd>
     </>
@@ -237,17 +244,19 @@ function PayswapCardSettlementNotice({ settlement }: { settlement: PayswapCardSe
     <section
       data-testid="payswap-card-settled"
       data-outcome={settlement.outcome}
-      className="min-w-0 [overflow-wrap:anywhere] rounded-xl border border-border bg-surface px-3 py-2.5 text-ui-sm text-foreground"
+      className="flex max-h-[min(46dvh,400px)] min-w-0 shrink-0 flex-col [overflow-wrap:anywhere] rounded-xl border border-border bg-surface px-3 py-2.5 text-ui-sm text-foreground"
       aria-live="polite"
     >
       <p className="font-semibold">{label("payswap.card.settled." + settlement.outcome)}</p>
-      <p className="mt-0.5">{settlement.message}</p>
-      {settlement.paymentReference ? (
-        <p className="mt-0.5 text-foreground-subtle">
-          {intl.formatMessage({ id: "payswap.card.reference" }, { reference: settlement.paymentReference })}
-        </p>
-      ) : null}
-      <div className="mt-2 flex justify-end">
+      <div className="min-h-0 overflow-y-auto overscroll-contain">
+        <p className="mt-0.5">{settlement.message}</p>
+        {settlement.paymentReference ? (
+          <p className="mt-0.5 text-foreground-subtle">
+            {intl.formatMessage({ id: "payswap.card.reference" }, { reference: settlement.paymentReference })}
+          </p>
+        ) : null}
+      </div>
+      <div className="mt-2 flex shrink-0 justify-end">
         <Button
           type="button"
           variant="outline"

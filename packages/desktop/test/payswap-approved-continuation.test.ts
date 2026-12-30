@@ -265,6 +265,7 @@ describe("the decision reaches the host before the card leaves, and the outcome 
   it("switching the Financial workspace off clears every card surface at once", () => {
     const w = wrapped("approved");
     w.host.hideAll("financial-mode-inactive");
+    w.host.settle({ proposalId: "p1", outcome: "submitted", message: "Late", paymentReference: "col_late" });
     expect(w.events).toEqual([{ kind: "payswap-cards-cleared", reason: "financial-mode-inactive" }]);
   });
 });

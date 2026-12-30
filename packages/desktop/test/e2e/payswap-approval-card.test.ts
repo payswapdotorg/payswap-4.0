@@ -350,6 +350,23 @@ describe("P1.8 D12.7：PaySwap 桌面批准通道真实窗口臂", () => {
         }
         expect(reach.ok).toBe(true);
       }
+      // 缩窗后仍能读完全部条款，按钮留在条款滚动区之外，不能靠测试滚动到按钮。
+      const checked = await browser.execute(() => {
+        const details = document.querySelector<HTMLElement>('[data-testid="payswap-card-terms"]');
+        const expiry = document.querySelector<HTMLElement>('[data-testid="payswap-checkout-expiry"]');
+        const button = document.querySelector<HTMLElement>('[data-testid="payswap-card-approve"]');
+        if (!details || !expiry || !button || !details.contains(expiry) || details.contains(button)) return false;
+        const y = button.getBoundingClientRect().top;
+        details.scrollTop += expiry.getBoundingClientRect().bottom - details.getBoundingClientRect().bottom;
+        const frame = details.getBoundingClientRect();
+        const stamp = expiry.getBoundingClientRect();
+        return frame.height > 0 && stamp.bottom <= frame.bottom + 1 && stamp.top >= frame.top - 1 &&
+          button.getBoundingClientRect().top === y;
+      });
+      expect(checked).toBe(true);
+      for (const target of [TID_CARD_DENY, TID_CARD_APPROVE]) {
+        expect((await approvalControlReach(target)).ok).toBe(true);
+      }
     } finally {
       await browser.electron.execute((electron, id: number, state: typeof bounds) => {
         const win = electron.BrowserWindow.fromWebContents(electron.webContents.fromId(id)!)!;

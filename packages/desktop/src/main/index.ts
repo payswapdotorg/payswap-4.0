@@ -2256,13 +2256,19 @@ app.whenReady().then(async () => {
   // J-MVP-8（Fix B）：金融工作区 S2 旗的**单一 live 读** —— 批准发卡门与
   // protected-data opt-in 落账共用同一 reader（同一配置文件、同一投影）。
   const payswapFinancialMode = createDesktopPayswapFinancialModeReader();
+  // 发卡可能落在两次轮询之间，尤其是尚未上报会话的新任务。记录这次真实授权。
+  let cardAccessObserved = false;
   // 受信来源只从启动配置派生，不能从任意首个窗口反向推断。
   const payswapEntry = !app.isPackaged && process.env["ELECTRON_RENDERER_URL"]
     ? new URL(process.env["ELECTRON_RENDERER_URL"])
     : pathToFileURL(join(import.meta.dirname, "../renderer/index.html"));
   const payswapApprovalRegistration = installDesktopPayswapApproval({
     getMainWindowFrameUrl: () => payswapEntry.href,
-    financialMode: payswapFinancialMode,
+    financialMode: () => {
+      const mode = payswapFinancialMode();
+      if (mode.active) cardAccessObserved = true;
+      return mode;
+    },
     // Approval continues the request (desktop CONTRACT): the host itself continues an
     // approved card in the task that asked, so the merchant never reports the approval.
     onDecided: (proposalId, decision) => {
@@ -2370,15 +2376,16 @@ app.whenReady().then(async () => {
   // protected surfaces"）—— 先撤销 pending（typed 消除广播），再整屏清除结局。
   let lastConsent = false;
   const consentTimer = setInterval(() => {
-    if (paymentSessions.size === 0) return;
+    if (paymentSessions.size === 0 && !cardAccessObserved) return;
     let active = false;
     try { active = payswapFinancialMode().active; } catch { /* fail closed */ }
-    if (active === lastConsent) return;
-    if (!active && lastConsent) {
-      try {
-        payswapApprovalRegistration.host.revokePendingProposals();
-        payswapApprovalRegistration.host.hideAll("financial-mode-inactive");
-      } catch { /* fail closed — 下一次 refresh 仍会清空列表面 */ }
+    if (active === lastConsent && (active || !cardAccessObserved)) return;
+    if (!active) {
+      // 一条撤卡通知失败也不能跳过整屏清除。失败时保留待清理标记。
+      let cleared = true;
+      try { payswapApprovalRegistration.host.revokePendingProposals(); } catch { cleared = false; }
+      try { payswapApprovalRegistration.host.hideAll("financial-mode-inactive"); } catch { cleared = false; }
+      cardAccessObserved = !cleared;
     }
     lastConsent = active;
     refreshPaymentWindows();
