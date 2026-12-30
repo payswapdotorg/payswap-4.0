@@ -123,6 +123,9 @@ test("with PaySwap off a payment task ends with setup guidance, shown in full an
   for (const phrase of ["Financial workspace", "Advanced details", "Payment connections", "Never paste keys in chat"]) {
     assert.ok(PAYSWAP_SETUP_GUIDANCE.includes(phrase), phrase);
   }
+  assert.match(PAYSWAP_SETUP_GUIDANCE, /this profile/i);
+  assert.match(PAYSWAP_SETUP_GUIDANCE, /enable (?:the )?PaySwap/i);
+  assert.doesNotMatch(PAYSWAP_SETUP_GUIDANCE, /Stripe|PayPal|Paystack|turned off/i);
   assert.doesNotMatch(PAYSWAP_SETUP_GUIDANCE, /unavailable|failed|error|https?:|\b\d{4,}\b/i);
   const rows = [
     { kind: "userInput", turnId: "a", text: "Create a $25 payment request using my Stripe account." },
