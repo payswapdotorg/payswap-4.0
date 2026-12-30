@@ -357,6 +357,54 @@ export function provisionDesktopCustodianBridge(
     },
     /** v1.3 token+data 代理：token 交换 + 数据 GET 都在服务端完成（access_token
      *  瞬态绝不出代理）。dataUrl 闭集在服务端强制。 */
+    async paystackPost(input: {
+      readonly path: string;
+      readonly slot: string;
+      readonly body: string;
+    }): Promise<{ status: number; body: string }> {
+      const attempt = executeDataOp(helperPath, clientArgs, run, [
+        "--custodian-paystack-post",
+        "--path",
+        input.path,
+        ...slotArgs(input.slot),
+        "--body",
+        input.body,
+      ]);
+      if (attempt.exitCode !== 0) {
+        return { status: 0, body: "custodian-unavailable" };
+      }
+      const reply = parseReply(attempt.stdout);
+      return { status: reply.status ?? 0, body: reply.body ?? "" };
+    },
+    async paypalSandboxPost(input: {
+      readonly tokenUrl: string;
+      readonly userSlot: string;
+      readonly passSlot: string;
+      readonly path: string;
+      readonly idempotencyKey: string;
+      readonly body: string;
+    }): Promise<{ status: number; body: string }> {
+      const attempt = executeDataOp(helperPath, clientArgs, run, [
+        "--custodian-paypal-sandbox-post",
+        "--token-url",
+        input.tokenUrl,
+        "--user-slot",
+        input.userSlot,
+        "--pass-slot",
+        input.passSlot,
+        "--path",
+        input.path,
+        "--idempotency-key",
+        input.idempotencyKey,
+        "--body",
+        input.body,
+      ]);
+      if (attempt.exitCode !== 0) {
+        return { status: 0, body: "custodian-unavailable" };
+      }
+      const reply = parseReply(attempt.stdout);
+      return { status: reply.status ?? 0, body: reply.body ?? "" };
+    },
     async tokenGet(tokenUrl: string, userSlot: string, passSlot: string, dataUrl: string): Promise<{ status: number; body: string }> {
       const attempt = executeDataOp(helperPath, clientArgs, run, [
         "--custodian-token-get",
