@@ -56,7 +56,10 @@ describe("powershell-command", () => {
       const output = execFileSync(
         "powershell.exe",
         createEncodedPowerShellArgs(
-          "[Console]::Out.Write($zcodeArg0 + [Environment]::NewLine + $zcodeArg1)",
+          // 与生产 Authenticode 脚本同款：先钉住输出编码 —— 控制台代码页随系统
+          // 区域设置变化（本机 2026-12-30 从 UTF-8 变回 ANSI，非 ASCII 输出变 '？'）。
+          "[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false);" +
+            "[Console]::Out.Write($zcodeArg0 + [Environment]::NewLine + $zcodeArg1)",
           values,
         ),
         { encoding: "utf8" },

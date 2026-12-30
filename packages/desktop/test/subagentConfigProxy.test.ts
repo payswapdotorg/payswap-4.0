@@ -3,7 +3,7 @@ import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterEach, expect, it } from "vitest";
 
 const roots: string[] = [];
@@ -39,7 +39,9 @@ it.each([false, true])(
     const child = spawn(process.execPath, [entry, "app-server", "--stdio"], {
       env: {
         ...process.env,
-        NODE_OPTIONS: `--import=${JSON.stringify(proxy)}`,
+        // Node 24 的 ESM 装载器只接受 file:// URL；裸 Windows 路径（带引号亦然）会
+        // 以 ERR_UNSUPPORTED_ESM_URL_SCHEME 失败。
+        NODE_OPTIONS: `--import=${JSON.stringify(pathToFileURL(proxy).href)}`,
         ZCODE_E2E_ARTIFACT_DIR: root,
       },
       stdio: ["pipe", "pipe", "pipe"],
