@@ -109,6 +109,44 @@ export function paypalSandboxDefinition(): PayswapProviderDefinition {
   };
 }
 
+/**
+ * P8.4 Paystack sandbox definition authored through the adapter creator: business lookup /
+ * transaction verification (`payment-lookup-v1`), hosted collection (`hosted-collection-v1`),
+ * and partial refund (`payment-refund-v1`). Paystack has no server-side capture step;
+ * completion on hosted checkout is verified via read-back.
+ */
+export function paystackSandboxDefinition(): PayswapProviderDefinition {
+  return {
+    schemaVersion: 1,
+    publisher: "paystack-sandbox",
+    providerId: "paystack-sandbox.paystack",
+    version: "1.0.0",
+    requestedOperations: [
+      {
+        operation: "payment_objects.read",
+        environment: "sandbox",
+        profile: "payment-lookup-v1",
+        inputFields: ["paymentReference"],
+        outputFields: ["reference", "amountMinor", "currency", "status", "settledAt"],
+      },
+      {
+        operation: "collections.create",
+        environment: "sandbox",
+        profile: "hosted-collection-v1",
+        inputFields: ["amountMinor", "currency"],
+        outputFields: ["reference", "status", "checkoutActionUrl"],
+      },
+      {
+        operation: "refunds.create",
+        environment: "sandbox",
+        profile: "payment-refund-v1",
+        inputFields: ["paymentReference", "amountMinor", "currency"],
+        outputFields: ["reference", "status", "amountMinor", "currency", "settledAt"],
+      },
+    ],
+  };
+}
+
 export function encodeProviderDraft(definition: PayswapProviderDefinition): Uint8Array {
   return new TextEncoder().encode(JSON.stringify(definition, null, 2) + "\n");
 }
