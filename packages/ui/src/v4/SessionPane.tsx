@@ -200,6 +200,7 @@ import {
 import type { ConversationDropTargetController } from "@/v4/composer/conversationDropTarget.js";
 import { shouldIgnoreEscapeForStopGeneration } from "@/v4/composer/escapeStop.js";
 import { useConversationPanePresentation } from "@/side-pane-full-view/index.js";
+import { useDraftPaymentSurface } from "@/payswap/payswapCardStore.js";
 import { ConversationDraftEmptyState } from "@/v4/ConversationDraftEmptyState.js";
 import { ConversationDraftSuggestedPromptsContainer } from "@/v4/ConversationDraftSuggestedPromptsContainer.js";
 import { ConversationHeader, type PaneWorkspaceBadge } from "@/v4/ConversationHeader.js";
@@ -4910,6 +4911,9 @@ export function SessionPane({
   // 提交时先 stop barrier 再 rewind/rerun；UI 不应再用 completed gate 把入口整轮隐藏。
   const editActionsEnabled = runtimeReady && !readOnly && !selectionSideChat && Boolean(sessionId);
   const isDraft = sessionId === null;
+  // 矮窗口的欢迎区和留白会把整张授权卡推到视口外。显示支付卡时使用常规底栏布局。
+  const draftPayment = useDraftPaymentSurface();
+  const showDraftIntro = isDraft && !draftPayment;
   // 滚动恢复必须使用与 sessionId 匹配的 lease projection。切换 session 的 render 与
   // passive effect 不在同一时刻，旧 lease 的 rows 若提前交给 timeline，会让新记忆按旧
   // 内容高度 clamp，后续目标 rows 到达时也无法区分这次临时落点。
@@ -5879,7 +5883,7 @@ export function SessionPane({
       {composerNode}
       {/* 办公模式显示主动任务推荐；编程模式保留原有小型场景入口。 */}
       {/* 完整视图浮窗只露出输入框，草稿推荐提示不进入浮窗。 */}
-      {isDraft &&
+      {showDraftIntro &&
       !isFloatingPresentation &&
       (!isOfficeMode || sharedSettings?.proactiveSuggestionsEnabled === true) ? (
         <ConversationDraftSuggestedPromptsContainer
@@ -6174,7 +6178,7 @@ export function SessionPane({
                       <div className="p-6 text-center text-ui-base text-foreground-subtle">
                         {intl.formatMessage({ id: "remote.conversation.placeholder" })}
                       </div>
-                    ) : isDraft ? (
+                    ) : showDraftIntro ? (
                       <div data-testid={TID_CHAT_EMPTY} className="w-full">
                         <ConversationDraftEmptyState
                           compactForRemoteControl={compactForRemoteControl}
@@ -6183,7 +6187,7 @@ export function SessionPane({
                     ) : null
                   }
                   // 浮窗形态只露出底部输入区，空会话也必须贴底，不能居中。
-                  centerEmptyStateWithDock={isDraft && !isFloatingPresentation}
+                  centerEmptyStateWithDock={showDraftIntro && !isFloatingPresentation}
                   floatingComposerDock={isFloatingPresentation}
                   onComposerDockHeightChange={
                     isFloatingPresentation && focused

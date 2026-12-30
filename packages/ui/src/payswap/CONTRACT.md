@@ -112,13 +112,11 @@ label, or by its own code when the catalogue has none. Without a `presentation`
 it shows the projection rows as before (which carry the expiry for a checkout).
 The account's name is the merchant's to give: the permissions form carries an
 account name (`adapter-account-name`), sent with the operations on connect and
-on save, and shown on every card for that account. The card keeps its controls
-inside a short window: the card is compact by design — two term pairs per
-line, values truncated — the card column is bounded and scrolls within itself
-(`payswap-authorization-cards`), and when a card appears the composer brings
-its controls into view with the smallest scroll that reveals them (a decision
-the merchant cannot see is no decision). The desktop e2e proves Decline and
-Approve reachable at 720 × 400.
+on save, and shown on every card for that account. In a short window, the amount, decision and reply box stay reachable. The
+merchant can scroll the terms to read long names, expiry and fee limits without
+moving either decision. A draft showing a payment temporarily yields its greeting
+and suggestions to the card. Ordinary drafts and unrelated sessions keep their
+usual layout. The same rule applies when an existing card is resized to 720 × 400.
 
 **The Financial workspace switching off clears the surfaces.** A
 `payswap-cards-cleared` push from main empties the store at once — cards and

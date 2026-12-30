@@ -90,3 +90,14 @@ export const payswapCardStore = {
 export function usePayswapCards(): PayswapCardState {
   return useSyncExternalStore(payswapCardStore.subscribe, () => payswapCardStore.state, () => payswapCardStore.state);
 }
+
+// 只有无任务的卡会出现在新任务页。其他任务的变化不能挤掉当前页的欢迎内容。
+export function hasDraftPaymentSurface(): boolean {
+  for (const item of state.cards.values()) if (cardVisibleInTask(item, null)) return true;
+  for (const item of state.settlements.values()) if (cardVisibleInTask(item, null)) return true;
+  return false;
+}
+
+export function useDraftPaymentSurface(): boolean {
+  return useSyncExternalStore(payswapCardStore.subscribe, hasDraftPaymentSurface, () => false);
+}

@@ -6,7 +6,7 @@
 import { describe, expect, it } from "vitest";
 import { payswapAuthorizationCardPayloadSchema } from "@zcode/shared/payswap-approval-card";
 import { payswapCardHeadline, payswapCardRows } from "../src/payswap/authorizationCardPresentation.js";
-import { cardVisibleInTask, payswapCardStore } from "../src/payswap/payswapCardStore.js";
+import { cardVisibleInTask, hasDraftPaymentSurface, payswapCardStore } from "../src/payswap/payswapCardStore.js";
 
 const MESSAGES: Record<string, string> = {
   "payswap.card.amount": "Amount",
@@ -131,6 +131,19 @@ describe("cards and outcomes live at application level", () => {
     payswapCardStore.apply({ kind: "payswap-cards-cleared", reason: "financial-mode-inactive" });
     expect(payswapCardStore.state.cards.size).toBe(0);
     expect(payswapCardStore.state.settlements.size).toBe(0);
+  });
+
+  it("a task-bound decision leaves unrelated drafts alone and an unscoped notice yields the greeting until dismissed", () => {
+    payswapCardStore.apply({ kind: "payswap-card-issued", taskSessionId: "a", payload: payload("active") });
+    expect(hasDraftPaymentSurface()).toBe(false);
+    payswapCardStore.apply({ kind: "payswap-card-issued", payload: payload("draft") });
+    expect(hasDraftPaymentSurface()).toBe(true);
+    payswapCardStore.apply({ kind: "payswap-card-dismissed", proposalId: "draft" });
+    payswapCardStore.apply({ kind: "payswap-card-settled", settlement: { proposalId: "draft", outcome: "unknown", message: "Check status." } });
+    expect(hasDraftPaymentSurface()).toBe(true);
+    payswapCardStore.dismiss("draft");
+    expect(hasDraftPaymentSurface()).toBe(false);
+    payswapCardStore.apply({ kind: "payswap-card-dismissed", proposalId: "active" });
   });
 
   it("subscribers are told on every change", () => {
