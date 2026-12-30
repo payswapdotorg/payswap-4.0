@@ -84,6 +84,10 @@ export interface WriteCapabilityPipeOptions {
   readonly adapter?: PayswapProviderAdapter;
   /** 仅在走到规划门之后的臂使用（outbound 收款方解析）。 */
   readonly resolveBeneficiary?: PayswapDesktopWriteExecutionDependencies["resolveBeneficiary"];
+  /**
+   * P8 M3 旅程臂：受信卡目标（发卡面 J-FIX-20 的宿主半）。缺席 = 不接线。
+   */
+  readonly resolveCardTarget?: () => number | null;
 }
 
 export interface WriteCapabilityPipeFixture {
@@ -99,6 +103,13 @@ export interface WriteCapabilityPipeFixture {
   readonly approval: {
     ledger: PayswapGrantLedger | null;
     proposals: readonly PayswapProposalRecord[];
+    /**
+     * P8 M3 旅程臂：真实批准流的发卡半（测试在 compile 之后指到 flow.issueProposal）。
+     * 发卡面经运行时的 requestAuthorization 闭包在**调用时**读它。
+     */
+    issueProposal?: (input: Parameters<
+      import("@zcode/shared/payswap").PayswapDesktopApprovalHost["issueProposal"]
+    >[0]) => ReturnType<PayswapDesktopApprovalHost["issueProposal"]>;
   };
   /** 真实账户服务 connect（零网络；mode 由键前缀推导）。 */
   connectAccount(secret: string): Promise<string>;
@@ -189,6 +200,16 @@ export function assembleWriteCapabilityPipe(options: WriteCapabilityPipeOptions)
       mintConnectionId: options.mintConnectionId,
     },
     intentRuntimeOptions: { now: options.now, idMinter: options.idMinter },
+    // P8 M3 旅程臂：发卡面接线（生产同形 —— main/index.ts 的 requestAuthorizationIssuer
+    // + financialWorkspaceActive + resolveCardTarget）。issueProposal 在调用时委托
+    // approval.issueProposal（测试在 compile 之后指到真实批准流）。缺 resolveCardTarget
+    // 的既有电池不发卡（面缺席，行为不变）。
+    financialWorkspaceActive: () => true,
+    requestAuthorizationIssuer: {
+      issueProposal: (input) =>
+        approval.issueProposal?.(input) ?? ({ status: "issue_refused", reason: "financial_mode_inactive" } as const),
+    },
+    ...(options.resolveCardTarget === undefined ? {} : { resolveCardTarget: options.resolveCardTarget }),
     // 生产同形（main/index.ts：intentResolvers: payswapIntentResolvers）+ 唯一例外 =
     // wave V7 跨主体聚合读取半的注入面（生产是单主体边界，该面尚未接线 —— P6 记录
     // 边界；§6 电池同一注入）。除此之外零测试供图。

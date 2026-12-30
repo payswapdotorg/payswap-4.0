@@ -62,6 +62,8 @@ export const payswapCardPresentationSchema = z
     provider: z.string().min(1),
     account: z.string().min(1),
     booking: z.string().min(1).optional(),
+    // The original payment a refund returns, named as the merchant's conversation names it.
+    original: z.string().min(1).optional(),
     purpose: z.string().min(1),
     environment: z.enum(["simulated", "test", "live"]),
   })

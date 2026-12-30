@@ -401,10 +401,19 @@ export async function runZCodeProtocolAgent(
             // §7.3 internal_error，与读 seams 同门。
             // J-FIX-19（§1）：授权请求 + 执行状态读 —— 与写 seam 同形绑定（host 解析、
             // 结果跨桥）。workspaceKey 缺席 = 拒绝（皮带扣 —— 永不在无 scope 时发桥请求）。
-            requestAuthorizationExecutor: (intentId: string, context: { sessionId: string; workspaceKey?: string }) =>
+            requestAuthorizationExecutor: (
+              intentId: string,
+              context: { sessionId: string; workspaceKey?: string },
+              original?: { readonly originalPaymentReference?: string },
+            ) =>
               context.workspaceKey === undefined
                 ? Promise.reject(new Error("payswap request authorization: the host resolved no workspace scope"))
-                : activePayswapReaderBridgeClient.requestAuthorization(intentId, context.sessionId, { principalId: PAYSWAP_LOCAL_DESKTOP_PRINCIPAL_ID, workspaceKey: context.workspaceKey }),
+                : activePayswapReaderBridgeClient.requestAuthorization(
+                    intentId,
+                    context.sessionId,
+                    { principalId: PAYSWAP_LOCAL_DESKTOP_PRINCIPAL_ID, workspaceKey: context.workspaceKey },
+                    original?.originalPaymentReference,
+                  ),
             executionStatusReader: (params: import("@zcode/shared/payswap").PayswapExecutionStatusParams, context: { sessionId: string; workspaceKey?: string }) =>
               context.workspaceKey === undefined
                 ? Promise.reject(new Error("payswap execution status: the host resolved no workspace scope"))

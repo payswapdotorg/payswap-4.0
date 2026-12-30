@@ -115,6 +115,7 @@ export interface PayswapReaderBridgeClient {
     intentId: string,
     sessionId: string,
     resolvedScope: PayswapResolvedIntentScope,
+    originalPaymentReference?: string,
   ): Promise<unknown>;
   /** J-FIX-19：get_execution_status 的桥形态 —— durable 证据投影（read-only 恰一）。 */
   getExecutionStatus(
@@ -327,7 +328,7 @@ export function createPayswapReaderBridgeClient(
         request,
       }),
     // J-FIX-19（handoff §1）：授权请求桥形态 —— host 派生 + 发卡；wire 零凭据。
-    requestAuthorization: (intentId, sessionId, resolvedScope) =>
+    requestAuthorization: (intentId, sessionId, resolvedScope, originalPaymentReference) =>
       call<unknown>({
         kind: PAYSWAP_READER_BRIDGE_REQUEST_KIND,
         callId: mintCallId(),
@@ -335,6 +336,7 @@ export function createPayswapReaderBridgeClient(
         sessionId,
         resolvedScope,
         intentId,
+        ...(originalPaymentReference === undefined ? {} : { originalPaymentReference }),
       }),
     // J-FIX-19：执行状态读桥形态 —— durable 证据投影（read-only 恰一）。
     getExecutionStatus: (params, sessionId, resolvedScope) =>

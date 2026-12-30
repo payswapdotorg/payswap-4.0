@@ -100,6 +100,18 @@ export interface PayswapRequestAuthorizationFaceDependencies {
           }
         | null)
     | null;
+  /**
+   * P8 M3（shared CONTRACT "A refund names the payment it returns"）：退款目标解析半
+   * —— face 以商户对话点名的 provider reference 在宿主自己的证据账本里找到**本连接**
+   * 的已结算原支付。absence/跨账户 = null（face 答 refund_target_unknown —— 模型可以
+   * 点名，宿主独自裁决绑定）。
+   */
+  readonly resolveRefundTarget?:
+    | ((input: {
+        readonly connectionId: string;
+        readonly providerReference: string;
+      }) => Promise<{ readonly canonicalKind: "charge" | "collection"; readonly providerObjectId: string } | null>)
+    | null;
   /** tuple 过期上界（缺省 1h —— 与批准流proposal 语义一致）。 */
   readonly tupleTtlMs?: number;
   /**
@@ -141,10 +153,15 @@ export type PayswapRequestAuthorizationWire =
 
 export function createPayswapRequestAuthorizationFace(
   deps: PayswapRequestAuthorizationFaceDependencies,
-): (intentId: string, context: PayswapRequestAuthorizationContext) => Promise<PayswapRequestAuthorizationWire> {
+): (
+  intentId: string,
+  context: PayswapRequestAuthorizationContext,
+  original?: { readonly originalPaymentReference?: string },
+) => Promise<PayswapRequestAuthorizationWire> {
   return async function requestAuthorization(
     intentId,
     context,
+    original,
   ): Promise<PayswapRequestAuthorizationWire> {
     // ---- 属主门（法则 8 同款；先于一切 store/host 触达）----
     if (context.principalId !== PAYSWAP_LOCAL_DESKTOP_PRINCIPAL_ID) {
@@ -224,6 +241,30 @@ export function createPayswapRequestAuthorizationFace(
         refusal: { code: "checkout_terms_unverified", message: "Cannot verify the Stripe test merchant or PaySwap fee." },
       };
     }
+    // ---- P8 M3：退款绑定原支付（shared CONTRACT "A refund names the payment it
+    // returns"）—— 商户的对话只点名 provider reference；绑定事实由宿主自己的证据
+    // 账本解析（本连接、已结算），unknown = typed 拒绝，绝不出卡。
+    const refund = leg.providerOperation === "refunds.create";
+    let refundTarget: { readonly canonicalKind: "charge" | "collection"; readonly providerObjectId: string } | undefined;
+    if (refund) {
+      const reference = original?.originalPaymentReference?.trim() ?? "";
+      const resolved =
+        reference && deps.resolveRefundTarget
+          ? await deps.resolveRefundTarget({ connectionId: leg.payer.connectionId, providerReference: reference })
+          : null;
+      if (!resolved) {
+        return {
+          kind: "refused",
+          refusal: {
+            code: "refund_target_unknown",
+            message: reference
+              ? `No settled payment with reference '${reference}' was found on this account; ask for the payment's exact reference or check its status first.`
+              : "Name the original payment to refund — its provider reference from the receipt — before a refund can be requested.",
+          },
+        };
+      }
+      refundTarget = resolved;
+    }
     // ---- P8.3：已安装 adapter 的账户许可先于发卡 ----
     // 命名空间 provider：release 现行且服务该 write、账户许可了该 write 与其 lookup ——
     // 任一否 = typed 拒绝，不发卡（商户不会被要求批准一笔账户未许可的操作）。零 provider
@@ -302,6 +343,7 @@ export function createPayswapRequestAuthorizationFace(
           provider: "stripe", environment: "sandbox", usage: "single", captureMethod: "automatic", feeScope: "payswap",
         } as const,
       } : {}),
+      ...(refundTarget ? { target: refundTarget } : {}),
       fees: { maxTotalFees: cost?.feeCeilingTotal ?? "0.00" },
       intent: {
         intentId: obligation.intentId,
@@ -323,6 +365,10 @@ export function createPayswapRequestAuthorizationFace(
     }).then(
       (found) => (found ? { ...found, ...(merchantReference ? { booking: merchantReference } : {}) } : null),
       () => null,
+    ).then((found) =>
+      // A refund card names the payment it returns, in the reference the merchant
+      // already knows from the receipt (shared CONTRACT, "A refund names the payment").
+      found && refundTarget ? { ...found, original: refundTarget.providerObjectId } : found,
     );
     const cardTargetWebContentsId =
       deps.resolveCardTarget === undefined || deps.resolveCardTarget === null

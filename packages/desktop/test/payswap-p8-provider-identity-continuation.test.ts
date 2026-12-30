@@ -97,3 +97,52 @@ describe("proposal continuation under the provider identity law", () => {
     }
   });
 });
+
+describe("the refund continuation is bound to the payment it returns (P8 M3)", () => {
+  /** A refund tuple: $5 of the original $25 charge, target bound at authorization. */
+  function refundContinuation(withTarget: boolean): Parameters<typeof buildContinuationRequest>[0] {
+    const base = continuationFor("stripe");
+    const tuple = {
+      ...base.continuation.tuple,
+      amount: { value: "5.00", currency: "USD" },
+      ...(withTarget
+        ? { target: { canonicalKind: "charge", providerObjectId: "ch_original_25" } }
+        : {}),
+    } as PayswapAuthorizationTuple;
+    const tupleDigest = payswapTupleDigest(tuple);
+    const grant = { ...base.continuation.grant, tuple, tupleDigest };
+    const proposal = { ...base.continuation.proposal, tuple, tupleDigest };
+    return {
+      ...base,
+      legProviderOperation: "refunds.create",
+      continuation: { tuple, grant, proposal: base.continuation.proposal && proposal },
+    };
+  }
+
+  it("materialises the reversal subject from the tuple's target, money = the tuple's amount", () => {
+    const result = buildContinuationRequest(refundContinuation(true));
+    expect(result).toMatchObject({
+      kind: "ok",
+      request: {
+        operation: "refunds.create",
+        provider: "stripe",
+        subject: {
+          kind: "existing_object",
+          object: { canonicalKind: "charge", providerObjectId: "ch_original_25" },
+          money: { value: "5.00", currency: "USD" },
+        },
+        fees: { basis: "none", amount: { value: "0.00", currency: "USD" } },
+        idempotency: { key: KEY },
+      },
+    });
+    // The target rides the tuple's digest — the approval binds this exact payment.
+    expect(result.kind === "ok" && result.request.approval.cardDigest).toBe(
+      payswapTupleDigest(refundContinuation(true).continuation.tuple),
+    );
+  });
+
+  it("refuses a refund tuple that carries no target payment", () => {
+    const result = buildContinuationRequest(refundContinuation(false));
+    expect(result).toMatchObject({ kind: "refused", code: "continuation_refund_target_missing" });
+  });
+});

@@ -168,6 +168,31 @@ from the record — after the account's permission, before `issueProposal` — a
 nothing a caller sends supplies them. Where the grant is used, both write routes
 compare them with the record again; those laws are in the desktop contract.
 
+**A refund names the payment it returns** (decided 30 December 2026, product
+owner). A reversal (`refunds.create`) approved from a card must be bound to the
+original payment before the card is shown: "refund $5 of my $25 charge" cannot
+be an approval of an unbound operation, because the tuple's amount alone never
+says which payment returns it. The authorization tuple therefore carries an
+optional `target` — the original payment's `canonicalKind` (charge or
+collection) and its `providerObjectId`. Optional for the reason `checkout` and
+`release` are: a collection tuple has no target, and a tuple already written
+keeps its bytes and its digest. Being inside the tuple, it is inside its
+digest, the grant and the card. The face derives it from the host's own
+evidence ledger — the settled payment this merchant received on this
+connection, found by the provider reference the merchant's conversation names
+— and nothing a caller sends supplies it — and only a payment the host's own reconciliation has
+settled qualifies (the product owner's review, 30 December: a supplied
+reference alone must never establish that relationship): the model may name the payment, the
+host resolves it, and an unknown or out-of-account reference is a typed
+refusal (`refund_target_unknown`), never a card. The approved continuation
+materializes the reversal request's subject from the tuple's target
+(`existing_object`) with the tuple's amount as the money; the write face's
+transaction gate still re-reads the provider's evidence fresh at execution and
+refuses `refund_exceeds_remaining` — the card approves one reversal, the
+provider's own books bound what remains. The card shows the original payment
+in the merchant's terms (`presentation.original`) beside the projection's law
+above.
+
 **Checked again where it matters.** The plan is checked at the store and at
 dispatch, in services; the laws are in that module's contract. This section
 decides the field and its one source. How an installed release becomes the

@@ -219,10 +219,14 @@ export type PayswapProviderWriteExecutor = (
 /**
  * J-FIX-19（handoff 2026-12-16 §1）：授权请求 seam —— host 派生 direct 决策并经既有
  * approval host 发卡（D12.6）；调用方永不自供绑定字段。context = §8 hint 透传。
+ * P8 M3：原支付点名（provider reference）是**查找键**，不是绑定字段 —— face 在宿主
+ * 证据账本里解析它，unknown = typed 拒绝（shared CONTRACT "A refund names the
+ * payment it returns"）。
  */
 export type PayswapRequestAuthorizationExecutor = (
   intentId: string,
   context: PayswapRequestContext,
+  original?: { readonly originalPaymentReference?: string },
 ) => Promise<unknown>;
 
 /** J-FIX-19：执行状态读 seam —— durable 证据投影（read-only 恰一）。 */
@@ -443,6 +447,8 @@ export function createPayswapBrokerDispatch(
           };
         }
         let data: unknown;
+        const refundReference = (params.data as { originalPaymentReference?: string })
+          .originalPaymentReference;
         try {
           data = await requestAuthorizationExecutor(
             (params.data as { intentId: string }).intentId,
@@ -450,6 +456,9 @@ export function createPayswapBrokerDispatch(
               sessionId: request.sessionId,
               workspaceKey: request.workspaceKey,
             },
+            refundReference === undefined
+              ? undefined
+              : { originalPaymentReference: refundReference },
           );
         } catch {
           // 授权 seam 故障 = 未预期的 host 侧失败：typed internal_error，无细节外泄。

@@ -116,6 +116,20 @@ owns that task. A missing owner or uncertain reply never authorizes a new attemp
 Finish asynchronous card preparation before checking the window and the booking
 a final time. No await separates that final check from issuing the card.
 
+**A refund continuation is bound to the payment it returns** (decided 30 December
+2026, product owner; the field and its one source are in the shared contract,
+"A refund names the payment it returns"). The authorization face resolves the
+original payment from the host's own evidence ledger — the settled dispatch on
+the payer's connection whose provider reference the merchant's conversation
+named — and the tuple carries it as `target` before the card is shown; an
+unknown or out-of-account reference is a typed `refund_target_unknown`, never a
+card. The approved continuation materializes the reversal's subject from the
+tuple's target (`existing_object`) with the tuple's amount, and everything
+downstream keeps its own law: the transaction gate re-reads the provider's
+evidence fresh at execution and refuses `refund_exceeds_remaining`, and the
+charge-level refund reservation serializes concurrent reversals of one payment.
+A decline sends nothing, as with any card.
+
 **A plugin is available from the next task** (decided 29 December 2026, product
 owner). The enabled set and its configuration are read once per agent process,
 so a plugin enabled while tasks are open was invisible to them until the

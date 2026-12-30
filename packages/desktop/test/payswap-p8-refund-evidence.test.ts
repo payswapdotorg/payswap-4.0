@@ -720,4 +720,444 @@ describe("refund leg full execution through the write host chain (J-FIX-2)", () 
     expect(durable.reservations.holdings().size).toBe(0);
   }, 60_000);
 });
+
+// ---------------------------------------------------------------------------
+// P8 M3（2026-12-30 PO）：退款穿过**授权卡与续接** —— 面在宿主自己的证据账本里
+// 绑定原支付（tuple.target），卡片批准即由宿主续接恰一次 refunds.create；未点名
+// / 点错 = typed 拒绝绝不出卡；拒绝 = 零派发；重问 = 在册终局。原 $25 收款在此
+// 以宿主 durable 事实播种（计划 + 派发 + 证据 —— 与真实收款运行后留下的形状一致）。
+// ---------------------------------------------------------------------------
+
+/** 原 $25 收款的 durable 事实（计划 + 派发 providerRef + leg-outcome 证据）。 */
+function seedOriginalPayment(fixture: WriteCapabilityPipeFixture, connectionId: string, providerAccountId: string) {
+  const durable = fixture.runtime.durableState;
+  const originalKey = "idem_original_25";
+  // 与生产规划器（shared operation-plan buildSubmission）同一形状的提交记录。
+  durable.plannedOperations.put({
+    contractVersion: "6.0.0",
+    operation: "collections.create",
+    provider: "stripe",
+    environment: "sandbox",
+    idempotencyKey: originalKey,
+    attempt: 1,
+    connectedAccountId: connectionId,
+    providerAccountId,
+    principalId: PIPE_SCOPE.principalId,
+    workspaceId: PIPE_SCOPE.workspaceKey,
+    legId: "leg-original",
+    operationId: "stripe:collections.create:leg-original",
+    authorizationId: "auth-original-25",
+    route: { intentId: "int-original-25", intentRevision: 1, routeId: "rt-original", legId: "leg-original" },
+    amount: { value: "25.00", currency: "USD" },
+    beneficiary: null,
+    object: null,
+    captureMethod: "automatic",
+  });
+  durable.plannedOperations.recordDispatch(originalKey, {
+    providerRef: { canonicalKind: "charge", providerObjectId: "ch_original_25" },
+    providerStatus: "succeeded",
+    acknowledgedAt: PIPE_NOW,
+  });
+  // 证据链按真实顺序播种：授权消费 → 腿提交 → 腿结局（携带 provider 引用）→
+  // 读回（settled）→ 对账裁决（settled）—— PO 评审法（2026-12-30）：只有
+  // **已对账结算**的原支付才有退款资格；点名本身永不自证资格。
+  let readBackSeq: number | undefined;
+  for (const event of [
+    {
+      kind: "authorization-consumed" as const,
+      at: PIPE_NOW,
+      operationId: "stripe:collections.create:leg-original",
+      authorizationId: "auth-original-25",
+      payerPartyKey: PIPE_SCOPE.principalId,
+    },
+    {
+      kind: "leg-submitted" as const,
+      at: PIPE_NOW,
+      operationId: "stripe:collections.create:leg-original",
+      legId: "leg-original",
+      idempotencyKey: originalKey,
+      authorizationId: "auth-original-25",
+      payerPartyKey: PIPE_SCOPE.principalId,
+      providerOperation: "collections.create",
+      amount: { value: "25.00", currency: "USD" },
+    },
+    {
+      kind: "leg-outcome" as const,
+      at: PIPE_NOW,
+      operationId: "stripe:collections.create:leg-original",
+      legId: "leg-original",
+      idempotencyKey: originalKey,
+      authorizationId: "auth-original-25",
+      outcome: "submitted" as const,
+      providerRef: "ch_original_25",
+    },
+    {
+      kind: "read-back" as const,
+      at: PIPE_NOW,
+      legId: "leg-original",
+      idempotencyKey: originalKey,
+      outcome: "settled" as const,
+      providerRef: "ch_original_25",
+      settledAt: PIPE_NOW,
+      settledAmount: { value: "25.00", currency: "USD" },
+    },
+    () => ({
+      kind: "reconciliation-verdict" as const,
+      at: PIPE_NOW,
+      legId: "leg-original",
+      idempotencyKey: originalKey,
+      verdict: "settled" as const,
+      contradiction: false,
+      localOutcome: "submitted" as const,
+      readBackEventId: readBackSeq!,
+    }),
+  ]) {
+    const input = typeof event === "function" ? event() : event;
+    const appended = durable.evidence.append(input);
+    if (appended.status !== "appended") throw new Error(`seed: evidence append refused (${JSON.stringify(appended)})`);
+    if (appended.record.kind === "read-back") readBackSeq = appended.record.seq;
+  }
+  return originalKey;
+}
+
+describe("refund through the authorization card and the continuation (P8 M3)", () => {
+  it("binds the original charge on the card, continues the approval into exactly one $5 refund, and replays from the ledger", async () => {
+    const submitted: Array<Record<string, unknown>> = [];
+    const transport = chargeTransport({
+      charge: chargeFace({ id: "ch_original_25", amount: 2500, amount_captured: 2500 }),
+      refunds: { data: [] },
+    });
+    const fixture = assembleWriteCapabilityPipe({
+      now: () => PIPE_NOW,
+      idMinter: sequentialIntentIdMinter(),
+      apiClient: transport.apiClient,
+      mintConnectionId: sequentialConnectionIdMinter(),
+      withWriteCapabilityEvidence: true,
+      adapter: refundRecordingAdapter(submitted, PIPE_NOW),
+      resolveCardTarget: () => 1,
+    });
+    fixtures.push(fixture);
+
+    const local = await fixture.connectAccount(SK);
+    const record = await fixture.productionResolvers.resolveSenderCapability(local);
+    if (record === null) throw new Error("sender record missing");
+    const accountId = record.evidence.providerAccountId;
+    if (accountId === null) throw new Error("the record carries no provider account id");
+    seedOriginalPayment(fixture, local, accountId);
+
+    // 退款意图（kind refund + 提名 refunds.create；无收款方 —— 直连决策面）。
+    const compiled = await fixture.client.compileIntent(
+      {
+        description: "refund 5.00 USD of the original 25.00 payment",
+        kind: "refund",
+        amount: "5.00",
+        currency: "USD",
+        senderConnectionId: local,
+        operation: "refunds.create",
+        purpose: { code: PIPE_PURPOSE },
+      },
+      PIPE_SESSION,
+      PIPE_SCOPE,
+    );
+    if (compiled.kind !== "compiled") throw new Error(`expected compiled, got ${JSON.stringify(compiled)}`);
+
+    const durable2 = {
+      putPending(key: string, ref: string) {
+        const d = fixture.runtime.durableState;
+        d.plannedOperations.put({
+          contractVersion: "6.0.0",
+          operation: "collections.create",
+          provider: "stripe",
+          environment: "sandbox",
+          idempotencyKey: key,
+          attempt: 1,
+          connectedAccountId: local,
+          providerAccountId: accountId,
+          principalId: PIPE_SCOPE.principalId,
+          workspaceId: PIPE_SCOPE.workspaceKey,
+          legId: "leg-pending",
+          operationId: "stripe:collections.create:leg-pending",
+          authorizationId: "auth-pending-10",
+          route: { intentId: "int-pending-10", intentRevision: 1, routeId: "rt-pending", legId: "leg-pending" },
+          amount: { value: "10.00", currency: "USD" },
+          beneficiary: null,
+          object: null,
+          captureMethod: "automatic",
+        });
+        d.plannedOperations.recordDispatch(key, {
+          providerRef: { canonicalKind: "charge", providerObjectId: ref },
+          providerStatus: "pending",
+          acknowledgedAt: PIPE_NOW,
+        });
+        for (const e of [
+          { kind: "authorization-consumed" as const, at: PIPE_NOW, operationId: "stripe:collections.create:leg-pending", authorizationId: "auth-pending-10", payerPartyKey: PIPE_SCOPE.principalId },
+          { kind: "leg-submitted" as const, at: PIPE_NOW, operationId: "stripe:collections.create:leg-pending", legId: "leg-pending", idempotencyKey: key, authorizationId: "auth-pending-10", payerPartyKey: PIPE_SCOPE.principalId, providerOperation: "collections.create", amount: { value: "10.00", currency: "USD" } },
+          { kind: "leg-outcome" as const, at: PIPE_NOW, operationId: "stripe:collections.create:leg-pending", legId: "leg-pending", idempotencyKey: key, authorizationId: "auth-pending-10", outcome: "submitted" as const, providerRef: ref },
+        ]) {
+          const appended = d.evidence.append(e);
+          if (appended.status !== "appended") throw new Error(`pending seed refused (${JSON.stringify(appended)})`);
+        }
+      },
+    };
+    // 点错原支付 = typed 拒绝，绝不出卡（宿主独自在自己的账本里裁决绑定）。
+    await expect(
+      fixture.client.requestAuthorization(compiled.intentId, PIPE_SESSION, PIPE_SCOPE, "ch_someone_else"),
+    ).resolves.toMatchObject({ kind: "refused", refusal: { code: "refund_target_unknown" } });
+    expect(fixture.approval.proposals).toHaveLength(0);
+    // 未结算的原支付（账本无对账裁决）同样解析不出 —— 资格由宿主的权威对账链
+    // 回答，点名本身永不自证资格（PO 评审法 2026-12-30）。
+    const pendingKey = "idem_pending_10";
+    durable2.putPending(pendingKey, "ch_pending_10");
+    await expect(
+      fixture.client.requestAuthorization(compiled.intentId, PIPE_SESSION, PIPE_SCOPE, "ch_pending_10"),
+    ).resolves.toMatchObject({ kind: "refused", refusal: { code: "refund_target_unknown" } });
+    expect(fixture.approval.proposals).toHaveLength(0);
+
+    // 真实批准流接管发卡半；face 以本连接账本里的原支付绑定 tuple.target。
+    const handle = createPayswapGrantLedger({ now: () => PIPE_NOW_MS });
+    const flow = createPayswapApprovalFlow({
+      now: () => PIPE_NOW_MS,
+      challengePort: createPayswapCardInstanceChallengeStore({ now: () => PIPE_NOW_MS }),
+      financialMode: () => ({ active: true }),
+      ledger: handle.ledger,
+      minter: handle.minter,
+      trustedAppOrigins: ["http://localhost:5173"],
+    });
+    // 共享批准流的发卡裁决 → 桌面 host 的发卡裁决形状（proposalId + cardPayload）。
+    fixture.approval.issueProposal = (input) => {
+      const verdict = flow.issueProposal(input);
+      if (verdict.status === "issued") {
+        challenge = verdict.cardPayload.challenge;
+        return { status: "issued" as const, proposalId: verdict.proposal.proposalId, cardPayload: verdict.cardPayload };
+      }
+      return verdict;
+    };
+    let challenge: { challengeId: string; secret: string } | null = null;
+    const issued = await fixture.client.requestAuthorization(compiled.intentId, PIPE_SESSION, PIPE_SCOPE, "ch_original_25");
+    expect(issued).toMatchObject({ kind: "proposal_issued", provider: "stripe" });
+    fixture.approval.ledger = handle.ledger;
+    fixture.approval.proposals = flow.proposals();
+    const [proposal] = fixture.approval.proposals;
+    // 卡批准的恰是那笔 $25 原支付：tuple.target 在 digest/grant 里；卡面用商户的话点名它。
+    expect(proposal?.tuple.target).toEqual({ canonicalKind: "charge", providerObjectId: "ch_original_25" });
+    expect(proposal?.presentation?.original).toBe("ch_original_25");
+    if (challenge === null) throw new Error("the card carried no challenge");
+    const resolution = flow.resolveApproval({
+      event: {
+        proposalId: proposal!.proposalId,
+        challengeId: challenge.challengeId,
+        challengeSecret: challenge.secret,
+        decision: "approve",
+      },
+      sender: { kind: "desktop_frame", webContentsId: 1, isMainFrame: true, frameUrl: "http://localhost:5173/index.html" },
+    });
+    if (resolution.status !== "approved") throw new Error(`expected approved, got ${JSON.stringify(resolution)}`);
+
+    // 续接：宿主自行把批准物化为一次 refunds.create（模型/宿主只报 proposalId）。
+    const outcome = await fixture.client.submitProviderWrite(
+      { proposalId: proposal!.proposalId, contractVersion: "6.0.0" },
+      PIPE_SESSION,
+      PIPE_SCOPE,
+    );
+    expect(outcome, JSON.stringify(outcome)).toMatchObject({
+      kind: "reconciled",
+      finalStatus: { status: "settled", settled: true },
+    });
+    expect(submitted).toHaveLength(1);
+    expect(submitted[0]).toMatchObject({
+      operation: "refunds.create",
+      amount: { value: "5.00", currency: "USD" },
+      object: { canonicalKind: "charge", providerObjectId: "ch_original_25" },
+    });
+    // 重问同一 proposal = 账本在册结局原样重放（恰一次法则：绝不第二次派发）。
+    const replay = await fixture.client.submitProviderWrite(
+      { proposalId: proposal!.proposalId, contractVersion: "6.0.0" },
+      PIPE_SESSION,
+      PIPE_SCOPE,
+    );
+    expect(replay).toMatchObject({ kind: "executed", finalStatus: { status: "settled", settled: true } });
+    expect(submitted).toHaveLength(1);
+  }, 90_000);
+
+  it("a declined refund card sends nothing and its continuation is the face's refusal", async () => {
+    const submitted: Array<Record<string, unknown>> = [];
+    const transport = chargeTransport({
+      charge: chargeFace({ id: "ch_original_25", amount: 2500, amount_captured: 2500 }),
+      refunds: { data: [] },
+    });
+    const fixture = assembleWriteCapabilityPipe({
+      now: () => PIPE_NOW,
+      idMinter: sequentialIntentIdMinter(),
+      apiClient: transport.apiClient,
+      mintConnectionId: sequentialConnectionIdMinter(),
+      withWriteCapabilityEvidence: true,
+      adapter: refundRecordingAdapter(submitted, PIPE_NOW),
+      resolveCardTarget: () => 1,
+    });
+    fixtures.push(fixture);
+
+    const local = await fixture.connectAccount(SK);
+    const record = await fixture.productionResolvers.resolveSenderCapability(local);
+    if (record === null) throw new Error("sender record missing");
+    const accountId = record.evidence.providerAccountId;
+    if (accountId === null) throw new Error("the record carries no provider account id");
+    seedOriginalPayment(fixture, local, accountId);
+
+    const compiled = await fixture.client.compileIntent(
+      {
+        description: "refund 5.00 USD of the original 25.00 payment",
+        kind: "refund",
+        amount: "5.00",
+        currency: "USD",
+        senderConnectionId: local,
+        operation: "refunds.create",
+        purpose: { code: PIPE_PURPOSE },
+      },
+      PIPE_SESSION,
+      PIPE_SCOPE,
+    );
+    if (compiled.kind !== "compiled") throw new Error(`expected compiled, got ${JSON.stringify(compiled)}`);
+
+    const handle = createPayswapGrantLedger({ now: () => PIPE_NOW_MS });
+    const flow = createPayswapApprovalFlow({
+      now: () => PIPE_NOW_MS,
+      challengePort: createPayswapCardInstanceChallengeStore({ now: () => PIPE_NOW_MS }),
+      financialMode: () => ({ active: true }),
+      ledger: handle.ledger,
+      minter: handle.minter,
+      trustedAppOrigins: ["http://localhost:5173"],
+    });
+    // 共享批准流的发卡裁决 → 桌面 host 的发卡裁决形状（proposalId + cardPayload）。
+    fixture.approval.issueProposal = (input) => {
+      const verdict = flow.issueProposal(input);
+      if (verdict.status === "issued") {
+        challenge = verdict.cardPayload.challenge;
+        return { status: "issued" as const, proposalId: verdict.proposal.proposalId, cardPayload: verdict.cardPayload };
+      }
+      return verdict;
+    };
+    let challenge: { challengeId: string; secret: string } | null = null;
+    const issued = await fixture.client.requestAuthorization(compiled.intentId, PIPE_SESSION, PIPE_SCOPE, "ch_original_25");
+    expect(issued).toMatchObject({ kind: "proposal_issued" });
+    fixture.approval.ledger = handle.ledger;
+    fixture.approval.proposals = flow.proposals();
+    const [proposal] = fixture.approval.proposals;
+    if (challenge === null) throw new Error("the card carried no challenge");
+    const resolution = flow.resolveApproval({
+      event: {
+        proposalId: proposal!.proposalId,
+        challengeId: challenge.challengeId,
+        challengeSecret: challenge.secret,
+        decision: "deny",
+      },
+      sender: { kind: "desktop_frame", webContentsId: 1, isMainFrame: true, frameUrl: "http://localhost:5173/index.html" },
+    });
+    expect(resolution.status).toBe("denied");
+
+    const outcome = await fixture.client.submitProviderWrite(
+      { proposalId: proposal!.proposalId, contractVersion: "6.0.0" },
+      PIPE_SESSION,
+      PIPE_SCOPE,
+    );
+    expect(outcome).toMatchObject({ kind: "refused", refusal: { code: "approval_denied" } });
+    expect(submitted).toHaveLength(0);
+  }, 90_000);
+
+  it("the remaining refundable is the provider's own book: $21 refuses typed, $20 settles exactly once", async () => {
+    // 原 $25 收款、provider 账面已退 $5（charge.amount_refunded=500 厘）—— 剩余
+    // 恰 $20。$21 的退款卡走完整旅程（绑定同一 charge）→ 规划门现读证据
+    // refund_exceeds_remaining，零派发；$20 的退款卡 → 恰一次派发、settled。
+    // （重启后的同一收据 = durable 重放法则，§6 电池同族已钉，本电池申报不重复。）
+    const refundOne = async (amount: string) => {
+      const submitted: Array<Record<string, unknown>> = [];
+      const transport = chargeTransport({
+        charge: chargeFace({ id: "ch_original_25", amount: 2500, amount_captured: 2500, amount_refunded: 500 }),
+        refunds: { data: [] },
+      });
+      const fixture = assembleWriteCapabilityPipe({
+        now: () => PIPE_NOW,
+        idMinter: sequentialIntentIdMinter(),
+        apiClient: transport.apiClient,
+        mintConnectionId: sequentialConnectionIdMinter(),
+        withWriteCapabilityEvidence: true,
+        adapter: refundRecordingAdapter(submitted, PIPE_NOW),
+        resolveCardTarget: () => 1,
+      });
+      fixtures.push(fixture);
+      const local = await fixture.connectAccount(SK);
+      const record = await fixture.productionResolvers.resolveSenderCapability(local);
+      if (record === null) throw new Error("sender record missing");
+      const accountId = record.evidence.providerAccountId;
+      if (accountId === null) throw new Error("the record carries no provider account id");
+      seedOriginalPayment(fixture, local, accountId);
+      const compiled = await fixture.client.compileIntent(
+        {
+          description: `refund ${amount} USD of the original 25.00 payment`,
+          kind: "refund",
+          amount,
+          currency: "USD",
+          senderConnectionId: local,
+          operation: "refunds.create",
+          purpose: { code: PIPE_PURPOSE },
+        },
+        PIPE_SESSION,
+        PIPE_SCOPE,
+      );
+      if (compiled.kind !== "compiled") throw new Error(`expected compiled, got ${JSON.stringify(compiled)}`);
+      const handle = createPayswapGrantLedger({ now: () => PIPE_NOW_MS });
+      const flow = createPayswapApprovalFlow({
+        now: () => PIPE_NOW_MS,
+        challengePort: createPayswapCardInstanceChallengeStore({ now: () => PIPE_NOW_MS }),
+        financialMode: () => ({ active: true }),
+        ledger: handle.ledger,
+        minter: handle.minter,
+        trustedAppOrigins: ["http://localhost:5173"],
+      });
+      let challenge: { challengeId: string; secret: string } | null = null;
+      fixture.approval.issueProposal = (input) => {
+        const verdict = flow.issueProposal(input);
+        if (verdict.status === "issued") {
+          challenge = verdict.cardPayload.challenge;
+          return { status: "issued" as const, proposalId: verdict.proposal.proposalId, cardPayload: verdict.cardPayload };
+        }
+        return verdict;
+      };
+      const issued = await fixture.client.requestAuthorization(compiled.intentId, PIPE_SESSION, PIPE_SCOPE, "ch_original_25");
+      expect(issued).toMatchObject({ kind: "proposal_issued" });
+      fixture.approval.ledger = handle.ledger;
+      fixture.approval.proposals = flow.proposals();
+      const [proposal] = fixture.approval.proposals;
+      expect(proposal?.tuple.target).toEqual({ canonicalKind: "charge", providerObjectId: "ch_original_25" });
+      if (challenge === null) throw new Error("the card carried no challenge");
+      const resolution = flow.resolveApproval({
+        event: {
+          proposalId: proposal!.proposalId,
+          challengeId: challenge.challengeId,
+          challengeSecret: challenge.secret,
+          decision: "approve",
+        },
+        sender: { kind: "desktop_frame", webContentsId: 1, isMainFrame: true, frameUrl: "http://localhost:5173/index.html" },
+      });
+      if (resolution.status !== "approved") throw new Error(`expected approved, got ${JSON.stringify(resolution)}`);
+      const outcome = await fixture.client.submitProviderWrite(
+        { proposalId: proposal!.proposalId, contractVersion: "6.0.0" },
+        PIPE_SESSION,
+        PIPE_SCOPE,
+      );
+      return { outcome, submitted };
+    };
+
+    const over = await refundOne("21.00");
+    expect(over.outcome).toMatchObject({ kind: "refused", refusal: { code: "refund_exceeds_remaining" } });
+    expect(over.submitted).toHaveLength(0);
+
+    const exact = await refundOne("20.00");
+    expect(exact.outcome, JSON.stringify(exact.outcome)).toMatchObject({
+      kind: "reconciled",
+      finalStatus: { status: "settled", settled: true },
+    });
+    expect(exact.submitted).toHaveLength(1);
+    expect(exact.submitted[0]).toMatchObject({ amount: { value: "20.00", currency: "USD" } });
+  }, 90_000);
+});
    

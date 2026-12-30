@@ -238,8 +238,11 @@ export function compilePayswapIntent(input: PayswapIntentCompileInput): PayswapI
   // kind 分域的对手方要求（J-FIX-3 同源，journey 2026-12-14）：collect（自收款）
   // 无对手方 —— recipientId 不是物质字段；kind 缺席时无从定类，按今日既有序
   // 逐字段澄清（recipientId 计入）。kind 在上方已闭集校验（未知 → 拒绝）。
+  // P8 M3（2026-12-30）：refund 同理 —— 退回商户自己收到的支付没有对手方可验证：
+  // 钱经 provider 回到原支付人，绑定的是原支付本身（host 在发卡前于证据账本
+  // 解析 tuple.target，shared CONTRACT "A refund names the payment it returns"）。
   const draftKind = kindPresent ? kindOf(draft.kind!) : undefined;
-  const counterpartyRequired = draftKind !== "collect";
+  const counterpartyRequired = draftKind !== "collect" && draftKind !== "refund";
 
   // 物质字段缺口 → clarification（逐字段、固定序；deadline 畸形按可由操作者
   // 修复的材料缺口处理 —— 拒绝闭集七枚没有 deadline 位，不发明）。
