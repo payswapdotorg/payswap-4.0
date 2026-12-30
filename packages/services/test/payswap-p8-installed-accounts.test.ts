@@ -698,6 +698,17 @@ describe("the Settings channel", () => {
     expect(calls[1]).toEqual([
       "consent", { connectionId: "conn_1", enabledOperations: [LOOKUP, COLLECTION], expectedSequence: 9 },
     ]);
+    // The merchant's name rides the consent through the channel to the service — it is what
+    // every authorization card shows (shared CONTRACT, "The card names what is approved").
+    expect(
+      await host.handleConnectionRequest({
+        ipcEvent: trustedEvent(),
+        payload: { op: "consent", connectionId: "conn_1", enabledOperations: [LOOKUP], displayName: "My Guest House" },
+      }),
+    ).toEqual({ ok: true, op: "consent", result: { kind: "connected", connection: PROJECTION } });
+    expect(calls[2]).toEqual([
+      "consent", { connectionId: "conn_1", enabledOperations: [LOOKUP], displayName: "My Guest House" },
+    ]);
   });
 
   it("refuses an incomplete, mixed or unknown request before the service is asked", async () => {

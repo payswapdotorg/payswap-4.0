@@ -236,6 +236,8 @@ export interface PayswapConnectionRpcServiceFace {
     connectionId: string;
     enabledOperations: readonly string[];
     expectedSequence?: number;
+    /** A new name for the account when the merchant gives one. */
+    displayName?: string;
   }): Promise<PayswapConnectResult>;
 }
 
@@ -342,6 +344,12 @@ export function createPayswapDesktopConnectionHost(
               enabledOperations: request.data.enabledOperations,
               ...(request.data.expectedSequence !== undefined
                 ? { expectedSequence: request.data.expectedSequence }
+                : {}),
+              // The merchant's name for the account travels with the consent — it is what
+              // every authorization card shows (shared CONTRACT, "The card names what is
+              // approved").
+              ...(request.data.displayName !== undefined
+                ? { displayName: request.data.displayName }
                 : {}),
             });
             break;
