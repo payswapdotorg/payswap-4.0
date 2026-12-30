@@ -60,6 +60,13 @@ export function matchesCheckoutApproval(
     }
     return false;
   }
+  if (tuple.target && request.operation === "refunds.create") {
+    return request.provider === account.providerId && account.status === "connected" && account.mode === "test" &&
+      request.account.connectionId === tuple.source.connectionId && request.account.providerAccountId === tuple.source.accountId &&
+      subject.kind === "existing_object" && subject.object.canonicalKind === tuple.target.canonicalKind &&
+      subject.object.providerObjectId === tuple.target.providerObjectId &&
+      subject.money?.value === tuple.amount.value && subject.money.currency === tuple.amount.currency;
+  }
   if (!terms) return !(request.provider === "stripe" && request.operation === "collections.create");
   return request.operation === "collections.create" && request.provider === terms.provider &&
     account.providerId === terms.provider && account.status === "connected" && account.mode === "test" &&

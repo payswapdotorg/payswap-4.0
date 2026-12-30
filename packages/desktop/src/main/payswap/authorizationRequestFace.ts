@@ -1,3 +1,4 @@
+import type { PaymentTargetInput } from "./refundTarget.js";
 import type { CollectionGuard, ExistingCollection } from "./collectionGuard.js";
 import type { PayswapWindowChannel } from "./paymentWindows.js";
 /**
@@ -107,10 +108,7 @@ export interface PayswapRequestAuthorizationFaceDependencies {
    * 点名，宿主独自裁决绑定）。
    */
   readonly resolveRefundTarget?:
-    | ((input: {
-        readonly connectionId: string;
-        readonly providerReference: string;
-      }) => Promise<{ readonly canonicalKind: "charge" | "collection"; readonly providerObjectId: string } | null>)
+    | ((input: PaymentTargetInput) => Promise<{ readonly canonicalKind: "charge" | "collection"; readonly providerObjectId: string } | null>)
     | null;
   /** tuple 过期上界（缺省 1h —— 与批准流proposal 语义一致）。 */
   /**
@@ -118,10 +116,7 @@ export interface PayswapRequestAuthorizationFaceDependencies {
    * (`collections.confirm`). Absent / unknown / already settled = typed `capture_target_unknown`.
    */
   readonly resolveCaptureTarget?:
-    | ((input: {
-        readonly connectionId: string;
-        readonly providerReference: string;
-      }) => Promise<{ readonly canonicalKind: "collection"; readonly providerObjectId: string } | null>)
+    | ((input: PaymentTargetInput) => Promise<{ readonly canonicalKind: "collection"; readonly providerObjectId: string } | null>)
     | null;
   readonly tupleTtlMs?: number;
   /**
@@ -256,12 +251,19 @@ export function createPayswapRequestAuthorizationFace(
     // 账本解析（本连接、已结算），unknown = typed 拒绝，绝不出卡。
     const capture = leg.providerOperation === "collections.confirm";
     const refund = leg.providerOperation === "refunds.create";
+    const collection = leg.providerOperation === "collections.create";
+    const receiptOwner = collection || capture || refund ? await deps.readReceiptOwner?.() : null;
+    const reference = original?.originalPaymentReference?.trim() ?? "";
+    const targetInput = {
+      connectionId: leg.payer.connectionId, providerReference: reference,
+      providerId: leg.payer.providerId, providerAccountId, amount: leg.amount,
+      owner: receiptOwner, principalId: context.principalId,
+    };
     let boundTarget: { readonly canonicalKind: "charge" | "collection"; readonly providerObjectId: string } | undefined;
     if (capture) {
-      const reference = original?.originalPaymentReference?.trim() ?? "";
       const resolved =
         reference && deps.resolveCaptureTarget
-          ? await deps.resolveCaptureTarget({ connectionId: leg.payer.connectionId, providerReference: reference })
+          ? await deps.resolveCaptureTarget(targetInput)
           : null;
       if (!resolved) {
         return {
@@ -269,7 +271,7 @@ export function createPayswapRequestAuthorizationFace(
           refusal: {
             code: "capture_target_unknown",
             message: reference
-              ? `No pending order with reference '${reference}' was found on this account; check the order status or name its exact reference first.`
+              ? `No pending order matching this amount and currency with reference '${reference}' was found on this account; check the order status or name its exact reference first.`
               : "Name the pending order to capture — its provider reference from the receipt — before capture can be requested.",
           },
         };
@@ -277,10 +279,9 @@ export function createPayswapRequestAuthorizationFace(
       boundTarget = resolved;
     }
     if (refund) {
-      const reference = original?.originalPaymentReference?.trim() ?? "";
       const resolved =
         reference && deps.resolveRefundTarget
-          ? await deps.resolveRefundTarget({ connectionId: leg.payer.connectionId, providerReference: reference })
+          ? await deps.resolveRefundTarget(targetInput)
           : null;
       if (!resolved) {
         return {
@@ -288,7 +289,7 @@ export function createPayswapRequestAuthorizationFace(
           refusal: {
             code: "refund_target_unknown",
             message: reference
-              ? `No settled payment with reference '${reference}' was found on this account; ask for the payment's exact reference or check its status first.`
+              ? `No eligible, verified payment with reference '${reference}' was found on this account; ask for the payment's exact reference or check its status first.`
               : "Name the original payment to refund — its provider reference from the receipt — before a refund can be requested.",
           },
         };
@@ -343,8 +344,6 @@ export function createPayswapRequestAuthorizationFace(
       { intentId: obligation.intentId, intentRevision: obligation.intentRevision },
       leg.legId,
     );
-    const collection = leg.providerOperation === "collections.create";
-    const receiptOwner = collection ? await deps.readReceiptOwner?.() : null;
     const merchantReference = collection
       ? deps.intentRuntime.merchantReference?.(intentId, context) : undefined;
     const tuple: PayswapAuthorizationTuple = {
@@ -398,7 +397,7 @@ export function createPayswapRequestAuthorizationFace(
     ).then((found) =>
       // A refund card names the payment it returns, in the reference the merchant
       // already knows from the receipt (shared CONTRACT, "A refund names the payment").
-      found && boundTarget ? { ...found, original: boundTarget.providerObjectId, ...(capture ? { action: "capture" as const } : {}) } : found,
+      found && boundTarget ? { ...found, original: reference, ...(capture ? { action: "capture" as const } : {}) } : found,
     );
     const cardTargetWebContentsId =
       deps.resolveCardTarget === undefined || deps.resolveCardTarget === null
@@ -407,9 +406,10 @@ export function createPayswapRequestAuthorizationFace(
             sessionId: context.sessionId,
             workspaceKey: context.workspaceKey,
           });
-    if (merchantReference && deps.collections && (!receiptOwner || receiptOwner !== (await deps.readReceiptOwner?.()))) {
+    if (((merchantReference && deps.collections) || (boundTarget && deps.readReceiptOwner)) &&
+        (!receiptOwner || receiptOwner !== (await deps.readReceiptOwner?.()))) {
       return { kind: "refused", refusal: {
-        code: "collection_check_unavailable", message: "Sign in as the same merchant to verify the booking.",
+        code: "collection_check_unavailable", message: "Sign in as the same merchant to verify the payment.",
       } };
     }
     if (

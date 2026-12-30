@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -129,4 +129,41 @@ test("helper argv dispatch: --custodian-stripe-post reaches CustodianClient and 
     server.close();
     await rm(workDir, { recursive: true, force: true });
   }
+});
+
+test("compiled custodian restricts refunds to a named test charge and an explicit partial amount", {
+  skip: process.platform !== "win32",
+}, (t) => {
+  if (!existsSync(HELPER)) return t.skip("build the Windows helper first");
+  // 只运行已编译的纯判断。无密钥槽、服务启动或联网。
+  const probe = `
+    $ErrorActionPreference = 'Stop'
+    $type = [Reflection.Assembly]::LoadFile($env:PAYSWAP_TEST_HELPER).GetType('PayswapBrokerPeerHelper.Program', $true)
+    $get = $type.GetMethod('StripeGetPathAllowed', [Reflection.BindingFlags]'NonPublic,Static')
+    $post = $type.GetMethod('StripeRefundPostAllowed', [Reflection.BindingFlags]'NonPublic,Static')
+    $id = 'a' * 64
+    $account = 'acct_1J2RefundEvidence'
+    $key = 'sk_test_' + ('a' * 32)
+    $body = 'charge=ch_Example1&amount=500&metadata%5Bpayswap_operation_id%5D=op&metadata%5Bpayswap_leg_id%5D=leg' +
+      '&metadata%5Bpayswap_authorization_id%5D=grant&metadata%5Bpayswap_intent_id%5D=intent&metadata%5Bpayswap_idempotency_key%5D=' + $id
+    foreach ($path in @('/v1/refunds/re_Receipt1','/v1/refunds','/v1/checkout/sessions/cs_test_checkout')) {
+      if (!$get.Invoke($null, @($path))) { throw "expected allowed GET $path" }
+    }
+    foreach ($path in @('/v1/refunds/', '/v1/refunds/re_', '/v1/refunds/ch_bad', '/v1/refunds/re_a/b', '/v1/refunds/re_a%2fb')) {
+      if ($get.Invoke($null, @($path))) { throw "unexpected GET $path" }
+    }
+    if (!$post.Invoke($null, @($key,$account,$id,$body))) { throw 'valid refund rejected' }
+    if ($post.Invoke($null, @('sk_live_fixture',$account,$id,$body))) { throw 'accepted live key' }
+    if ($post.Invoke($null, @($key,'bad',$id,$body))) { throw 'accepted malformed account' }
+    if ($post.Invoke($null, @($key,$account,('b' * 64),$body))) { throw 'idempotency mismatch' }
+    foreach ($bad in @(($body + '&amount=600'), ($body + '&reverse_transfer=true'),
+      $body.Replace('amount=500&',''), $body.Replace('amount=500','amount=0'),
+      $body.Replace('charge=ch_','payment_intent=pi_'), $body.Replace('charge=ch_', 'charge=re_'))) {
+      if ($post.Invoke($null, @($key,$account,$id,$bad))) { throw 'unsafe form' }
+    }
+  `;
+  const result = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", probe], {
+    encoding: "utf8", windowsHide: true, env: { ...process.env, PAYSWAP_TEST_HELPER: HELPER },
+  });
+  assert.equal(result.status, 0, result.stderr || String(result.error));
 });

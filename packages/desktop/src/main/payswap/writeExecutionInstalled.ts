@@ -90,13 +90,14 @@ export async function installedWriteRefusal(
   deps: PayswapInstalledWriteFaceDependencies,
   request: { readonly provider: string; readonly operation: string; readonly subject?: unknown },
   connectionId: string,
+  authorizedAmount?: { readonly value: string; readonly currency: string },
 ): Promise<{ readonly code: string; readonly message: string } | null> {
   if (deps.installedWrites === undefined || parsePayswapProviderId(request.provider)?.kind === "core") {
     return null;
   }
   // The amount is passed when the request carries one, so the limit is asked here too.
   const subject = request.subject as { kind?: string; money?: { value: string; currency: string } } | undefined;
-  const money = subject?.kind === "new_collection" ? subject.money : undefined;
+  const money = request.operation === "collections.confirm" ? authorizedAmount : subject?.money;
   const permission = await askPayswapInstalledWritePermission(
     deps.installedWrites,
     request.provider,

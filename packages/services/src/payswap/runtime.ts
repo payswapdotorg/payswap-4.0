@@ -88,6 +88,11 @@ import { createStripeAccountDataReadPort } from "./providers/stripe/readAccountD
 import { createStripeAccountReadBackPort } from "./providers/stripe/readBackAccount.js";
 import { createStripeWriteCapabilityEvidencePort } from "./providers/stripe/writeCapabilityEvidence.js";
 import { createStripeTransactionEvidencePort } from "./providers/stripe/transactionEvidence.js";
+import {
+  readStripeRefundCapacity,
+  type StripeRefundReceipt,
+  type StripeRefundCapacity,
+} from "./providers/stripe/refundCapacity.js";
 import { createPaypalCapabilityEvidencePort } from "./providers/paypal/capabilityEvidence.js";
 
 export interface PayswapAccountRuntimeDependencies {
@@ -154,6 +159,7 @@ export interface PayswapInstalledAdapterAssembly {
 }
 
 export interface PayswapAccountRuntime {
+  readonly stripeRefundCapacity?: (receipt: StripeRefundReceipt) => Promise<StripeRefundCapacity | null>;
   /** 账户服务（连接/撤销/证据刷新/概览 —— 唯一写者实例）。 */
   readonly accountService: ReturnType<typeof createPayswapAccountService>;
   /** broker 的概览 reader 面（listConnections 的绑定 —— 每次调用现读）。 */
@@ -516,6 +522,23 @@ export function createPayswapAccountRuntime(
     accountDetailReader: (connectionId: string) => accountService.getOverviewData({ connectionId }),
     writeCapabilityEvidence: writeCapabilityEvidenceDispatch,
     transactionEvidence,
+    async stripeRefundCapacity(input: StripeRefundReceipt) {
+      if (!apiClient) return null;
+      const id = input.plan.connectedAccountId;
+      const before = await connectionStore.find(id);
+      if (!before || before.status !== "connected" || before.providerId !== "stripe" ||
+          before.mode !== "test") return null;
+      const kind = before.secretKinds[0];
+      if (kind !== "api-key") return null;
+      const secret = await custodianCredentialPort.load(payswapPspSecretCredentialKey("stripe", id, kind));
+      if (!secret) return null;
+      const result = await readStripeRefundCapacity(
+        input, secret, apiClient, dependencies.stripeApiBase ?? "https://api.stripe.com",
+      );
+      const after = await connectionStore.find(id);
+      return after?.status === "connected" && after.mode === "test" && after.providerId === "stripe" &&
+        before.updatedAt === after.updatedAt ? result : null;
+    },
     installedAdapterReader,
     installedAdapterWrites,
   };

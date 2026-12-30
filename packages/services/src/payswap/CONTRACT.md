@@ -1,5 +1,20 @@
 # services-payswap
 
+## P8 · Refund a Stripe test checkout
+
+The account runtime resolves a USD test Checkout Session only on its original
+connected Stripe account. Before issuing a card it verifies the merchant, the
+Session and its payment chain against the stored plan and checks paginated
+refund evidence against the captured amount. A missing link, pending refund,
+changed connection or inconsistent total stops the request. The existing
+charge-level reservation and fresh transaction check still run before dispatch.
+Recovery reads the original refund reference without authorizing another POST.
+
+On Windows the custodian accepts a refund only with a test credential, a
+merchant account, a charge, an explicit positive minor-unit amount and the
+host metadata with the same idempotency key as the request. The only new
+object read is the corresponding refund endpoint with a single refund ID.
+
 ## P8.3 · Merchant installation
 
 Review through the installed-release verifier without appending an event.

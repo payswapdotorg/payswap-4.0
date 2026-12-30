@@ -117,6 +117,7 @@ export interface WriteCapabilityPipeFixture {
   declareRecipient(recipientId: string, rails?: readonly ("psp_internal" | "card")[]): void;
   /** 跨主体聚合读取半的注入面（对手方在其自身 scope 已声明的 send intent）。 */
   setCounterpartyIntent(intent: PayswapFinancialIntent): void;
+  reopen(): WriteCapabilityPipeFixture;
   dispose(): Promise<void>;
 }
 
@@ -140,7 +141,10 @@ function pairedPorts() {
 }
 
 export function assembleWriteCapabilityPipe(options: WriteCapabilityPipeOptions): WriteCapabilityPipeFixture {
-  const dir = mkdtempSync(join(tmpdir(), "payswap-p8-write-capability-"));
+  return openPipe(options, mkdtempSync(join(tmpdir(), "payswap-p8-write-capability-")));
+}
+
+function openPipe(options: WriteCapabilityPipeOptions, dir: string): WriteCapabilityPipeFixture {
   setDataBaseDir(dir);
   const submitted: Array<Record<string, unknown>> = [];
   const approval: WriteCapabilityPipeFixture["approval"] = { ledger: null, proposals: [] };
@@ -265,6 +269,12 @@ export function assembleWriteCapabilityPipe(options: WriteCapabilityPipeOptions)
     },
     setCounterpartyIntent(intent) {
       counterpartyIntent = intent;
+    },
+    reopen() {
+      client.dispose();
+      server.stop();
+      runtime.dispose();
+      return openPipe(options, dir);
     },
     async dispose() {
       client.dispose();

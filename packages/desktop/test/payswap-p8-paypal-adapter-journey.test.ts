@@ -279,7 +279,14 @@ async function assemblePayPalHost() {
 }
 
 describe("PayPal journey through the adapter creator (P8.4)", () => {
-  it("runs USD 40 collection -> buyer approval -> separate capture -> USD 8 partial refund, with declines, replays, and removal safety", async () => {
+  it("runs USD 40 collection -> buyer approval -> separate capture -> USD 8 partial refund, with declines, replays, and removal safety",
+    () => runJourney("normal"), 60_000);
+  it("refuses a USD 39 authorization for an approved USD 40 order before a card or capture",
+    () => runJourney("different-amount"), 60_000);
+  it("refuses to present a completed refund as the original payment for a new refund",
+    () => runJourney("refund-as-original"), 60_000);
+
+  async function runJourney(scenario: "normal" | "different-amount" | "refund-as-original") {
     // 1. Authoring in the adapter creator: inspect + offline synthetic preview of all 4 operations.
     const draftCheck = inspectProviderDraft(PAYPAL_DEFINITION_BYTES);
     expect(draftCheck.kind).toBe("ready");
@@ -405,7 +412,7 @@ describe("PayPal journey through the adapter creator (P8.4)", () => {
       {
         description: `Capture approved PayPal order ${orderId}`,
         kind: "collect",
-        amount: "40.00",
+        amount: scenario === "different-amount" ? "39.00" : "40.00",
         currency: "USD",
         senderConnectionId: CONNECTION_ID,
         operation: "collections.confirm",
@@ -417,7 +424,15 @@ describe("PayPal journey through the adapter creator (P8.4)", () => {
     expect(capIntent.kind).toBe("compiled");
     if (capIntent.kind !== "compiled") return;
 
+    const beforeCaptureCards = host.approval.proposals().length;
     const authCap = await host.client.requestAuthorization(capIntent.intentId, SESSION, OWNER_SCOPE, orderId!);
+    if (scenario === "different-amount") {
+      expect(host.paypal.getOrder(orderId!)?.amountMinor).toBe("4000");
+      expect(host.paypal.counts().captures).toBe(0);
+      expect(authCap).toMatchObject({ kind: "refused", refusal: { code: "capture_target_unknown" } });
+      expect(host.approval.proposals()).toHaveLength(beforeCaptureCards);
+      return;
+    }
     expect(authCap.kind).toBe("proposal_issued");
     if (authCap.kind !== "proposal_issued") return;
     const capProposal = host.approval.proposals().find((p) => p.proposalId === authCap.proposalId);
@@ -488,6 +503,29 @@ describe("PayPal journey through the adapter creator (P8.4)", () => {
     if (refundReplay.kind === "executed") expect(refundReplay.finalStatus.status).toBe("settled");
     expect(host.paypal.counts().refunds).toBe(1);
 
+    if (scenario === "refund-as-original") {
+      const refundId = refunded.legs[0]?.providerRef;
+      expect(refundId).toBeTruthy();
+      expect(host.paypal.getRefund(refundId!)).toBeTruthy();
+      const extra = await host.client.compileIntent({
+        description: "Check the original receipt for a USD 1 refund",
+        kind: "refund",
+        amount: "1.00",
+        currency: "USD",
+        senderConnectionId: CONNECTION_ID,
+        operation: "refunds.create",
+        purpose: { code: "business_payment" },
+      }, SESSION, OWNER_SCOPE);
+      expect(extra.kind).toBe("compiled");
+      if (extra.kind !== "compiled") return;
+      const cardCount = host.approval.proposals().length;
+      const verdict = await host.client.requestAuthorization(extra.intentId, SESSION, OWNER_SCOPE, refundId!);
+      expect(host.paypal.counts().refunds).toBe(1);
+      expect(verdict).toMatchObject({ kind: "refused", refusal: { code: "refund_target_unknown" } });
+      expect(host.approval.proposals()).toHaveLength(cardCount);
+      return;
+    }
+
     // 9. Provider's-own-book remaining-refundable boundary: USD 33.00 refuses refund_exceeds_remaining.
     const overRefIntent = await host.client.compileIntent(
       {
@@ -524,5 +562,5 @@ describe("PayPal journey through the adapter creator (P8.4)", () => {
     );
     expect(afterPause.kind).toBe("refused");
     expect(host.paypal.counts().reads).toBe(readsBefore);
-  }, 60_000);
+  }
 });
