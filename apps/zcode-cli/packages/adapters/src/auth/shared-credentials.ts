@@ -2,15 +2,17 @@ import { existsSync, readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
-import { atomicWritePrivateTextFile, backupCorruptFile, withFileLock } from "@zcode/shared/node";
+import {
+  atomicWritePrivateTextFile,
+  backupCorruptFile,
+  isPreviewLoginCredentialKey,
+  withFileLock,
+} from "@zcode/shared/node";
 import { createZCodeCredentialCipher, type ZCodeCredentialCipher } from "./credential-cipher.js";
 
 const ZCODE_DATA_BASE_DIR_ENV_KEY = "ZCODE_DATA_BASE_DIR";
 const ZAI_PROVIDER_ID = "zai";
-const credentialChangeListeners = new Map<
-  string,
-  Set<() => void | Promise<void>>
->();
+const credentialChangeListeners = new Map<string, Set<() => void | Promise<void>>>();
 
 export const SHARED_ZCODE_CREDENTIAL_KEYS = {
   activeProvider: "oauth:active_provider",
@@ -45,6 +47,8 @@ export interface ZaiLoginCredentialPayload {
 
 export interface SharedZCodeCredentialStore {
   readonly filePath: string;
+  /** File holding non-login credentials, used for MCP refresh locks. */
+  readonly commonCredentialsFilePath?: string;
   clearZaiLoginCredentials(): Promise<void>;
   delete(key: string): Promise<void>;
   deleteIfValue(key: string, expectedValue: string): Promise<boolean>;
@@ -66,6 +70,101 @@ export interface SharedZCodeCredentialStore {
 }
 
 export function createSharedZCodeCredentialStore(
+  options: SharedZCodeCredentialStoreOptions = {},
+): SharedZCodeCredentialStore {
+  const effectiveEnv = options.env ?? process.env;
+  if (
+    !options.filePath &&
+    effectiveEnv.ZCODE_CREDENTIAL_STORE_VARIANT?.trim().toLowerCase() === "preview"
+  ) {
+    const previewPath = resolveSharedZCodeCredentialsPath(options);
+    const baseDir = options.baseDir ?? effectiveEnv[ZCODE_DATA_BASE_DIR_ENV_KEY] ?? homedir();
+    const commonPath = join(resolveUserPath(baseDir), ".zcode", "v2", "credentials.json");
+    const preview = createSingleFileCredentialStore({ ...options, filePath: previewPath });
+    const common = createSingleFileCredentialStore({ ...options, filePath: commonPath });
+    const storeFor = (key: string) => (isPreviewLoginCredentialKey(key) ? preview : common);
+    const partition = (keys: readonly string[]) => [
+      { store: preview, keys: keys.filter(isPreviewLoginCredentialKey) },
+      { store: common, keys: keys.filter((key) => !isPreviewLoginCredentialKey(key)) },
+    ];
+    return {
+      filePath: previewPath,
+      commonCredentialsFilePath: commonPath,
+      clearZaiLoginCredentials: () => preview.clearZaiLoginCredentials(),
+      delete: (key) => storeFor(key).delete(key),
+      deleteIfValue: (key, expected) => storeFor(key).deleteIfValue(key, expected),
+      async deleteIfValues(expectedValues) {
+        const result: Record<string, boolean> = {};
+        for (const { store, keys } of partition(Object.keys(expectedValues))) {
+          if (keys.length === 0) continue;
+          Object.assign(
+            result,
+            await store.deleteIfValues(
+              Object.fromEntries(keys.map((key) => [key, expectedValues[key]!])),
+            ),
+          );
+        }
+        return result;
+      },
+      async deleteManyIfValue(guardKey, expectedGuardValue, keysToDelete) {
+        if (
+          keysToDelete.some(
+            (key) => isPreviewLoginCredentialKey(key) !== isPreviewLoginCredentialKey(guardKey),
+          )
+        ) {
+          throw new Error("Cannot conditionally delete credentials across separate stores");
+        }
+        return storeFor(guardKey).deleteManyIfValue(guardKey, expectedGuardValue, keysToDelete);
+      },
+      load: (key) => storeFor(key).load(key),
+      async loadMany(keys) {
+        const loaded = new Map<string, string | null>();
+        for (const { store, keys: selected } of partition(keys)) {
+          if (selected.length === 0) continue;
+          for (const [key, value] of Object.entries(await store.loadMany(selected))) {
+            loaded.set(key, value);
+          }
+        }
+        return Object.fromEntries(
+          keys.map((key) => {
+            const normalized = key.trim();
+            return [normalized, loaded.get(normalized) ?? null];
+          }),
+        );
+      },
+      onDidChange(listener) {
+        const offPreview = preview.onDidChange?.(listener);
+        const offCommon = common.onDidChange?.(listener);
+        return () => {
+          offPreview?.();
+          offCommon?.();
+        };
+      },
+      save: (key, value) => storeFor(key).save(key, value),
+      async saveMany(entries) {
+        for (const { store, keys } of partition(Object.keys(entries))) {
+          if (keys.length === 0) continue;
+          await store.saveMany(Object.fromEntries(keys.map((key) => [key, entries[key]!])));
+        }
+      },
+      async saveReplacing(key, value, replacedKeys) {
+        const target = storeFor(key);
+        await target.saveReplacing(
+          key,
+          value,
+          replacedKeys.filter((replaced) => storeFor(replaced) === target),
+        );
+        for (const replaced of replacedKeys) {
+          if (storeFor(replaced) !== target) await storeFor(replaced).delete(replaced);
+        }
+      },
+      saveZaiLoginCredentials: (payload) => preview.saveZaiLoginCredentials(payload),
+    };
+  }
+  return createSingleFileCredentialStore(options);
+}
+
+function createSingleFileCredentialStore(
   options: SharedZCodeCredentialStoreOptions = {},
 ): SharedZCodeCredentialStore {
   const env = options.env ?? process.env;
@@ -256,7 +355,12 @@ export function loadSharedZCodeCredentialSync(
   key: string,
   options: SharedZCodeCredentialStoreOptions = {},
 ): string | undefined {
-  const filePath = resolveSharedZCodeCredentialsPath(options);
+  let filePath = resolveSharedZCodeCredentialsPath(options);
+  if (!options.filePath && !isPreviewLoginCredentialKey(key)) {
+    const env = options.env ?? process.env;
+    const baseDir = options.baseDir ?? env[ZCODE_DATA_BASE_DIR_ENV_KEY] ?? homedir();
+    filePath = join(resolveUserPath(baseDir), ".zcode", "v2", "credentials.json");
+  }
   if (!existsSync(filePath)) {
     return undefined;
   }
@@ -286,7 +390,9 @@ export function resolveSharedZCodeCredentialsPath(
 
   const env = options.env ?? process.env;
   const baseDir = options.baseDir ?? env[ZCODE_DATA_BASE_DIR_ENV_KEY] ?? homedir();
-  return join(resolveUserPath(baseDir), ".zcode", "v2", "credentials.json");
+  const variant = env.ZCODE_CREDENTIAL_STORE_VARIANT?.trim().toLowerCase();
+  const fileName = variant === "preview" ? "credentials-preview.json" : "credentials.json";
+  return join(resolveUserPath(baseDir), ".zcode", "v2", fileName);
 }
 
 async function readRawCredentialRecord(filePath: string): Promise<Record<string, string>> {

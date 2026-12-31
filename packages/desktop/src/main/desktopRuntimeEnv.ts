@@ -30,6 +30,7 @@ import { resolvePlatformKeyForPackagedApp } from "../../scripts/target-platform.
 import {
   getAppConfigDir,
   getDataBaseDir,
+  ZCODE_CREDENTIAL_STORE_VARIANT_ENV,
   ZCODE_CUA_BUNDLED_HELPER_APP_PATH_ENV,
   ZCODE_WINDOWS_APP_INSTALL_DIR_ENV,
 } from "@zcode/services/node";
@@ -50,6 +51,15 @@ export const desktopRuntimeEnv: ZCodeRuntimeEnv = isLocalDevelopmentRuntime
 // 需要独立的应用名、Electron 数据目录和 Helper 安装子目录才能与正式版并排运行。
 export const isPreviewPackagedRuntime =
   !isLocalDevelopmentRuntime && ZCODE_PRODUCT_FLAVOR === "preview";
+
+// Packaged Preview isolates its login/credential store (credentials-preview.json) from regular
+// ZCode (credentials.json) so running both side by side cannot clobber oauth:active_provider or
+// trigger a post-login session-expired loop. Regular packaged ZCode ignores stray shell values.
+if (isPreviewPackagedRuntime) {
+  process.env[ZCODE_CREDENTIAL_STORE_VARIANT_ENV] = "preview";
+} else if (!isLocalDevelopmentRuntime) {
+  delete process.env[ZCODE_CREDENTIAL_STORE_VARIANT_ENV];
+}
 
 function readRuntimeEnvOverride(name: string): string | undefined {
   return process.env[name]?.trim() || undefined;
@@ -492,6 +502,21 @@ export function resolveDynamicWorkflowModeHostEnv(options: {
   return {};
 }
 
+export function resolveCredentialStoreVariantHostEnv(options: {
+  inheritedValue: string | undefined;
+  isPackaged: boolean;
+  isPreview: boolean;
+}): Record<string, string> {
+  if (!options.isPackaged) {
+    const normalized = options.inheritedValue?.trim().toLowerCase();
+    return normalized === "preview" ? { [ZCODE_CREDENTIAL_STORE_VARIANT_ENV]: "preview" } : {};
+  }
+  if (options.isPreview) {
+    return { [ZCODE_CREDENTIAL_STORE_VARIANT_ENV]: "preview" };
+  }
+  return {};
+}
+
 export function buildHostProcessEnv(hostProcessLocalEnv: Record<string, string>) {
   const glmBinaryPath = resolveBundledGlmBinaryPath();
   const larkCliBinaryPath = resolveBundledLarkCliBinaryPath();
@@ -562,6 +587,12 @@ export function buildHostProcessEnv(hostProcessLocalEnv: Record<string, string>)
   // 三层里有两层不写这个键，空对象无法覆盖 inheritedEnv，所以先无条件删掉继承值再按决策 spread 回去。
   // 少了这一行，production 包和 dev 的非法取值都会原样穿透到 Host。
   delete inheritedEnv[ZCODE_DYNAMIC_WORKFLOW_MODE_ENV];
+  const credentialStoreVariantHostEnv = resolveCredentialStoreVariantHostEnv({
+    inheritedValue: rawInheritedEnv[ZCODE_CREDENTIAL_STORE_VARIANT_ENV],
+    isPackaged: packagedDesktop,
+    isPreview: isPreviewPackagedRuntime,
+  });
+  delete inheritedEnv[ZCODE_CREDENTIAL_STORE_VARIANT_ENV];
   // ADR-15 D15.4：Windows peer-verification helper 供给（CUA-helper-app 供给先例；
   // P1 仅 win32）。operator 已设任一供给键时解析器整体让位；digest 失配诚实不注入
   //（agent 落 degraded_refusing）；注在 inheritedEnv 之后 —— 打包供给不 inherit 而是显式下发。
@@ -581,9 +612,11 @@ export function buildHostProcessEnv(hostProcessLocalEnv: Record<string, string>)
     // 显式注入编译期产品身份，保证主进程与 host 的身份语义一致；地址独立解析。
     // inheritedEnv 从 .env 通用变量补齐 ZCode/ZAI 链接，未覆盖时统一使用线上默认值。
     ZCODE_ENV,
-    // Preview 与生产版共享任务、配置和凭据，但不同版本的 Helper 不能互相覆盖或触发降级保护。
-    // 只隔离 computer-use 下的运行组件，不改写 ZCODE_HOME / ZCODE_DATA_BASE_DIR 业务数据根。
+    // Preview isolates its CUA Helper variant and its credential store (credentials-preview.json)
+    // so running side-by-side with regular ZCode never overwrites login state, while preserving
+    // shared ~/.zcode/payswap and ZCODE_DATA_BASE_DIR business data roots.
     ...(isPreviewPackagedRuntime ? { ZCODE_CUA_HELPER_INSTALL_VARIANT: "preview" } : {}),
+    ...credentialStoreVariantHostEnv,
     // Dynamic Workflow 灰度的本地覆盖：Main 决策后写入，production 包为空对象（继承值已在上面删除）。
     ...dynamicWorkflowModeHostEnv,
     // 模型请求默认 header 由 agent 进程构造，过去只继承 shell env 导致桌面启动时拿不到 app 版本。

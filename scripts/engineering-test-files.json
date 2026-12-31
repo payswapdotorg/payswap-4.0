@@ -307,5 +307,7 @@
   "packages/zcode-server-cli/test/packaging.test.ts",
   "packages/zcode-server-cli/test/stageRemoteAssetsCli.test.ts",
   "packages/zcode-server-cli/test/tsupConfig.test.ts",
-  "packages/zcode-server-cli/test/verifyRemoteSshTarget.test.ts"
+  "packages/zcode-server-cli/test/verifyRemoteSshTarget.test.ts",
+  "packages/desktop/test/previewCredentialStoreEnv.test.ts",
+  "packages/services/test/preview-credential-isolation.test.ts"
 ]

@@ -41,6 +41,7 @@ export {
   migrateUserSubagentMarkdown,
   migrateSubagentStateFile,
 } from "./node/subagentMarkdownMigration.js";
+export { isPreviewLoginCredentialKey } from "./node/previewLoginCredentials.js";
 export {
   atomicWritePrivateTextFile,
   backupCorruptFile,
