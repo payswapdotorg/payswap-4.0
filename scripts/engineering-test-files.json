@@ -120,6 +120,7 @@
   "packages/desktop/test/payswap-custodian-provisioning-fail-closed.test.ts",
   "packages/desktop/test/payswap-customer-action-ipc.test.ts",
   "packages/desktop/test/payswap-customer-action-projection.test.ts",
+  "packages/desktop/test/payswap-financial-mode-reader-home.test.ts",
   "packages/desktop/test/payswap-p6-production-journey.test.ts",
   "packages/desktop/test/payswap-p8-authorization-wiring.test.ts",
   "packages/desktop/test/payswap-p8-direct-decision-law.test.ts",
