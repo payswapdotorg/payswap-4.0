@@ -252,6 +252,7 @@
   "packages/services/test/payswap-p8-provider-identity.test.ts",
   "packages/services/test/payswap-p8-provider-leg-port.test.ts",
   "packages/services/test/payswap-p8-provider-profiles.test.ts",
+  "packages/services/test/payswap-p8-custom-psp.test.ts",
   "packages/services/test/payswap-p8-read-back-port.test.ts",
   "packages/services/test/payswap-p8-installed-releases.test.ts",
   "packages/services/test/payswap-p8-installed-read.test.ts",

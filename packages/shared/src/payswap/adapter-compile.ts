@@ -26,6 +26,7 @@
  */
 
 import { PAYSWAP_WRITE_OPERATION_VERBS } from "./account-data.js";
+import { CUSTOM_PSP_SERVICE, customPspDefinition, parseCustomPsp, type CustomPsp } from "./custom-psp.js";
 import { PAYSWAP_PAYMENT_LOOKUP } from "./adapter-read.js";
 import type { PayswapAdapterDestination } from "./adapter-install.js";
 import type { PayswapOperationId } from "./operation-ids.js";
@@ -59,6 +60,7 @@ export interface PayswapCompiledAdapter {
   readonly regions: readonly string[];
   readonly maxAmountMinor: string | null;
   /** Host facts from the catalogue entry. A simulated adapter reaches no network. */
+  readonly customPsp?: CustomPsp;
   readonly service: string;
   readonly domains: readonly string[];
   readonly destinations: readonly string[];
@@ -88,6 +90,34 @@ export function compilePayswapInstalledRelease(
   const matches = catalogue.filter(
     (entry) => entry.providerId === policy.providerId && entry.bindingDigest === bindingDigest,
   );
+  // 已签名绑定中的数据只能选择宿主内置的 HTTPS JSON 解释器，不能覆盖已有供应商。
+  let customPsp: CustomPsp | undefined;
+  if (!catalogue.some(item => item.providerId === policy.providerId) && release.binding?.length) {
+    try {
+      const mapping = parseCustomPsp(new TextDecoder("utf-8", { fatal: true }).decode(release.binding));
+      const expected = customPspDefinition(mapping);
+      if (policy.mode !== "sandbox" || policy.providerId !== mapping.providerId ||
+          policy.version !== mapping.version || policy.publisher !== expected.publisher ||
+          !policy.regions.includes(mapping.region) || !policy.limits?.maxAmountMinor ||
+          policy.operations.length !== 2 || !policy.scopes.includes("payments.read") ||
+          !policy.scopes.includes("checkouts.create") ||
+          JSON.stringify(definition.requestedOperations) !== JSON.stringify(expected.requestedOperations)) {
+        return { kind: "refused", code: "profile_incompatible" };
+      }
+      customPsp = mapping;
+      matches.push({
+        providerId: policy.providerId, bindingDigest, simulated: false, service: CUSTOM_PSP_SERVICE,
+        domains: [new URL(mapping.apiOrigin).hostname,new URL(mapping.checkoutOrigin).hostname],
+        destinations: [
+          "GET " + mapping.apiOrigin + mapping.lookupPath,
+          "POST " + mapping.apiOrigin + mapping.checkoutPath,
+          "Checkout · " + mapping.checkoutOrigin,
+          ...(mapping.redirectUrl ? ["Return · " + mapping.redirectUrl] : []),
+          mapping.currency + " · " + mapping.unit + " · " + mapping.readStatus + " = " + mapping.paid,
+        ],
+      });
+    } catch { return { kind: "refused", code: "unknown_destination" }; }
+  }
   const entry = matches[0];
   if (
     matches.length !== 1 ||
@@ -128,6 +158,7 @@ export function compilePayswapInstalledRelease(
       scopes: policy.scopes,
       regions: policy.regions,
       maxAmountMinor: policy.limits?.maxAmountMinor ?? null,
+      ...(customPsp ? { customPsp } : {}),
       service: entry.service,
       domains: entry.domains,
       destinations: entry.destinations,
@@ -188,7 +219,7 @@ export function describePayswapInstalledWrite(
     return { kind: "unserved", operation, reason: "not_a_write" };
   }
   const profile = resolvePayswapProviderProfile(operation.profile);
-  const needsContact = adapter.providerId === PAYSWAP_PAYER_EMAIL_PROVIDER &&
+  const needsContact = (adapter.providerId === PAYSWAP_PAYER_EMAIL_PROVIDER || !!adapter.customPsp?.writeEmail) &&
     operation.profile === "hosted-collection-v1";
   const plannable =
     profile !== null &&

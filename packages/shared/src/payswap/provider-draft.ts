@@ -16,6 +16,8 @@ export type {
   PayswapProviderDefinitionOperation,
 } from "./provider-definition.js";
 export { PAYSWAP_PROVIDER_PROFILES } from "./provider-profiles.js";
+export * from "./custom-psp.js";
+export * from "./custom-psp-draft.js";
 export type { PayswapProviderProfile } from "./provider-profiles.js";
 
 /** The two explicitly chosen requests must never grow when the host adds a profile. */

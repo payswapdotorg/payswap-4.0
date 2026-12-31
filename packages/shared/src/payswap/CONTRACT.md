@@ -2383,3 +2383,7 @@ The request_authorization result existing_collection is read-only. It contains a
 ### Checkout card visibility
 
 The desktop supplies the issuing task session on the card and result events. It stays outside the signed payment terms. Only the originating window receives the provider reference. The composer selects the matching session even when it remounts or another task is open in the same window. New Task history remains a separate authorized receipt query.
+
+### New payment provider from Settings
+
+The [sandbox mapping contract](../../../../docs/payswap/p8/custom-psp.md) applies to the reviewed HTTPS JSON binding. The creator supplies data only. The signed release, operator-approved destination, verified test merchant, operation permissions and host card remain separate gates. An unsigned mapping cannot make network calls. No secrets in definitions, preview, receipts or chat.

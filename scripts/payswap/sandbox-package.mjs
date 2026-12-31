@@ -6,6 +6,7 @@ import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import {
   PAYSWAP_OPERATION_CONTRACT_VERSION,
+  parseCustomPsp, customPspDefinition,
   PAYSWAP_PROVIDER_PROFILE_CATALOGUE_VERSION,
   compilePayswapInstalledRelease,
   describePayswapInstalledWrites,
@@ -43,9 +44,17 @@ const sha = bytes => createHash("sha256").update(bytes).digest("hex");
 const b64 = bytes => Buffer.from(bytes).toString("base64");
 const fresh = (file, data) => writeFileSync(file, data, { flag: "wx" });
 
-function releaseFiles(definition, terms) {
-  const match = providers.find(p => equalBytes(definition, encodeProviderDraft(p.draft)));
-  check(match && inspectProviderDraft(definition).kind === "ready",
+function customInput(bytes) {
+  const mapping = parseCustomPsp(new TextDecoder("utf-8", {fatal:true}).decode(bytes));
+  const draft = customPspDefinition(mapping);
+  return {draft, binding:Buffer.from(JSON.stringify(mapping)), region:mapping.region,
+    scopes:["payments.read","checkouts.create"], maximum: Number.MAX_SAFE_INTEGER};
+}
+
+function releaseFiles(definition, terms, custom) {
+  const match = custom || providers.find(p => equalBytes(definition, encodeProviderDraft(p.draft)));
+  check(match && inspectProviderDraft(definition).kind === "ready" &&
+    equalBytes(definition, encodeProviderDraft(match.draft)),
     "Expected an exact PayPal Sandbox or Paystack Test export. Review any edited definition separately.");
   const { draft, binding, scopes, region, maximum } = match;
   const { revision, issuedAt, expiresAt, publisherKey, maxAmountMinor } = terms;
@@ -64,11 +73,13 @@ function releaseFiles(definition, terms) {
 }
 
 export function prepare(exportPath, termsPath, directory) {
-  const definition = read(exportPath);
+  const bytes = read(exportPath);
+  const custom = JSON.parse(bytes)?.format === "sandbox-https-json-v1" ? customInput(bytes) : null;
+  const definition = custom ? encodeProviderDraft(custom.draft) : bytes;
   const terms = JSON.parse(read(termsPath));
   check(Object.keys(terms).sort().join(",") === "expiresAt,issuedAt,maxAmountMinor,publisherKey,revision",
     "Supply only the five public review terms.");
-  const { policy, binding } = releaseFiles(definition, terms);
+  const { policy, binding } = releaseFiles(definition, terms, custom);
   mkdirSync(directory);
   fresh(join(directory, "definition.json"), definition);
   fresh(join(directory, "binding.json"), binding);
@@ -85,7 +96,8 @@ export function assemble(directory, trustedAnchorPath, output) {
   const parsed = parsePayswapReleasePolicy(policy);
   check(parsed.kind === "valid", "Invalid release policy.");
   check(parsed.policy.publisherKey !== anchor.publicKeyBase64, "Independent approval is required.");
-  const expected = releaseFiles(definition, { ...parsed.policy, maxAmountMinor: parsed.policy.limits?.maxAmountMinor });
+  const custom = JSON.parse(binding)?.format === "sandbox-https-json-v1" ? customInput(binding) : null;
+  const expected = releaseFiles(definition, { ...parsed.policy, maxAmountMinor: parsed.policy.limits?.maxAmountMinor }, custom);
   check(equalBytes(binding, expected.binding) && equalBytes(policy, expected.policy),
     "The review bytes changed. Prepare and review the exact export again.");
   const publisherSignature = read(join(directory, "publisher.sig"));

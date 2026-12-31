@@ -644,3 +644,7 @@ A host may supply scoped, expiring quotes for a sandbox self-collection. The int
 ### Repeated booking requests
 
 Booking references remain scoped to host-resolved intents. Preserve the merchant’s label on collection plans so the desktop can check previous requests across tasks. Only recorded reconciliation can establish failure or settlement. A lost reply or missing provider record never frees a booking for another attempt.
+
+### New payment provider from Settings
+
+The [sandbox mapping contract](../../../../docs/payswap/p8/custom-psp.md) applies to the reviewed HTTPS JSON binding. The creator supplies data only. The signed release, operator-approved destination, verified test merchant, operation permissions and host card remain separate gates. An unsigned mapping cannot make network calls. No secrets in definitions, preview, receipts or chat.
