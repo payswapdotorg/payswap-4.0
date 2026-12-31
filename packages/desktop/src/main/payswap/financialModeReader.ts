@@ -24,13 +24,16 @@ import { isPayswapFinancialModeActive } from "@zcode/shared/payswap";
 /** reader 的环境注入面（缺省 process.env；测试可注入）。 */
 export interface DesktopPayswapFinancialModeEnv {
   HOME?: string | undefined;
+  USERPROFILE?: string | undefined;
 }
 
 /** `~/.zcode/cli/config.json` 的解析（失败 = null —— fail-closed 唯一出口）。 */
 function readCliConfigPlugins(
   env: DesktopPayswapFinancialModeEnv,
 ): { plugins?: Record<string, unknown> } | null {
-  const home = env.HOME?.trim();
+  // Same home resolution as the settings writer (plugin-sync resolveUserHomeDir):
+  // Windows desktop processes normally have USERPROFILE and no HOME.
+  const home = env.HOME?.trim() || env.USERPROFILE?.trim() || homedir().trim();
   if (!home) return null;
   try {
     const raw = readFileSync(join(home, ".zcode", "cli", "config.json"), "utf8");
