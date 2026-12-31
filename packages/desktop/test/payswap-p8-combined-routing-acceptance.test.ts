@@ -46,6 +46,7 @@ import {
   evaluatePayswapRoutes,
   setDataBaseDir,
   type PayswapEligibilityAnswer,
+  type PayswapIntentRuntimeDependencies,
   type PayswapRouteCandidate,
 } from "@zcode/services/node";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -182,7 +183,8 @@ function safeStorageDouble() {
   };
 }
 
-function createUnifiedProviderStubHttp() {
+function createUnifiedProviderStubHttp(stripeCurrency = "usd") {
+  const posts: string[] = [];
   const counts = {
     stripeRefund: 0,
     paystackInitialize: 0,
@@ -226,6 +228,7 @@ function createUnifiedProviderStubHttp() {
       const url = typeof input === "string" ? input : input.toString();
       const parsed = new URL(url);
       const method = (init?.method ?? "GET").toUpperCase();
+      if (method === "POST") posts.push(parsed.host + parsed.pathname);
       const bodyStr = typeof init?.body === "string" ? init.body : "";
 
       // --- Stripe Test API (https://api.stripe.com) ---
@@ -235,7 +238,7 @@ function createUnifiedProviderStubHttp() {
             id: merchants.stripe,
             object: "account",
             charges_enabled: true,
-            default_currency: "usd",
+            default_currency: stripeCurrency,
             capabilities: { card_payments: "active", transfers: "active" },
             country: "US",
             created: 1700000000,
@@ -525,6 +528,7 @@ function createUnifiedProviderStubHttp() {
     counts,
     merchants,
     paystackEmails,
+    posts,
     markPaystackPaid(ref: string) {
       const tx = paystackTxs.get(ref);
       if (!tx) throw new Error(`Paystack tx ${ref} not found`);
@@ -551,7 +555,10 @@ afterEach(async () => {
   }
 });
 
-async function createCombinedAcceptanceHost(stub: ReturnType<typeof createUnifiedProviderStubHttp>) {
+async function createCombinedAcceptanceHost(
+  stub: ReturnType<typeof createUnifiedProviderStubHttp>,
+  resolveCollectionQuotes?: PayswapIntentRuntimeDependencies["resolveCollectionQuotes"],
+) {
   const dir = await mkdtemp(join(tmpdir(), "payswap-p8-combined-accept-"));
   createdDirs.push(dir);
   let seq = 0;
@@ -650,6 +657,7 @@ async function createCombinedAcceptanceHost(stub: ReturnType<typeof createUnifie
         now: () => NOW_ISO,
       },
       intentRuntimeOptions: {
+        ...(resolveCollectionQuotes ? { resolveCollectionQuotes } : {}),
         now: () => NOW_ISO,
         idMinter: () => `99999994-7777-7e70-9abc-00000000${String(++seq).padStart(4, "0")}`,
       },
@@ -709,7 +717,7 @@ async function createCombinedAcceptanceHost(stub: ReturnType<typeof createUnifie
       installation.runtime.dispose();
     }
 
-    return { installation, client, decideProposal, delivered, makeAdapterRegistry, dispose };
+    return { installation, client, decideProposal, delivered, makeAdapterRegistry, dispose, approval };
   }
 
   let current = await mount();
@@ -892,6 +900,102 @@ function unavailableAnswer(providerId: string, connectionId: string, note: strin
 }
 
 describe("PaySwap P8 — Offline combined payment-routing acceptance matrix", () => {
+  it.each(["pay", "deny", "withdraw", "reprice", "different winner", "ceiling", "expired", "before card", "missing"] as const)(
+    "AC-CR-04: GHS comparison through the bridge, approval and actual provider request (%s)",
+    async (scenario) => {
+      const stub = createUnifiedProviderStubHttp("ghs");
+      let selected = "";
+      let other = "";
+      let fee = "5.00";
+      let alternative = "10.00";
+      vi.spyOn(Date, "now").mockReturnValue(NOW_MS);
+      activeCleanups.push(async () => { vi.restoreAllMocks(); });
+      let expiresAt = "2026-12-31T14:10:00.000Z";
+      let available = true;
+      const host = await createCombinedAcceptanceHost(stub, () => available ? [
+        { quoteId: "short", connectionId: selected, providerId: PAYSWAP_PAYSTACK_SANDBOX_PROVIDER_ID,
+          net: "494.00", fee: "0.00", currency: "GHS", expiresAt },
+        { quoteId: "card", connectionId: other, providerId: "stripe",
+          net: "500.00", fee: alternative, currency: "GHS", expiresAt },
+        { quoteId: "wallet", connectionId: selected, providerId: PAYSWAP_PAYSTACK_SANDBOX_PROVIDER_ID,
+          net: "500.00", fee, currency: "GHS", expiresAt },
+      ] : []);
+      const { installation, client, approval, decideProposal } = host.current;
+      const rt = await installation.runtime.getRuntime();
+      const stripe = await rt.accountService.connect({ providerId: "stripe", operatorSecret: FIXTURE_STRIPE_TEST_KEY });
+      const base = await rt.accountService.connect({ providerId: "paystack", operatorSecret: FIXTURE_PAYSTACK_TEST_KEY });
+      if (base.kind !== "connected" || stripe.kind !== "connected") throw new Error("test account unavailable");
+      other = stripe.connection.connectionId;
+      expect(installation.runtime.durableState.installedReleases.install(PAYSTACK_SIGNED_PACKAGE).kind).toBe("installed");
+      const alias = await rt.accountService.connect({
+        sourceConnectionId: base.connection.connectionId, providerId: PAYSWAP_PAYSTACK_SANDBOX_PROVIDER_ID,
+        enabledOperations: ["payment_objects.read", "collections.create"],
+      });
+      if (alias.kind !== "connected") throw new Error("test alias unavailable");
+      selected = alias.connection.connectionId;
+      const intent = await client.compileIntent({
+        description: "Collect GHS 500 for booking RT-01", kind: "collect", reference: "RT-01",
+        amount: "500.00", currency: "GHS", senderConnectionId: selected, operation: "collections.create",
+        payerEmail: "guest@example.com", purpose: { code: "business_payment" },
+        maxTotalCost: { value: scenario === "ceiling" ? "504.99" : "505.00", currency: "GHS" },
+      }, SESSION, OWNER_SCOPE);
+      if (intent.kind !== "compiled") throw new Error(JSON.stringify(intent));
+      const routes = await client.discoverRoutes(intent.intentId, SESSION, OWNER_SCOPE);
+      expect(routes).toMatchObject({ kind: "routes", evaluation: { verdicts: [
+        { feasible: true, cost: { feeCeilingTotal: "5.00" } },
+        { feasible: true, cost: { feeCeilingTotal: "10.00" } },
+        { feasible: false, blockers: expect.arrayContaining([expect.objectContaining({code: "route_mutates_original"})]) },
+      ] } });
+      if (routes.kind !== "routes") throw new Error("no comparison");
+      const winner = (routes.evaluation as { verdicts: { routeId: string }[] }).verdicts[0]!;
+      const picked = (routes.candidates as PayswapRouteCandidate[]).find(r => r.routeId === winner.routeId)!;
+      expect(picked.legs[0]?.payer).toMatchObject({connectionId: selected, providerId: PAYSWAP_PAYSTACK_SANDBOX_PROVIDER_ID});
+      if (scenario === "before card") alternative = "2.50";
+      const card = await client.requestAuthorization(intent.intentId, SESSION, OWNER_SCOPE);
+      if (scenario === "ceiling" || scenario === "before card") {
+        expect(card.kind).toBe("refused");
+        expect(approval.proposals()).toHaveLength(0);
+        expect(stub.posts).toEqual([]);
+        return;
+      }
+      if (card.kind !== "proposal_issued") throw new Error(JSON.stringify(card));
+      expect(approval.proposals()[0]?.tuple).toMatchObject({
+        expiresAt: Date.parse(expiresAt), source: {connectionId: selected}, amount: {value: "500.00", currency: "GHS"},
+        fees: {maxTotalFees: "5.00"}, route: {legs: [{legId: picked.legs[0]!.legId, provider: PAYSWAP_PAYSTACK_SANDBOX_PROVIDER_ID}]},
+      });
+      if (scenario === "reprice") fee = "4.00";
+      if (scenario === "different winner") alternative = "3.00";
+      if (scenario === "expired") expiresAt = NOW_ISO;
+      if (scenario === "withdraw") stub.merchants.paystack++;
+      if (scenario === "missing") available = false;
+      decideProposal(card.proposalId, scenario === "deny" ? "deny" : "approve");
+      const command = { proposalId: card.proposalId, contractVersion: PAYSWAP_OPERATION_CONTRACT_VERSION } as const;
+      const result = await client.submitProviderWrite(command, SESSION, OWNER_SCOPE);
+      if (scenario !== "pay") {
+        expect(result.kind).toBe("refused");
+        expect(stub.posts).toEqual([]);
+        return;
+      }
+      if (result.kind !== "executed") throw new Error(JSON.stringify(result));
+      const ref = result.legs[0]!.providerRef!;
+      const plan = installation.runtime.durableState.plannedOperations.lookup(card.operationKey);
+      expect(plan).toMatchObject({connectedAccountId: selected, route: {routeId: winner.routeId, legId: picked.legs[0]!.legId}});
+      await client.submitProviderWrite(command, SESSION, OWNER_SCOPE);
+      expect(stub.posts).toEqual(["api.paystack.co/transaction/initialize"]);
+      stub.markPaystackPaid(ref);
+      const restarted = await host.restart();
+      await reconcileDesktopPayments(restarted.installation.runtime, restarted.makeAdapterRegistry);
+      expect(await restarted.client.adapterLookup({
+        providerId: PAYSWAP_PAYSTACK_SANDBOX_PROVIDER_ID, paymentReference: ref, profile: "payment-lookup-v1",
+      }, SESSION, OWNER_SCOPE)).toMatchObject({kind: "read", fields: {status: "settled", currency: "GHS", amountMinor: "50000"}});
+      expect(await restarted.client.getExecutionStatus({ intentId: intent.intentId }, SESSION, OWNER_SCOPE))
+        .toMatchObject({ kind: "execution_status", items: [{
+          status: "settled", paymentReference: ref, idempotencyKey: card.operationKey, legId: picked.legs[0]!.legId,
+        }] });
+      expect(stub.posts).toHaveLength(1);
+    },
+  );
+
   it("AC-CR-01: selects the right provider per currency/route (GHS->Paystack, USD 40->PayPal, USD 25->Stripe) with zero silent fallback", () => {
     // 1. GHS 500: Paystack Wallet A (505) beats Card B (510); short offer C (494) rejected.
     const ghsEval = evaluateGuesthouseComparison();

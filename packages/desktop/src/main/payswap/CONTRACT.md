@@ -419,4 +419,8 @@ Check the host-bound booking against the same merchant and account immediately b
 
 When the host loses the reply to an approval and cannot confirm what happened, both host and agent retries for that proposal return the uncertainty in the same runtime. Use the status reader for reconciliation.
 
+### Compared checkout
+
+The host alone can configure a scoped collection quote source. The approved ceiling must match both the current route verdict and the continued request. The estimate never increases the collection amount. An ordinary unquoted collection keeps its zero fee disclosure. Stripe Checkout retains its separate zero PaySwap fee contract.
+
 When access ends, withdraw existing cards and notices. A late result for a withdrawn proposal must never restore it, including after a new opt-in. Durable receipts stay available through authorized status requests.

@@ -2,6 +2,12 @@
 
 > **Status note:** All automated offline checks below run with zero network, zero real keys, and zero checkout links. The actual **New Task** customer journeys through the installed Windows Preview remain **yellow / pending** until demonstrated live on the installed application after the model subscription renews.
 
+## AC-CR-04 · Carry a collection comparison into checkout
+
+An operator comparing hosted collections for GHS 500 can use a host-supplied estimate for each eligible connection. Compare maximum payer costs of GHS 505 and GHS 510. Exclude a GHS 494 delivery. The first eligible route must agree with the named connection before approval. A changed winner requires a fresh decision. The GHS 5 ceiling is a disclosure only. The provider request stays at GHS 500. The approval tuple, execution plan and recovered receipt must agree on the same leg and account. Withdrawing eligibility or changing the approved quote before dispatch must cause zero writes to any provider.
+
+The controlled source supplies estimates only. It cannot assert eligibility, supply a merchant credential or authorize a payment. An account comparison does not guarantee a specific payer funding method on a hosted page. Keep real fee sourcing and Windows New Task evidence open.
+
 ## Acceptance Criteria to Test Mapping
 
 | ID | Acceptance criterion | Primary offline test(s) | Supporting existing test(s) | Offline status | Installed New Task status |

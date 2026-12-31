@@ -45,7 +45,10 @@ export function matchesCheckoutApproval(
     if (request.operation === "collections.create") {
       return subject.kind === "new_collection" &&
         subject.money?.value === tuple.amount.value && subject.money.currency === tuple.amount.currency &&
-        subject.payerContactRef === tuple.payerContactRef;
+        subject.payerContactRef === tuple.payerContactRef &&
+        request.fees.amount.currency === tuple.amount.currency &&
+        request.fees.amount.value === tuple.fees.maxTotalFees && currentFeeCeiling === tuple.fees.maxTotalFees &&
+        request.fees.basis === (tuple.fees.maxTotalFees === "0.00" ? "none" : "host-estimated");
     }
     if (request.operation === "collections.confirm") {
       return subject.kind === "existing_object" && tuple.target !== undefined &&
@@ -270,6 +273,8 @@ export function buildContinuationRequest(input: {
           : "the referenced proposal names a user-added provider but no release reviewed for it",
     };
   }
+  const estimated = input.legProviderOperation === "collections.create" &&
+    continuation.tuple.release !== undefined && continuation.tuple.fees.maxTotalFees !== "0.00";
   const request: PayswapOperationRequest = {
     contractVersion: PAYSWAP_OPERATION_CONTRACT_VERSION,
     operation: input.legProviderOperation,
@@ -302,8 +307,8 @@ export function buildContinuationRequest(input: {
           ...(continuation.tuple.payerContactRef ? { payerContactRef: continuation.tuple.payerContactRef } : {}),
         },
     fees: {
-      basis: "none",
-      amount: { value: "0.00", currency: continuation.tuple.amount.currency },
+      basis: estimated ? "host-estimated" : "none",
+      amount: { value: estimated ? continuation.tuple.fees.maxTotalFees : "0.00", currency: continuation.tuple.amount.currency },
       disclosedAt: input.requestedAt,
     },
     intent: {

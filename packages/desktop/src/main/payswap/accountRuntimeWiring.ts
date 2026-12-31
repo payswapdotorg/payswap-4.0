@@ -173,6 +173,7 @@ export interface PayswapDesktopIntentResolvers {
 }
 
 export interface PayswapDesktopIntentRuntimeOptions {
+  resolveCollectionQuotes?: Parameters<typeof createPayswapIntentRuntime>[0]["resolveCollectionQuotes"];
   /** 缺省 = 真实时钟（法则 6/7 同款生产缺省）。 */
   now?: () => string;
   /** 缺省 = 本模块的 RFC 9562 UUIDv7 铸造器（法则 7）。 */
@@ -430,6 +431,8 @@ export function createPayswapDesktopAccountRuntime(
               }),
           now: intentNowSource,
           idMinter: options.intentRuntimeOptions?.idMinter ?? mintPayswapIntentId,
+          ...(options.intentRuntimeOptions?.resolveCollectionQuotes
+            ? { resolveCollectionQuotes: options.intentRuntimeOptions.resolveCollectionQuotes } : {}),
           ...(options.intentRuntimeOptions?.stalenessMs !== undefined
             ? { stalenessMs: options.intentRuntimeOptions.stalenessMs }
             : {}),

@@ -637,6 +637,10 @@ P8 wave I-b（控制面版本化闭契约读操作：八跳生产接线，2026-1
 
 An optional receiptOwner on a collection is host-generated local metadata from the approved tuple. It participates in the plan fingerprint. Never project it into provider fields or permit it as a tool argument. Preserve pre-existing bytes. A merchant reference labels a collection across providers. History reads consult recorded outcomes and local account state only. Pending, unknown and contradictory outcomes remain visible for follow-up.
 
+### Compared self-collections
+
+A host may supply scoped, expiring quotes for a sandbox self-collection. The intent runtime owns the choice. Resolve each account's capabilities and evaluate the candidates with P5. Only the most economical feasible quote on the nominated installed connection can reach a card. Pin the first winning terms per intent, recheck on authorization and submission and keep the original leg identity on repeat. Missing evidence, expired terms, changed price, changed winner or an exceeded total ceiling stop execution. No provider switch. Without a quote source, leave the existing explicit connection path unchanged.
+
 ### Repeated booking requests
 
 Booking references remain scoped to host-resolved intents. Preserve the merchant’s label on collection plans so the desktop can check previous requests across tasks. Only recorded reconciliation can establish failure or settlement. A lost reply or missing provider record never frees a booking for another attempt.
