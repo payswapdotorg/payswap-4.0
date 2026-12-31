@@ -91,4 +91,6 @@ export { buildPayswapReaderBridgeSpawnOptions } from "./readerBridgeSpawnOptions
 export {
   loadPayswapReleaseTrustAnchors,
   PAYSWAP_RELEASE_TRUST_ANCHORS_FILE_NAME,
+  PAYSWAP_SHIPPED_RELEASE_TRUST_ANCHORS,
+  resolvePayswapReleaseTrustAnchors,
 } from "./releaseTrustAnchors.js";

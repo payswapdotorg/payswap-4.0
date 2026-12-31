@@ -50,9 +50,11 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { reconcileDesktopPayments } from "../src/main/payswap/writeExecutionInstalled.js";
 import {
   PAYSWAP_RELEASE_TRUST_ANCHORS_FILE_NAME,
+  PAYSWAP_SHIPPED_RELEASE_TRUST_ANCHORS,
   createPayswapProductionIntentResolvers,
   installDesktopPayswapConnections,
   loadPayswapReleaseTrustAnchors,
+  resolvePayswapReleaseTrustAnchors,
   type PayswapDesktopConnectionsInstallation,
 } from "../src/main/payswap/index.js";
 import {
@@ -1050,6 +1052,15 @@ describe("PaySwap P8 — real sandbox provider transports wired in desktop", () 
       "utf8",
     );
     expect(loadPayswapReleaseTrustAnchors(dir)).toEqual([signer.anchor]);
+
+    // Shipped pinned slot starts empty (no test keys shipped) and merges fail-closed with file anchors.
+    expect(PAYSWAP_SHIPPED_RELEASE_TRUST_ANCHORS).toEqual([]);
+    const pinned = { keyId: signer.anchor.keyId, publicKeyBase64: "PINNED_PUBLIC_KEY_BASE64" };
+    expect(resolvePayswapReleaseTrustAnchors(dir, [pinned])).toEqual([pinned]);
+    const emptyDir = await mkdtemp(join(tmpdir(), "payswap-trust-empty-"));
+    createdDirs.push(emptyDir);
+    expect(resolvePayswapReleaseTrustAnchors(emptyDir)).toEqual([]);
+    expect(resolvePayswapReleaseTrustAnchors(emptyDir, [pinned])).toEqual([pinned]);
   });
 });
 

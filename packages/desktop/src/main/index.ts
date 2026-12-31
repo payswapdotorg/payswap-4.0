@@ -301,7 +301,7 @@ import {
   createPayswapProductionIntentResolvers,
   createPayswapRecipientEvidenceRegistry,
   createDesktopPayswapFinancialModeReader,
-  loadPayswapReleaseTrustAnchors,
+  resolvePayswapReleaseTrustAnchors,
   type PayswapDesktopConnectionsInstallation,
 } from "./payswap/index.js";
 import { provisionDesktopCustodianBridge } from "./payswap/custodianClient.js";
@@ -2593,7 +2593,7 @@ app.whenReady().then(async () => {
       credentialCustody: process.platform === "win32" ? "custodian-required" : "legacy",
     },
     adapterCatalogue: {
-      trustAnchors: loadPayswapReleaseTrustAnchors(getAppConfigDir()),
+      trustAnchors: resolvePayswapReleaseTrustAnchors(getAppConfigDir()),
       bindings: PAYSWAP_SANDBOX_ADAPTER_CATALOGUE_BINDINGS,
       enableSandboxProviderTransports: true,
     },

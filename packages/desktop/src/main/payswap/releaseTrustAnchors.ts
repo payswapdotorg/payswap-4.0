@@ -13,6 +13,17 @@ import type { PayswapReleaseTrustAnchor } from "@zcode/shared/payswap";
 
 export const PAYSWAP_RELEASE_TRUST_ANCHORS_FILE_NAME = "payswap-release-trust-anchors.json";
 
+/**
+ * Shipped Ed25519 release public verification keys pinned in host assembly.
+ *
+ * Product decision (31 Dec 2026): the official release public verification key ships
+ * here with the reviewed application, while the private signing key stays outside the
+ * repository and application. Keep empty until the official public key is issued;
+ * never pin test or local development signer keys here.
+ */
+export const PAYSWAP_SHIPPED_RELEASE_TRUST_ANCHORS: readonly PayswapReleaseTrustAnchor[] =
+  Object.freeze([]);
+
 export function loadPayswapReleaseTrustAnchors(
   configDir: string,
 ): readonly PayswapReleaseTrustAnchor[] {
@@ -43,4 +54,24 @@ export function loadPayswapReleaseTrustAnchors(
   } catch {
     return [];
   }
+}
+
+/**
+ * Resolves the effective release trust anchors for desktop host assembly:
+ * shipped pinned public verification keys first, plus any valid operator-provisioned
+ * anchors from the config directory file (deduplicated by keyId, shipped keys win).
+ * Fails closed to `[]` when no shipped key is pinned and no valid file is present.
+ */
+export function resolvePayswapReleaseTrustAnchors(
+  configDir: string,
+  shippedAnchors: readonly PayswapReleaseTrustAnchor[] = PAYSWAP_SHIPPED_RELEASE_TRUST_ANCHORS,
+): readonly PayswapReleaseTrustAnchor[] {
+  const merged: PayswapReleaseTrustAnchor[] = [];
+  const seen = new Set<string>();
+  for (const anchor of [...shippedAnchors, ...loadPayswapReleaseTrustAnchors(configDir)]) {
+    if (!anchor.keyId || !anchor.publicKeyBase64 || seen.has(anchor.keyId)) continue;
+    seen.add(anchor.keyId);
+    merged.push(Object.freeze({ keyId: anchor.keyId, publicKeyBase64: anchor.publicKeyBase64 }));
+  }
+  return Object.freeze(merged);
 }
