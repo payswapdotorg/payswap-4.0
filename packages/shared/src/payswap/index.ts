@@ -135,3 +135,8 @@ export * from "./chain-rail-money.js";
 export * from "./chain-rail-finality.js";
 export * from "./chain-rail-identity.js";
 export * from "./chain-rail-approval.js";
+export * from "./contract-adapter-binding.js";
+export * from "./contract-adapter-profiles.js";
+export * from "./contract-adapter-abi.js";
+export * from "./contract-adapter-policy.js";
+export * from "./contract-adapter-approval.js";

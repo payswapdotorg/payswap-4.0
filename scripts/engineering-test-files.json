@@ -260,6 +260,7 @@
   "packages/services/test/payswap-p8-installed-write.test.ts",
   "packages/services/test/payswap-p8-merchant-install.test.ts",
   "packages/services/test/payswap-p8-chain-rail-mvp.test.ts",
+  "packages/services/test/payswap-p8-contract-adapter.test.ts",
   "packages/services/test/payswap-p8-release-policy.test.ts",
   "packages/services/test/payswap-p8-refund-accounting.test.ts",
   "packages/services/test/payswap-p8-refund-pagination.test.ts",

@@ -6,6 +6,7 @@ import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import {
   PAYSWAP_CHAIN_RAIL_CATALOGUE_VERSION,
+  PAYSWAP_CONTRACT_ADAPTER_CATALOGUE_VERSION,
   PAYSWAP_OPERATION_CONTRACT_VERSION,
   PAYSWAP_PROVIDER_PROFILE_CATALOGUE_VERSION,
   compilePayswapInstalledRelease,
@@ -15,7 +16,7 @@ import {
   verifyPayswapReleaseBundle,
 } from "../../packages/shared/dist/payswap/index.js";
 import {
-  baseSepoliaUsdcSandboxDefinition, encodeProviderDraft, inspectProviderDraft, paypalSandboxDefinition, paystackSandboxDefinition,
+  baseSepoliaUniswapQuoterSandboxDefinition, baseSepoliaUsdcContractSandboxDefinition, baseSepoliaUsdcSandboxDefinition, encodeProviderDraft, inspectProviderDraft, paypalSandboxDefinition, paystackSandboxDefinition,
 } from "../../packages/shared/dist/payswap/provider-draft.js";
 import {
   PAYSWAP_PAYPAL_SANDBOX_BINDING_BYTES, PAYSWAP_PAYSTACK_SANDBOX_BINDING_BYTES,
@@ -25,6 +26,11 @@ import {
   PAYSWAP_BASE_SEPOLIA_USDC_BINDING_BYTES,
   PAYSWAP_CHAIN_RAIL_ADAPTER_CATALOGUE_BINDINGS,
 } from "../../packages/services/dist/payswap/chainRailCatalogue.js";
+import {
+  PAYSWAP_BASE_SEPOLIA_UNISWAP_QUOTER_BINDING_BYTES,
+  PAYSWAP_BASE_SEPOLIA_USDC_CONTRACT_BINDING_BYTES,
+  PAYSWAP_CONTRACT_ADAPTER_CATALOGUE_BINDINGS,
+} from "../../packages/services/dist/payswap/contractAdapter/contractCatalogue.js";
 
 const providers = [
   { draft: paypalSandboxDefinition(), binding: PAYSWAP_PAYPAL_SANDBOX_BINDING_BYTES,
@@ -35,7 +41,13 @@ const providers = [
     catalogueVersion: PAYSWAP_PROVIDER_PROFILE_CATALOGUE_VERSION, allowChainRail: false, catalogue: PAYSWAP_SANDBOX_ADAPTER_CATALOGUE_BINDINGS },
   { draft: baseSepoliaUsdcSandboxDefinition(), binding: PAYSWAP_BASE_SEPOLIA_USDC_BINDING_BYTES,
     scopes: ["chain.read", "payment-requests.create", "returns.create"], region: "GH", maximum: 4000,
-    catalogueVersion: PAYSWAP_CHAIN_RAIL_CATALOGUE_VERSION, allowChainRail: true, catalogue: PAYSWAP_CHAIN_RAIL_ADAPTER_CATALOGUE_BINDINGS },
+    catalogueVersion: PAYSWAP_CHAIN_RAIL_CATALOGUE_VERSION, allowChainRail: true, allowContractAdapter: false, catalogue: PAYSWAP_CHAIN_RAIL_ADAPTER_CATALOGUE_BINDINGS },
+  { draft: baseSepoliaUsdcContractSandboxDefinition(), binding: PAYSWAP_BASE_SEPOLIA_USDC_CONTRACT_BINDING_BYTES,
+    scopes: ["contract.read", "contract.write"], region: "GH", maximum: 5000,
+    catalogueVersion: PAYSWAP_CONTRACT_ADAPTER_CATALOGUE_VERSION, allowChainRail: true, allowContractAdapter: true, catalogue: PAYSWAP_CONTRACT_ADAPTER_CATALOGUE_BINDINGS },
+  { draft: baseSepoliaUniswapQuoterSandboxDefinition(), binding: PAYSWAP_BASE_SEPOLIA_UNISWAP_QUOTER_BINDING_BYTES,
+    scopes: ["contract.read"], region: "GH", maximum: 5000,
+    catalogueVersion: PAYSWAP_CONTRACT_ADAPTER_CATALOGUE_VERSION, allowChainRail: true, allowContractAdapter: true, catalogue: PAYSWAP_CONTRACT_ADAPTER_CATALOGUE_BINDINGS },
 ];
 
 function check(condition, message) {
@@ -55,9 +67,9 @@ const fresh = (file, data) => writeFileSync(file, data, { flag: "wx" });
 
 function releaseFiles(definition, terms) {
   const match = providers.find(p => equalBytes(definition, encodeProviderDraft(p.draft)));
-  check(match && inspectProviderDraft(definition, { includeChainRail: match.allowChainRail }).kind === "ready",
-    "Expected an exact PayPal Sandbox, Paystack Test, or Base Sepolia USDC export. Review any edited definition separately.");
-  const { draft, binding, scopes, region, maximum, catalogueVersion, allowChainRail, catalogue } = match;
+  check(match && inspectProviderDraft(definition, { includeChainRail: match.allowChainRail, includeContractAdapter: match.allowContractAdapter === true }).kind === "ready",
+    "Expected an exact PayPal Sandbox, Paystack Test, Base Sepolia USDC, or Base Sepolia Smart-Contract export. Review any edited definition separately.");
+  const { draft, binding, scopes, region, maximum, catalogueVersion, allowChainRail, allowContractAdapter = false, catalogue } = match;
   const { revision, issuedAt, expiresAt, publisherKey, maxAmountMinor } = terms;
   check(typeof maxAmountMinor === "string" && /^[1-9][0-9]*$/.test(maxAmountMinor)
     && Number(maxAmountMinor) <= maximum, "Amount limit exceeds this sandbox journey.");
@@ -70,7 +82,7 @@ function releaseFiles(definition, terms) {
     limits: { maxAmountMinor }, publisherKey, revision, issuedAt, expiresAt,
   }, null, 2) + "\n");
   check(parsePayswapReleasePolicy(policy).kind === "valid", "Invalid approval terms or publisher key.");
-  return { policy, binding, allowChainRail, catalogue };
+  return { policy, binding, allowChainRail, allowContractAdapter, catalogue };
 }
 
 export function prepare(exportPath, termsPath, directory) {
@@ -105,9 +117,9 @@ export function assemble(directory, trustedAnchorPath, output) {
     schemaVersion: 1, definition: b64(definition), binding: b64(binding), policy: b64(policy),
     publisherSignature: b64(publisherSignature), release: { keyId: anchor.keyId, signature: b64(signature) },
   }));
-  const result = verifyPayswapReleaseBundle(bytes, { trustAnchors: [anchor], platform: "win32", now: Date.now(), allowChainRail: expected.allowChainRail });
+  const result = verifyPayswapReleaseBundle(bytes, { trustAnchors: [anchor], platform: "win32", now: Date.now(), allowChainRail: expected.allowChainRail, allowContractAdapter: expected.allowContractAdapter });
   check(result.kind === "resolved", "Review the signatures, trusted key and validity dates.");
-  const compiled = compilePayswapInstalledRelease(result.release, expected.catalogue, { allowChainRail: expected.allowChainRail });
+  const compiled = compilePayswapInstalledRelease(result.release, expected.catalogue, { allowChainRail: expected.allowChainRail, allowContractAdapter: expected.allowContractAdapter });
   check(compiled.kind === "compiled" && !compiled.adapter.simulated &&
     describePayswapInstalledWrites(compiled.adapter).every(item => item.kind === "served"),
     "The desktop cannot serve all requested operations.");
