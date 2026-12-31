@@ -143,6 +143,9 @@ export function PayswapAdapterAccountForm({
               </option>
             ))}
           </select>
+          <span data-testid="adapter-evidence" className="block text-ui-sm text-foreground-subtle">
+            {t(sourceProvider === "paypal" ? "paypalEvidence" : "paystackEvidence")}
+          </span>
         </label>
       )}
       <label className="block space-y-1">
