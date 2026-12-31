@@ -162,6 +162,7 @@ export const payswapRequestSubjectSchema = z.discriminatedUnion("kind", [
       /** 金额必填与否由需求表决定（superRefine），保持单一事实来源。 */
       money: payswapMoneySchema.optional(),
       captureMethod: z.enum(["automatic", "manual"]),
+      payerContactRef: z.string().min(1).max(254).optional(),
     })
     .strict(),
   z
@@ -372,6 +373,8 @@ export interface PayswapProviderSubmission {
   readonly consentBarrier?: number;
   /** Owner-scoped receipt label only. Never a provider input or payment target. */
   readonly merchantReference?: string;
+  /** Per-payment payer contact (for example payer email for Paystack hosted checkout). */
+  readonly payerContactRef?: string;
   /** Local receipt visibility only. Never a transport input or authorization credential. */
   readonly receiptOwner?: string;
 }

@@ -188,7 +188,8 @@ function createStubbedSandboxHttp() {
     paypalOrderCapture: 0,
     paypalRefund: 0,
   };
-  const paystackTxs = new Map<string, { amount: number; currency: string; paid: boolean }>();
+  const paystackTxs = new Map<string, { amount: number; currency: string; email: string; paid: boolean }>();
+  const paystackEmails: string[] = [];
   const paystackRefunds = new Map<string, { amount: number; currency: string }>();
   let paystackRefundSeq = 100;
 
@@ -217,8 +218,9 @@ function createStubbedSandboxHttp() {
         }
         if (method === "POST" && parsed.pathname === "/transaction/initialize") {
           counts.paystackInitialize += 1;
-          const req = JSON.parse(bodyStr) as { amount: number; currency: string; reference: string };
-          paystackTxs.set(req.reference, { amount: req.amount, currency: req.currency, paid: false });
+          const req = JSON.parse(bodyStr) as { amount: number; currency: string; email: string; reference: string };
+          paystackEmails.push(req.email);
+          paystackTxs.set(req.reference, { amount: req.amount, currency: req.currency, email: req.email, paid: false });
           return new Response(
             JSON.stringify({
               status: true,
@@ -429,6 +431,7 @@ function createStubbedSandboxHttp() {
   return {
     apiClient,
     counts,
+    paystackEmails,
     markPaystackPaid(ref: string) {
       const tx = paystackTxs.get(ref);
       if (!tx) throw new Error(`Paystack tx ${ref} not found`);
@@ -615,6 +618,7 @@ describe("PaySwap P8 — real sandbox provider transports wired in desktop", () 
         currency: "GHS",
         senderConnectionId: connId,
         operation: "collections.create",
+        payerEmail: "guest-ps500@example.com",
         purpose: { code: "business_payment" },
       },
       SESSION,
@@ -648,6 +652,7 @@ describe("PaySwap P8 — real sandbox provider transports wired in desktop", () 
     expect(created.kind).toBe("executed");
     if (created.kind !== "executed") throw new Error("expected executed");
     expect(stub.counts.paystackInitialize).toBe(1);
+    expect(stub.paystackEmails).toEqual(["guest-ps500@example.com"]);
 
     const replay = await client.submitProviderWrite(
       { contractVersion: "6.0.0" as const, proposalId: authCreate.proposalId },
@@ -988,6 +993,7 @@ describe("PaySwap P8 — real sandbox provider transports wired in desktop", () 
       adapter: {} as never,
       operation: {} as never,
       inputs: { amountMinor: "50000", currency: "GHS" },
+      payerContactRef: "custodian-payer@example.com",
       account: { connectionId: "c1", providerId: PAYSWAP_PAYSTACK_SANDBOX_PROVIDER_ID, mode: "test" },
       idempotencyKey: "idem-cust-ps-123456",
     });
@@ -1152,8 +1158,9 @@ describe("Sandbox evidence at the installed transport boundary", () => {
     const paymentReference = pp ? "ORDER" : "TX";
     const read = () => make().readTransport.read({ account, inputs: { paymentReference }, adapter: {} as never, operation: {} as never });
     const evidence = () => make().resolveTransaction({ connectionId: "alias", providerObjectId: paymentReference, canonicalKind: "collection" });
-    const write = (profile: string, amountMinor: string) => make().writeTransports.find(row => row.profile === profile)!.write({
+    const write = (profile: string, amountMinor: string, payerContactRef?: string) => make().writeTransports.find(row => row.profile === profile)!.write({
       account, inputs: { amountMinor, currency: pp ? "USD" : "GHS", paymentReference },
+      ...(!pp && profile === "hosted-collection-v1" ? { payerContactRef: payerContactRef ?? "payer@example.com" } : {}),
       adapter: {} as never, operation: {} as never, idempotencyKey: "mock-test-idempotency-key",
     });
     return { calls, records, load, data, psRefunds, refunds, read, evidence, write };
@@ -1209,5 +1216,55 @@ describe("Sandbox evidence at the installed transport boundary", () => {
     x.data.status = "success";
     x.data.reference = "another";
     await expect(x.read()).rejects.toThrow();
+  });
+  it("refuses Paystack hosted collection when per-payment payer email is missing and sends zero provider calls", async () => {
+    const x = fixture("paystack");
+    const missing = await x.write("hosted-collection-v1", "50000", "");
+    expect(missing).toMatchObject({ kind: "refused", code: "payer_email_missing" });
+    const invalid = await x.write("hosted-collection-v1", "50000", "not-an-email");
+    expect(invalid).toMatchObject({ kind: "refused", code: "payer_email_missing" });
+    expect(x.calls).toHaveLength(0);
+
+    // Also verify end-to-end through the desktop merchant journey (compileIntent without payerEmail).
+    const stub = createStubbedSandboxHttp();
+    const { installation, client, decideProposal } = await assembleRealSandboxHost(stub.apiClient);
+    const rt = await installation.runtime.getRuntime();
+    const baseConn = await rt.accountService.connect({
+      providerId: "paystack",
+      operatorSecret: FIXTURE_PAYSTACK_TEST_KEY,
+    });
+    if (baseConn.kind !== "connected") throw new Error("missing test account");
+    expect(installation.runtime.durableState.installedReleases.install(PAYSTACK_SIGNED_PACKAGE).kind).toBe("installed");
+    const adapterConn = await rt.accountService.connect({
+      sourceConnectionId: baseConn.connection.connectionId,
+      providerId: PAYSWAP_PAYSTACK_SANDBOX_PROVIDER_ID,
+      enabledOperations: ["payment_objects.read", "collections.create", "refunds.create"],
+    });
+    if (adapterConn.kind !== "connected") throw new Error("missing adapter account");
+    const compiled = await client.compileIntent(
+      {
+        description: "Collect GHS 500.00 in Paystack without payer email",
+        kind: "collect",
+        amount: "500.00",
+        currency: "GHS",
+        senderConnectionId: adapterConn.connection.connectionId,
+        operation: "collections.create",
+        purpose: { code: "business_payment" },
+      },
+      SESSION,
+      OWNER_SCOPE,
+    );
+    if (compiled.kind !== "compiled") throw new Error("expected compiled");
+    const auth = await client.requestAuthorization(compiled.intentId, SESSION, OWNER_SCOPE);
+    if (auth.kind !== "proposal_issued") throw new Error("expected proposal_issued");
+    decideProposal(auth.proposalId, "approve");
+    const out = await client.submitProviderWrite(
+      { contractVersion: "6.0.0" as const, proposalId: auth.proposalId },
+      SESSION,
+      OWNER_SCOPE,
+    );
+    expect(out.kind).toBe("halted");
+    expect(stub.counts.paystackInitialize).toBe(0);
+    expect(stub.paystackEmails).toEqual([]);
   });
 });

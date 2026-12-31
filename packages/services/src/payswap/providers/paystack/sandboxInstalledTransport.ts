@@ -41,7 +41,7 @@ import {
 import { derivePaystackReference } from "./writeOperations.js";
 
 const DEFAULT_TIMEOUT_MS = 20_000;
-const DEFAULT_SANDBOX_PAYER_EMAIL = "sandbox-payer@payswap.test";
+const PAYER_EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 export interface PaystackSandboxInstalledTransportDeps {
   readonly connectionStore: Pick<PayswapConnectionRecordStore, "readAll">;
@@ -50,7 +50,6 @@ export interface PaystackSandboxInstalledTransportDeps {
   readonly apiClient?: ApiClient;
   readonly apiBase?: string;
   readonly service?: string;
-  readonly defaultPayerEmail?: string;
   readonly timeoutMs?: number;
 }
 
@@ -133,7 +132,6 @@ export function createPaystackSandboxInstalledTransport(
   const apiBase = (deps.apiBase ?? PAYSWAP_PAYSTACK_SANDBOX_API_BASE).replace(/\/+$/, "");
   const timeoutMs = deps.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const client = deps.apiClient ?? createDefaultApiClient(timeoutMs);
-  const payerEmail = (deps.defaultPayerEmail ?? DEFAULT_SANDBOX_PAYER_EMAIL).trim() || DEFAULT_SANDBOX_PAYER_EMAIL;
   const apiHost = new URL(apiBase).host;
 
   async function resolveAuth(connectionId: string, verifying = false): Promise<ResolvedPaystackAuth> {
@@ -336,7 +334,7 @@ export function createPaystackSandboxInstalledTransport(
     service,
     profile: "hosted-collection-v1",
     simulated: false,
-    write: async ({ account, inputs, idempotencyKey }): Promise<PayswapProfileWriteAnswer> => {
+    write: async ({ account, inputs, payerContactRef, idempotencyKey }): Promise<PayswapProfileWriteAnswer> => {
       const auth = await resolveAuth(account.connectionId);
       if (auth.kind === "refused") {
         return { kind: "refused", code: auth.code, message: auth.detail };
@@ -344,6 +342,14 @@ export function createPaystackSandboxInstalledTransport(
       const amountNum = Number(inputs.amountMinor ?? "");
       if (!Number.isSafeInteger(amountNum) || amountNum <= 0) {
         return { kind: "refused", code: "invalid_amount", message: "Invalid Paystack minor amount" };
+      }
+      const payerEmail = (payerContactRef ?? inputs.payerContactRef ?? "").trim();
+      if (!payerEmail || payerEmail.length > 254 || !PAYER_EMAIL_PATTERN.test(payerEmail)) {
+        return {
+          kind: "refused",
+          code: "payer_email_missing",
+          message: "Paystack requires a payer email address for each payment.",
+        };
       }
       const reference = derivePaystackReference(idempotencyKey);
       const body = JSON.stringify({

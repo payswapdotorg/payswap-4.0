@@ -307,7 +307,6 @@ export interface PayswapDesktopInstalledAdapters {
   readonly transports?: readonly PayswapProfileReadTransport[];
   readonly writeTransports?: readonly PayswapProfileWriteTransport[];
   readonly enableSandboxProviderTransports?: boolean;
-  readonly paystackSandboxPayerEmail?: string;
   readonly paypalSandboxApiBase?: string;
 }
 

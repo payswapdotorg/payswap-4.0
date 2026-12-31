@@ -2596,9 +2596,6 @@ app.whenReady().then(async () => {
       trustAnchors: loadPayswapReleaseTrustAnchors(getAppConfigDir()),
       bindings: PAYSWAP_SANDBOX_ADAPTER_CATALOGUE_BINDINGS,
       enableSandboxProviderTransports: true,
-      ...(process.env.ZCODE_PAYSWAP_PAYSTACK_SANDBOX_PAYER_EMAIL
-        ? { paystackSandboxPayerEmail: process.env.ZCODE_PAYSWAP_PAYSTACK_SANDBOX_PAYER_EMAIL }
-        : {}),
     },
     intentResolvers: payswapIntentResolvers,
     onWarmupError: (error) => {

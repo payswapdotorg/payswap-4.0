@@ -346,8 +346,11 @@ export function createPayswapRequestAuthorizationFace(
     );
     const merchantReference = collection
       ? deps.intentRuntime.merchantReference?.(intentId, context) : undefined;
+    const payerContactRef = collection
+      ? deps.intentRuntime.payerContactRef?.(intentId, context) : undefined;
     const tuple: PayswapAuthorizationTuple = {
       ...(merchantReference === undefined ? {} : { merchantReference }),
+      ...(payerContactRef === undefined ? {} : { payerContactRef }),
       ...(receiptOwner ? { receiptOwner } : {}),
       principal: context.principalId,
       source: { connectionId: leg.payer.connectionId, accountId: providerAccountId },

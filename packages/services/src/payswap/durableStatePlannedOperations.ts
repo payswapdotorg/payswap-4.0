@@ -138,6 +138,9 @@ function validateSubmission(value: unknown): PayswapProviderSubmission | null {
   if (record.merchantReference !== undefined && (
       record.operation !== "collections.create" || typeof record.merchantReference !== "string" ||
       !/^[A-Za-z0-9][A-Za-z0-9.-]{0,63}$/.test(record.merchantReference))) return null;
+  if (record.payerContactRef !== undefined && (
+      record.operation !== "collections.create" || typeof record.payerContactRef !== "string" ||
+      record.payerContactRef.trim().length === 0 || record.payerContactRef.length > 254)) return null;
   if (identity === null) return null;
   if (identity.kind === "extension") {
     const release = parsePayswapExtensionReleaseRef(record.release);

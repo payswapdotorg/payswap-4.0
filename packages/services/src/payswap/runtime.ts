@@ -168,7 +168,6 @@ export interface PayswapInstalledAdapterAssembly {
    * over this runtime's own connectionStore, credentialPort, custodianBridge, and apiClient.
    */
   readonly enableSandboxProviderTransports?: boolean;
-  readonly paystackSandboxPayerEmail?: string;
   readonly paypalSandboxApiBase?: string;
 }
 
@@ -381,9 +380,6 @@ export function createPayswapAccountRuntime(
           ...(custodianBridge ? { custodianBridge } : {}),
           ...(apiClient ? { apiClient } : {}),
           ...(dependencies.paystackApiBase ? { apiBase: dependencies.paystackApiBase } : {}),
-          ...(rawAssembly.paystackSandboxPayerEmail
-            ? { defaultPayerEmail: rawAssembly.paystackSandboxPayerEmail }
-            : {}),
         })
       : null;
   const assembly: PayswapInstalledAdapterAssembly | undefined =

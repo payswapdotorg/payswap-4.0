@@ -132,6 +132,7 @@ export interface PayswapIntentRuntimeDependencies {
 
 export interface PayswapIntentRuntime {
   merchantReference?(intentId: string, scope: PayswapIntentScopeResolution): string | undefined;
+  payerContactRef?(intentId: string, scope: PayswapIntentScopeResolution): string | undefined;
   /**
    * compile_intent 的编排半（host 解析 → 证据 → 编译 → declare → 投影）。P5 wave W：
    * `resolvedScope` 在场（跨桥的 host 解析结果）→ 直读为 principal 来源（wave F 法则
@@ -205,6 +206,7 @@ export function createPayswapIntentRuntime(
     {
       readonly intent: PayswapFinancialIntent;
       readonly merchantReference?: string;
+      readonly payerContactRef?: string;
       readonly query: PayswapEligibilityQuery;
       readonly scope: PayswapIntentScopeResolution;
     }
@@ -247,6 +249,14 @@ export function createPayswapIntentRuntime(
         reason: "Confirm the merchant's reference. Use 1 to 64 letters or digits with optional dots and hyphens. Do not invent a replacement.",
       }] };
     }
+    const payerContact = draft.kind === "collect" && draft.operation === "collections.create"
+      ? draft.payerEmail?.trim() : undefined;
+    if (payerContact !== undefined && (payerContact.length === 0 || payerContact.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(payerContact))) {
+      return { kind: "clarification", requests: [{
+        field: "payerEmail",
+        reason: "Confirm a valid payer email address for this payment.",
+      }] };
+    }
     const senderCapabilityRecord = await dependencies.resolveSenderCapability(
       typeof draft.senderConnectionId === "string" ? draft.senderConnectionId : "",
     );
@@ -273,6 +283,7 @@ export function createPayswapIntentRuntime(
     entries.set(declared.intentId, {
       intent: declared,
       ...(booking === undefined ? {} : { merchantReference: booking }),
+      ...(payerContact === undefined ? {} : { payerContactRef: payerContact }),
       query: outcome.eligibilityQuery,
       scope: { principalId: scope.principalId, workspaceKey: scope.workspaceKey },
     });
@@ -621,5 +632,10 @@ export function createPayswapIntentRuntime(
     return item && item.scope.principalId === scope.principalId && item.scope.workspaceKey === scope.workspaceKey
       ? item.merchantReference : undefined;
   }
-  return { compile, checkEligibility, discoverRoutes, discoverOpportunities, directOperationDecision, merchantReference };
+  function payerContactRef(intentId: string, scope: PayswapIntentScopeResolution) {
+    const item = entries.get(intentId);
+    return item && item.scope.principalId === scope.principalId && item.scope.workspaceKey === scope.workspaceKey
+      ? item.payerContactRef : undefined;
+  }
+  return { compile, checkEligibility, discoverRoutes, discoverOpportunities, directOperationDecision, merchantReference, payerContactRef };
 }

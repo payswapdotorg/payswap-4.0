@@ -187,7 +187,6 @@ export interface InstallDesktopPayswapConnectionsOptions {
      */
     writeTransports?: readonly PayswapProfileWriteTransport[];
     enableSandboxProviderTransports?: boolean;
-    paystackSandboxPayerEmail?: string;
     paypalSandboxApiBase?: string;
   };
   /** 主窗口 URL 的现读来源（生产受信 origin；空/无窗口 = fail-closed 全拒）。 */
@@ -361,9 +360,6 @@ export function installDesktopPayswapConnections(
               : {}),
             ...(options.adapterCatalogue.enableSandboxProviderTransports !== undefined
               ? { enableSandboxProviderTransports: options.adapterCatalogue.enableSandboxProviderTransports }
-              : {}),
-            ...(options.adapterCatalogue.paystackSandboxPayerEmail !== undefined
-              ? { paystackSandboxPayerEmail: options.adapterCatalogue.paystackSandboxPayerEmail }
               : {}),
             ...(options.adapterCatalogue.paypalSandboxApiBase !== undefined
               ? { paypalSandboxApiBase: options.adapterCatalogue.paypalSandboxApiBase }
