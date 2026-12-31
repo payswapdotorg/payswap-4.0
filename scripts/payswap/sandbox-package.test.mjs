@@ -10,11 +10,13 @@ import {
 } from "../../packages/shared/dist/payswap/index.js";
 import { PAYSWAP_SANDBOX_ADAPTER_CATALOGUE_BINDINGS as bindings }
   from "../../packages/services/dist/payswap/sandboxAdapterCatalogue.js";
-import { encodeProviderDraft, paypalSandboxDefinition, paystackSandboxDefinition }
+import { PAYSWAP_CHAIN_RAIL_ADAPTER_CATALOGUE_BINDINGS as chainBindings }
+  from "../../packages/services/dist/payswap/chainRailCatalogue.js";
+import { baseSepoliaUsdcSandboxDefinition, encodeProviderDraft, paypalSandboxDefinition, paystackSandboxDefinition }
   from "../../packages/shared/dist/payswap/provider-draft.js";
 import { prepare, assemble } from "./sandbox-package.mjs";
 
-for (const factory of [paypalSandboxDefinition, paystackSandboxDefinition]) {
+for (const factory of [paypalSandboxDefinition, paystackSandboxDefinition, baseSepoliaUsdcSandboxDefinition]) {
   const draft = factory();
   test(draft.providerId + " requires an unchanged export and independent publisher and release decisions", (t) => {
     const root = mkdtempSync(join(tmpdir(), "payswap-package-"));
@@ -31,7 +33,7 @@ for (const factory of [paypalSandboxDefinition, paystackSandboxDefinition]) {
     const config = {
       publisherKey: exportPublicKeyBase64(publisher.publicKey), revision: 1,
       issuedAt: new Date(now - 60_000).toISOString(), expiresAt: new Date(now + 3_600_000).toISOString(),
-      maxAmountMinor: draft.providerId.startsWith("paypal-") ? "4000" : "50000",
+      maxAmountMinor: draft.providerId.startsWith("paystack-") ? "50000" : "4000",
     };
     writeFileSync(opts, JSON.stringify(config));
     writeFileSync(trust, JSON.stringify(anchor));
@@ -58,14 +60,15 @@ for (const factory of [paypalSandboxDefinition, paystackSandboxDefinition]) {
     assemble(folder, trust, output);
     const bytes = readFileSync(output);
     assert.throws(() => assemble(folder, trust, output));
-    const verify = (time, trustAnchors) => verifyPayswapReleaseBundle(bytes, { now: time, platform: "win32", trustAnchors });
+    const isChain = draft.providerId === "example-chain.base-sepolia-usdc";
+    const verify = (time, trustAnchors) => verifyPayswapReleaseBundle(bytes, { now: time, platform: "win32", trustAnchors, allowChainRail: isChain });
     assert.equal(verify(now, []).kind, "refused");
     assert.equal(verify(now + 3_600_001, [anchor]).kind, "refused");
     const result = verify(now, [anchor]);
     assert.equal(result.kind, "resolved");
     assert.equal(result.release.ref.providerId, draft.providerId);
     assert.equal(result.release.policy.limits.maxAmountMinor, config.maxAmountMinor);
-    const compiled = compilePayswapInstalledRelease(result.release, bindings);
+    const compiled = compilePayswapInstalledRelease(result.release, isChain ? chainBindings : bindings, { allowChainRail: isChain });
     assert.equal(compiled.kind, "compiled");
     const op = compiled.adapter.operations.find(item => item.operation === "collections.create");
     assert.equal(describePayswapInstalledWrite(compiled.adapter, op).kind, "served");

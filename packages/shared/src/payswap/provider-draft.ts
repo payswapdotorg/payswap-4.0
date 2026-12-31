@@ -4,10 +4,13 @@ import {
   type PayswapProviderDefinition,
 } from "./provider-definition.js";
 import {
-  checkPayswapDefinitionProfiles,
+  checkPayswapDefinitionProfilesWithChainRail,
+  type PayswapResolvedProfileRequest,
+} from "./chain-rail-profiles.js";
+import {
   PAYSWAP_PAYER_EMAIL_PROVIDER,
   projectPayswapProfileFields,
-  type PayswapProfileRequest,
+  type PayswapProviderProfile,
 } from "./provider-profiles.js";
 
 export { PAYSWAP_PROVIDER_DEFINITION_LIMITS } from "./provider-definition.js";
@@ -148,11 +151,47 @@ export function paystackSandboxDefinition(): PayswapProviderDefinition {
   };
 }
 
+/**
+ * P8 Blockchain rail MVP sandbox definition: USDC on Base Sepolia (eip155:84532)
+ * via custodial provider API. Accounting currency is USD; token/chain pinned in binding v2.
+ */
+export function baseSepoliaUsdcSandboxDefinition(): PayswapProviderDefinition {
+  return {
+    schemaVersion: 1,
+    publisher: "example-chain",
+    providerId: "example-chain.base-sepolia-usdc",
+    version: "0.1.0",
+    requestedOperations: [
+      {
+        operation: "payment_objects.read",
+        environment: "sandbox",
+        profile: "chain-transfer-lookup-v1",
+        inputFields: ["paymentReference"],
+        outputFields: ["reference", "status", "amountMinor", "currency", "settledAt"],
+      },
+      {
+        operation: "collections.create",
+        environment: "sandbox",
+        profile: "chain-payment-request-v1",
+        inputFields: ["amountMinor", "currency"],
+        outputFields: ["reference", "status", "checkoutActionUrl", "expiresAt"],
+      },
+      {
+        operation: "refunds.create",
+        environment: "sandbox",
+        profile: "chain-return-transfer-v1",
+        inputFields: ["paymentReference", "amountMinor", "currency"],
+        outputFields: ["reference", "status", "amountMinor", "currency", "settledAt"],
+      },
+    ],
+  };
+}
+
 export function encodeProviderDraft(definition: PayswapProviderDefinition): Uint8Array {
   return new TextEncoder().encode(JSON.stringify(definition, null, 2) + "\n");
 }
 
-export function inspectProviderDraft(bytes: Uint8Array) {
+export function inspectProviderDraft(bytes: Uint8Array, options?: { readonly includeChainRail?: boolean }) {
   const parsed = parsePayswapProviderDefinition(bytes);
   if (parsed.kind === "invalid") {
     const { code, path } = parsed.issues[0] ?? { code: "definition_invalid_input", path: "" };
@@ -164,7 +203,7 @@ export function inspectProviderDraft(bytes: Uint8Array) {
     return { kind: "invalid", issue: { code, path: location } } as const;
   }
   const { definition } = parsed;
-  const result = checkPayswapDefinitionProfiles(definition);
+  const result = checkPayswapDefinitionProfilesWithChainRail(definition, options);
   if (result.kind === "compatible") {
     return { kind: "ready", definition, requests: result.requests } as const;
   }
@@ -177,15 +216,15 @@ export function inspectProviderDraft(bytes: Uint8Array) {
 type Ready = Extract<ReturnType<typeof inspectProviderDraft>, { kind: "ready" }>;
 type ExampleFields = Readonly<Record<string, string | null>>;
 export interface ProviderDraftExample {
-  operation: PayswapProfileRequest["operation"];
+  operation: PayswapResolvedProfileRequest["operation"];
   inputs: ExampleFields;
   outputs: ExampleFields;
 }
 
-function projectExample(request: PayswapProfileRequest, side: "inputs" | "outputs") {
+function projectExample(request: PayswapResolvedProfileRequest, side: "inputs" | "outputs") {
   const { profile } = request;
   const result = projectPayswapProfileFields({
-    profile,
+    profile: profile as PayswapProviderProfile,
     side,
     selectedFields: side === "inputs" ? request.inputFields : request.outputFields,
     values: profile.example[side],
