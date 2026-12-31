@@ -97,6 +97,7 @@ export type PayswapCustomerActionCardBuild =
  * = 不推送。
  */
 export function buildPayswapCustomerActionCardPayload(input: {
+  readonly reviewedCheckoutOrigin?: string;
   readonly action: {
     readonly kind: string;
     readonly provider: string;
@@ -131,7 +132,8 @@ export function buildPayswapCustomerActionCardPayload(input: {
   }
   if (
     parsedUrl.protocol !== "https:" ||
-    !payswapCustomerActionHostAllowed(provider, environment, parsedUrl.host)
+    parsedUrl.username || parsedUrl.password || parsedUrl.port ||
+    !payswapCustomerActionHostAllowed(provider, environment, parsedUrl.host, input.reviewedCheckoutOrigin)
   ) {
     return { ok: false, code: "customer_action_url_not_allowed" };
   }
@@ -192,14 +194,15 @@ export function buildPayswapCustomerActionReceiptPayload(input: {
 /** open/copy 请求的 main 侧裁决（renderer 输入永不信任 —— 同一张允许表）。
  *  URL 无 provider/environment 语境 → 对该 provider 的两个环境 host 都接受
  *  （host 全等命中，无子域/通配推断 —— 与 validate 半同一纪律）。 */
-export function payswapCustomerActionLinkAllowed(url: string): boolean {
+export function payswapCustomerActionLinkAllowed(url: string, reviewedCheckoutOrigin?: string): boolean {
   let parsedUrl: URL;
   try {
     parsedUrl = new URL(url);
   } catch {
     return false;
   }
-  if (parsedUrl.protocol !== "https:") return false;
+  if (parsedUrl.protocol !== "https:" || parsedUrl.username || parsedUrl.password || parsedUrl.port) return false;
+  if (reviewedCheckoutOrigin !== undefined) return parsedUrl.origin === reviewedCheckoutOrigin && !parsedUrl.hash;
   return PAYSWAP_PSP_PROVIDERS.some((provider) =>
     payswapCustomerActionHostAllowed(provider, "sandbox", parsedUrl.host) ||
     payswapCustomerActionHostAllowed(provider, "live", parsedUrl.host),

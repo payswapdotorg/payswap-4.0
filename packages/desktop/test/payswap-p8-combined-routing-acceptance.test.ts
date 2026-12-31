@@ -26,11 +26,13 @@ import {
   createPayswapGrantLedger,
   createPayswapProviderAdapterRegistry,
   createPayswapReaderBridgeClient,
+  type CustomPspPort,
   type PayswapDesktopApprovalHost,
   type PayswapReaderBridgePort,
 } from "@zcode/shared/payswap";
 import {
   encodeProviderDraft,
+  customPspDefinition, customPspSeed, customPspCheckout, customPspLookupPath, parseCustomPsp,
   paypalSandboxDefinition,
   paystackSandboxDefinition,
 } from "@zcode/shared/payswap-provider-draft";
@@ -558,6 +560,7 @@ afterEach(async () => {
 async function createCombinedAcceptanceHost(
   stub: ReturnType<typeof createUnifiedProviderStubHttp>,
   resolveCollectionQuotes?: PayswapIntentRuntimeDependencies["resolveCollectionQuotes"],
+  customPspPort?: CustomPspPort,
 ) {
   const dir = await mkdtemp(join(tmpdir(), "payswap-p8-combined-accept-"));
   createdDirs.push(dir);
@@ -651,6 +654,7 @@ async function createCombinedAcceptanceHost(
         },
       },
       runtimeDependencies: {
+        ...(customPspPort ? {customPspPort} : {}),
         apiClient: stub.apiClient,
         resolveStorePath: () => join(dir, "payswap-connections.json"),
         mintConnectionId: () => `conn-${++connSeq}`,
@@ -900,6 +904,96 @@ function unavailableAnswer(providerId: string, connectionId: string, note: strin
 }
 
 describe("PaySwap P8 — Offline combined payment-routing acceptance matrix", () => {
+  it.each(["Flutterwave", "River", "deny", "merchant changed", "lost reply", "wrong host", "wrong amount", "paused", "missing contact"] as const)(
+    "custom PSP from Settings through approval and reconciliation (%s)", async scenario => {
+      const river = scenario === "River";
+      const m = parseCustomPsp(JSON.stringify(river ? {
+        ...customPspSeed("https://docs.river.example/api"), providerId:"lodge.river", apiOrigin:"https://api.river.example",
+        checkoutOrigin:"https://pay.river.example", checkoutPath:"/pay", lookupPath:"/status/{reference}",
+        unit:"minor", writeReference:"order.code",writeCurrency:"order.ccy",writeAmount:"order.cents",
+        link:"payment.page",readReference:"code",readMerchant:"owner",readAmount:"cents",readStatus:"state",readCurrency:"ccy",paid:"DONE",
+      } : {...customPspSeed("https://developer.flutterwave.com/docs/collections-inflow/flutterwave-standard"),
+        redirectUrl:"https://merchant.example/thanks"}));
+      const definition = customPspDefinition(m);
+      const signed = signer.bundle({
+        definition: encodeProviderDraft(definition), binding:Buffer.from(JSON.stringify(m)),
+        policyOverrides: {providerId:m.providerId,publisher:definition.publisher,version:m.version,revision:1,
+          issuedAt:"2026-12-30T00:00:00.000Z",expiresAt:RELEASE_FIXTURE_EXPIRES_AT,regions:["GH"],
+          scopes:["payments.read","checkouts.create"],operations:definition.requestedOperations.map(({operation,profile})=>({operation,profile})),
+          limits:{maxAmountMinor:"500000"}},
+      });
+      let merchant = "17";
+      let paid = false;
+      const posts:string[] = [];
+      const seen:string[] = [];
+      const host = await createCombinedAcceptanceHost(createUnifiedProviderStubHttp(),undefined,async req=>{
+        const proofReference = "setup-ref";
+        const reference = req.op === "proof" ? proofReference : req.reference;
+        const wrap = (payload:unknown)=>({merchant,proofReference,country:"GH",status:200,body:JSON.stringify(payload)});
+        if(req.op === "checkout"){
+          const body = customPspCheckout(m,req);
+          expect(body).toEqual(river ? {order:{code:reference,cents:50000,ccy:"GHS"}} :
+            {tx_ref:reference,amount:"500.00",currency:"GHS",customer:{email:"guest@example.com"},redirect_url:m.redirectUrl});
+          posts.push(reference);
+          if(scenario === "lost reply") throw new Error("connection closed after acceptance");
+          const link = (scenario === "wrong host" ? "https://other.example" : m.checkoutOrigin) + "/checkout/order1";
+          return wrap(river ? {payment:{page:link}} : {data:{link}});
+        }
+        if(req.op==="read") seen.push(customPspLookupPath(m,reference));
+        const status = paid || req.op === "proof" ? m.paid : m.pending;
+        return wrap(river ? {owner:merchant,code:reference,cents:50000,ccy:"GHS",state:status} :
+          {data:{account_id:merchant,tx_ref:reference,amount:paid && scenario==="wrong amount"?1:500,currency:"GHS",status}});
+      });
+      const {installation,client,decideProposal} = host.current;
+      const rt = await installation.runtime.getRuntime();
+      const state = installation.runtime.durableState;
+      expect(state.installedReleases.install(signed)).toMatchObject({kind:"installed"});
+      const account = await rt.accountService.connect({providerId:m.providerId,displayName:"My Guest House",
+        enabledOperations:["payment_objects.read","collections.create"]});
+      if(account.kind!=="connected") throw new Error(JSON.stringify(account));
+      const lookup = {providerId:m.providerId,paymentReference:"AC-42",profile:"payment-lookup-v1"} as const;
+      expect(await client.adapterLookup(lookup,SESSION,OWNER_SCOPE)).toMatchObject({kind:"read",fields:{status:"pending"}});
+      expect(seen).toEqual([river?"/status/AC-42":"/v3/transactions/verify_by_reference?tx_ref=AC-42"]);
+      const intent = await client.compileIntent({
+        description:"Collect GHS 500 for AC-95",kind:"collect",reference:"AC-95",amount:"500.00",currency:"GHS",
+        senderConnectionId:account.connection.connectionId,operation:"collections.create",
+        ...(river || scenario === "missing contact" ? {} : {payerEmail:"guest@example.com"}),purpose:{code:"business_payment"},
+      },SESSION,OWNER_SCOPE);
+      if(scenario === "missing contact"){
+        expect(intent.kind).not.toBe("compiled");
+        expect(posts).toEqual([]);
+        return;
+      }
+      if(intent.kind!=="compiled") throw new Error(JSON.stringify(intent));
+      const card = await client.requestAuthorization(intent.intentId,SESSION,OWNER_SCOPE);
+      if(card.kind!=="proposal_issued") throw new Error(JSON.stringify(card));
+      if(scenario==="merchant changed") merchant="42";
+      if(scenario==="paused") state.installedReleases.pause(m.providerId);
+      decideProposal(card.proposalId,scenario==="deny"?"deny":"approve");
+      const command = {proposalId:card.proposalId,contractVersion:PAYSWAP_OPERATION_CONTRACT_VERSION} as const;
+      const answer = await client.submitProviderWrite(command,SESSION,OWNER_SCOPE);
+      if(["deny","merchant changed","paused"].includes(scenario)){
+        expect(posts).toEqual([]);
+        expect(answer.kind).not.toBe("executed");
+        return;
+      }
+      if(posts.length!==1) throw new Error(JSON.stringify(answer));
+      const ref=posts[0]!;
+      expect(ref).toMatch(/^ps_[0-9a-f]{32}$/);
+      if(scenario !== "lost reply" && scenario !== "wrong host") {
+        expect(answer).toMatchObject({kind:"executed",legs:[{providerRef:ref}]});
+      }
+      await client.submitProviderWrite(command,SESSION,OWNER_SCOPE);
+      expect(posts).toEqual([ref]);
+      paid=true;
+      const restarted=await host.restart();
+      await reconcileDesktopPayments(restarted.installation.runtime,restarted.makeAdapterRegistry);
+      const status=await restarted.client.getExecutionStatus({intentId:intent.intentId},SESSION,OWNER_SCOPE);
+      if(scenario==="wrong amount") expect(JSON.stringify(status)).not.toContain('"settled"');
+      else expect(status).toMatchObject({kind:"execution_status",items:[{status:"settled",paymentReference:ref}]});
+      expect(posts).toEqual([ref]);
+    });
+
   it.each(["pay", "deny", "withdraw", "reprice", "different winner", "ceiling", "expired", "before card", "missing"] as const)(
     "AC-CR-04: GHS comparison through the bridge, approval and actual provider request (%s)",
     async (scenario) => {

@@ -87,6 +87,7 @@ export interface PayswapProfileWriteRequest {
   readonly account: PayswapInstalledAdapterAccount;
   /** Host-only check, never supplied as a profile field. */
   readonly approvedAmount?: PayswapProviderSubmission["amount"];
+  readonly approvedMerchant?: string;
   /** A retry sends the same key, and the provider creates one collection. */
   readonly idempotencyKey: string;
 }
@@ -527,6 +528,7 @@ export function createPayswapInstalledWriteAdapter(
         operation,
         inputs: inputs.fields,
         account,
+        ...(compiled.customPsp ? { approvedMerchant: command.providerAccountId } : {}),
         approvedAmount: command.operation === "collections.confirm"
           ? (dependencies.captureApproval?.key === command.idempotencyKey ? dependencies.captureApproval.amount : null)
           : command.amount,
@@ -565,7 +567,8 @@ export function createPayswapInstalledWriteAdapter(
         environment: command.environment, url, destination: { scheme: "https", host },
         operationRef: { idempotencyKey: key, operationId: command.operationId, legId: command.legId },
         actionId: randomUUID(), instruction: "open_and_authorize", createdAt: acknowledgedAt,
-      }, { provider: command.provider, environment: command.environment, idempotencyKey: key });
+      }, { provider: command.provider, environment: command.environment, idempotencyKey: key,
+        ...(compiled.customPsp ? {reviewedCheckoutOrigin: compiled.customPsp.checkoutOrigin} : {}) });
       if (!action.ok) return { kind: "unknown", note: action.code };
       checkout = action.action;
     }
@@ -645,7 +648,17 @@ export function createPayswapInstalledWriteAdapter(
       return unknown(`read_failed:${error instanceof Error ? error.message : "unknown"}`);
     }
     if (result.kind === "refused") return unknown(`read_refused:${result.code}`);
-    const outcome = toReadBackOutcome(providerRef, result.fields, profile);
+    // The merchant lookup exposes no guessed PSP settlement timestamp. For the
+    // receipt the clock records when the host first confirmed the exact amount.
+    if (compiled.customPsp && result.fields.status === "settled") {
+      const expected = plan?.amount && payswapToMinorUnits(plan.amount);
+      if (!expected?.ok || expected.value !== result.fields.amountMinor ||
+          plan?.amount?.currency !== result.fields.currency || result.fields.reference !== providerRef.providerObjectId) {
+        return unknown("read_refused:payment_mismatch");
+      }
+    }
+    const outcome = toReadBackOutcome(providerRef, compiled.customPsp && result.fields.status === "settled"
+      ? { ...result.fields, settledAt: new Date(now()).toISOString() } : result.fields, profile);
     if (recovering) {
       const minor = plan?.amount ? payswapToMinorUnits(plan.amount) : null;
       const latest = running();

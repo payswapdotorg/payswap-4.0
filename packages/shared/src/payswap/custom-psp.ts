@@ -15,6 +15,24 @@ import {
 
 export const CUSTOM_PSP_SERVICE = "Reviewed HTTPS JSON v1";
 export const CUSTOM_PSP_LIMIT = 16_384;
+
+// The caller cannot select a URL, method, credential, header or arbitrary body.
+// An independently provisioned custodian resolves the reviewed profile from its digest.
+export type CustomPspRequest = {
+  policyDigest: string;
+  bindingDigest: string;
+} & (
+  | { op: "proof" }
+  | { op: "read"; reference: string; merchant: string }
+  | { op: "checkout"; reference: string; merchant: string; amountMinor: string; currency: string; email?: string }
+);
+export type CustomPspPort = (request: CustomPspRequest) => Promise<{
+  status: number;
+  body: string;
+  merchant: string;
+  proofReference: string;
+  country: string;
+}>;
 const key = /^[A-Za-z_][A-Za-z0-9_-]{0,47}$/;
 const unsafe = new Set(["__proto__", "constructor", "prototype"]);
 function fieldPath(value: string) {

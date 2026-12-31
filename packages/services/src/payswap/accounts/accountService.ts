@@ -83,6 +83,7 @@ export interface PayswapAccountCredentialPort {
  * slot 缺省（undefined）= 旧版单槽（wire 行为逐字不变 —— 既有电池/还原面全绿）。
  */
 export interface PayswapCustodianBridge {
+  customPsp?: import("@zcode/shared/payswap").CustomPspPort;
   push(key: string, slot?: string): Promise<void>;
   /** v1.2：host 可选（缺省 api.stripe.com —— 旧 wire 逐字不变）；per-host 路径
    *  闭集在服务端强制（PayStack = /balance|/transaction|/customer|/dispute）。

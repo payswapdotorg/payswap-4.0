@@ -264,6 +264,24 @@ export function provisionDesktopCustodianBridge(
     };
   }
   const bridge: PayswapCustodianBridge = {
+    async customPsp(input) {
+      const fields = [input.policyDigest, input.bindingDigest, input.op,
+        input.op === "proof" ? "" : input.reference, input.op === "proof" ? "" : input.merchant,
+        input.op === "checkout" ? input.amountMinor : "", input.op === "checkout" ? input.currency : "",
+        input.op === "checkout" ? input.email ?? "" : ""];
+      if (fields.some(value => typeof value !== "string" || /[\r\n]/.test(value))) throw new Error("Invalid PSP request");
+      const options = {stdin: Buffer.from(fields.join("\n"),"utf8").toString("base64")};
+      const args = ["--custodian-custom-psp"];
+      // A lost response is not permission to re-register and repeat an accepted checkout.
+      const result = input.op === "checkout" ? run(helperPath, clientArgs(args),options)
+        : executeDataOp(helperPath,clientArgs,run,args,options);
+      if (result.exitCode !== 0) throw new Error("Sandbox account unavailable");
+      const reply = parseReply(result.stdout) as ClientReply & {merchant?: string; proofReference?: string; country?: string; payload?: string};
+      if (!reply.status || !reply.payload || !reply.merchant || !reply.proofReference || !reply.country)
+        throw new Error("Reviewed sandbox profile unavailable");
+      return {status: reply.status, merchant: reply.merchant, proofReference: reply.proofReference,
+        country: reply.country, body: new TextDecoder("utf-8",{fatal:true}).decode(Buffer.from(reply.payload,"base64"))};
+    },
     async push(key: string, slot?: string): Promise<void> {
       const attempt = executeDataOp(
         helperPath,

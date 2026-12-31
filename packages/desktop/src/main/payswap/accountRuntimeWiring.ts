@@ -126,7 +126,7 @@ import {
 import { createCollectionGuard } from "./collectionGuard.js";
 import { createPayswapRequestAuthorizationFace } from "./authorizationRequestFace.js";
 import { createPayswapCaptureTargetResolver, createPayswapRefundTargetResolver } from "./refundTarget.js";
-import type { PayswapDesktopApprovalHost } from "@zcode/shared/payswap";
+import { compilePayswapInstalledRelease, isPayswapExtensionProviderId, type PayswapDesktopApprovalHost } from "@zcode/shared/payswap";
 // Approval continues the request: one execution per approved card, and the card's own names.
 import {
   createApprovedProposalContinuation,
@@ -412,6 +412,13 @@ export function createPayswapDesktopAccountRuntime(
       ? null
       : createPayswapIntentRuntime({
           resolvePrincipal: (sessionId) => intentResolvers.resolvePrincipal(sessionId),
+          requiresPayerEmail: (id) => {
+            if (!options.installedAdapters || !isPayswapExtensionProviderId(id)) return false;
+            const release = getDurableState().installedReleases.resolve(id);
+            if (release.kind !== "active") return false;
+            const compiled = compilePayswapInstalledRelease(release.release, options.installedAdapters.catalogue);
+            return compiled.kind === "compiled" && !!compiled.adapter.customPsp?.writeEmail;
+          },
           resolveSenderCapability: (senderConnectionId) =>
             intentResolvers.resolveSenderCapability(senderConnectionId),
           resolveRecipientEvidence: (recipientId) =>

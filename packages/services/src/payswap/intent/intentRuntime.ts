@@ -78,6 +78,7 @@ export interface PayswapIntentScopeResolution {
 
 export interface PayswapIntentRuntimeDependencies {
   readonly resolveCollectionQuotes?: CollectionQuoteSource;
+  readonly requiresPayerEmail?: (id: string) => boolean;
   /** intent 注册表（缺省 = 进程内新建；测试可注入既存实例）。 */
   readonly registry?: PayswapIntentRegistry;
   /** 唯一时间源（ISO-8601 可解析字符串）。 */
@@ -267,11 +268,14 @@ export function createPayswapIntentRuntime(
       typeof draft.senderConnectionId === "string" ? draft.senderConnectionId : "",
     );
     const needsEmail = draft.kind === "collect" && draft.operation === "collections.create" &&
-      senderCapabilityRecord?.providerId === PAYSWAP_PAYER_EMAIL_PROVIDER;
+      (senderCapabilityRecord?.providerId === PAYSWAP_PAYER_EMAIL_PROVIDER ||
+        (!!senderCapabilityRecord && dependencies.requiresPayerEmail?.(senderCapabilityRecord.providerId) === true));
     if (needsEmail && !payerContact) {
       return { kind: "clarification", requests: [{
         field: "payerEmail",
-        reason: "Ask for the payer's email for this Paystack checkout. Never invent an address.",
+        reason: senderCapabilityRecord?.providerId === PAYSWAP_PAYER_EMAIL_PROVIDER
+          ? "Ask for the payer's email for this Paystack checkout. Never invent an address."
+          : "Ask the payer for an email for this checkout. Never invent an address.",
       }] };
     }
     const recipientEvidence = dependencies.resolveRecipientEvidence(

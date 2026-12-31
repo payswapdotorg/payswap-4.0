@@ -89,7 +89,8 @@ namespace PayswapBrokerPeerHelper
                 // transport 合成 502 → 写腿 halted（现场：提交面 26s、Stripe 无
                 // session、svc 日志零 POST）。argv 派发与客户端臂一一对应是法则。
                 if (HasArgument(args, "--custodian-stripe-post")) return CustodianClient(args, "stripe-post");
-                if (HasArgument(args, "--custodian-paystack-post")) return CustodianClient(args, "paystack-post");
+            if (HasArgument(args, "--custodian-custom-psp")) return CustodianClient(args, "custom-psp");
+            if (HasArgument(args, "--custodian-paystack-post")) return CustodianClient(args, "paystack-post");
                 if (HasArgument(args, "--custodian-paypal-sandbox-post")) return CustodianClient(args, "paypal-sandbox-post");
                 if (HasArgument(args, "--custodian-token-get")) return CustodianClient(args, "token-get");
                 if (HasArgument(args, "--custodian-describe")) return CustodianClient(args, "describe");
@@ -2628,6 +2629,7 @@ namespace PayswapBrokerPeerHelper
             if (op == "post") { ServeCustodianPost(pipe, opLine); return; }
             if (op == "token-get") { ServeCustodianTokenGet(pipe, opLine); return; }
             if (op == "stripe-post") { ServeCustodianStripePost(pipe, opLine); return; }
+            if (op == "custom-psp") { ServeCustodianCustomPsp(pipe, opLine); return; }
             if (op == "paystack-post") { ServeCustodianPaystackPost(pipe, opLine); return; }
             if (op == "paypal-sandbox-post") { ServeCustodianPaypalSandboxPost(pipe, opLine); return; }
             if (op == "describe") { ServeCustodianDescribe(pipe, opLine); return; }
@@ -3295,6 +3297,176 @@ namespace PayswapBrokerPeerHelper
             }
         }
 
+        // 仅使用管理员按已审策略配置的测试凭据。桌面不能提供 URL、请求体、标头或密钥。
+        private static bool PspMatches(string value, string pattern)
+        {
+            return value != null && System.Text.RegularExpressions.Regex.IsMatch(value, @"\A(?:" + pattern + @")\z",
+                System.Text.RegularExpressions.RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(100));
+        }
+
+        private static bool PublicPspAddress(System.Net.IPAddress address)
+        {
+            if (address.AddressFamily != System.Net.Sockets.AddressFamily.InterNetwork) return false;
+            byte[] a = address.GetAddressBytes();
+            return a[0] != 0 && a[0] != 10 && a[0] != 127 && a[0] < 224 &&
+                !(a[0] == 100 && a[1] >= 64 && a[1] <= 127) &&
+                !(a[0] == 169 && a[1] == 254) && !(a[0] == 172 && a[1] >= 16 && a[1] <= 31) &&
+                !(a[0] == 192 && (a[1] == 0 || a[1] == 168 || a[1] == 88)) &&
+                !(a[0] == 198 && (a[1] == 18 || a[1] == 19 || a[1] == 51)) &&
+                !(a[0] == 203 && a[1] == 0 && a[2] == 113) &&
+                !address.Equals(System.Net.IPAddress.Parse("168.63.129.16"));
+        }
+
+        private static void PspPut(Dictionary<string,object> root, string field, string value, bool number)
+        {
+            if (!PspMatches(field, @"[A-Za-z_][A-Za-z0-9_-]{0,47}(\.[A-Za-z_][A-Za-z0-9_-]{0,47}){0,4}"))
+                throw new InvalidDataException();
+            var parts = field.Split('.');
+            for (int i = 0; i < parts.Length - 1; i++)
+            {
+                if (!root.ContainsKey(parts[i])) root.Add(parts[i], new Dictionary<string,object>());
+                root = (Dictionary<string,object>)root[parts[i]];
+            }
+            root.Add(parts[parts.Length-1], number ? value : "\"" + EscapeJson(value) + "\"");
+        }
+
+        private static string PspJson(Dictionary<string,object> root)
+        {
+            return "{" + string.Join(",", root.Select(pair => "\"" + pair.Key + "\":" +
+                (pair.Value is string ? (string)pair.Value : PspJson((Dictionary<string,object>)pair.Value)))) + "}";
+        }
+
+        // q = policy, binding, operation, reference, merchant, minor amount, currency, payer email.
+        // p = the fields published by Install-CustomPspSandbox.ps1, from the protected profile only.
+        private static string BuildPspRequest(string[] p, string[] q, out string body)
+        {
+            body = null;
+            if (p.Length != 21 || q.Length != 8 || p[0] != q[0] || p[1] != q[1] ||
+                !PspMatches(p[0], "[a-f0-9]{64}") || !PspMatches(p[1], "[a-f0-9]{64}") ||
+                !PspMatches(p[3], @"https://[a-z0-9-]+(\.[a-z0-9-]+)*\.[a-z]{2,63}") ||
+                !PspMatches(p[6], "[A-Z]{2}") || !PspMatches(p[7], "[A-Z]{3}") ||
+                !PspMatches(p[8], "[0-6]") || (p[9] != "major" && p[9] != "minor") ||
+                !PspMatches(p[10], "[1-9][0-9]{0,15}") || !PspMatches(p[11], "[a-zA-Z0-9_-]{1,128}") ||
+                !PspMatches(p[19], @"[A-Za-z0-9_.-]{4,48}") || !PspMatches(p[20], @"[A-Za-z0-9._~+/=-]{12,512}") ||
+                !p[20].StartsWith(p[19], StringComparison.Ordinal) ||
+                DateTimeOffset.Parse(p[2],System.Globalization.CultureInfo.InvariantCulture) <= DateTimeOffset.UtcNow)
+                throw new InvalidDataException();
+            const string route = @"(/[a-zA-Z0-9_~-][a-zA-Z0-9_~.-]*)+";
+            if (!PspMatches(p[4], route) || !PspMatches(p[5], route + @"(/|\?[A-Za-z][A-Za-z0-9_]{0,39}=)\{reference\}"))
+                throw new InvalidDataException();
+            if (q[2] == "proof" && (q[3] != "" || q[4] != "")) throw new InvalidDataException();
+            if (q[2] != "proof" && q[4] != p[11]) throw new InvalidDataException();
+            string reference = q[2] == "proof" ? p[12] : q[3];
+            if (!PspMatches(reference, "[A-Za-z0-9][A-Za-z0-9_-]{0,99}")) throw new InvalidDataException();
+            if (q[2] == "proof" || q[2] == "read")
+            {
+                if (q[5] != "" || q[6] != "" || q[7] != "") throw new InvalidDataException();
+                return p[3] + p[5].Replace("{reference}",reference);
+            }
+            if (q[2] != "checkout" || !PspMatches(reference,"ps_[0-9a-f]{32}") ||
+                q[6] != p[7] || !PspMatches(q[5],"[1-9][0-9]{0,14}") || long.Parse(q[5]) > long.Parse(p[10]) ||
+                ((p[16] == "") != (q[7] == "")) || ((p[17] == "") != (p[18] == ""))) throw new InvalidDataException();
+            string amount = q[5];
+            int scale = int.Parse(p[8]);
+            if (p[9] == "major" && scale > 0)
+            {
+                amount = amount.PadLeft(scale+1,'0');
+                amount = amount.Insert(amount.Length-scale,".");
+            }
+            var document = new Dictionary<string,object>();
+            PspPut(document,p[13],reference,false);
+            PspPut(document,p[14],amount,p[9] == "minor");
+            PspPut(document,p[15],p[7],false);
+            if (p[16] != "")
+            {
+                if (q[7].Length > 254 || !PspMatches(q[7],@"[\x21-\x7e]+") ||
+                    !PspMatches(q[7],@"[^@]+@[^@]+\.[^@]+")) throw new InvalidDataException();
+                PspPut(document,p[16],q[7],false);
+            }
+            if (p[17] != "") PspPut(document,p[17],p[18],false);
+            body = PspJson(document);
+            return p[3] + p[4];
+        }
+
+        private static string RequestCustomPsp(string data)
+        {
+            var utf8 = new UTF8Encoding(false,true);
+            if (data.Length > 2048) throw new InvalidDataException();
+            string[] q = utf8.GetString(Convert.FromBase64String(data)).Split('\n');
+            if (q.Length != 8 || !PspMatches(q[0], "[a-f0-9]{64}")) throw new InvalidDataException();
+            string file = Path.Combine(CustodianProgramDataDir, "sandbox-psp-" + q[0] + ".bin");
+            AssertProtectedPath(CustodianProgramDataDir,true);
+            AssertProtectedPath(file,false);
+            var owner = File.GetAccessControl(file).GetOwner(typeof(SecurityIdentifier)).Value;
+            if ((owner != "S-1-5-18" && owner != "S-1-5-32-544") ||
+                new FileInfo(file).Length > 32768) throw new InvalidDataException();
+            byte[] bytes = CryptUnprotectBytes(File.ReadAllBytes(file));
+            string[] p;
+            try { p = utf8.GetString(bytes).Split('\n'); }
+            finally { Array.Clear(bytes,0,bytes.Length); }
+            string body;
+            string url = BuildPspRequest(p,q,out body);
+            var uri = new Uri(url, UriKind.Absolute);
+            if (uri.GetLeftPart(UriPartial.Authority) != p[3] || uri.HostNameType != UriHostNameType.Dns)
+                throw new InvalidDataException();
+            var addresses = System.Net.Dns.GetHostAddresses(uri.Host).Where(PublicPspAddress).ToArray();
+            if (addresses.Length == 0) throw new InvalidDataException();
+            System.Net.ServicePointManager.SecurityProtocol |= System.Net.SecurityProtocolType.Tls12;
+            var request = (System.Net.HttpWebRequest)System.Net.WebRequest.Create(uri);
+            request.Proxy = null;
+            request.AllowAutoRedirect = false;
+            request.KeepAlive = false;
+            request.Timeout = 15000;
+            request.ReadWriteTimeout = 15000;
+            request.ConnectionGroupName = "sandbox-psp-" + p[0];
+            // Check the actual endpoint too, including a DNS change between validation and connect.
+            request.ServicePoint.BindIPEndPointDelegate = (point, remote, retry) => {
+                if (remote.Port != 443 || !addresses.Contains(remote.Address) || retry > 0)
+                    throw new InvalidOperationException();
+                return new System.Net.IPEndPoint(System.Net.IPAddress.Any,0);
+            };
+            request.Accept = "application/json";
+            request.Headers[System.Net.HttpRequestHeader.Authorization] = "Bearer " + p[20];
+            if (body != null)
+            {
+                byte[] upload = utf8.GetBytes(body);
+                request.Method = "POST";
+                request.ContentType = "application/json";
+                request.ContentLength = upload.Length;
+                request.AllowWriteStreamBuffering = false;
+                using (Stream stream = request.GetRequestStream()) stream.Write(upload,0,upload.Length);
+            }
+            using (var response = (System.Net.HttpWebResponse)request.GetResponse())
+            using (var stream = response.GetResponseStream())
+            using (var buffer = new MemoryStream())
+            {
+                const int max = 131072;
+                int status = (int)response.StatusCode;
+                if (status < 200 || status > 299 || response.ContentLength > max ||
+                    !string.Equals(response.ContentType.Split(';')[0].Trim(),"application/json",StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidDataException();
+                byte[] block = new byte[4096];
+                int count;
+                while ((count = stream.Read(block,0,block.Length)) > 0)
+                {
+                    if (buffer.Length + count > max) throw new InvalidDataException();
+                    buffer.Write(block,0,count);
+                }
+                byte[] raw = buffer.ToArray();
+                if (utf8.GetString(raw).Contains(p[20])) throw new InvalidDataException();
+                return "{\"v\":1,\"status\":" + status + ",\"merchant\":\"" + p[11] + "\",\"country\":\"" +
+                    p[6] + "\",\"proofReference\":\"" + EscapeJson(p[12]) + "\",\"payload\":\"" + Convert.ToBase64String(raw) + "\"}";
+            }
+        }
+
+        private static void ServeCustodianCustomPsp(NamedPipeServerStream pipe, string opLine)
+        {
+            string reply;
+            try { reply = RequestCustomPsp(ExtractJsonString(opLine, "\"data\":\"")); }
+            catch { reply = "{\"v\":1,\"status\":0}"; }
+            WritePipeLine(pipe,reply);
+        }
+
         private static void ServeCustodianPaystackPost(NamedPipeServerStream pipe, string opLine)
         {
             string path = ExtractJsonString(opLine, "\"path\":\"");
@@ -3859,6 +4031,12 @@ namespace PayswapBrokerPeerHelper
                     Func<string, string> esc = (v) => v.Replace("\\", "\\\\").Replace("\"", "\\\"");
                     opLine = "{\"op\":\"post\",\"url\":\"" + esc(url) + "\",\"userSlot\":\"" + esc(userSlot) + "\",\"passSlot\":\"" + esc(passSlot) + "\",\"body\":\"" + esc(body) + "\"}";
                 }
+                else if (op == "custom-psp")
+                {
+                    string data = Console.ReadLine();
+                    if (!PspMatches(data, "[A-Za-z0-9+/=]{1,2048}")) return 1;
+                    opLine = "{\"op\":\"custom-psp\",\"data\":\"" + data + "\"}";
+                }
                 else if (op == "paystack-post")
                 {
                     string path = RequireArgument(parsed, "--path");
@@ -3929,7 +4107,7 @@ namespace PayswapBrokerPeerHelper
                     Console.Error.WriteLine("custodian_client:protocol-failed");
                     return 72;
                 }
-                if (op == "get" || op == "post" || op == "token-get" || op == "describe" || op == "stripe-post" || op == "paystack-post" || op == "paypal-sandbox-post")
+                if (op == "custom-psp" || op == "get" || op == "post" || op == "token-get" || op == "describe" || op == "stripe-post" || op == "paystack-post" || op == "paypal-sandbox-post")
                 {
                     // get/post/token-get/describe/stripe-post 应答 = 结局形状（非 ok:true
                     // 单语义 —— describe 的 found:false 是诚实缺席）—— 原样交桌面。
