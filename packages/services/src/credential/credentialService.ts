@@ -1,6 +1,11 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { atomicWritePrivateTextFile, backupCorruptFile, withFileLock } from "@zcode/shared/node";
+import {
+  atomicWritePrivateTextFile,
+  backupCorruptFile,
+  isPreviewLoginCredentialKey,
+  withFileLock,
+} from "@zcode/shared/node";
 import {
   credentialKeySchema,
   credentialRecordSchema,
@@ -32,12 +37,23 @@ import { getAppConfigDir } from "../paths.js";
  */
 const logger = createServiceLogger("credentialService");
 
+export const ZCODE_CREDENTIAL_STORE_VARIANT_ENV = "ZCODE_CREDENTIAL_STORE_VARIANT" as const;
+export const DEFAULT_CREDENTIAL_FILE_NAME = "credentials.json" as const;
+export const PREVIEW_CREDENTIAL_FILE_NAME = "credentials-preview.json" as const;
+
+export function resolveCredentialFileName(
+  env: NodeJS.ProcessEnv = process.env,
+): typeof DEFAULT_CREDENTIAL_FILE_NAME | typeof PREVIEW_CREDENTIAL_FILE_NAME {
+  const variant = env[ZCODE_CREDENTIAL_STORE_VARIANT_ENV]?.trim().toLowerCase();
+  return variant === "preview" ? PREVIEW_CREDENTIAL_FILE_NAME : DEFAULT_CREDENTIAL_FILE_NAME;
+}
+
 function getCredentialsDir() {
   return getAppConfigDir();
 }
 
-function getCredentialsFile() {
-  return join(getCredentialsDir(), "credentials.json");
+function getCredentialsFile(env: NodeJS.ProcessEnv = process.env) {
+  return join(getCredentialsDir(), resolveCredentialFileName(env));
 }
 
 function getErrorCode(error: unknown): string | undefined {
@@ -115,6 +131,10 @@ export function createCredentialService(
   dependencies: CredentialServiceDependencies = {},
 ): LocalCredentialService {
   const env = dependencies.env ?? process.env;
+  const resolveCredentialsFile = (key: string) =>
+    isPreviewLoginCredentialKey(key)
+      ? getCredentialsFile(dependencies.env)
+      : join(getCredentialsDir(), DEFAULT_CREDENTIAL_FILE_NAME);
   const cipherProvider = dependencies.cipherProvider ?? createCredentialCipherProvider({ env });
   const pspKeyMaterial = env[PAYSWAP_PSP_CREDENTIAL_SECRET_ENV_KEY]?.trim();
   const pspCipherProvider =
@@ -155,7 +175,7 @@ export function createCredentialService(
     async recoverUnreadable(key, assertCurrent) {
       const validatedKey = credentialKeySchema.parse(key);
       const pspCipher = resolveCipherFor(validatedKey);
-      const credentialsFile = getCredentialsFile();
+      const credentialsFile = resolveCredentialsFile(validatedKey);
       let deleted = false;
       const value = await withFileLock(credentialsFile, async () => {
         assertCurrent();
@@ -183,7 +203,7 @@ export function createCredentialService(
     async load(key: string): Promise<string | null> {
       const validatedKey = credentialKeySchema.parse(key);
       const cipher = resolveCipherFor(validatedKey);
-      const creds = await readAll();
+      const creds = await readAll(resolveCredentialsFile(validatedKey));
       const rawValue = creds[validatedKey];
       if (rawValue === undefined) {
         return null;
@@ -197,7 +217,7 @@ export function createCredentialService(
       const validatedValue = credentialValueSchema.parse(value);
       const cipher = resolveCipherFor(validatedKey);
       const encryptedValue = cipher.encrypt(validatedValue);
-      const credentialsFile = getCredentialsFile();
+      const credentialsFile = resolveCredentialsFile(validatedKey);
       // desktop host 与 CLI adapter 是独立进程，进程内排队不能阻止 whole-file
       // read-modify-write 丢更新；共享目录锁必须覆盖读取、变更和原子替换全过程。
       await withFileLock(credentialsFile, async () => {
@@ -212,7 +232,7 @@ export function createCredentialService(
 
     async delete(key: string, assertCurrent?: () => void): Promise<void> {
       const validatedKey = credentialKeySchema.parse(key);
-      const credentialsFile = getCredentialsFile();
+      const credentialsFile = resolveCredentialsFile(validatedKey);
       await withFileLock(credentialsFile, async () => {
         const creds = await readAll(credentialsFile);
         assertCurrent?.();

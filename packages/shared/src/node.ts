@@ -43,6 +43,7 @@ export {
 } from "./node/subagentMarkdownMigration.js";
 export {
   atomicWritePrivateTextFile,
+  isPreviewLoginCredentialKey,
   backupCorruptFile,
   withFileLock,
   type SharedFileLockOptions,

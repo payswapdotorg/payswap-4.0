@@ -82,7 +82,8 @@ export async function runMcpInteractiveAuthorization(
   const baselineGeneration = baseline?.generation;
 
   const lease = await tryAcquireAuthorizationLease({
-    credentialsFilePath: input.credentialStore.filePath,
+    credentialsFilePath:
+      input.credentialStore.commonCredentialsFilePath ?? input.credentialStore.filePath,
     keyPrefix: input.keyPrefix,
   });
   if (!lease) {

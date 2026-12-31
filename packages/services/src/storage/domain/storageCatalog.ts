@@ -137,6 +137,7 @@ const PROTECTED_BASENAMES = new Set([
   "setting.json",
   "setting.json.lock",
   "credentials.json",
+  "credentials-preview.json",
   ".credentials.json",
   ".tokens",
   "zcode-stdio-tap.json",

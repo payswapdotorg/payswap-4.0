@@ -11,13 +11,12 @@ import type {
   ProviderConfigLayerSnapshot,
 } from "@zcode/provider";
 import { decodeProviderConfigFile, encodeProviderConfigFile } from "@zcode/provider-node";
+import { resolveCredentialFileName } from "../credential/credentialService.js";
 import {
   createCredentialCipherProvider,
   type CredentialCipherProvider,
 } from "../credential/providers/credentialCipherProvider.js";
 import type { ISettingService } from "../setting/setting.js";
-
-const CREDENTIAL_FILE_NAME = "credentials.json";
 export const PROVIDER_PROVISIONING_OAUTH_CREDENTIAL_KEYS = [
   "oauth:active_provider",
   "oauth:zai:access_token",
@@ -154,8 +153,11 @@ function isFileNotFound(error: unknown): boolean {
   );
 }
 
-export function resolveCredentialFilePath(appConfigDir: string): string {
-  return join(appConfigDir, CREDENTIAL_FILE_NAME);
+export function resolveCredentialFilePath(
+  appConfigDir: string,
+  env: NodeJS.ProcessEnv = process.env,
+): string {
+  return join(appConfigDir, resolveCredentialFileName(env));
 }
 
 /** 只枚举 Provisioning allowlist 的物理 key，供目标端实现 replace-allowlist 删除语义。 */
