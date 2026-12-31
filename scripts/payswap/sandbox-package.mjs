@@ -1,10 +1,12 @@
 // Run after building shared and services. This offline tool accepts public material
 // and detached signatures only. It cannot trust a key on behalf of the desktop.
 import { createHash } from "node:crypto";
-import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import {
+  canonicalizePayswapAdapterBinding,
+  parsePayswapAdapterBinding,
   PAYSWAP_CHAIN_RAIL_CATALOGUE_VERSION,
   PAYSWAP_CONTRACT_ADAPTER_CATALOGUE_VERSION,
   PAYSWAP_OPERATION_CONTRACT_VERSION,
@@ -85,7 +87,110 @@ function releaseFiles(definition, terms) {
   return { policy, binding, allowChainRail, allowContractAdapter, catalogue };
 }
 
+
+function plain(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function contractReviewRelease(bundle, terms) {
+  check(plain(bundle) && bundle.schemaVersion === 1 && bundle.unsigned === true &&
+    bundle.requiresReviewerSignature === true && bundle.abiVerified === true,
+    "Invalid unsigned smart-contract review export.");
+  const definition = Buffer.from(encodeProviderDraft(bundle.definition));
+  const inspected = inspectProviderDraft(definition, { includeChainRail: true, includeContractAdapter: true });
+  check(inspected.kind === "ready", "Invalid contract adapter definition.");
+  const parsed = parsePayswapAdapterBinding(Buffer.from(JSON.stringify(bundle.binding ?? null)));
+  check(parsed.kind === "valid" && parsed.binding.schemaVersion === 2 && parsed.binding.contract,
+    "Invalid contract adapter binding.");
+  const bindingObj = parsed.binding;
+  const binding = Buffer.from(canonicalizePayswapAdapterBinding(bindingObj));
+  const draft = inspected.definition;
+  check(bindingObj.providerId === draft.providerId &&
+    bindingObj.rail.chainId === "eip155:84532" && bundle.chainId === bindingObj.rail.chainId &&
+    bundle.bindingDigest === "sha256:" + sha(binding),
+    "Contract draft identity, chain or binding digest does not match.");
+  check(bindingObj.rail.infrastructure.every(host => host === "sepolia.base.org" || host === "sourcify.dev"),
+    "Contract draft names an unapproved infrastructure host.");
+  const contract = bindingObj.contract;
+  check(contract.environment === "testnet" && contract.verificationPolicy === "require-verified" &&
+    contract.contracts.length === 1 && contract.contracts[0].abiVerified === true,
+    "Only verified Base Sepolia contract drafts can be reviewed.");
+  const target = contract.contracts[0];
+  check(typeof bundle.contractAddress === "string" && bundle.contractAddress.toLowerCase() === target.address.toLowerCase(),
+    "Contract address does not match the binding.");
+  const wp = bundle.writePolicy;
+  check(plain(wp) && wp.unverifiedPolicy === "refuse_all" && Array.isArray(wp.rules) &&
+    Array.isArray(wp.allowedTokens), "Invalid contract write policy.");
+  check(JSON.stringify(wp.allowedTokens) === JSON.stringify(contract.allowlistedTokens),
+    "Write policy token allowlist does not match the binding.");
+  check(wp.rules.every(rule => plain(rule) && typeof rule.enabled === "boolean"), "Invalid contract write rule.");
+  const enabled = wp.rules.filter(rule => rule.enabled);
+  const selectors = enabled.map(rule => String(rule.selector).toLowerCase());
+  check(new Set(selectors).size === selectors.length &&
+    JSON.stringify([...selectors].sort()) === JSON.stringify(target.allowedWriteSelectors.map(x => x.toLowerCase()).sort()),
+    "Enabled write rules do not match the binding.");
+  const positive = value => typeof value === "string" && /^[1-9][0-9]{0,77}$/.test(value);
+  for (const rule of enabled) {
+    check(typeof rule.functionName === "string" && positive(rule.maxAmountBaseUnits) &&
+      positive(rule.dailyMaxAmountBaseUnits) &&
+      BigInt(rule.dailyMaxAmountBaseUnits) >= BigInt(rule.maxAmountBaseUnits), "Invalid contract write limits.");
+    const fn = rule.functionName.toLowerCase();
+    check(fn !== "setapprovalforall", "NFT setApprovalForAll cannot be enabled.");
+    if (fn === "approve" || fn === "increaseallowance") {
+      check(BigInt(rule.maxAmountBaseUnits) < (1n << 255n) && BigInt(rule.dailyMaxAmountBaseUnits) < (1n << 255n),
+        "Unlimited token approvals are forbidden.");
+    }
+    check(Array.isArray(rule.allowedTokens) && rule.allowedTokens.every(token => contract.allowlistedTokens.includes(token)),
+      "Write rule contains a token outside the binding allowlist.");
+  }
+  const hasWrites = draft.requestedOperations.some(op => op.profile === "contract-call-write-v1");
+  check(draft.requestedOperations.every(op => op.profile === "contract-call-read-v1" || op.profile === "contract-call-write-v1") &&
+    hasWrites === (enabled.length > 0), "Requested operations do not match the contract write rules.");
+  const { revision, issuedAt, expiresAt, publisherKey, maxAmountMinor } = terms;
+  check(typeof maxAmountMinor === "string" && /^[1-9][0-9]*$/.test(maxAmountMinor) && Number(maxAmountMinor) <= 5000,
+    "Amount limit exceeds this sandbox journey.");
+  const policy = Buffer.from(JSON.stringify({
+    schemaVersion: 1, decision: "approve", providerId: draft.providerId, publisher: draft.publisher,
+    version: draft.version, definitionDigest: sha(definition), bindingDigest: sha(binding),
+    contractVersion: PAYSWAP_OPERATION_CONTRACT_VERSION, catalogueVersion: PAYSWAP_CONTRACT_ADAPTER_CATALOGUE_VERSION,
+    platforms: ["win32"], mode: "sandbox", regions: ["GH"],
+    scopes: hasWrites ? ["contract.read", "contract.write"] : ["contract.read"],
+    operations: draft.requestedOperations.map(({ operation, profile }) => ({ operation, profile })),
+    limits: { maxAmountMinor }, publisherKey, revision, issuedAt, expiresAt,
+  }, null, 2) + "\n");
+  check(parsePayswapReleasePolicy(policy).kind === "valid", "Invalid approval terms or publisher key.");
+  const catalogue = [{
+    ...PAYSWAP_CONTRACT_ADAPTER_CATALOGUE_BINDINGS[0],
+    providerId: draft.providerId,
+    bindingDigest: sha(binding),
+    service: target.label,
+  }];
+  return { definition, binding, policy, catalogue, allowChainRail: true, allowContractAdapter: true };
+}
+
+export function prepareContractDraft(exportPath, termsPath, directory) {
+  const input = read(exportPath);
+  const terms = JSON.parse(read(termsPath));
+  check(plain(terms) && Object.keys(terms).sort().join(",") === "expiresAt,issuedAt,maxAmountMinor,publisherKey,revision",
+    "Supply only the five public review terms.");
+  const bundle = JSON.parse(input);
+  const { definition, binding, policy, catalogue } = contractReviewRelease(bundle, terms);
+  mkdirSync(directory);
+  fresh(join(directory, "definition.json"), definition);
+  fresh(join(directory, "binding.json"), binding);
+  fresh(join(directory, "policy.json"), policy);
+  fresh(join(directory, "write-policy.json"), JSON.stringify(bundle.writePolicy, null, 2) + "\n");
+  fresh(join(directory, "host-catalogue.json"), JSON.stringify(catalogue, null, 2) + "\n");
+  fresh(join(directory, "contract-review.json"), input);
+  return { definitionDigest: sha(definition), bindingDigest: sha(binding), policyDigest: sha(policy) };
+}
+
 export function prepare(exportPath, termsPath, directory) {
+  let candidate;
+  try { candidate = JSON.parse(read(exportPath)); } catch { candidate = null; }
+  if (plain(candidate) && candidate.unsigned === true && candidate.binding && candidate.definition) {
+    return prepareContractDraft(exportPath, termsPath, directory);
+  }
   const definition = read(exportPath);
   const terms = JSON.parse(read(termsPath));
   check(Object.keys(terms).sort().join(",") === "expiresAt,issuedAt,maxAmountMinor,publisherKey,revision",
@@ -107,7 +212,18 @@ export function assemble(directory, trustedAnchorPath, output) {
   const parsed = parsePayswapReleasePolicy(policy);
   check(parsed.kind === "valid", "Invalid release policy.");
   check(parsed.policy.publisherKey !== anchor.publicKeyBase64, "Independent approval is required.");
-  const expected = releaseFiles(definition, { ...parsed.policy, maxAmountMinor: parsed.policy.limits?.maxAmountMinor });
+  const customPath = join(directory, "contract-review.json");
+  const custom = existsSync(customPath);
+  const expected = custom
+    ? contractReviewRelease(JSON.parse(read(customPath)), { ...parsed.policy, maxAmountMinor: parsed.policy.limits?.maxAmountMinor })
+    : releaseFiles(definition, { ...parsed.policy, maxAmountMinor: parsed.policy.limits?.maxAmountMinor });
+  if (custom) {
+    const bundle = JSON.parse(read(customPath));
+    check(equalBytes(definition, expected.definition) &&
+      equalBytes(read(join(directory, "write-policy.json")), Buffer.from(JSON.stringify(bundle.writePolicy, null, 2) + "\n")) &&
+      equalBytes(read(join(directory, "host-catalogue.json")), Buffer.from(JSON.stringify(expected.catalogue, null, 2) + "\n")),
+      "The review bytes changed. Prepare and review the exact export again.");
+  }
   check(equalBytes(binding, expected.binding) && equalBytes(policy, expected.policy),
     "The review bytes changed. Prepare and review the exact export again.");
   const publisherSignature = read(join(directory, "publisher.sig"));

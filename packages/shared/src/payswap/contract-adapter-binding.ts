@@ -27,6 +27,7 @@ export const PAYSWAP_CONTRACT_PROXY_KINDS = [
   "eip-1822",
   "eip-1967-beacon",
   "eip-897",
+  "zeppelinos",
 ] as const;
 export type PayswapContractProxyKind = (typeof PAYSWAP_CONTRACT_PROXY_KINDS)[number];
 

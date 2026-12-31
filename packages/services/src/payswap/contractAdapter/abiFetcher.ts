@@ -11,7 +11,7 @@
  * - EIP-897 DelegateProxy fallback (eth_call implementation() 0x5c60da1b)
  *
  * ABI sources:
- * - Primary: Sourcify v2 API (`/server/v2/contract/{chainId}/{address}?fields=abi,match,compilation`)
+ * - Primary: Sourcify v2 API (`/server/v2/contract/{chainId}/{address}?fields=abi,compilation`)
  * - Fallback: Block explorer API (Etherscan/Basescan v2 shape `?chainid=...&module=contract&action=getabi&address=...`)
  */
 
@@ -24,6 +24,8 @@ export const EIP1967_BEACON_SLOT =
   "0xa3f0ad74e5423aebfd80d3ef4346578335a9a72aeaee59ff6cb3582b35133d50" as const;
 export const EIP1822_PROXIABLE_SLOT =
   "0xc5f16f0fcc639fa48a6947836d9850f504798523bf8c9a3a87d5876cf622bcf7" as const;
+export const ZEPPELINOS_IMPLEMENTATION_SLOT =
+  "0x7050c9e0f4ca769c69bd3a8ef740bc37934f8e2c036e5a723fd8ee048ed3f8c3" as const;
 export const IMPLEMENTATION_SELECTOR = "0x5c60da1b" as const; // implementation()
 
 const ZERO_ADDRESS = "0x0000000000000000000000000000000000000000";
@@ -144,7 +146,16 @@ export async function resolveContractProxy(input: {
       continue;
     }
 
-    // 4. EIP-897 DelegateProxy fallback (implementation())
+    // 4. ZeppelinOS / Legacy OpenZeppelin proxy slot (e.g. Circle FiatTokenProxy USDC)
+    const zeppelinosImpl = await readStorageAddress(input.rpcClient, current, ZEPPELINOS_IMPLEMENTATION_SLOT);
+    if (zeppelinosImpl && !visited.has(zeppelinosImpl.toLowerCase())) {
+      if (detectedKind === "none") detectedKind = "zeppelinos";
+      current = zeppelinosImpl;
+      visited.add(current.toLowerCase());
+      continue;
+    }
+
+    // 5. EIP-897 DelegateProxy fallback (implementation())
     const eip897Impl = await callImplementationGetter(input.rpcClient, current);
     if (eip897Impl && !visited.has(eip897Impl.toLowerCase())) {
       if (detectedKind === "none") detectedKind = "eip-897";
@@ -219,7 +230,7 @@ export async function fetchVerifiedContractAbi(input: {
 
   // 1. Primary: Sourcify v2 API
   try {
-    const sourcifyUrl = `${sourcifyBase}/contract/${numericChainId}/${targetAddress}?fields=abi,match,compilation`;
+    const sourcifyUrl = `${sourcifyBase}/contract/${numericChainId}/${targetAddress}?fields=abi,compilation`;
     const res = await input.httpClient.getJson(sourcifyUrl);
     if (res.status >= 200 && res.status < 300) {
       const parsed = parseSourcifyV2Body(res.body);
@@ -264,4 +275,55 @@ export async function fetchVerifiedContractAbi(input: {
     proxyResolution,
     reason: `Contract ${targetAddress} on ${input.chainId} is not verified on Sourcify or block explorer`,
   });
+}
+
+export function createFetchContractHttpClient(options?: {
+  readonly timeoutMs?: number;
+  readonly fetchImpl?: typeof fetch;
+}): PayswapContractHttpClient {
+  const timeoutMs = options?.timeoutMs ?? 15_000;
+  const fetchFn = options?.fetchImpl ?? globalThis.fetch;
+  return {
+    async getJson(url, headers) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), timeoutMs);
+      try {
+        const res = await fetchFn(url, {
+          method: "GET",
+          headers: { accept: "application/json", ...headers },
+          signal: controller.signal,
+        });
+        let body: unknown = null;
+        try { body = await res.json(); } catch { body = null; }
+        return { status: res.status, body };
+      } finally { clearTimeout(timer); }
+    },
+  };
+}
+
+export function createJsonRpcContractClient(
+  rpcUrl: string,
+  options?: { readonly timeoutMs?: number; readonly fetchImpl?: typeof fetch },
+): PayswapContractRpcClient {
+  const timeoutMs = options?.timeoutMs ?? 15_000;
+  const fetchFn = options?.fetchImpl ?? globalThis.fetch;
+  let nextId = 1;
+  return {
+    async call(method, params) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), timeoutMs);
+      try {
+        const res = await fetchFn(rpcUrl, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ jsonrpc: "2.0", id: nextId++, method, params }),
+          signal: controller.signal,
+        });
+        if (!res.ok) throw new Error(`JSON-RPC HTTP ${res.status} for ${method}`);
+        const payload = (await res.json()) as { result?: unknown; error?: { code?: number; message?: string } };
+        if (payload.error) throw new Error(`JSON-RPC ${method} failed: ${payload.error.message ?? payload.error.code ?? "unknown"}`);
+        return payload.result;
+      } finally { clearTimeout(timer); }
+    },
+  };
 }

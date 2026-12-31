@@ -85,3 +85,60 @@ for (const factory of [paypalSandboxDefinition, paystackSandboxDefinition, baseS
     }
   });
 }
+
+test("Settings contract-address export is prepared and assembled only with independent signatures and unchanged review files", async (t) => {
+  const shared = await import("../../packages/shared/dist/payswap/index.js");
+  const root = mkdtempSync(join(tmpdir(), "payswap-contract-package-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const publishers = { publisher: generateKeyPairSync("ed25519"), reviewer: generateKeyPairSync("ed25519") };
+  const base = baseSepoliaUsdcContractSandboxDefinition();
+  const contractCatalogue = await import("../../packages/services/dist/payswap/contractAdapter/contractCatalogue.js");
+  const bindingSource = JSON.parse(Buffer.from(contractCatalogue.PAYSWAP_BASE_SEPOLIA_USDC_CONTRACT_BINDING_BYTES).toString("utf8"));
+  const providerId = "community.custom-contract";
+  const definition = { ...base, publisher: "community", providerId, version: "1.0.0" };
+  bindingSource.providerId = providerId;
+  bindingSource.contract.contracts[0].proxyKind = "zeppelinos";
+  bindingSource.contract.contracts[0].implementationAddress = "0xd74cc5d436923b8ba2c179b4bCA2841D8A52C5B5";
+  const parsed = shared.parsePayswapAdapterBinding(Buffer.from(JSON.stringify(bindingSource)));
+  assert.equal(parsed.kind, "valid");
+  const binding = parsed.binding;
+  const bindingBytes = shared.canonicalizePayswapAdapterBinding(binding);
+  const { createHash } = await import("node:crypto");
+  const tokens = binding.contract.allowlistedTokens;
+  const bundle = {
+    schemaVersion: 1, unsigned: true, requiresReviewerSignature: true,
+    chainId: "eip155:84532", contractAddress: binding.contract.contracts[0].address,
+    abiVerified: true, definition, binding,
+    bindingDigest: "sha256:" + createHash("sha256").update(bindingBytes).digest("hex"),
+    writePolicy: {
+      unverifiedPolicy: "refuse_all", ownAddress: "0x0000000000000000000000000000000000000000",
+      allowedTokens: tokens,
+      rules: [{ enabled: true, selector: binding.contract.contracts[0].allowedWriteSelectors[0], functionName: "transfer",
+        maxAmountBaseUnits: "50000000", dailyMaxAmountBaseUnits: "200000000", allowedTokens: tokens }],
+    },
+  };
+  const now = Date.now();
+  const file = join(root, "export.json"), opts = join(root, "options.json"), trust = join(root, "anchor.json");
+  const folder = join(root, "review"), output = join(root, "package.json");
+  writeFileSync(opts, JSON.stringify({
+    publisherKey: exportPublicKeyBase64(publishers.publisher.publicKey), revision: 1,
+    issuedAt: new Date(now - 60000).toISOString(), expiresAt: new Date(now + 3600000).toISOString(),
+    maxAmountMinor: "4000",
+  }));
+  writeFileSync(trust, JSON.stringify({ keyId: "offline-check", publicKeyBase64: exportPublicKeyBase64(publishers.reviewer.publicKey) }));
+  writeFileSync(file, JSON.stringify({ ...bundle, bindingDigest: "sha256:" + "0".repeat(64) }));
+  assert.throws(() => prepare(file, opts, folder));
+  assert(!existsSync(folder));
+  writeFileSync(file, JSON.stringify(bundle));
+  prepare(file, opts, folder);
+  assert.throws(() => assemble(folder, trust, output));
+  writeFileSync(join(folder, "publisher.sig"), sign(null, readFileSync(join(folder, "definition.json")), publishers.publisher.privateKey));
+  writeFileSync(join(folder, "release.sig"), sign(null, readFileSync(join(folder, "policy.json")), publishers.reviewer.privateKey));
+  const policyPath = join(folder, "write-policy.json");
+  const original = readFileSync(policyPath);
+  writeFileSync(policyPath, "{}");
+  assert.throws(() => assemble(folder, trust, output));
+  writeFileSync(policyPath, original);
+  const result = assemble(folder, trust, output);
+  assert.equal(result.provider, providerId);
+});

@@ -140,3 +140,4 @@ export * from "./contract-adapter-profiles.js";
 export * from "./contract-adapter-abi.js";
 export * from "./contract-adapter-policy.js";
 export * from "./contract-adapter-approval.js";
+export * from "./contract-adapter-ipc.js";

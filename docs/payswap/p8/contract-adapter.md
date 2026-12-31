@@ -9,7 +9,7 @@ Smart-contract adapters reuse the same PaySwap signed adapter envelope (definiti
 All smart-contract adapter paths are gated behind explicit opt-in (`allowContractAdapter: true` / `includeContractAdapter: true`) and a dedicated host catalogue (`PAYSWAP_CONTRACT_ADAPTER_CATALOGUE_BINDINGS`), leaving existing Stripe/Paystack/PayPal (Catalogue v1) and chain-rail (Catalogue v2) behavior completely unchanged.
 
 ### Core Safety Invariants
-- **Paste-an-address authoring**: `createContractAdapterDraftFromAddress` resolves proxies (EIP-1967 implementation, EIP-1967 beacon, EIP-1822 UUPS, EIP-897 DelegateProxy), fetches verified ABIs from Sourcify v2 with block-explorer API fallback, and classifies functions.
+- **Paste-an-address authoring**: `createContractAdapterDraftFromAddress` resolves proxies (EIP-1967 implementation, EIP-1967 beacon, EIP-1822 UUPS, ZeppelinOS, EIP-897 DelegateProxy), fetches verified ABIs from Sourcify v2 with block-explorer API fallback, and classifies functions.
 - **Reads on, writes OFF by default**: `view`/`pure` functions and `event` items are enabled immediately; `nonpayable`/`payable` functions are OFF by default until the user explicitly ticks them on with per-call/daily limits, token allowlist, slippage cap, and optional argument constraints (e.g. `recipient === ownAddress`).
 - **Typed intents only**: The model proposes only structured `{ contractAddress, functionName, args, valueBaseUnits? }`. Raw calldata from the model is unconditionally refused (`raw_calldata_forbidden`). The host validates and encodes calldata via `viem`.
 - **Unlimited approvals refused**: ERC-20 `approve`/`increaseAllowance` >= `2^255` (including `MAX_UINT256`) and NFT `setApprovalForAll(..., true)` are unconditionally refused.
@@ -29,10 +29,41 @@ All smart-contract adapter paths are gated behind explicit opt-in (`allowContrac
 | ABI classifier, typed-intent validator, host calldata encoder (`viem`) & read decoder | Green (offline) | `packages/shared/src/payswap/contract-adapter-abi.ts` |
 | Write allowlist, per-call/daily limits, token/slippage/arg constraints & unlimited-approval refusal | Green (offline) | `packages/shared/src/payswap/contract-adapter-policy.ts` |
 | Mandatory simulation gate & host approval card (ERC-7730 support) | Green (offline) | `packages/shared/src/payswap/contract-adapter-approval.ts`, `packages/services/src/payswap/contractAdapter/simulator.ts` |
-| Proxy resolver (EIP-1967, beacon, EIP-1822, EIP-897) & Sourcify v2 / explorer ABI fetcher | Green (offline) | `packages/services/src/payswap/contractAdapter/abiFetcher.ts` |
+| Proxy resolver (EIP-1967, beacon, EIP-1822, ZeppelinOS, EIP-897) & Sourcify v2 / explorer ABI fetcher | Green (offline) | `packages/services/src/payswap/contractAdapter/abiFetcher.ts` |
 | `createContractAdapterDraftFromAddress` draft generator & read executor (`eth_call`) | Green (offline) | `packages/services/src/payswap/contractAdapter/createFromAddress.ts`, `readExecutor.ts` |
 | Signed sandbox packages (Base Sepolia USDC + Uniswap QuoterV2) | Green (offline) | `packages/services/src/payswap/contractAdapter/contractCatalogue.ts`, `scripts/payswap/sandbox-package.mjs` |
-| Settings UI "Create from contract address" form | Pending | Deferred to keep this branch focused on offline core & keep renderer untouched until M2–M5 are green |
-| Live Base Sepolia testnet reads, Sourcify/RPC calls & `eth_simulateV1` execution | Yellow (pending) | Needs live RPC/custody provider wiring after M2–M5 |
+| Settings UI "Create from contract address" form | Green (offline, opt-in gated) | Hidden unless `PAYSWAP_ENABLE_CONTRACT_ADAPTER_UI=1`; `PayswapContractAdapterCreator` uses `payswap:contract-adapter-draft` IPC and exports unsigned review drafts only. Covered by IPC tests, UI unit tests and `scripts/payswap/check-contract-adapter-settings.mjs` |
+| Live Base Sepolia testnet reads, Sourcify/RPC calls & `eth_simulateV1` execution | Green (read-only opt-in live test) | Verified at block 79149842 with `PAYSWAP_LIVE_CHAIN_READS=1`; Circle USDC resolved through its ZeppelinOS slot to `0xd74cc5d436923b8ba2c179b4bCA2841D8A52C5B5`; Uniswap quote and unsigned `eth_simulateV1` succeeded |
+| Custodial provider wiring and signed or broadcast contract transactions | Yellow (pending) | Needs a custody provider and runtime enforcement of exported write policies after M2–M5 |
 | Installed-app New Task model journeys (prompt -> read/quote/simulated write -> approval card) | Yellow (pending) | Blocked on model subscription reset (3 Jan) & M2–M5 completion |
 | On-chain alerts & cloud relay | Out of scope | Planned for a later phase |
+
+## Enabling the Opt-In Settings UI
+
+Settings → Payment connections → **Create from contract address** is hidden by default. To enable it, start the desktop application with:
+
+```powershell
+$env:PAYSWAP_ENABLE_CONTRACT_ADAPTER_UI = "1"
+```
+
+The desktop main process enforces the same flag on every request. The user selects Base Sepolia (`eip155:84532`) and pastes a contract address. Mixed-case addresses must have a valid EIP-55 checksum; all-lowercase and all-uppercase addresses are normalized to EIP-55. The main process fetches the verified ABI and resolves proxies. The form shows the implementation, verification source, enabled read functions and events. Write functions are off until the user ticks them and sets limits.
+
+**Export unsigned draft for review** downloads `<provider-id>.contract-draft.review.json`. Nothing is signed or installed automatically. A reviewer passes this file directly to the existing packaging tool:
+
+```powershell
+node scripts/payswap/sandbox-package.mjs prepare $settingsExport $termsFile $newReviewDirectory
+```
+
+The tool writes `definition.json`, `binding.json` and `policy.json` for the usual independent publisher and release signatures, plus `write-policy.json` and `host-catalogue.json` for review. The binding covers the contract, enabled write selectors and token allowlist. Per-function limits and argument constraints are recorded in the separate `write-policy.json`; the desktop contract runtime still needs to load and enforce this exported policy. Installing a custom adapter also requires the host operator to add its reviewed entry to the opt-in contract adapter catalogue.
+
+Offline browser checks (stubbed network): `node scripts/payswap/check-contract-adapter-settings.mjs`.
+
+## Opt-In Live Read-Only Verification
+
+```powershell
+$env:PAYSWAP_LIVE_CHAIN_READS = "1"
+pnpm exec vitest run packages/services/test/payswap-p8-contract-adapter-live.test.ts
+Remove-Item Env:PAYSWAP_LIVE_CHAIN_READS
+```
+
+The test is skipped by default. It uses the public Base Sepolia RPC (`https://sepolia.base.org`) and Sourcify v2, and only permits read and simulation RPC methods. It uses no keys and signs or broadcasts nothing.

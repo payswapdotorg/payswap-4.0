@@ -34,6 +34,7 @@ import {
 } from "@zcode/shared/payswap";
 import { createPayswapAdapterInstaller, getAppConfigDir } from "@zcode/services/node";
 import { installAdapterIpc } from "./adapterInstallIpc.js";
+import { installContractAdapterDraftIpc } from "./contractAdapterDraftIpc.js";
 import type { PayswapAdapterDestination, PayswapCardSettlement, PayswapReleaseTrustAnchor } from "@zcode/shared/payswap";
 import { shouldEnableE2ETestBridge } from "@zcode/shared";
 import {
@@ -375,6 +376,10 @@ export function installDesktopPayswapConnections(
       ? { onInternalError: options.onInternalError }
       : {}),
   });
+  const removeContractAdapterDraftIpc = installContractAdapterDraftIpc({
+    ipcMain: options.ipcMain ?? ipcMain,
+    getMainWindowFrameUrl: options.getMainWindowFrameUrl,
+  });
   const removeAdapterIpc = installAdapterIpc({
     ipcMain: options.ipcMain ?? ipcMain,
     getMainWindowFrameUrl: options.getMainWindowFrameUrl,
@@ -396,6 +401,7 @@ export function installDesktopPayswapConnections(
     registration: {
       host: registration.host,
       unregister() {
+        removeContractAdapterDraftIpc();
         removeAdapterIpc();
         registration.unregister();
       },

@@ -27,7 +27,7 @@ export interface PayswapContractSimulator {
  */
 export function createEthSimulateV1Simulator(
   rpcClient: PayswapContractRpcClient,
-  options?: { readonly defaultGasPriceBaseUnits?: string },
+  options?: { readonly defaultGasPriceBaseUnits?: string; readonly validation?: boolean },
 ): PayswapContractSimulator {
   const defaultGasPrice = BigInt(options?.defaultGasPriceBaseUnits ?? "1000000000"); // 1 gwei fallback
 
@@ -50,7 +50,7 @@ export function createEthSimulateV1Simulator(
               ],
             },
           ],
-          validation: true,
+          validation: options?.validation ?? true,
           traceTransfers: true,
         },
         "latest",

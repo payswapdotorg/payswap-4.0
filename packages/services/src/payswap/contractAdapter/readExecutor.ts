@@ -47,6 +47,8 @@ export async function executeContractRead(input: {
   readonly blockTag?: string;
   readonly abiVerified?: boolean;
   readonly unverifiedPolicy?: PayswapUnverifiedContractPolicy;
+  /** Permit static eth_call of nonpayable functions (e.g. Uniswap V3 QuoterV2). Payable stays refused. */
+  readonly allowStaticCallNonpayable?: boolean;
 }): Promise<PayswapContractReadExecutionResult> {
   const unverifiedCheck = evaluateUnverifiedReadPolicy({
     abiVerified: input.abiVerified ?? true,
@@ -65,7 +67,8 @@ export async function executeContractRead(input: {
   }
 
   const { encoded } = encodedRes;
-  if (encoded.stateMutability !== "view" && encoded.stateMutability !== "pure") {
+  const permittedStaticNonpayable = input.allowStaticCallNonpayable === true && encoded.stateMutability === "nonpayable";
+  if (encoded.stateMutability !== "view" && encoded.stateMutability !== "pure" && !permittedStaticNonpayable) {
     return {
       kind: "refused",
       code: "read_only_function_required",

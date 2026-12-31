@@ -780,4 +780,120 @@ describe("PaySwap P8 Smart-Contract Adapter Foundation (offline)", () => {
       expect(quoterDef.requestedOperations[0]?.profile).toBe("contract-call-read-v1");
     });
   });
+
+  it("resolves ZeppelinOS proxy slot and requests Sourcify v2 without invalid match field", async () => {
+    const requestedUrls: string[] = [];
+    const impl = "0xd74cc5d436923b8ba2c179b4bCA2841D8A52C5B5";
+    const paddedImpl = "0x000000000000000000000000" + impl.slice(2).toLowerCase();
+    const rpcClient = {
+      async call(method: string, params: readonly unknown[]) {
+        if (method === "eth_getStorageAt") {
+          const slot = String(params[1]).toLowerCase();
+          if (slot === "0x7050c9e0f4ca769c69bd3a8ef740bc37934f8e2c036e5a723fd8ee048ed3f8c3") {
+            return paddedImpl;
+          }
+          return "0x" + "0".repeat(64);
+        }
+        return "0x";
+      },
+    };
+    const httpClient = {
+      async getJson(url: string) {
+        requestedUrls.push(url);
+        return {
+          status: 200,
+          body: {
+            match: "match",
+            abi: [
+              {
+                type: "function",
+                name: "symbol",
+                stateMutability: "view",
+                inputs: [],
+                outputs: [{ name: "", type: "string" }],
+              },
+            ],
+            compilation: { name: "FiatTokenV2_2" },
+          },
+        };
+      },
+    };
+    const res = await fetchVerifiedContractAbi({
+      chainId: "eip155:84532",
+      contractAddress: "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+      httpClient,
+      rpcClient,
+    });
+    expect(res.kind).toBe("verified");
+    if (res.kind !== "verified") return;
+    expect(res.proxyResolution.proxyKind).toBe("zeppelinos");
+    expect(res.proxyResolution.resolvedAddress).toBe(impl);
+    expect(requestedUrls[0]).toContain("?fields=abi,compilation");
+    expect(requestedUrls[0]).not.toContain("fields=abi,match");
+  });
+
+  it("allows static eth_call of nonpayable quoter functions only when allowStaticCallNonpayable is opted in", async () => {
+    const quoterAbi = [
+      {
+        type: "function",
+        name: "quoteExactInputSingle",
+        stateMutability: "nonpayable",
+        inputs: [{ name: "amountIn", type: "uint256" }],
+        outputs: [{ name: "amountOut", type: "uint256" }],
+      },
+      {
+        type: "function",
+        name: "depositEth",
+        stateMutability: "payable",
+        inputs: [],
+        outputs: [],
+      },
+    ] as const;
+    const rpcClient = {
+      async call() {
+        return "0x" + (123456n).toString(16).padStart(64, "0");
+      },
+    };
+    // Default refuses nonpayable
+    const defaultRes = await executeContractRead({
+      abi: quoterAbi,
+      intent: {
+        contractAddress: "0xC5290058841028F1614F3A6F0F5816cAd0df5E27",
+        functionName: "quoteExactInputSingle",
+        args: ["1000000"],
+      },
+      rpcClient,
+    });
+    expect(defaultRes.kind).toBe("refused");
+    if (defaultRes.kind === "refused") expect(defaultRes.code).toBe("read_only_function_required");
+
+    // Opt-in allows nonpayable via static eth_call
+    const optInRes = await executeContractRead({
+      abi: quoterAbi,
+      intent: {
+        contractAddress: "0xC5290058841028F1614F3A6F0F5816cAd0df5E27",
+        functionName: "quoteExactInputSingle",
+        args: ["1000000"],
+      },
+      rpcClient,
+      allowStaticCallNonpayable: true,
+    });
+    expect(optInRes.kind).toBe("ok");
+    if (optInRes.kind === "ok") expect(optInRes.decoded).toBe("123456");
+
+    // Payable stays unconditionally refused even with allowStaticCallNonpayable
+    const payableRes = await executeContractRead({
+      abi: quoterAbi,
+      intent: {
+        contractAddress: "0xC5290058841028F1614F3A6F0F5816cAd0df5E27",
+        functionName: "depositEth",
+        args: [],
+      },
+      rpcClient,
+      allowStaticCallNonpayable: true,
+    });
+    expect(payableRes.kind).toBe("refused");
+    if (payableRes.kind === "refused") expect(payableRes.code).toBe("read_only_function_required");
+  });
+
 });
