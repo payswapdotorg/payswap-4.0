@@ -17,7 +17,7 @@
  */
 
 import { sandboxRefundEvidence, withinSandboxBalance, type RefundEntry } from "../../sandboxRefundEvidence.js";
-import { sandboxCredentialSource } from "../../sandboxAccount.js";
+import { confirmSandboxMerchant, sandboxCredentialSource } from "../../sandboxAccount.js";
 import type { ApiClient, ApiRequestInit } from "@zcode/shared";
 import {
   payswapFromMinorUnits,
@@ -208,7 +208,7 @@ export function createPaypalSandboxInstalledTransport(
   const timeoutMs = deps.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const client = deps.apiClient ?? createDefaultApiClient(timeoutMs);
 
-  async function resolveAuth(connectionId: string, verifying = false): Promise<ResolvedPaypalAuth> {
+  async function loadAuth(connectionId: string, verifying = false): Promise<ResolvedPaypalAuth> {
     const records = await deps.connectionStore.readAll();
     const match = sandboxCredentialSource(records, connectionId, "paypal", verifying);
     if (!match) {
@@ -328,57 +328,49 @@ export function createPaypalSandboxInstalledTransport(
     return { status: response.status, body: await response.text() };
   }
 
+  type ConfirmedAuth = Extract<ResolvedPaypalAuth, { kind: "legacy" | "custodian" }> & { providerAccountId: string };
+
+  function verifyMerchant(auth: Extract<ResolvedPaypalAuth, { kind: "legacy" | "custodian" }>, connectionId: string, verifying: boolean) {
+    return confirmSandboxMerchant(deps.connectionStore, "paypal", connectionId, auth.connectionId, verifying,
+      path => sendGet(auth, path));
+  }
+
   const accounts: PayswapInstalledServiceAccounts = {
     service,
     simulated: false,
     verify: async ({ mode, connectionId }) => {
       if (mode !== "test") return { kind: "auth-failed" };
-      const auth = await resolveAuth(connectionId, true);
+      const auth = await loadAuth(connectionId, true);
       if (auth.kind === "refused") {
-        return { kind: "unavailable", detail: auth.detail };
+        return auth.code === "live_key_refused" ? { kind: "auth-failed" } : { kind: "unavailable", detail: auth.detail };
       }
-      try {
-        const reply =
-          auth.kind === "custodian"
-            ? await deps.custodianBridge!.post(
-                tokenUrl,
-                auth.clientIdSlot,
-                auth.clientSecretSlot,
-                "grant_type=client_credentials",
-              )
-            : await exchangeTokenLegacy(auth.clientId, auth.clientSecret);
-        if (reply.status === 401) return { kind: "auth-failed" };
-        if (reply.status !== 200) {
-          return { kind: "unavailable", detail: `PayPal sandbox OAuth returned HTTP ${reply.status}` };
-        }
-        const parsed = parseJsonObject(reply.body);
-        const accessToken = parsed ? readOptionalString(parsed, "access_token") : undefined;
-        if (!accessToken) {
-          return { kind: "unavailable", detail: "PayPal sandbox OAuth omitted access_token" };
-        }
-        const appId = (parsed ? readOptionalString(parsed, "app_id") : undefined) ?? `paypal-sandbox:${auth.connectionId}`;
-        return {
-          kind: "verified",
-          providerAccountId: appId,
-          currencies: ["USD"],
-          country: "US",
-        };
-      } catch (error) {
-        return {
-          kind: "unavailable",
-          detail: error instanceof Error ? error.message : "PayPal sandbox verification failed",
-        };
-      }
+      return verifyMerchant(auth, connectionId, true);
     },
   };
 
+  async function resolveAuth(
+    connectionId: string, writeCurrency?: string,
+  ): Promise<ConfirmedAuth | Extract<ResolvedPaypalAuth, { kind: "refused" }>> {
+    const auth = await loadAuth(connectionId);
+    if (auth.kind === "refused") return auth;
+    const proof = await verifyMerchant(auth, connectionId, false);
+    if (proof.kind !== "verified") {
+      return { kind: "refused", code: "merchant_unverified",
+        detail: proof.kind === "unavailable" ? proof.detail : "Reconnect the selected test account." };
+    }
+    if (writeCurrency !== undefined && !proof.currencies.includes(writeCurrency)) {
+      return { kind: "refused", code: "currency_unverified", detail: "This account did not confirm the requested currency." };
+    }
+    return { ...auth, providerAccountId: proof.providerAccountId };
+  }
+
   async function captureEvidence(
-    auth: Extract<ResolvedPaypalAuth, { kind: "legacy" | "custodian" }>,
+    auth: ConfirmedAuth,
     order: Record<string, unknown>, ref: string,
   ) {
     const unit = orderUnit(order, ref);
     const captures = unit?.payments?.captures;
-    if (!unit || order.status !== "COMPLETED" || !Array.isArray(captures) || captures.length !== 1) return null;
+    if (!unit || unit.merchant !== auth.providerAccountId || order.status !== "COMPLETED" || !Array.isArray(captures) || captures.length !== 1) return null;
     const summary = record(captures[0]);
     const id = summary?.id;
     if (typeof id !== "string" || !/^[A-Za-z0-9_-]+$/.test(id)) return null;
@@ -398,7 +390,7 @@ export function createPaypalSandboxInstalledTransport(
   }
 
   async function lookupByReference(
-    auth: Extract<ResolvedPaypalAuth, { kind: "legacy" | "custodian" }>,
+    auth: ConfirmedAuth,
     ref: string,
   ): Promise<Readonly<Record<string, unknown>>> {
     if (!ref) return { reference: "", status: "no-record" };
@@ -407,8 +399,9 @@ export function createPaypalSandboxInstalledTransport(
       const order = parseJsonObject(orderReply.body);
       if (!order) throw new Error("PayPal order lookup returned non-JSON payload");
       if (order.id !== ref) throw new Error("PayPal order reference mismatch");
-      const capture = await captureEvidence(auth, order, ref);
       const unit = orderUnit(order, ref);
+      if (!unit || unit.merchant !== auth.providerAccountId) throw new Error("PayPal seller mismatch");
+      const capture = await captureEvidence(auth, order, ref);
       return {
         reference: ref,
         status: capture ? "settled" : mapPaypalOrderStatus(order.status),
@@ -452,7 +445,7 @@ export function createPaypalSandboxInstalledTransport(
     profile: "hosted-collection-v1",
     simulated: false,
     write: async ({ account, inputs, idempotencyKey }): Promise<PayswapProfileWriteAnswer> => {
-      const auth = await resolveAuth(account.connectionId);
+      const auth = await resolveAuth(account.connectionId, inputs.currency ?? "");
       if (auth.kind === "refused") {
         return { kind: "refused", code: auth.code, message: auth.detail };
       }
@@ -504,7 +497,7 @@ export function createPaypalSandboxInstalledTransport(
     profile: "order-capture-v1",
     simulated: false,
     write: async ({ account, inputs, idempotencyKey, approvedAmount }): Promise<PayswapProfileWriteAnswer> => {
-      const auth = await resolveAuth(account.connectionId);
+      const auth = await resolveAuth(account.connectionId, approvedAmount?.currency ?? "");
       if (auth.kind === "refused") {
         return { kind: "refused", code: auth.code, message: auth.detail };
       }
@@ -516,7 +509,7 @@ export function createPaypalSandboxInstalledTransport(
       const before = check.status === 200 ? parseJsonObject(check.body) : null;
       const unit = before ? orderUnit(before, orderId) : null;
       const approved = approvedAmount ? payswapToMinorUnits(approvedAmount) : null;
-      if (!unit || before?.status !== "APPROVED" || !approved?.ok ||
+      if (!unit || unit.merchant !== auth.providerAccountId || before?.status !== "APPROVED" || !approved?.ok ||
           approved.value !== unit.amountMinor || approvedAmount?.currency !== unit.currency ||
           unit.payments?.captures !== undefined) {
         return { kind: "refused", code: "order_changed", message: "Confirm the current PayPal order and amount." };
@@ -548,7 +541,7 @@ export function createPaypalSandboxInstalledTransport(
     profile: "payment-refund-v1",
     simulated: false,
     write: async ({ account, inputs, idempotencyKey }): Promise<PayswapProfileWriteAnswer> => {
-      const auth = await resolveAuth(account.connectionId);
+      const auth = await resolveAuth(account.connectionId, inputs.currency ?? "");
       if (auth.kind === "refused") {
         return { kind: "refused", code: auth.code, message: auth.detail };
       }
@@ -607,7 +600,7 @@ export function createPaypalSandboxInstalledTransport(
   };
 
   async function refundEvidence(
-    auth: Extract<ResolvedPaypalAuth, { kind: "legacy" | "custodian" }>,
+    auth: ConfirmedAuth,
     target: Pick<PayswapResolvedTransaction, "providerObjectId" | "canonicalKind">,
   ) {
     // Follow a capture back to the order. Its gross amount alone is not a balance.

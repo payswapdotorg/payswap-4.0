@@ -3,6 +3,8 @@ import { Download, FileUp, Plus, Play } from "lucide-react";
 import {
   encodeProviderDraft,
   examplePayCollectionDefinition,
+  paypalSandboxDefinition,
+  paystackSandboxDefinition,
   inspectProviderDraft,
   previewProviderDraft,
   PAYSWAP_PROVIDER_DEFINITION_LIMITS as limits,
@@ -172,6 +174,22 @@ function DraftEditor({ t }: { t: BuilderText }) {
           onClick={() => change(examplePayCollectionDefinition(), t("copied"))}
         >
           {t("example")}
+        </Button>
+        <Button
+          type="button"
+          variant="outline"
+          data-testid="adapter-paypal"
+          onClick={() => change(paypalSandboxDefinition(), t("sandboxLoaded"))}
+        >
+          {t("paypalSandbox")}
+        </Button>
+        <Button
+          type="button"
+          variant="outline"
+          data-testid="adapter-paystack"
+          onClick={() => change(paystackSandboxDefinition(), t("sandboxLoaded"))}
+        >
+          {t("paystackTest")}
         </Button>
         <Button
           type="button"

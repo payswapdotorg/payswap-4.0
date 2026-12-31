@@ -26,6 +26,12 @@ import type { PayswapProviderDefinition } from "./provider-definition.js";
 
 export const PAYSWAP_PROVIDER_PROFILE_CATALOGUE_VERSION = 1 as const;
 
+// This reviewed checkout alone needs an approved, payment-specific email.
+export const PAYSWAP_PAYER_EMAIL_PROVIDER = "paystack-sandbox.paystack";
+export function isPayswapPayerEmail(value: string): boolean {
+  return value.length <= 254 && /^[\x21-\x7e]+$/.test(value) && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value);
+}
+
 export const PAYSWAP_PROFILE_FIELD_KINDS = [
   "string",
   "integer",

@@ -32,8 +32,11 @@ nothing selected: a reinstall after removal requires a new choice.
 ## P8.3 · Offline provider authoring in Payment connections
 
 The local builder owns one volatile draft. Form and JSON are two views of it.
-The user can start from a profile, copy Example Pay, import an unsigned definition,
-test both operations on the host catalogue's examples and export the validated JSON.
+The user can start from a profile, copy Example Pay, PayPal Sandbox or Paystack Test,
+import an unsigned definition, test the requested operations on local examples and
+export the validated JSON. Sample selection discards the previous draft preview.
+The two sandbox samples use the same definitions as the verified package workflow.
+Opening a sample never installs a provider, grants access or contacts a service.
 Switching views cannot silently discard edits. Closing the editor discards the draft.
 An edit or import invalidates the previous preview. Reject oversized files before
 reading and validate original bytes before decoding. A failed import cannot replace

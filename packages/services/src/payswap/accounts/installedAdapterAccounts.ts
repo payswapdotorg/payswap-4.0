@@ -314,6 +314,13 @@ export function createPayswapInstalledAdapterAccounts(
       }
       const latest = dependencies.installedReleases.resolve(adapter.providerId);
       if (latest.kind !== "active" || latest.sequence !== current.sequence) return stale();
+      if (input.sourceConnectionId) {
+        const bound = payswapConnectionRecordSchema.safeParse({
+          ...record, verifiedSourceAccountId: verification.providerAccountId,
+        });
+        if (!bound.success) return refusedResult("read_back_unavailable", "Unable to confirm this merchant.");
+        record = bound.data;
+      }
       grant(adapter, connectionId, selection.operations, current.consentBarrier);
       await connectionStore.upsert(record);
       return { kind: "connected", connection: projectPayswapConnectionStatus(record) };

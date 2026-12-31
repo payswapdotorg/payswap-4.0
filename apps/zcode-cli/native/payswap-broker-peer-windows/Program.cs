@@ -1269,6 +1269,11 @@ namespace PayswapBrokerPeerHelper
                 @"\A/refund\?transaction=[1-9][0-9]{0,19}&perPage=100&page=([1-9]|10)\z");
         }
 
+        private static bool PaystackTestLedgerAllowed(string path)
+        {
+            return path == "/balance/ledger";
+        }
+
         private static bool PaystackGetPathAllowed(string path)
         {
             string exact;
@@ -3066,8 +3071,9 @@ namespace PayswapBrokerPeerHelper
             {
                 // Only the test payment's scoped, bounded refund history. Never allow an unfiltered list.
                 bool history = PaystackRefundHistoryAllowed(path);
-                pathAllowed = history || PaystackGetPathAllowed(pathOnly);
-                paystackObjectRead = history || pathOnly.StartsWith("/transaction/verify/", StringComparison.Ordinal) ||
+                bool ledger = PaystackTestLedgerAllowed(path);
+                pathAllowed = ledger || history || PaystackGetPathAllowed(pathOnly);
+                paystackObjectRead = ledger || history || pathOnly.StartsWith("/transaction/verify/", StringComparison.Ordinal) ||
                     pathOnly.StartsWith("/refund/", StringComparison.Ordinal);
             }
             else

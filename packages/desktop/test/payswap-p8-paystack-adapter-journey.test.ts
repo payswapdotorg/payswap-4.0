@@ -75,7 +75,7 @@ const PAYSTACK_SIGNED_PACKAGE = signer.bundle({
   policyOverrides: {
     providerId: PROVIDER,
     publisher: "paystack-sandbox",
-    version: "1.0.0",
+    version: "1.0.1",
     revision: 1,
     issuedAt: "2026-12-30T00:00:00.000Z",
     expiresAt: RELEASE_FIXTURE_EXPIRES_AT,
@@ -331,6 +331,7 @@ describe("Paystack journey through the adapter creator (P8.4)", () => {
         currency: "GHS",
         senderConnectionId: CONNECTION_ID,
         operation: "collections.create",
+        payerEmail: "guest@example.test",
         purpose: { code: "business_payment" },
       },
       SESSION,

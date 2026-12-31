@@ -32,6 +32,7 @@ import type { PayswapOperationId } from "./operation-ids.js";
 import type { PayswapExtensionProviderId, PayswapExtensionReleaseRef } from "./provider-identity.js";
 import {
   checkPayswapDefinitionProfiles,
+  PAYSWAP_PAYER_EMAIL_PROVIDER,
   resolvePayswapProviderProfile,
   type PayswapProviderProfileId,
 } from "./provider-profiles.js";
@@ -187,9 +188,13 @@ export function describePayswapInstalledWrite(
     return { kind: "unserved", operation, reason: "not_a_write" };
   }
   const profile = resolvePayswapProviderProfile(operation.profile);
+  const needsContact = adapter.providerId === PAYSWAP_PAYER_EMAIL_PROVIDER &&
+    operation.profile === "hosted-collection-v1";
   const plannable =
     profile !== null &&
-    operation.inputs.every((name) => profile.inputs.some((field) => field.name === name && field.material === true));
+    operation.inputs.includes("payerContactRef") === needsContact &&
+    operation.inputs.every((name) => name === "payerContactRef" ||
+      profile.inputs.some((field) => field.name === name && field.material === true));
   if (!plannable) return { kind: "unserved", operation, reason: "write_input_not_plannable" };
   const read = adapter.operations.find(
     (candidate) =>

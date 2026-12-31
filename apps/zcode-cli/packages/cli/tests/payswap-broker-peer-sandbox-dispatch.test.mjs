@@ -122,6 +122,11 @@ test("compiled Paystack refund history requires one transaction and a bounded pa
     $history = $type.GetMethod('PaystackRefundHistoryAllowed', [Reflection.BindingFlags]'NonPublic,Static')
     $read = $type.GetMethod('PaystackGetPathAllowed', [Reflection.BindingFlags]'NonPublic,Static')
     if ($read.Invoke($null, @('/refund'))) { throw "unscoped list" }
+    $ledger = $type.GetMethod('PaystackTestLedgerAllowed', [Reflection.BindingFlags]'NonPublic,Static')
+    if (!$ledger -or !$ledger.Invoke($null, @('/balance/ledger'))) { throw "missing ledger read" }
+    foreach ($bad in @('/balance/ledger/', '/balance/ledger?integration=1', '/balance/ledger#x','/balance/ledger/1')) {
+      if ($ledger.Invoke($null, @($bad))) { throw "unexpected ledger path" }
+    }
     $prefix = '/refund?transaction=123&perPage=100&page='
     foreach ($page in @(1,10)) {
       if (!$history.Invoke($null, @(($prefix + $page)))) { throw "missing scoped list page" }

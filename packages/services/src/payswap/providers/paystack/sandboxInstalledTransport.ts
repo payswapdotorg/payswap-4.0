@@ -16,9 +16,10 @@
  */
 
 import { sandboxRefundEvidence, withinSandboxBalance, type RefundEntry } from "../../sandboxRefundEvidence.js";
-import { sandboxCredentialSource } from "../../sandboxAccount.js";
+import { confirmSandboxMerchant, sandboxCredentialSource } from "../../sandboxAccount.js";
 import type { ApiClient, ApiRequestInit } from "@zcode/shared";
 import {
+  isPayswapPayerEmail,
   payswapPspSecretCredentialKey,
   type PayswapResolvedTransaction,
 } from "@zcode/shared/payswap";
@@ -41,7 +42,6 @@ import {
 import { derivePaystackReference } from "./writeOperations.js";
 
 const DEFAULT_TIMEOUT_MS = 20_000;
-const PAYER_EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 export interface PaystackSandboxInstalledTransportDeps {
   readonly connectionStore: Pick<PayswapConnectionRecordStore, "readAll">;
@@ -134,7 +134,7 @@ export function createPaystackSandboxInstalledTransport(
   const client = deps.apiClient ?? createDefaultApiClient(timeoutMs);
   const apiHost = new URL(apiBase).host;
 
-  async function resolveAuth(connectionId: string, verifying = false): Promise<ResolvedPaystackAuth> {
+  async function loadAuth(connectionId: string, verifying = false): Promise<ResolvedPaystackAuth> {
     const records = await deps.connectionStore.readAll();
     const match = sandboxCredentialSource(records, connectionId, "paystack", verifying);
     if (!match) {
@@ -211,55 +211,47 @@ export function createPaystackSandboxInstalledTransport(
     return { status: response.status, body: await response.text() };
   }
 
+  type ConfirmedAuth = Extract<ResolvedPaystackAuth, { kind: "legacy" | "custodian" }> & { providerAccountId: string };
+
+  function verifyMerchant(auth: Extract<ResolvedPaystackAuth, { kind: "legacy" | "custodian" }>, connectionId: string, verifying: boolean) {
+    return confirmSandboxMerchant(deps.connectionStore, "paystack", connectionId, auth.connectionId, verifying,
+      path => sendGet(auth, path));
+  }
+
   const accounts: PayswapInstalledServiceAccounts = {
     service,
     simulated: false,
     verify: async ({ mode, connectionId }) => {
       if (mode !== "test") return { kind: "auth-failed" };
-      const auth = await resolveAuth(connectionId, true);
+      const auth = await loadAuth(connectionId, true);
       if (auth.kind === "refused") {
-        return auth.code === "live_key_refused"
-          ? { kind: "auth-failed" }
-          : { kind: "unavailable", detail: auth.detail };
+        return auth.code === "live_key_refused" ? { kind: "auth-failed" } : { kind: "unavailable", detail: auth.detail };
       }
-      try {
-        const reply = await sendGet(auth, "/balance");
-        if (reply.status === 401) return { kind: "auth-failed" };
-        if (reply.status !== 200) {
-          return { kind: "unavailable", detail: `Paystack /balance returned HTTP ${reply.status}` };
-        }
-        const json = parseJsonObject(reply.body);
-        if (!json || json.status !== true || !Array.isArray(json.data)) {
-          return { kind: "unavailable", detail: "Paystack /balance returned an unexpected payload" };
-        }
-        const currencies = Array.from(
-          new Set(
-            json.data
-              .map((row) =>
-                row && typeof row === "object" && typeof (row as Record<string, unknown>).currency === "string"
-                  ? ((row as Record<string, unknown>).currency as string).toUpperCase()
-                  : null,
-              )
-              .filter((c): c is string => c !== null && /^[A-Z]{3}$/.test(c)),
-          ),
-        );
-        return {
-          kind: "verified",
-          providerAccountId: `paystack-test:${auth.connectionId}`,
-          ...(currencies.length > 0 ? { currencies } : {}),
-          country: "GH",
-        };
-      } catch (error) {
-        return {
-          kind: "unavailable",
-          detail: error instanceof Error ? error.message : "Paystack verification failed",
-        };
-      }
+      return verifyMerchant(auth, connectionId, true);
     },
   };
 
+  async function resolveAuth(connectionId: string, writeCurrency?: string) {
+    return confirmAuth(connectionId, await loadAuth(connectionId), writeCurrency);
+  }
+
+  async function confirmAuth(
+    connectionId: string, auth: ResolvedPaystackAuth, writeCurrency?: string,
+  ): Promise<ConfirmedAuth | Extract<ResolvedPaystackAuth, { kind: "refused" }>> {
+    if (auth.kind === "refused") return auth;
+    const proof = await verifyMerchant(auth, connectionId, false);
+    if (proof.kind !== "verified") {
+      return { kind: "refused", code: "merchant_unverified",
+        detail: proof.kind === "unavailable" ? proof.detail : "Reconnect the selected test account." };
+    }
+    if (writeCurrency !== undefined && !proof.currencies.includes(writeCurrency)) {
+      return { kind: "refused", code: "currency_unverified", detail: "This account did not confirm the requested currency." };
+    }
+    return { ...auth, providerAccountId: proof.providerAccountId };
+  }
+
   async function lookupByReference(
-    auth: Extract<ResolvedPaystackAuth, { kind: "legacy" | "custodian" }>,
+    auth: ConfirmedAuth,
     ref: string,
   ): Promise<Readonly<Record<string, unknown>>> {
     if (!ref) return { reference: "", status: "no-record" };
@@ -306,7 +298,8 @@ export function createPaystackSandboxInstalledTransport(
     const amountMinor = readMinorString(data, "amount");
     const currency = readOptionalString(data, "currency")?.toUpperCase();
     const transactionId = readMinorString(data, "id");
-    if (data.reference !== ref || data.domain !== "test" || !transactionId || !amountMinor || !currency) {
+    if ((data.integration !== undefined && String(data.integration) !== auth.providerAccountId) ||
+        data.reference !== ref || data.domain !== "test" || !transactionId || !amountMinor || !currency) {
       throw new Error("Paystack transaction does not match the test payment");
     }
     const settledAt = data.status === "success" ? readOptionalString(data, "paid_at") : undefined;
@@ -334,22 +327,27 @@ export function createPaystackSandboxInstalledTransport(
     service,
     profile: "hosted-collection-v1",
     simulated: false,
-    write: async ({ account, inputs, payerContactRef, idempotencyKey }): Promise<PayswapProfileWriteAnswer> => {
-      const auth = await resolveAuth(account.connectionId);
-      if (auth.kind === "refused") {
-        return { kind: "refused", code: auth.code, message: auth.detail };
-      }
+    write: async ({ account, inputs, idempotencyKey }): Promise<PayswapProfileWriteAnswer> => {
       const amountNum = Number(inputs.amountMinor ?? "");
       if (!Number.isSafeInteger(amountNum) || amountNum <= 0) {
         return { kind: "refused", code: "invalid_amount", message: "Invalid Paystack minor amount" };
       }
-      const payerEmail = (payerContactRef ?? inputs.payerContactRef ?? "").trim();
-      if (!payerEmail || payerEmail.length > 254 || !PAYER_EMAIL_PATTERN.test(payerEmail)) {
+      // Reject live keys first. Never ask the provider for evidence until local inputs are valid.
+      const selected = await loadAuth(account.connectionId);
+      if (selected.kind === "refused") {
+        return { kind: "refused", code: selected.code, message: selected.detail };
+      }
+      const payerEmail = (inputs.payerContactRef ?? "").trim();
+      if (!isPayswapPayerEmail(payerEmail)) {
         return {
           kind: "refused",
           code: "payer_email_missing",
           message: "Paystack requires a payer email address for each payment.",
         };
+      }
+      const auth = await confirmAuth(account.connectionId, selected, inputs.currency ?? "");
+      if (auth.kind === "refused") {
+        return { kind: "refused", code: auth.code, message: auth.detail };
       }
       const reference = derivePaystackReference(idempotencyKey);
       const body = JSON.stringify({
@@ -406,7 +404,7 @@ export function createPaystackSandboxInstalledTransport(
     profile: "payment-refund-v1",
     simulated: false,
     write: async ({ account, inputs }): Promise<PayswapProfileWriteAnswer> => {
-      const auth = await resolveAuth(account.connectionId);
+      const auth = await resolveAuth(account.connectionId, inputs.currency ?? "");
       if (auth.kind === "refused") {
         return { kind: "refused", code: auth.code, message: auth.detail };
       }

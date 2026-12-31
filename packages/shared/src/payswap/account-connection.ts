@@ -96,6 +96,8 @@ export const payswapConnectionRecordSchema = z
     /** 该连接实际落盘的秘密种类清单（撤销时逐项删除；种类名不是秘密）。 */
     secretKinds: z.array(z.enum(PAYSWAP_PSP_SECRET_KINDS)),
     sourceConnectionId: z.string().min(1).max(160).optional(),
+    // Host-only. Never supplied through the connect request or the public status projection.
+    verifiedSourceAccountId: z.string().regex(/^[a-zA-Z0-9_-]{1,160}$/).optional(),
     createdAt: z.string().min(1),
     updatedAt: z.string().min(1),
   })

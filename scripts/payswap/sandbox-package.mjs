@@ -1,0 +1,122 @@
+// Run after building shared and services. This offline tool accepts public material
+// and detached signatures only. It cannot trust a key on behalf of the desktop.
+import { createHash } from "node:crypto";
+import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+import {
+  PAYSWAP_OPERATION_CONTRACT_VERSION,
+  PAYSWAP_PROVIDER_PROFILE_CATALOGUE_VERSION,
+  compilePayswapInstalledRelease,
+  describePayswapInstalledWrites,
+  parsePayswapReleasePolicy,
+  parsePayswapReleaseTrustAnchor,
+  verifyPayswapReleaseBundle,
+} from "../../packages/shared/dist/payswap/index.js";
+import {
+  encodeProviderDraft, inspectProviderDraft, paypalSandboxDefinition, paystackSandboxDefinition,
+} from "../../packages/shared/dist/payswap/provider-draft.js";
+import {
+  PAYSWAP_PAYPAL_SANDBOX_BINDING_BYTES, PAYSWAP_PAYSTACK_SANDBOX_BINDING_BYTES,
+  PAYSWAP_SANDBOX_ADAPTER_CATALOGUE_BINDINGS,
+} from "../../packages/services/dist/payswap/sandboxAdapterCatalogue.js";
+
+const providers = [
+  { draft: paypalSandboxDefinition(), binding: PAYSWAP_PAYPAL_SANDBOX_BINDING_BYTES,
+    scopes: ["payments.read", "checkouts.create", "orders.capture", "refunds.create"], region: "US", maximum: 4000 },
+  { draft: paystackSandboxDefinition(), binding: PAYSWAP_PAYSTACK_SANDBOX_BINDING_BYTES,
+    scopes: ["payments.read", "checkouts.create", "refunds.create"], region: "GH", maximum: 50000 },
+];
+
+function check(condition, message) {
+  if (!condition) throw new Error(message);
+}
+function read(file) {
+  const info = statSync(file);
+  check(info.isFile() && info.size > 0 && info.size <= 65536, "Invalid or oversized input.");
+  return readFileSync(file);
+}
+function equalBytes(a, b) {
+  return Buffer.from(a).equals(Buffer.from(b));
+}
+const sha = bytes => createHash("sha256").update(bytes).digest("hex");
+const b64 = bytes => Buffer.from(bytes).toString("base64");
+const fresh = (file, data) => writeFileSync(file, data, { flag: "wx" });
+
+function releaseFiles(definition, terms) {
+  const match = providers.find(p => equalBytes(definition, encodeProviderDraft(p.draft)));
+  check(match && inspectProviderDraft(definition).kind === "ready",
+    "Expected an exact PayPal Sandbox or Paystack Test export. Review any edited definition separately.");
+  const { draft, binding, scopes, region, maximum } = match;
+  const { revision, issuedAt, expiresAt, publisherKey, maxAmountMinor } = terms;
+  check(typeof maxAmountMinor === "string" && /^[1-9][0-9]*$/.test(maxAmountMinor)
+    && Number(maxAmountMinor) <= maximum, "Amount limit exceeds this sandbox journey.");
+  const policy = Buffer.from(JSON.stringify({
+    schemaVersion: 1, decision: "approve", providerId: draft.providerId, publisher: draft.publisher,
+    version: draft.version, definitionDigest: sha(definition), bindingDigest: sha(binding),
+    contractVersion: PAYSWAP_OPERATION_CONTRACT_VERSION, catalogueVersion: PAYSWAP_PROVIDER_PROFILE_CATALOGUE_VERSION,
+    platforms: ["win32"], mode: "sandbox", regions: [region], scopes,
+    operations: draft.requestedOperations.map(({ operation, profile }) => ({ operation, profile })),
+    limits: { maxAmountMinor }, publisherKey, revision, issuedAt, expiresAt,
+  }, null, 2) + "\n");
+  check(parsePayswapReleasePolicy(policy).kind === "valid", "Invalid approval terms or publisher key.");
+  return { policy, binding };
+}
+
+export function prepare(exportPath, termsPath, directory) {
+  const definition = read(exportPath);
+  const terms = JSON.parse(read(termsPath));
+  check(Object.keys(terms).sort().join(",") === "expiresAt,issuedAt,maxAmountMinor,publisherKey,revision",
+    "Supply only the five public review terms.");
+  const { policy, binding } = releaseFiles(definition, terms);
+  mkdirSync(directory);
+  fresh(join(directory, "definition.json"), definition);
+  fresh(join(directory, "binding.json"), binding);
+  fresh(join(directory, "policy.json"), policy);
+  return { definitionDigest: sha(definition), policyDigest: sha(policy) };
+}
+
+export function assemble(directory, trustedAnchorPath, output) {
+  const anchor = parsePayswapReleaseTrustAnchor(JSON.parse(read(trustedAnchorPath)));
+  check(anchor, "Supply an independent, trusted public release anchor.");
+  const definition = read(join(directory, "definition.json"));
+  const binding = read(join(directory, "binding.json"));
+  const policy = read(join(directory, "policy.json"));
+  const parsed = parsePayswapReleasePolicy(policy);
+  check(parsed.kind === "valid", "Invalid release policy.");
+  check(parsed.policy.publisherKey !== anchor.publicKeyBase64, "Independent approval is required.");
+  const expected = releaseFiles(definition, { ...parsed.policy, maxAmountMinor: parsed.policy.limits?.maxAmountMinor });
+  check(equalBytes(binding, expected.binding) && equalBytes(policy, expected.policy),
+    "The review bytes changed. Prepare and review the exact export again.");
+  const publisherSignature = read(join(directory, "publisher.sig"));
+  const signature = read(join(directory, "release.sig"));
+  check(publisherSignature.length === 64 && signature.length === 64, "Expected two detached Ed25519 signatures.");
+  const bytes = Buffer.from(JSON.stringify({
+    schemaVersion: 1, definition: b64(definition), binding: b64(binding), policy: b64(policy),
+    publisherSignature: b64(publisherSignature), release: { keyId: anchor.keyId, signature: b64(signature) },
+  }));
+  const result = verifyPayswapReleaseBundle(bytes, { trustAnchors: [anchor], platform: "win32", now: Date.now() });
+  check(result.kind === "resolved", "Review the signatures, trusted key and validity dates.");
+  const compiled = compilePayswapInstalledRelease(result.release, PAYSWAP_SANDBOX_ADAPTER_CATALOGUE_BINDINGS);
+  check(compiled.kind === "compiled" && !compiled.adapter.simulated &&
+    describePayswapInstalledWrites(compiled.adapter).every(item => item.kind === "served"),
+    "The desktop cannot serve all requested operations.");
+  fresh(output, bytes);
+  return { provider: compiled.adapter.providerId, revision: parsed.policy.revision, packageDigest: sha(bytes) };
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+  const [, , operation, ...args] = process.argv;
+  const action = operation === "prepare" ? prepare : operation === "assemble" ? assemble : null;
+  if (!action || args.length !== 3) {
+    console.error("prepare <export.json> <terms.json> <new-directory> or assemble <directory> <trusted-anchor.json> <new-package.json>");
+    process.exitCode = 1;
+  } else {
+    try {
+      console.log(JSON.stringify(action(...args)));
+    } catch (error) {
+      console.error(error instanceof SyntaxError ? "Invalid JSON." : error.message);
+      process.exitCode = 1;
+    }
+  }
+}
