@@ -87,8 +87,6 @@ export interface PayswapProfileWriteRequest {
   readonly account: PayswapInstalledAdapterAccount;
   /** Host-only check, never supplied as a profile field. */
   readonly approvedAmount?: PayswapProviderSubmission["amount"];
-  /** Per-payment payer contact bound to the approved plan (for example Paystack payer email). */
-  readonly payerContactRef?: string;
   /** A retry sends the same key, and the provider creates one collection. */
   readonly idempotencyKey: string;
 }
@@ -503,6 +501,9 @@ export function createPayswapInstalledWriteAdapter(
       rawInputs.amountMinor = minor.value;
       rawInputs.currency = command.amount.currency;
     }
+    if (operation.inputs.includes("payerContactRef") && command.payerContactRef !== undefined) {
+      rawInputs.payerContactRef = command.payerContactRef;
+    }
     const inputs = projectPayswapProfileFields({
       profile,
       side: "inputs",
@@ -529,7 +530,6 @@ export function createPayswapInstalledWriteAdapter(
         approvedAmount: command.operation === "collections.confirm"
           ? (dependencies.captureApproval?.key === command.idempotencyKey ? dependencies.captureApproval.amount : null)
           : command.amount,
-        ...(command.payerContactRef !== undefined ? { payerContactRef: command.payerContactRef } : {}),
         idempotencyKey: command.idempotencyKey,
       });
     } catch (error) {

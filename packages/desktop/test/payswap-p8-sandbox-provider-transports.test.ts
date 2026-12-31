@@ -92,7 +92,7 @@ const PAYSTACK_SIGNED_PACKAGE = signer.bundle({
   policyOverrides: {
     providerId: PAYSWAP_PAYSTACK_SANDBOX_PROVIDER_ID,
     publisher: "paystack-sandbox",
-    version: "1.0.0",
+    version: "1.0.1",
     revision: 1,
     issuedAt: "2026-12-30T00:00:00.000Z",
     expiresAt: RELEASE_FIXTURE_EXPIRES_AT,
@@ -194,6 +194,7 @@ function createStubbedSandboxHttp() {
   const paystackEmails: string[] = [];
   const paystackRefunds = new Map<string, { amount: number; currency: string }>();
   let paystackRefundSeq = 100;
+  const merchants = { paypal: "SELLER", paystack: 12345 };
 
   const paypalOrders = new Map<
     string,
@@ -212,6 +213,9 @@ function createStubbedSandboxHttp() {
 
       // --- Paystack Test API (https://api.paystack.co) ---
       if (parsed.host === "api.paystack.co") {
+        if (method === "GET" && parsed.pathname === "/balance/ledger") {
+          return Response.json({ status: true, data: [{ integration: merchants.paystack, domain: "test" }] });
+        }
         if (method === "GET" && parsed.pathname === "/balance") {
           counts.paystackBalance += 1;
           return new Response(JSON.stringify({ status: true, data: [{ currency: "GHS", balance: 0 }] }), {
@@ -292,6 +296,9 @@ function createStubbedSandboxHttp() {
             JSON.stringify({ access_token: "fixture_access_token_sandbox", app_id: "APP-SANDBOX-1" }),
             { status: 200 },
           );
+        }
+        if (method === "GET" && parsed.pathname === "/v1/reporting/balances") {
+          return Response.json({ account_id: merchants.paypal, balances: [{ currency: "USD" }] });
         }
         if (method === "POST" && parsed.pathname === "/v2/checkout/orders") {
           counts.paypalOrderCreate += 1;
@@ -434,6 +441,7 @@ function createStubbedSandboxHttp() {
     apiClient,
     counts,
     paystackEmails,
+    merchants,
     markPaystackPaid(ref: string) {
       const tx = paystackTxs.get(ref);
       if (!tx) throw new Error(`Paystack tx ${ref} not found`);
@@ -610,6 +618,11 @@ describe("PaySwap P8 — real sandbox provider transports wired in desktop", () 
     if (adapterConn.kind !== "connected") throw new Error("expected connected");
     const connId = adapterConn.connection.connectionId;
     expect(stub.counts.paystackBalance).toBeGreaterThanOrEqual(1);
+    expect(adapterConn.connection).not.toHaveProperty("verifiedSourceAccountId");
+    stub.merchants.paystack = 67890;
+    expect((await rt.accountService.refreshEvidence({ connectionId: connId })).kind).toBe("refused");
+    expect(stub.counts.paystackInitialize).toBe(0);
+    stub.merchants.paystack = 12345;
 
     // 3. Request GHS 500 collection -> decline -> 0 POSTs.
     const c1 = await client.compileIntent(
@@ -629,6 +642,10 @@ describe("PaySwap P8 — real sandbox provider transports wired in desktop", () 
     expect(c1.kind).toBe("compiled");
     if (c1.kind !== "compiled") throw new Error("expected compiled");
 
+    stub.merchants.paystack = 67890;
+    expect((await client.requestAuthorization(c1.intentId, SESSION, OWNER_SCOPE)).kind).toBe("refused");
+    expect(stub.counts.paystackInitialize).toBe(0);
+    stub.merchants.paystack = 12345;
     const authDeny = await client.requestAuthorization(c1.intentId, SESSION, OWNER_SCOPE);
     expect(authDeny.kind).toBe("proposal_issued");
     if (authDeny.kind !== "proposal_issued") throw new Error("expected proposal_issued");
@@ -757,6 +774,10 @@ describe("PaySwap P8 — real sandbox provider transports wired in desktop", () 
     if (adapterConn.kind !== "connected") throw new Error("expected connected");
     const connId = adapterConn.connection.connectionId;
     expect(stub.counts.paypalToken).toBeGreaterThanOrEqual(1);
+    stub.merchants.paypal = "DIFFERENT";
+    expect((await rt.accountService.refreshEvidence({ connectionId: connId })).kind).toBe("refused");
+    expect(stub.counts.paypalOrderCreate).toBe(0);
+    stub.merchants.paypal = "SELLER";
 
     // 3. Request USD 40 collection -> decline -> 0 POSTs.
     const c1 = await client.compileIntent(
@@ -775,6 +796,10 @@ describe("PaySwap P8 — real sandbox provider transports wired in desktop", () 
     expect(c1.kind).toBe("compiled");
     if (c1.kind !== "compiled") throw new Error("expected compiled");
 
+    stub.merchants.paypal = "DIFFERENT";
+    expect((await client.requestAuthorization(c1.intentId, SESSION, OWNER_SCOPE)).kind).toBe("refused");
+    expect(stub.counts.paypalOrderCreate).toBe(0);
+    stub.merchants.paypal = "SELLER";
     const authDeny = await client.requestAuthorization(c1.intentId, SESSION, OWNER_SCOPE);
     expect(authDeny.kind).toBe("proposal_issued");
     if (authDeny.kind !== "proposal_issued") throw new Error("expected proposal_issued");
@@ -960,9 +985,13 @@ describe("PaySwap P8 — real sandbox provider transports wired in desktop", () 
       }),
     }));
     const bridge: Pick<PayswapCustodianBridge, "get" | "post" | "tokenGet" | "paystackPost" | "paypalSandboxPost"> = {
-      get: vi.fn(async () => ({ status: 200, body: "{}" })),
+      get: vi.fn(async (path: string) => ({ status: 200, body: JSON.stringify({
+        status: true, data: path === "/balance" ? [{ currency: "GHS" }] : [{ integration: 12345, domain: "test" }],
+      }) })),
       post: vi.fn(async () => ({ status: 200, body: "{}" })),
-      tokenGet: vi.fn(async () => ({ status: 200, body: "{}" })),
+      tokenGet: vi.fn(async () => ({ status: 200, body: JSON.stringify({
+        account_id: "SELLER", balances: [{ currency: "USD" }],
+      }) })),
       paystackPost,
       paypalSandboxPost,
     };
@@ -971,7 +1000,7 @@ describe("PaySwap P8 — real sandbox provider transports wired in desktop", () 
       connectionStore: {
         readAll: async () => [
           {
-            connectionId: "c1", sourceConnectionId: "conn-ps-cust",
+            connectionId: "c1", sourceConnectionId: "conn-ps-cust", verifiedSourceAccountId: "12345",
             providerId: PAYSWAP_PAYSTACK_SANDBOX_PROVIDER_ID, mode: "test", status: "connected",
             displayName: "Merchant", secretKinds: [], createdAt: NOW_ISO, updatedAt: NOW_ISO,
           },
@@ -994,8 +1023,7 @@ describe("PaySwap P8 — real sandbox provider transports wired in desktop", () 
     const psOut = await ps.writeTransports[0]!.write({
       adapter: {} as never,
       operation: {} as never,
-      inputs: { amountMinor: "50000", currency: "GHS" },
-      payerContactRef: "custodian-payer@example.com",
+      inputs: { amountMinor: "50000", currency: "GHS", payerContactRef: "custodian-payer@example.com" },
       account: { connectionId: "c1", providerId: PAYSWAP_PAYSTACK_SANDBOX_PROVIDER_ID, mode: "test" },
       idempotencyKey: "idem-cust-ps-123456",
     });
@@ -1006,7 +1034,7 @@ describe("PaySwap P8 — real sandbox provider transports wired in desktop", () 
       connectionStore: {
         readAll: async () => [
           {
-            connectionId: "c2", sourceConnectionId: "conn-pp-cust",
+            connectionId: "c2", sourceConnectionId: "conn-pp-cust", verifiedSourceAccountId: "SELLER",
             providerId: PAYSWAP_PAYPAL_SANDBOX_PROVIDER_ID, mode: "test", status: "connected",
             displayName: "Merchant", secretKinds: [], createdAt: NOW_ISO, updatedAt: NOW_ISO,
           },
@@ -1136,8 +1164,15 @@ describe("Sandbox evidence at the installed transport boundary", () => {
       createdAt: NOW_ISO, updatedAt: NOW_ISO,
     });
     const records = [row("first"), row("second"), {
-      ...row("alias"), providerId, sourceConnectionId: "second", secretKinds: [],
+      ...row("alias"), providerId, sourceConnectionId: "second", verifiedSourceAccountId: pp ? "SELLER" : "12345", secretKinds: [],
     }];
+    const merchant = {
+      beforeReply: () => {},
+      paypal: { account_id: "SELLER", balances: [{ currency: "USD" }] },
+      paystack: { status: true, data: [{ integration: 12345, domain: "test" }] },
+      balance: { status: true, data: [{ currency: "GHS" }] },
+      payee: "SELLER",
+    };
     const capture = { id: "CAP", status: captureStatus, amount, create_time: NOW_ISO,
       supplementary_data: { related_ids: { order_id: "ORDER" } } };
     const refunds = [{ id: "REF", status: "COMPLETED", amount: { ...amount, value: "8.00" } }];
@@ -1148,8 +1183,12 @@ describe("Sandbox evidence at the installed transport boundary", () => {
         calls.push(String(url));
         const path = new URL(url).pathname;
         if (path === "/v1/oauth2/token") return Response.json({ access_token: "mock" });
+        if (path === "/v1/reporting/balances" || path === "/balance/ledger") merchant.beforeReply();
+        if (path === "/v1/reporting/balances") return Response.json(merchant.paypal);
+        if (path === "/balance/ledger") return Response.json(merchant.paystack);
+        if (path === "/balance") return Response.json(merchant.balance);
         if (path === "/v2/checkout/orders/ORDER") return Response.json({
-          id: "ORDER", status: "COMPLETED", purchase_units: [{ amount, payee: { merchant_id: "SELLER" },
+          id: "ORDER", status: "COMPLETED", purchase_units: [{ amount, payee: { merchant_id: merchant.payee },
             payments: { captures: [capture], refunds } }],
         });
         if (path === "/v2/payments/captures/CAP") return Response.json(capture);
@@ -1170,14 +1209,49 @@ describe("Sandbox evidence at the installed transport boundary", () => {
     const read = () => make().readTransport.read({ account, inputs: { paymentReference }, adapter: {} as never, operation: {} as never });
     const evidence = () => make().resolveTransaction({ connectionId: "alias", providerObjectId: paymentReference, canonicalKind: "collection" });
     const write = (profile: string, amountMinor: string, payerContactRef?: string) => make().writeTransports.find(row => row.profile === profile)!.write({
-      account, inputs: { amountMinor, currency: pp ? "USD" : "GHS", paymentReference },
-      ...(!pp && profile === "hosted-collection-v1" ? { payerContactRef: payerContactRef ?? "payer@example.com" } : {}),
+      account, inputs: {
+        amountMinor, currency: pp ? "USD" : "GHS", paymentReference,
+        ...(!pp && profile === "hosted-collection-v1" ? { payerContactRef: payerContactRef ?? "payer@example.com" } : {}),
+      },
       adapter: {} as never, operation: {} as never, idempotencyKey: "mock-test-idempotency-key",
     });
-    return { calls, records, load, data, psRefunds, refunds, read, evidence, write };
+    const verify = () => make().accounts.verify({ connectionId: "alias", mode: "test" });
+    return { calls, records, load, data, psRefunds, refunds, read, evidence, write, merchant, verify };
   }
 
   for (const provider of ["paypal", "paystack"] as const) {
+    it(provider + " derives merchant and currencies from provider evidence without inferring country", async () => {
+      const x = fixture(provider);
+      x.merchant.paypal.balances = [{ currency: "EUR" }, { currency: "EUR" }];
+      x.merchant.balance.data = [{ currency: "NGN" }];
+      expect(await x.verify()).toEqual({
+        kind: "verified", providerAccountId: provider === "paypal" ? "SELLER" : "12345",
+        currencies: [provider === "paypal" ? "EUR" : "NGN"],
+      });
+      expect(await x.write("hosted-collection-v1", "4000")).toMatchObject({ kind: "refused" });
+    });
+    it(provider + " blocks a changed merchant on the same connection before any payment access", async () => {
+      const x = fixture(provider);
+      x.merchant.paypal.account_id = "OTHER";
+      x.merchant.paystack.data[0]!.integration = 98765;
+      expect(await x.verify()).toMatchObject({ kind: "unavailable" });
+      await expect(x.read()).rejects.toThrow();
+      expect(await x.evidence()).toBeNull();
+      expect(await x.write("hosted-collection-v1", "4000")).toMatchObject({ kind: "refused" });
+      expect(x.calls.every(url => /\/(token|balances?|ledger)$/.test(url))).toBe(true);
+    });
+    it(provider + " stops when the merchant disconnects during verification", async () => {
+      const x = fixture(provider);
+      x.merchant.beforeReply = () => { x.records.splice(1, 1); };
+      expect(await x.write("hosted-collection-v1", "4000")).toMatchObject({ kind: "refused" });
+      expect(x.calls.every(url => /\/(token|balances?|ledger)$/.test(url))).toBe(true);
+    });
+    it(provider + " refuses old aliases lacking a verified merchant until reconnected", async () => {
+      const x = fixture(provider);
+      Reflect.deleteProperty(x.records[2]!, "verifiedSourceAccountId");
+      expect(await x.verify()).toMatchObject({ kind: "unavailable" });
+      expect(await x.write("hosted-collection-v1", "4000")).toMatchObject({ kind: "refused" });
+    });
     it(provider + " uses the selected credential and never follows a replacement", async () => {
       const x = fixture(provider);
       await x.read();
@@ -1195,6 +1269,23 @@ describe("Sandbox evidence at the installed transport boundary", () => {
       expect(x.load).not.toHaveBeenCalled();
     });
   }
+  it("requires test ledger evidence from exactly one Paystack business", async () => {
+    for (const data of [[], [{ integration: 12345, domain: "live" }],
+      [{ integration: 12345, domain: "test" }, { integration: 7, domain: "test" }]]) {
+      const x = fixture("paystack");
+      x.merchant.paystack.data = data;
+      expect(await x.verify()).toMatchObject({ kind: "unavailable" });
+    }
+  });
+  it("a PayPal token alone cannot confirm a seller or authorize reading another payee's order", async () => {
+    const x = fixture("paypal");
+    x.merchant.paypal.account_id = "";
+    expect(await x.verify()).toMatchObject({ kind: "unavailable" });
+    x.merchant.paypal.account_id = "SELLER";
+    x.merchant.payee = "OTHER";
+    await expect(x.read()).rejects.toThrow();
+    expect((await x.evidence())?.lifecyclePermitsRefund).not.toBe(true);
+  });
   it("never declares a pending capture paid even for a completed order", async () => {
     const x = fixture("paypal", "PENDING");
     expect(await x.read()).toMatchObject({ status: "pending" });
@@ -1228,7 +1319,13 @@ describe("Sandbox evidence at the installed transport boundary", () => {
     x.data.reference = "another";
     await expect(x.read()).rejects.toThrow();
   });
-  it("refuses Paystack hosted collection when per-payment payer email is missing and sends zero provider calls", async () => {
+  it("tells the merchant that the test checkout will send a payer contact only to Paystack", () => {
+    const inputs = (draft: ReturnType<typeof paystackSandboxDefinition>) =>
+      draft.requestedOperations.find(op => op.operation === "collections.create")!.inputFields;
+    expect(inputs(paystackSandboxDefinition())).toContain("payerContactRef");
+    expect(inputs(paypalSandboxDefinition())).not.toContain("payerContactRef");
+  });
+  it("asks for a missing Paystack email before the approval card and prevents checkout", async () => {
     const x = fixture("paystack");
     const missing = await x.write("hosted-collection-v1", "50000", "");
     expect(missing).toMatchObject({ kind: "refused", code: "payer_email_missing" });
@@ -1238,7 +1335,7 @@ describe("Sandbox evidence at the installed transport boundary", () => {
 
     // Also verify end-to-end through the desktop merchant journey (compileIntent without payerEmail).
     const stub = createStubbedSandboxHttp();
-    const { installation, client, decideProposal } = await assembleRealSandboxHost(stub.apiClient);
+    const { installation, client } = await assembleRealSandboxHost(stub.apiClient);
     const rt = await installation.runtime.getRuntime();
     const baseConn = await rt.accountService.connect({
       providerId: "paystack",
@@ -1265,16 +1362,7 @@ describe("Sandbox evidence at the installed transport boundary", () => {
       SESSION,
       OWNER_SCOPE,
     );
-    if (compiled.kind !== "compiled") throw new Error("expected compiled");
-    const auth = await client.requestAuthorization(compiled.intentId, SESSION, OWNER_SCOPE);
-    if (auth.kind !== "proposal_issued") throw new Error("expected proposal_issued");
-    decideProposal(auth.proposalId, "approve");
-    const out = await client.submitProviderWrite(
-      { contractVersion: "6.0.0" as const, proposalId: auth.proposalId },
-      SESSION,
-      OWNER_SCOPE,
-    );
-    expect(out.kind).toBe("halted");
+    expect(compiled).toMatchObject({ kind: "clarification", requests: [{ field: "payerEmail" }] });
     expect(stub.counts.paystackInitialize).toBe(0);
     expect(stub.paystackEmails).toEqual([]);
   });

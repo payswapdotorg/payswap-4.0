@@ -2,6 +2,23 @@
 
 Implementation specification for the [canonical P9 scope](../p0/10-roadmap.md#p9--wider-payment-network-corridor-coverage-and-launch-readiness). Read the [plugin contract](../p0/05-provider-plugin-contract.md), [security addendum](../p0/11-architecture-addendum.md) and [Windows payment procedure](../p8/windows-payment-journeys.md) first. This design extends the existing capability authority. It grants no access by itself.
 
+## Selecting a sandbox merchant on Windows
+
+The host binds consent to the selected test connection and the provider's own
+account ID. A reconnection requires fresh permission. The host checks both
+again before allowing access. For [PayPal balances](https://developer.paypal.com/api/transaction-search/v1/balances-get/),
+use the reported account and currencies. For [Paystack balances and ledger](https://paystack.com/docs/api/transfer-control/),
+use the test ledger's integration ID and the currencies in the balance.
+A merchant without a test ledger entry needs one before connecting. Refuse
+unverified or changing evidence. Never infer jurisdiction from the release.
+Keep the private key outside the host. Offline review and verification can
+use the same exported bytes and the same installer as Settings.
+
+For Paystack Test checkout, v1.0.1 explicitly includes the payment-specific
+email in the review and consent fields. The host asks for missing information
+before approval. A definition that omits this field cannot request a Paystack
+checkout. The release still permits any independently approved reads.
+
 ## Customer experience
 
 In Settings → Plugins → PaySwap → Providers, offer **Browse verified providers**, **Import definition** and **Request a provider**. Display the actual PSP, publisher and affiliation separately, verified domains, version, region, permissions, last review, limits, test/live mode, data destinations and revocation state. Show why any action is unavailable and what evidence is missing. Add inspect, update, pause, revoke and remove actions. Keep the existing New Task interface.

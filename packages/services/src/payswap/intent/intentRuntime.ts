@@ -54,6 +54,8 @@ import { buildPayswapDirectOperationCandidate } from "./directOperationDecision.
 import type { PayswapCapabilityRecord } from "../capability/capabilityRegistry.js";
 import {
   payswapIntentUnknown,
+  PAYSWAP_PAYER_EMAIL_PROVIDER,
+  isPayswapPayerEmail,
   type PayswapIntentCheckData,
   type PayswapIntentCompileData,
   type PayswapIntentCompileParams,
@@ -251,7 +253,7 @@ export function createPayswapIntentRuntime(
     }
     const payerContact = draft.kind === "collect" && draft.operation === "collections.create"
       ? draft.payerEmail?.trim() : undefined;
-    if (payerContact !== undefined && (payerContact.length === 0 || payerContact.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(payerContact))) {
+    if (payerContact !== undefined && !isPayswapPayerEmail(payerContact)) {
       return { kind: "clarification", requests: [{
         field: "payerEmail",
         reason: "Confirm a valid payer email address for this payment.",
@@ -260,6 +262,14 @@ export function createPayswapIntentRuntime(
     const senderCapabilityRecord = await dependencies.resolveSenderCapability(
       typeof draft.senderConnectionId === "string" ? draft.senderConnectionId : "",
     );
+    const needsEmail = draft.kind === "collect" && draft.operation === "collections.create" &&
+      senderCapabilityRecord?.providerId === PAYSWAP_PAYER_EMAIL_PROVIDER;
+    if (needsEmail && !payerContact) {
+      return { kind: "clarification", requests: [{
+        field: "payerEmail",
+        reason: "Ask for the payer's email for this Paystack checkout. Never invent an address.",
+      }] };
+    }
     const recipientEvidence = dependencies.resolveRecipientEvidence(
       typeof draft.recipientId === "string" ? draft.recipientId : "",
     );
@@ -283,7 +293,7 @@ export function createPayswapIntentRuntime(
     entries.set(declared.intentId, {
       intent: declared,
       ...(booking === undefined ? {} : { merchantReference: booking }),
-      ...(payerContact === undefined ? {} : { payerContactRef: payerContact }),
+      ...(needsEmail && payerContact ? { payerContactRef: payerContact } : {}),
       query: outcome.eligibilityQuery,
       scope: { principalId: scope.principalId, workspaceKey: scope.workspaceKey },
     });

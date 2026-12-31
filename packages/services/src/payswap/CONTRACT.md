@@ -252,6 +252,22 @@ for each real sandbox installation. Save its opaque sourceConnectionId in
 the existing non-secret connection record. Only the matching connected test
 source may verify, submit, read, recover or authorize a refund. Missing bindings
 require reconnection. Never follow a replacement credential.
+
+**Verify the sandbox merchant.** On connect, bind the installed connection to
+the merchant returned by the selected source. PayPal reports account_id and
+balance currencies at GET /v1/reporting/balances. A token or app ID alone
+cannot identify that merchant. Paystack reports the business integration in
+GET /balance/ledger. Require one consistent test integration across the returned
+rows, and obtain currencies from GET /balance. With no history, explain that
+test ledger evidence is needed. Never derive a country from a product region.
+Keep only the provider identifier in the private connection record. The field
+is host-owned and absent from the request and public connection projection.
+Verify again on eligibility, account refresh and before each payment operation
+using the selected source. An absent or changed identity, missing evidence,
+withdrawn access or unsupported write currency prevents the payment action.
+A PayPal order must name the verified merchant before capture or settlement.
+Balance, ledger and token bodies do not reach the model or the approval card.
+
 An approved PayPal order needs separate capture. Confirm settlement against the
 matching capture and amount, keeping uncertain evidence open. Before each
 refund use current provider totals including pending holds. Missing, stale or

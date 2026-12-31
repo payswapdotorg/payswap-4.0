@@ -5,6 +5,7 @@ import {
 } from "./provider-definition.js";
 import {
   checkPayswapDefinitionProfiles,
+  PAYSWAP_PAYER_EMAIL_PROVIDER,
   projectPayswapProfileFields,
   type PayswapProfileRequest,
 } from "./provider-profiles.js";
@@ -119,8 +120,8 @@ export function paystackSandboxDefinition(): PayswapProviderDefinition {
   return {
     schemaVersion: 1,
     publisher: "paystack-sandbox",
-    providerId: "paystack-sandbox.paystack",
-    version: "1.0.0",
+    providerId: PAYSWAP_PAYER_EMAIL_PROVIDER,
+    version: "1.0.1",
     requestedOperations: [
       {
         operation: "payment_objects.read",
@@ -133,7 +134,7 @@ export function paystackSandboxDefinition(): PayswapProviderDefinition {
         operation: "collections.create",
         environment: "sandbox",
         profile: "hosted-collection-v1",
-        inputFields: ["amountMinor", "currency"],
+        inputFields: ["amountMinor", "currency", "payerContactRef"],
         outputFields: ["reference", "status", "checkoutActionUrl"],
       },
       {

@@ -52,6 +52,13 @@ and no other. An unserved write is stopped before anything is approved or sent.
 The compile itself is unchanged: the release's reads run whatever this says about
 its writes. The function is pure and never throws.
 
+Paystack Test checkout v1.0.1 explicitly requests `payerContactRef` in its signed
+definition. The host binds the payment-specific email from the approved plan,
+and asks for it at intent compilation before offering a card. The contact
+field is never forwarded outside the reviewed field projection. A Paystack
+checkout omitting this field is unserved. Other release identities cannot
+opt into the payer email. The older release remains readable.
+
 ## P8.3 · Account consent
 
 Installation permits nothing on its own. Connecting an account to an

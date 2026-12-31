@@ -80,7 +80,7 @@ const PAYSTACK_SIGNED_PACKAGE = signer.bundle({
   policyOverrides: {
     providerId: PAYSTACK_PROVIDER,
     publisher: "paystack-sandbox",
-    version: "1.0.0",
+    version: "1.0.1",
     revision: 1,
     issuedAt: "2026-12-30T00:00:00.000Z",
     expiresAt: RELEASE_FIXTURE_EXPIRES_AT,
@@ -381,6 +381,7 @@ describe("PaySwap P8.5 — Combined-route experience demo", () => {
         currency: "GHS",
         senderConnectionId: paystackConnId,
         operation: "collections.create",
+        payerEmail: "guest@example.test",
         purpose: { code: "business_payment" },
       },
       SESSION,
