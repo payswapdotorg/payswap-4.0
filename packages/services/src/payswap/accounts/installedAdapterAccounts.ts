@@ -92,6 +92,7 @@ export interface PayswapInstalledAdapterAccounts {
   readonly connect: (input: {
     readonly providerId: string;
     readonly displayName?: string;
+    readonly sourceConnectionId?: string;
     readonly enabledOperations: readonly string[];
     readonly expectedSequence?: number;
   }) => Promise<PayswapConnectResult>;
@@ -275,6 +276,11 @@ export function createPayswapInstalledAdapterAccounts(
       }
       const selection = selectPayswapAdapterConsent(adapter, input.enabledOperations);
       if (selection.kind === "refused") return refusedResult("validation_failed", selectionMessage(selection));
+      if (service.simulated === Boolean(input.sourceConnectionId)) {
+        return refusedResult("validation_failed", service.simulated
+          ? "A simulated adapter cannot use a credential connection."
+          : "Select a connected test account for this provider.");
+      }
       const connectionId = mintConnectionId();
       const at = now();
       let record: PayswapConnectionRecord;
@@ -286,13 +292,20 @@ export function createPayswapInstalledAdapterAccounts(
           displayName: input.displayName?.trim() || `${adapter.publisher} ${adapter.release.version} (test)`,
           status: "connected",
           secretKinds: [],
+          ...(input.sourceConnectionId ? { sourceConnectionId: input.sourceConnectionId } : {}),
           createdAt: at,
           updatedAt: at,
         });
       } catch (error) {
         return refusedResult("validation_failed", `The connection metadata is invalid: ${(error as Error).message}`);
       }
-      const verification = await verify(service, { connectionId, mode: record.mode });
+      if (input.sourceConnectionId) {
+        const source = await connectionStore.find(input.sourceConnectionId);
+        if (!source || isPayswapExtensionProviderId(source.providerId) || source.mode !== "test" || source.status !== "connected") {
+          return refusedResult("validation_failed", "Choose a connected test account.");
+        }
+      }
+      const verification = await verify(service, { connectionId: input.sourceConnectionId ?? connectionId, mode: record.mode });
       if (verification.kind === "auth-failed") {
         return refusedResult("read_back_unavailable", `${adapter.service} did not confirm the account.`);
       }

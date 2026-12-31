@@ -651,7 +651,9 @@ export function createPayswapProviderWriteFace(deps: {
       durableState.plannedOperations.put(submission);
 
       // ---- (h)+(i) saga（P7 协调执行引擎 —— 唯一执行路径）。注册表此处再建一次（注册环每次现问）----
-      const adapter = resolveWriteAdapters(deps, () => deps.writeExecution.resolveAdapterRegistry()).resolve(request.provider);
+      const adapter = resolveWriteAdapters(deps, () => deps.writeExecution.resolveAdapterRegistry(),
+        submission.operation === "collections.confirm" ? { key: submission.idempotencyKey, amount: grant.tuple.amount } : undefined,
+      ).resolve(request.provider);
       if (adapter === null) {
         return refusal("adapter_missing", "no provider adapter is registered for this provider");
       }

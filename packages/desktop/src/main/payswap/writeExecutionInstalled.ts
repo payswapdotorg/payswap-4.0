@@ -59,10 +59,12 @@ export interface PayswapInstalledWriteFaceDependencies {
 export function resolveWriteAdapters(
   deps: PayswapInstalledWriteFaceDependencies,
   builtIns: () => PayswapProviderAdapterRegistry,
+  captureApproval?: { key: string; amount: { value: string; currency: string } },
 ): PayswapProviderAdapterRegistry {
   const registry = builtIns();
   if (deps.installedWrites === undefined) return registry;
   registerPayswapInstalledWriteAdapters(registry, deps.installedWrites, {
+    ...(captureApproval ? { captureApproval } : {}),
     resolvePlan: key => deps.durableState().plannedOperations.lookup(key),
     recordRecovered: (key, providerRef, providerStatus, acknowledgedAt) => {
       const state = deps.durableState();

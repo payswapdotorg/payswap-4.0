@@ -110,6 +110,28 @@ export interface PayswapCustodianBridge {
     readonly idempotencyKey: string;
     readonly body: string;
   }): Promise<{ status: number; body: string }>;
+  /**
+   * Paystack test-mode write POST via custodian — server enforces sk_test_ prefix and
+   * strict path allow-list (/transaction/initialize, /refund).
+   */
+  paystackPost?(input: {
+    readonly path: string;
+    readonly slot: string;
+    readonly body: string;
+  }): Promise<{ status: number; body: string }>;
+  /**
+   * PayPal Sandbox write POST via custodian — server enforces api-m.sandbox.paypal.com
+   * only, exchanges OAuth2 client_credentials transiently, and enforces strict Orders/
+   * Captures/Refunds path allow-list with PayPal-Request-Id header.
+   */
+  paypalSandboxPost?(input: {
+    readonly tokenUrl: string;
+    readonly userSlot: string;
+    readonly passSlot: string;
+    readonly path: string;
+    readonly idempotencyKey: string;
+    readonly body: string;
+  }): Promise<{ status: number; body: string }>;
   drop(slot?: string): Promise<void>;
   /**
    * v1.4（J-FIX-1，TL handoff 2026-12-13 §4）—— 托管自有凭据权威元数据：push 时
@@ -215,6 +237,7 @@ export interface PayswapAccountService {
     mode?: "test" | "live";
     displayName?: string;
     /** P8.3：已安装 adapter 的账户许可 —— 恰为用户启用的操作（命名空间 provider 必填）。 */
+    sourceConnectionId?: string;
     enabledOperations?: readonly string[];
     expectedSequence?: number;
   }): Promise<PayswapConnectResult>;
@@ -320,6 +343,7 @@ export function createPayswapAccountService(
   const connectInstalledAdapter = (input: {
     providerId: string;
     displayName?: string;
+    sourceConnectionId?: string;
     enabledOperations?: readonly string[];
     expectedSequence?: number;
   }): Promise<PayswapConnectResult> =>
@@ -330,6 +354,7 @@ export function createPayswapAccountService(
       : installedAccounts.connect({
           providerId: input.providerId,
           ...(input.displayName !== undefined ? { displayName: input.displayName } : {}),
+          ...(input.sourceConnectionId ? { sourceConnectionId: input.sourceConnectionId } : {}),
           enabledOperations: input.enabledOperations ?? [],
           ...(input.expectedSequence !== undefined ? { expectedSequence: input.expectedSequence } : {}),
         });

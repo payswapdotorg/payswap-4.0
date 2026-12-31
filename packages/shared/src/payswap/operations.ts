@@ -64,6 +64,7 @@ const compileIntentParams = z
       .optional()
       .describe("Free-text note about the payer or recipient; never evidence (recipientId carries verified evidence)."),
     reference: z.string().optional().describe("Merchant reference for this request."),
+    payerEmail: z.string().optional().describe("Payer email address supplied per payment when required by the provider (for example Paystack hosted checkout)."),
   })
   .strict();
 

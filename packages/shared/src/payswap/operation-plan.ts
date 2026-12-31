@@ -317,6 +317,7 @@ function buildSubmission(
 ): PayswapProviderSubmission {
   const object = request.subject.kind === "existing_object" ? request.subject.object : null;
   const captureMethod = request.subject.kind === "new_collection" ? request.subject.captureMethod : null;
+  const payerContactRef = request.subject.kind === "new_collection" ? request.subject.payerContactRef?.trim() : undefined;
   return {
     contractVersion: request.contractVersion,
     operation: request.operation as PayswapOperationId,
@@ -356,5 +357,6 @@ function buildSubmission(
           },
     object,
     captureMethod,
+    ...(payerContactRef ? { payerContactRef } : {}),
   };
 }

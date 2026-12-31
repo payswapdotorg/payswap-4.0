@@ -115,7 +115,8 @@ function boundAction(
   if (!row?.action || row.actionId !== row.action.actionId || plan.idempotencyKey !== key ||
       row.action.provider !== plan.provider || row.action.environment !== plan.environment ||
       row.action.operationRef?.idempotencyKey !== key) return undefined;
-  if (plan.provider !== "stripe") return row;
+  const installed = plan.provider === "paypal-sandbox.paypal" || plan.provider === "paystack-sandbox.paystack";
+  if (plan.provider !== "stripe" && !installed) return row;
   if (plan.environment !== "sandbox" && plan.environment !== "live") return undefined;
   const checked = validatePayswapCustomerNextAction(row.action, {
     provider: plan.provider, environment: plan.environment, idempotencyKey: key,
@@ -124,6 +125,13 @@ function boundAction(
       !plan.legId || checked.action.operationRef.legId !== plan.legId) return undefined;
   const dispatch = input.lookupDispatch(key);
   if (dispatch?.canonicalKind !== "collection" || typeof dispatch.providerObjectId !== "string") return undefined;
+  if (installed) {
+    if (plan.environment !== "sandbox" || !dispatch.providerObjectId) return undefined;
+    const url = new URL(checked.action.url);
+    if (plan.provider === "paypal-sandbox.paypal" &&
+        (url.searchParams.getAll("token").length !== 1 || url.searchParams.get("token") !== dispatch.providerObjectId)) return undefined;
+    return row;
+  }
   const session = dispatch.providerObjectId;
   if (!(plan.environment === "sandbox" ? /^cs_test_[A-Za-z0-9_]+$/ : /^cs_live_[A-Za-z0-9_]+$/).test(session)) {
     return undefined;

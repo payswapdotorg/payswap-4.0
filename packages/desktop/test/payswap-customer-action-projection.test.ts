@@ -32,6 +32,23 @@ const VALID_ACTION = {
 const AMOUNT = { value: "25.00", currency: "USD" };
 
 describe("customer action card payload (shared build half)", () => {
+  for (const [provider, url] of [
+    ["paypal-sandbox.paypal", "https://www.sandbox.paypal.com/checkoutnow?token=ORDER"],
+    ["paystack-sandbox.paystack", "https://checkout.paystack.com/test-code"],
+  ] as const) {
+    it(provider + " projects the provider's checkout link only on the correct sandbox card", () => {
+      const action = { ...VALID_ACTION, provider, environment: "sandbox" as const, url,
+        destination: { scheme: "https" as const, host: new URL(url).host } };
+      const request = { action, status: "awaiting_payment" as const, amount: AMOUNT };
+      expect(buildPayswapCustomerActionCardPayload(request)).toMatchObject({ ok: true, payload: { openUrl: url } });
+      expect(payswapCustomerActionLinkAllowed(url)).toBe(true);
+      for (const other of [{ environment: "live" }, { provider: "example-labs.example-pay" },
+        { url: "https://checkout.stripe.com/wrong-provider" }]) {
+        expect(buildPayswapCustomerActionCardPayload({ ...request, action: { ...action, ...other } }).ok).toBe(false);
+      }
+    });
+  }
+
   it("law 1: a validated stripe checkout action builds an awaiting_payment card", () => {
     const built = buildPayswapCustomerActionCardPayload({
       action: VALID_ACTION,

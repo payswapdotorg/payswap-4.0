@@ -134,6 +134,7 @@
   "packages/desktop/test/payswap-p8-installed-lookup-journey.test.ts",
   "packages/desktop/test/payswap-p8-installed-write-journey.test.ts",
   "packages/desktop/test/payswap-p8-paypal-adapter-journey.test.ts",
+      "packages/desktop/test/payswap-p8-sandbox-provider-transports.test.ts",
   "packages/desktop/test/payswap-p8-paystack-adapter-journey.test.ts",
   "packages/desktop/test/payswap-p8-combined-route-demo.test.ts",
   "packages/desktop/test/payswap-p8d3-production-journey.test.ts",

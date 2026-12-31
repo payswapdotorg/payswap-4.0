@@ -62,7 +62,9 @@ export function payswapCustomerActionHostAllowed(
 ): boolean {
   const table: Readonly<Record<string, Readonly<Record<"sandbox" | "live", readonly string[]>> | undefined>> =
     PAYSWAP_CUSTOMER_ACTION_ALLOWED_HOSTS;
-  const allowed = Object.hasOwn(table, provider) ? (table[provider]?.[environment] ?? []) : [];
+  const key = environment === "sandbox" && provider === "paypal-sandbox.paypal" ? "paypal"
+    : environment === "sandbox" && provider === "paystack-sandbox.paystack" ? "paystack" : provider;
+  const allowed = Object.hasOwn(table, key) ? (table[key]?.[environment] ?? []) : [];
   return allowed.includes(host.toLowerCase());
 }
 

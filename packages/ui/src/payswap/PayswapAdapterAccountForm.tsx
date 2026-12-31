@@ -42,6 +42,7 @@ function operationLabel(format: BuilderText, operation: string): string {
 
 export function PayswapAdapterAccountForm({
   entry,
+  sources,
   account,
   rpc,
   format,
@@ -50,6 +51,7 @@ export function PayswapAdapterAccountForm({
 }: {
   /** The installed adapter's row: its operations are what may be permitted. */
   entry: PayswapInstalledAdapterRow;
+  sources: readonly PayswapConnectionStatusProjection[];
   account?: PayswapConnectionStatusProjection;
   /** The connection channel — the one way an account is connected. */
   rpc: (request: PayswapConnectionRpcRequest) => Promise<PayswapConnectionRpcResponse>;
@@ -63,6 +65,13 @@ export function PayswapAdapterAccountForm({
   const [enabled, setEnabled] = useState<readonly string[]>(() =>
     entry.operations.map((op) => op.operation).filter((name) => account?.adapterOperations?.includes(name)),
   );
+  const sourceProvider = entry.providerId === "paypal-sandbox.paypal" ? "paypal"
+    : entry.providerId === "paystack-sandbox.paystack" ? "paystack" : null;
+  const needsSource = !account && !entry.simulated && sourceProvider !== null;
+  const available = sources.filter((row) =>
+    row.providerId === sourceProvider && row.mode === "test" && row.status === "connected");
+  const [sourceConnectionId, selectSource] = useState("");
+  const missingSource = needsSource && !available.some((row) => row.connectionId === sourceConnectionId);
   const [busy, setBusy] = useState(false);
   // The account's name in the merchant's own words — what every authorization card shows.
   const [name, setName] = useState(() => account?.displayName ?? "");
@@ -78,7 +87,7 @@ export function PayswapAdapterAccountForm({
   async function connect() {
     // The row's release sequence rides on the request: the host refuses a grant against another release.
     const request = payswapAdapterConnectRequest(entry.providerId, enabled, entry.sequence);
-    if (!request || busy) return;
+    if (!request || busy || missingSource) return;
     setBusy(true);
     try {
       const displayName = name.trim();
@@ -90,7 +99,7 @@ export function PayswapAdapterAccountForm({
       const response = await rpc(
         account
           ? { op: "consent", connectionId: account.connectionId, ...selection }
-          : { ...request, ...selection },
+          : { ...request, ...selection, ...(needsSource ? { sourceConnectionId } : {}) },
       );
       const result = response.ok ? response.result : null;
       const connected =
@@ -117,6 +126,25 @@ export function PayswapAdapterAccountForm({
         {account ? t("permissions") + " · " + account.displayName : t("accountHeading")} · {entry.providerId} · {entry.version}
       </h4>
       <p className="text-ui-sm text-foreground-subtle">{t(account ? "permissionsHint" : "accountHint")}</p>
+      {needsSource && (
+        <label className="block space-y-1">
+          <span className="font-medium">{t("sourceAccount")}</span>
+          <select
+            data-testid="adapter-source"
+            value={sourceConnectionId}
+            onChange={(event) => selectSource(event.target.value)}
+            disabled={busy || !available.length}
+            className="w-full rounded-md border border-border bg-background px-3 py-1.5 text-ui-base"
+          >
+            <option value="">{t(available.length ? "selectSource" : "connectSource")}</option>
+            {available.map((row) => (
+              <option key={row.connectionId} value={row.connectionId}>
+                {row.displayName} ({row.connectionId})
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
       <label className="block space-y-1">
         <span className="font-medium">{t("accountName")}</span>
         <input
@@ -158,7 +186,7 @@ export function PayswapAdapterAccountForm({
         <Button
           type="button"
           data-testid="adapter-account-connect"
-          disabled={busy || enabled.length === 0}
+          disabled={busy || missingSource || enabled.length === 0}
           onClick={() => void connect()}
         >
           {t(busy ? (account ? "saving" : "accountConnecting") : account ? "savePermissions" : "accountConnect")}

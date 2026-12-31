@@ -44,7 +44,8 @@ export function matchesCheckoutApproval(
     if (!base) return false;
     if (request.operation === "collections.create") {
       return subject.kind === "new_collection" &&
-        subject.money?.value === tuple.amount.value && subject.money.currency === tuple.amount.currency;
+        subject.money?.value === tuple.amount.value && subject.money.currency === tuple.amount.currency &&
+        subject.payerContactRef === tuple.payerContactRef;
     }
     if (request.operation === "collections.confirm") {
       return subject.kind === "existing_object" && tuple.target !== undefined &&
@@ -298,6 +299,7 @@ export function buildContinuationRequest(input: {
           kind: "new_collection",
           money: continuation.tuple.amount,
           captureMethod: "automatic",
+          ...(continuation.tuple.payerContactRef ? { payerContactRef: continuation.tuple.payerContactRef } : {}),
         },
     fees: {
       basis: "none",

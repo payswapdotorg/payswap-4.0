@@ -89,6 +89,8 @@ namespace PayswapBrokerPeerHelper
                 // transport 合成 502 → 写腿 halted（现场：提交面 26s、Stripe 无
                 // session、svc 日志零 POST）。argv 派发与客户端臂一一对应是法则。
                 if (HasArgument(args, "--custodian-stripe-post")) return CustodianClient(args, "stripe-post");
+                if (HasArgument(args, "--custodian-paystack-post")) return CustodianClient(args, "paystack-post");
+                if (HasArgument(args, "--custodian-paypal-sandbox-post")) return CustodianClient(args, "paypal-sandbox-post");
                 if (HasArgument(args, "--custodian-token-get")) return CustodianClient(args, "token-get");
                 if (HasArgument(args, "--custodian-describe")) return CustodianClient(args, "describe");
                 return RunRelay(args);
@@ -1251,6 +1253,80 @@ namespace PayswapBrokerPeerHelper
                 {
                     return IsSafeObjectIdSegment(path.Substring(prefix.Length));
                 }
+            }
+            return false;
+        }
+
+        private static readonly string[] PaystackObjectPathPrefixes =
+        {
+            "/transaction/verify/",
+            "/refund/",
+        };
+
+        private static bool PaystackRefundHistoryAllowed(string path)
+        {
+            return System.Text.RegularExpressions.Regex.IsMatch(path,
+                @"\A/refund\?transaction=[1-9][0-9]{0,19}&perPage=100&page=([1-9]|10)\z");
+        }
+
+        private static bool PaystackGetPathAllowed(string path)
+        {
+            string exact;
+            if (CustodianEgressHostPaths.TryGetValue("api.paystack.co", out exact) &&
+                exact.Split('|').Contains(path))
+            {
+                return true;
+            }
+            foreach (string prefix in PaystackObjectPathPrefixes)
+            {
+                if (path.StartsWith(prefix, StringComparison.Ordinal) &&
+                    IsSafeObjectIdSegment(path.Substring(prefix.Length)))
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        private static bool PaystackPostPathAllowed(string path)
+        {
+            return path == "/transaction/initialize" || path == "/refund";
+        }
+
+        private static readonly string[] PaypalSandboxGetObjectPrefixes =
+        {
+            "/v2/checkout/orders/",
+            "/v2/payments/captures/",
+            "/v2/payments/refunds/",
+        };
+
+        private static bool PaypalSandboxGetPathAllowed(string path)
+        {
+            foreach (string prefix in PaypalSandboxGetObjectPrefixes)
+            {
+                if (path.StartsWith(prefix, StringComparison.Ordinal) &&
+                    IsSafeObjectIdSegment(path.Substring(prefix.Length)))
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        private static bool PaypalSandboxPostPathAllowed(string path)
+        {
+            if (path == "/v2/checkout/orders") return true;
+            if (path.StartsWith("/v2/checkout/orders/", StringComparison.Ordinal) &&
+                path.EndsWith("/capture", StringComparison.Ordinal))
+            {
+                string id = path.Substring("/v2/checkout/orders/".Length, path.Length - "/v2/checkout/orders/".Length - "/capture".Length);
+                return IsSafeObjectIdSegment(id);
+            }
+            if (path.StartsWith("/v2/payments/captures/", StringComparison.Ordinal) &&
+                path.EndsWith("/refund", StringComparison.Ordinal))
+            {
+                string id = path.Substring("/v2/payments/captures/".Length, path.Length - "/v2/payments/captures/".Length - "/refund".Length);
+                return IsSafeObjectIdSegment(id);
             }
             return false;
         }
@@ -2547,6 +2623,8 @@ namespace PayswapBrokerPeerHelper
             if (op == "post") { ServeCustodianPost(pipe, opLine); return; }
             if (op == "token-get") { ServeCustodianTokenGet(pipe, opLine); return; }
             if (op == "stripe-post") { ServeCustodianStripePost(pipe, opLine); return; }
+            if (op == "paystack-post") { ServeCustodianPaystackPost(pipe, opLine); return; }
+            if (op == "paypal-sandbox-post") { ServeCustodianPaypalSandboxPost(pipe, opLine); return; }
             if (op == "describe") { ServeCustodianDescribe(pipe, opLine); return; }
             Diag("custodian:op-unknown");
         }
@@ -2886,9 +2964,13 @@ namespace PayswapBrokerPeerHelper
             }
             Uri dataUri;
             try { dataUri = new Uri(dataUrl ?? ""); } catch { dataUri = null; }
-            if (dataUri == null || dataUri.Scheme != "https" ||
-                !CustodianTokenGetDataHosts.Contains(dataUri.Host) ||
-                !CustodianTokenGetDataPaths.Any(p => dataUri.AbsolutePath.StartsWith(p, StringComparison.Ordinal)))
+            bool dataPathAllowed = dataUri != null && dataUri.Scheme == "https" &&
+                CustodianTokenGetDataHosts.Contains(dataUri.Host) &&
+                (CustodianTokenGetDataPaths.Any(p => dataUri.AbsolutePath.StartsWith(p, StringComparison.Ordinal)) ||
+                 (dataUri.Host == "api-m.sandbox.paypal.com" &&
+                  tokenUrl == "https://api-m.sandbox.paypal.com/v1/oauth2/token" &&
+                  PaypalSandboxGetPathAllowed(dataUri.AbsolutePath)));
+            if (!dataPathAllowed)
             {
                 Diag("custodian:token-get-data-url-forbidden");
                 WritePipeLine(pipe, "{\"v\":1,\"status\":0,\"body\":\"data-url-forbidden\"}");
@@ -2974,15 +3056,25 @@ namespace PayswapBrokerPeerHelper
             string host = ExtractJsonString(opLine, "\"host\":\"") ?? "api.stripe.com";
             string account = ExtractJsonString(opLine, "\"account\":\"");
             bool pathAllowed;
+            string pathOnly = path.Split('?')[0];
+            bool paystackObjectRead = false;
             if (host == "api.stripe.com")
             {
-                pathAllowed = StripeGetPathAllowed(path.Split('?')[0]);
+                pathAllowed = StripeGetPathAllowed(pathOnly);
+            }
+            else if (host == "api.paystack.co")
+            {
+                // Only the test payment's scoped, bounded refund history. Never allow an unfiltered list.
+                bool history = PaystackRefundHistoryAllowed(path);
+                pathAllowed = history || PaystackGetPathAllowed(pathOnly);
+                paystackObjectRead = history || pathOnly.StartsWith("/transaction/verify/", StringComparison.Ordinal) ||
+                    pathOnly.StartsWith("/refund/", StringComparison.Ordinal);
             }
             else
             {
                 string allowedPaths;
                 pathAllowed = CustodianEgressHostPaths.TryGetValue(host, out allowedPaths) &&
-                    allowedPaths.Split('|').Contains(path.Split('?')[0]);
+                    allowedPaths.Split('|').Contains(pathOnly);
             }
             if (!pathAllowed)
             {
@@ -3008,6 +3100,12 @@ namespace PayswapBrokerPeerHelper
             {
                 Diag("custodian:get-no-key");
                 WritePipeLine(pipe, "{\"v\":1,\"status\":0,\"body\":\"no-key\"}");
+                return;
+            }
+            if (paystackObjectRead && !key.StartsWith("sk_test_", StringComparison.Ordinal))
+            {
+                Diag("custodian:get-paystack-live-key-refused");
+                WritePipeLine(pipe, "{\"v\":1,\"status\":0,\"body\":\"egress-forbidden\"}");
                 return;
             }
             try
@@ -3183,6 +3281,207 @@ namespace PayswapBrokerPeerHelper
                     return;
                 }
                 Diag("custodian:stripe-post-network-error status=" + e.Status);
+                WritePipeLine(pipe, "{\"v\":1,\"status\":0,\"body\":\"network-error\"}");
+            }
+            catch
+            {
+                WritePipeLine(pipe, "{\"v\":1,\"status\":0,\"body\":\"network-error\"}");
+            }
+        }
+
+        private static void ServeCustodianPaystackPost(NamedPipeServerStream pipe, string opLine)
+        {
+            string path = ExtractJsonString(opLine, "\"path\":\"");
+            if (path == null || !PaystackPostPathAllowed(path))
+            {
+                Diag("custodian:paystack-post-egress-forbidden");
+                WritePipeLine(pipe, "{\"v\":1,\"status\":0,\"body\":\"egress-forbidden\"}");
+                return;
+            }
+            string body = ExtractJsonString(opLine, "\"body\":\"");
+            if (body == null || body.Length == 0 || body.Length > 8192)
+            {
+                Diag("custodian:paystack-post-body-invalid");
+                WritePipeLine(pipe, "{\"v\":1,\"status\":0,\"body\":\"egress-forbidden\"}");
+                return;
+            }
+            string key;
+            lock (CustodianStateLock)
+            {
+                string slot = RequestedSlot(opLine);
+                if (slot.Length == 0 || !IsValidCustodianSlot(slot))
+                {
+                    Diag("custodian:paystack-post-slot-invalid");
+                    WritePipeLine(pipe, "{\"v\":1,\"status\":0,\"body\":\"no-key\"}");
+                    return;
+                }
+                CustodianKeySlots.TryGetValue(slot, out key);
+            }
+            if (key == null)
+            {
+                Diag("custodian:paystack-post-no-key");
+                WritePipeLine(pipe, "{\"v\":1,\"status\":0,\"body\":\"no-key\"}");
+                return;
+            }
+            // Paystack test mode accepts sk_test_ keys only; refuse live keys network-free.
+            if (!key.StartsWith("sk_test_", StringComparison.Ordinal))
+            {
+                Diag("custodian:paystack-post-live-key-refused");
+                WritePipeLine(pipe, "{\"v\":1,\"status\":0,\"body\":\"egress-forbidden\"}");
+                return;
+            }
+            try
+            {
+                System.Net.ServicePointManager.SecurityProtocol |= System.Net.SecurityProtocolType.Tls12;
+                var request = (System.Net.HttpWebRequest)System.Net.WebRequest.Create("https://api.paystack.co" + path);
+                request.Method = "POST";
+                request.Headers.Add("Authorization", "Bearer " + key);
+                request.ContentType = "application/json";
+                request.Timeout = 30000;
+                request.ReadWriteTimeout = 30000;
+                request.Proxy = null;
+                request.KeepAlive = false;
+                request.UserAgent = "payswap-custodian";
+                byte[] bodyBytes = System.Text.Encoding.UTF8.GetBytes(body);
+                request.ContentLength = bodyBytes.Length;
+                using (var stream = request.GetRequestStream())
+                {
+                    stream.Write(bodyBytes, 0, bodyBytes.Length);
+                }
+                var response = (System.Net.HttpWebResponse)request.GetResponse();
+                string responseBody = new StreamReader(response.GetResponseStream(), System.Text.Encoding.UTF8).ReadToEnd();
+                Diag("custodian:paystack-post-status=" + (int)response.StatusCode + " bodyLen=" + responseBody.Length);
+                WritePipeLine(pipe, "{\"v\":1,\"status\":" + (int)response.StatusCode + ",\"body\":\"" + EscapeJson(responseBody) + "\"}");
+            }
+            catch (System.Net.WebException e)
+            {
+                var response = e.Response as System.Net.HttpWebResponse;
+                if (response != null)
+                {
+                    string responseBody = new StreamReader(response.GetResponseStream(), System.Text.Encoding.UTF8).ReadToEnd();
+                    Diag("custodian:paystack-post-status=" + (int)response.StatusCode);
+                    WritePipeLine(pipe, "{\"v\":1,\"status\":" + (int)response.StatusCode + ",\"body\":\"" + EscapeJson(responseBody) + "\"}");
+                    return;
+                }
+                Diag("custodian:paystack-post-network-error status=" + e.Status);
+                WritePipeLine(pipe, "{\"v\":1,\"status\":0,\"body\":\"network-error\"}");
+            }
+            catch
+            {
+                WritePipeLine(pipe, "{\"v\":1,\"status\":0,\"body\":\"network-error\"}");
+            }
+        }
+
+        private static void ServeCustodianPaypalSandboxPost(NamedPipeServerStream pipe, string opLine)
+        {
+            string tokenUrl = ExtractJsonString(opLine, "\"tokenUrl\":\"");
+            if (tokenUrl != "https://api-m.sandbox.paypal.com/v1/oauth2/token")
+            {
+                Diag("custodian:paypal-sandbox-post-token-url-forbidden");
+                WritePipeLine(pipe, "{\"v\":1,\"status\":0,\"body\":\"egress-forbidden\"}");
+                return;
+            }
+            string path = ExtractJsonString(opLine, "\"path\":\"");
+            if (path == null || !PaypalSandboxPostPathAllowed(path))
+            {
+                Diag("custodian:paypal-sandbox-post-egress-forbidden");
+                WritePipeLine(pipe, "{\"v\":1,\"status\":0,\"body\":\"egress-forbidden\"}");
+                return;
+            }
+            string idem = ExtractJsonString(opLine, "\"idempotencyKey\":\"");
+            if (idem == null || !IsSafeIdempotencyKeyHeader(idem))
+            {
+                Diag("custodian:paypal-sandbox-post-idempotency-invalid");
+                WritePipeLine(pipe, "{\"v\":1,\"status\":0,\"body\":\"egress-forbidden\"}");
+                return;
+            }
+            string body = ExtractJsonString(opLine, "\"body\":\"");
+            if (body == null || body.Length > 8192)
+            {
+                Diag("custodian:paypal-sandbox-post-body-invalid");
+                WritePipeLine(pipe, "{\"v\":1,\"status\":0,\"body\":\"egress-forbidden\"}");
+                return;
+            }
+            string userSlot = ExtractJsonString(opLine, "\"userSlot\":\"");
+            string passSlot = ExtractJsonString(opLine, "\"passSlot\":\"");
+            string userValue;
+            string passValue;
+            lock (CustodianStateLock)
+            {
+                if (userSlot == null || !IsValidCustodianSlot(userSlot) ||
+                    passSlot == null || !IsValidCustodianSlot(passSlot) ||
+                    !CustodianKeySlots.TryGetValue(userSlot, out userValue) ||
+                    !CustodianKeySlots.TryGetValue(passSlot, out passValue))
+                {
+                    Diag("custodian:paypal-sandbox-post-no-key");
+                    WritePipeLine(pipe, "{\"v\":1,\"status\":0,\"body\":\"no-key\"}");
+                    return;
+                }
+            }
+            try
+            {
+                System.Net.ServicePointManager.SecurityProtocol |= System.Net.SecurityProtocolType.Tls12;
+                string token;
+                {
+                    var tokenRequest = (System.Net.HttpWebRequest)System.Net.WebRequest.Create(tokenUrl);
+                    tokenRequest.Method = "POST";
+                    string basic = Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(userValue + ":" + passValue));
+                    tokenRequest.Headers.Add("Authorization", "Basic " + basic);
+                    tokenRequest.ContentType = "application/x-www-form-urlencoded";
+                    tokenRequest.Timeout = 30000;
+                    tokenRequest.ReadWriteTimeout = 30000;
+                    tokenRequest.Proxy = null;
+                    tokenRequest.KeepAlive = false;
+                    tokenRequest.UserAgent = "payswap-custodian";
+                    byte[] tokBytes = System.Text.Encoding.UTF8.GetBytes("grant_type=client_credentials");
+                    tokenRequest.ContentLength = tokBytes.Length;
+                    using (var stream = tokenRequest.GetRequestStream())
+                    {
+                        stream.Write(tokBytes, 0, tokBytes.Length);
+                    }
+                    var tokenResponse = (System.Net.HttpWebResponse)tokenRequest.GetResponse();
+                    string tokenBody = new StreamReader(tokenResponse.GetResponseStream(), System.Text.Encoding.UTF8).ReadToEnd();
+                    var parsed = DeserializeJsonObject(tokenBody);
+                    token = parsed == null ? null : ExtractJsonString(parsed, "\"access_token\":\"");
+                    if (string.IsNullOrEmpty(token))
+                    {
+                        Diag("custodian:paypal-sandbox-post-no-access-token");
+                        WritePipeLine(pipe, "{\"v\":1,\"status\":0,\"body\":\"no-access-token\"}");
+                        return;
+                    }
+                }
+                var dataRequest = (System.Net.HttpWebRequest)System.Net.WebRequest.Create("https://api-m.sandbox.paypal.com" + path);
+                dataRequest.Method = "POST";
+                dataRequest.Headers.Add("Authorization", "Bearer " + token);
+                dataRequest.Headers.Add("PayPal-Request-Id", idem);
+                dataRequest.ContentType = "application/json";
+                dataRequest.Timeout = 30000;
+                dataRequest.ReadWriteTimeout = 30000;
+                dataRequest.Proxy = null;
+                dataRequest.KeepAlive = false;
+                dataRequest.UserAgent = "payswap-custodian";
+                byte[] dataBytes = System.Text.Encoding.UTF8.GetBytes(body);
+                dataRequest.ContentLength = dataBytes.Length;
+                using (var stream = dataRequest.GetRequestStream())
+                {
+                    stream.Write(dataBytes, 0, dataBytes.Length);
+                }
+                var dataResponse = (System.Net.HttpWebResponse)dataRequest.GetResponse();
+                string dataBody = new StreamReader(dataResponse.GetResponseStream(), System.Text.Encoding.UTF8).ReadToEnd();
+                Diag("custodian:paypal-sandbox-post-status=" + (int)dataResponse.StatusCode + " bodyLen=" + dataBody.Length);
+                WritePipeLine(pipe, "{\"v\":1,\"status\":" + (int)dataResponse.StatusCode + ",\"body\":\"" + EscapeJson(dataBody) + "\"}");
+            }
+            catch (System.Net.WebException e)
+            {
+                var response = e.Response as System.Net.HttpWebResponse;
+                if (response != null)
+                {
+                    string responseBody = new StreamReader(response.GetResponseStream(), System.Text.Encoding.UTF8).ReadToEnd();
+                    Diag("custodian:paypal-sandbox-post-status=" + (int)response.StatusCode);
+                    WritePipeLine(pipe, "{\"v\":1,\"status\":" + (int)response.StatusCode + ",\"body\":\"" + EscapeJson(responseBody) + "\"}");
+                    return;
+                }
+                Diag("custodian:paypal-sandbox-post-network-error status=" + e.Status);
                 WritePipeLine(pipe, "{\"v\":1,\"status\":0,\"body\":\"network-error\"}");
             }
             catch
@@ -3554,6 +3853,25 @@ namespace PayswapBrokerPeerHelper
                     Func<string, string> esc = (v) => v.Replace("\\", "\\\\").Replace("\"", "\\\"");
                     opLine = "{\"op\":\"post\",\"url\":\"" + esc(url) + "\",\"userSlot\":\"" + esc(userSlot) + "\",\"passSlot\":\"" + esc(passSlot) + "\",\"body\":\"" + esc(body) + "\"}";
                 }
+                else if (op == "paystack-post")
+                {
+                    string path = RequireArgument(parsed, "--path");
+                    string slot = RequireArgument(parsed, "--slot");
+                    string body = RequireArgument(parsed, "--body");
+                    Func<string, string> escP = (v) => v.Replace("\\", "\\\\").Replace("\"", "\\\"");
+                    opLine = "{\"op\":\"paystack-post\",\"path\":\"" + escP(path) + "\",\"slot\":\"" + escP(slot) + "\",\"body\":\"" + escP(body) + "\"}";
+                }
+                else if (op == "paypal-sandbox-post")
+                {
+                    string tokenUrl = RequireArgument(parsed, "--token-url");
+                    string userSlot = RequireArgument(parsed, "--user-slot");
+                    string passSlot = RequireArgument(parsed, "--pass-slot");
+                    string path = RequireArgument(parsed, "--path");
+                    string idem = RequireArgument(parsed, "--idempotency-key");
+                    string body = RequireArgument(parsed, "--body");
+                    Func<string, string> escPP = (v) => v.Replace("\\", "\\\\").Replace("\"", "\\\"");
+                    opLine = "{\"op\":\"paypal-sandbox-post\",\"tokenUrl\":\"" + escPP(tokenUrl) + "\",\"userSlot\":\"" + escPP(userSlot) + "\",\"passSlot\":\"" + escPP(passSlot) + "\",\"path\":\"" + escPP(path) + "\",\"idempotencyKey\":\"" + escPP(idem) + "\",\"body\":\"" + escPP(body) + "\"}";
+                }
                 else if (op == "stripe-post")
                 {
                     // Stripe 写面托管 POST 只开放 Checkout 和受限测试退款。
@@ -3605,7 +3923,7 @@ namespace PayswapBrokerPeerHelper
                     Console.Error.WriteLine("custodian_client:protocol-failed");
                     return 72;
                 }
-                if (op == "get" || op == "post" || op == "token-get" || op == "describe" || op == "stripe-post")
+                if (op == "get" || op == "post" || op == "token-get" || op == "describe" || op == "stripe-post" || op == "paystack-post" || op == "paypal-sandbox-post")
                 {
                     // get/post/token-get/describe/stripe-post 应答 = 结局形状（非 ok:true
                     // 单语义 —— describe 的 found:false 是诚实缺席）—— 原样交桌面。

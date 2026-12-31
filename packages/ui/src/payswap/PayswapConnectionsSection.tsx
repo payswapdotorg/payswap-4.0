@@ -293,6 +293,7 @@ export function PayswapConnectionsSection(): React.ReactNode {
         <PayswapAdapterAccountForm
           key={accountEntry.entry.sequence + "/" + (accountEntry.account?.connectionId ?? "new")}
           entry={accountEntry.entry}
+          sources={rows ?? []}
           account={accountEntry.account}
           rpc={rpc}
           format={(id) => intl.formatMessage({ id })}
