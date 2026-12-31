@@ -241,8 +241,22 @@ request was sent and the provider may have created the collection; what it said
 beyond the request is dropped. The one failure after sending is the transport's
 own `refused`: its word that the provider refused the request and created
 nothing. The submitted outcome carries the reference as a collection object and
-the provider's status. No checkout action is attached: the official checkout host
-table is keyed to the built-in providers.
+the provider's status. Only the two host-bound sandbox destinations may provide a checkout
+action. Validate the exact URL from the creation response against the provider,
+sandbox and approved key. The leg port delivers it privately after recording
+dispatch, once. Missing, substituted or untrusted URLs never become actions.
+Never reconstruct a URL on recovery or send it to the model.
+
+**Sandbox owner and receipts.** Settings selects a test credential connection
+for each real sandbox installation. Save its opaque sourceConnectionId in
+the existing non-secret connection record. Only the matching connected test
+source may verify, submit, read, recover or authorize a refund. Missing bindings
+require reconnection. Never follow a replacement credential.
+An approved PayPal order needs separate capture. Confirm settlement against the
+matching capture and amount, keeping uncertain evidence open. Before each
+refund use current provider totals including pending holds. Missing, stale or
+inconsistent evidence cannot authorize a new refund. Test two-account selection,
+revocation, pending captures, replay, restart and partial refunds.
 
 **Read back through the release's own read.** `readBack` uses the reader's
 `lookup`, so the same three decisions are asked and only the requested fields

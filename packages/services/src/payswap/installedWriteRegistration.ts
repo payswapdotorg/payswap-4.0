@@ -84,7 +84,7 @@ export interface PayswapRegisteredInstalledWrite {
 export function registerPayswapInstalledWriteAdapters(
   registry: PayswapProviderAdapterRegistry,
   path: PayswapInstalledWritePath,
-  host: Pick<PayswapInstalledWriteAdapterDependencies, "resolveAccount" | "resolvePlan" | "recordRecovered" | "now"> = {},
+  host: Pick<PayswapInstalledWriteAdapterDependencies, "captureApproval" | "resolveAccount" | "resolvePlan" | "recordRecovered" | "now"> = {},
 ): readonly PayswapRegisteredInstalledWrite[] {
   const dependencies: PayswapInstalledWriteAdapterDependencies = { ...path, ...host };
   const registered: PayswapRegisteredInstalledWrite[] = [];

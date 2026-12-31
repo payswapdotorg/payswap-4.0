@@ -552,6 +552,7 @@ export function createPayswapAccountRuntime(
       record.status === "connected"
     ) {
       return paypalSandboxTransport.resolveTransaction({
+        connectionId: input.connectionId,
         providerObjectId: input.providerObjectId,
         canonicalKind: input.canonicalKind,
       });
@@ -563,6 +564,7 @@ export function createPayswapAccountRuntime(
       record.status === "connected"
     ) {
       return paystackSandboxTransport.resolveTransaction({
+        connectionId: input.connectionId,
         providerObjectId: input.providerObjectId,
         canonicalKind: input.canonicalKind,
       });

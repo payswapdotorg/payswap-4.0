@@ -237,6 +237,7 @@ export interface PayswapAccountService {
     mode?: "test" | "live";
     displayName?: string;
     /** P8.3：已安装 adapter 的账户许可 —— 恰为用户启用的操作（命名空间 provider 必填）。 */
+    sourceConnectionId?: string;
     enabledOperations?: readonly string[];
     expectedSequence?: number;
   }): Promise<PayswapConnectResult>;
@@ -342,6 +343,7 @@ export function createPayswapAccountService(
   const connectInstalledAdapter = (input: {
     providerId: string;
     displayName?: string;
+    sourceConnectionId?: string;
     enabledOperations?: readonly string[];
     expectedSequence?: number;
   }): Promise<PayswapConnectResult> =>
@@ -352,6 +354,7 @@ export function createPayswapAccountService(
       : installedAccounts.connect({
           providerId: input.providerId,
           ...(input.displayName !== undefined ? { displayName: input.displayName } : {}),
+          ...(input.sourceConnectionId ? { sourceConnectionId: input.sourceConnectionId } : {}),
           enabledOperations: input.enabledOperations ?? [],
           ...(input.expectedSequence !== undefined ? { expectedSequence: input.expectedSequence } : {}),
         });

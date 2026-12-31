@@ -16,6 +16,8 @@
  * 3. Every mutating POST carries `PayPal-Request-Id: <idempotencyKey>`.
  */
 
+import { sandboxRefundEvidence, withinSandboxBalance, type RefundEntry } from "../../sandboxRefundEvidence.js";
+import { sandboxCredentialSource } from "../../sandboxAccount.js";
 import type { ApiClient, ApiRequestInit } from "@zcode/shared";
 import {
   payswapFromMinorUnits,
@@ -123,9 +125,9 @@ function readOptionalString(record: Record<string, unknown>, key: string): strin
   return typeof v === "string" && v.length > 0 ? v : undefined;
 }
 
-function mapPaypalOrderStatus(raw: unknown): "settled" | "pending" | "failed" {
+function mapPaypalOrderStatus(raw: unknown): "pending" | "failed" {
   const s = typeof raw === "string" ? raw.toUpperCase() : "";
-  if (s === "COMPLETED") return "settled";
+  // An order alone never proves capture.
   if (s === "VOIDED") return "failed";
   return "pending";
 }
@@ -133,8 +135,7 @@ function mapPaypalOrderStatus(raw: unknown): "settled" | "pending" | "failed" {
 function mapPaypalRefundStatus(raw: unknown): "settled" | "pending" | "failed" {
   const s = typeof raw === "string" ? raw.toUpperCase() : "";
   if (s === "COMPLETED") return "settled";
-  if (s === "PENDING") return "pending";
-  return "failed";
+  return s === "FAILED" || s === "CANCELLED" ? "failed" : "pending";
 }
 
 function parsePaypalAmountToMinor(
@@ -150,26 +151,18 @@ function parsePaypalAmountToMinor(
   return { amountMinor: converted.value, currency };
 }
 
-function extractOrderCapture(order: Record<string, unknown>): Record<string, unknown> | null {
-  const units = Array.isArray(order.purchase_units) ? order.purchase_units : [];
-  const firstUnit = units[0] && typeof units[0] === "object" ? (units[0] as Record<string, unknown>) : null;
-  const payments =
-    firstUnit?.payments && typeof firstUnit.payments === "object"
-      ? (firstUnit.payments as Record<string, unknown>)
-      : null;
-  const captures = Array.isArray(payments?.captures) ? payments.captures : [];
-  return captures[0] && typeof captures[0] === "object" ? (captures[0] as Record<string, unknown>) : null;
+function record(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null;
 }
 
-function extractOrderAmount(order: Record<string, unknown>): { amountMinor: string; currency: string } | null {
-  const capture = extractOrderCapture(order);
-  if (capture) {
-    const fromCapture = parsePaypalAmountToMinor(capture.amount);
-    if (fromCapture) return fromCapture;
-  }
-  const units = Array.isArray(order.purchase_units) ? order.purchase_units : [];
-  const firstUnit = units[0] && typeof units[0] === "object" ? (units[0] as Record<string, unknown>) : null;
-  return parsePaypalAmountToMinor(firstUnit?.amount);
+function orderUnit(order: Record<string, unknown>, ref: string) {
+  const units = order.purchase_units;
+  if (order.id !== ref || !Array.isArray(units) || units.length !== 1) return null;
+  const unit = record(units[0]);
+  const amount = parsePaypalAmountToMinor(unit?.amount);
+  const merchant = record(unit?.payee)?.merchant_id;
+  if (!amount || typeof merchant !== "string" || !merchant.trim()) return null;
+  return { ...amount, merchant, payments: record(unit?.payments) };
 }
 
 function extractApprovalUrl(order: Record<string, unknown>): string | undefined {
@@ -204,6 +197,7 @@ export function createPaypalSandboxInstalledTransport(
   readonly readTransport: PayswapProfileReadTransport;
   readonly writeTransports: readonly PayswapProfileWriteTransport[];
   readonly resolveTransaction: (input: {
+    readonly connectionId: string;
     readonly providerObjectId: string;
     readonly canonicalKind: "charge" | "collection";
   }) => Promise<PayswapResolvedTransaction | null>;
@@ -214,11 +208,9 @@ export function createPaypalSandboxInstalledTransport(
   const timeoutMs = deps.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const client = deps.apiClient ?? createDefaultApiClient(timeoutMs);
 
-  async function resolveAuth(): Promise<ResolvedPaypalAuth> {
+  async function resolveAuth(connectionId: string, verifying = false): Promise<ResolvedPaypalAuth> {
     const records = await deps.connectionStore.readAll();
-    const match = records.find(
-      (r) => r.providerId === "paypal" && r.mode === "test" && r.status === "connected",
-    );
+    const match = sandboxCredentialSource(records, connectionId, "paypal", verifying);
     if (!match) {
       return {
         kind: "refused",
@@ -339,9 +331,9 @@ export function createPaypalSandboxInstalledTransport(
   const accounts: PayswapInstalledServiceAccounts = {
     service,
     simulated: false,
-    verify: async ({ mode }) => {
+    verify: async ({ mode, connectionId }) => {
       if (mode !== "test") return { kind: "auth-failed" };
-      const auth = await resolveAuth();
+      const auth = await resolveAuth(connectionId, true);
       if (auth.kind === "refused") {
         return { kind: "unavailable", detail: auth.detail };
       }
@@ -380,6 +372,31 @@ export function createPaypalSandboxInstalledTransport(
     },
   };
 
+  async function captureEvidence(
+    auth: Extract<ResolvedPaypalAuth, { kind: "legacy" | "custodian" }>,
+    order: Record<string, unknown>, ref: string,
+  ) {
+    const unit = orderUnit(order, ref);
+    const captures = unit?.payments?.captures;
+    if (!unit || order.status !== "COMPLETED" || !Array.isArray(captures) || captures.length !== 1) return null;
+    const summary = record(captures[0]);
+    const id = summary?.id;
+    if (typeof id !== "string" || !/^[A-Za-z0-9_-]+$/.test(id)) return null;
+    const reply = await sendGet(auth, "/v2/payments/captures/" + id);
+    const actual = reply.status === 200 ? parseJsonObject(reply.body) : null;
+    if (!actual || actual.id !== id || !summary || actual.status !== summary.status ||
+        !["COMPLETED", "PARTIALLY_REFUNDED", "REFUNDED"].includes(String(actual.status))) return null;
+    const orderId = record(record(actual.supplementary_data)?.related_ids)?.order_id;
+    if (orderId !== undefined && orderId !== ref) return null;
+    for (const item of [summary, actual]) {
+      const amount = parsePaypalAmountToMinor(item.amount);
+      const seller = record(item.payee)?.merchant_id;
+      if (amount?.amountMinor !== unit.amountMinor || amount.currency !== unit.currency ||
+          (seller !== undefined && seller !== unit.merchant)) return null;
+    }
+    return { id, unit, status: actual.status, settledAt: readOptionalString(actual, "create_time") };
+  }
+
   async function lookupByReference(
     auth: Extract<ResolvedPaypalAuth, { kind: "legacy" | "custodian" }>,
     ref: string,
@@ -389,17 +406,14 @@ export function createPaypalSandboxInstalledTransport(
     if (orderReply.status === 200) {
       const order = parseJsonObject(orderReply.body);
       if (!order) throw new Error("PayPal order lookup returned non-JSON payload");
-      const amount = extractOrderAmount(order);
-      const capture = extractOrderCapture(order);
-      const settledAt =
-        (capture ? readOptionalString(capture, "create_time") ?? readOptionalString(capture, "update_time") : undefined) ??
-        readOptionalString(order, "update_time") ??
-        readOptionalString(order, "create_time");
+      if (order.id !== ref) throw new Error("PayPal order reference mismatch");
+      const capture = await captureEvidence(auth, order, ref);
+      const unit = orderUnit(order, ref);
       return {
-        reference: readOptionalString(order, "id") ?? ref,
-        status: mapPaypalOrderStatus(order.status),
-        ...(amount ? { amountMinor: amount.amountMinor, currency: amount.currency } : {}),
-        ...(settledAt ? { settledAt } : {}),
+        reference: ref,
+        status: capture ? "settled" : mapPaypalOrderStatus(order.status),
+        ...(unit ? { amountMinor: unit.amountMinor, currency: unit.currency } : {}),
+        ...(capture?.settledAt ? { settledAt: capture.settledAt } : {}),
       };
     }
     if (orderReply.status === 404) {
@@ -409,7 +423,7 @@ export function createPaypalSandboxInstalledTransport(
         throw new Error(`PayPal refund lookup failed with HTTP ${refundReply.status}`);
       }
       const refund = parseJsonObject(refundReply.body);
-      if (!refund) throw new Error("PayPal refund lookup returned non-JSON payload");
+      if (!refund || refund.id !== ref) throw new Error("PayPal refund reference mismatch");
       const amount = parsePaypalAmountToMinor(refund.amount);
       const settledAt = readOptionalString(refund, "update_time") ?? readOptionalString(refund, "create_time");
       return {
@@ -426,8 +440,8 @@ export function createPaypalSandboxInstalledTransport(
     service,
     profile: "payment-lookup-v1",
     simulated: false,
-    read: async ({ inputs }) => {
-      const auth = await resolveAuth();
+    read: async ({ account, inputs }) => {
+      const auth = await resolveAuth(account.connectionId);
       if (auth.kind === "refused") throw new Error(auth.detail);
       return lookupByReference(auth, inputs.paymentReference ?? "");
     },
@@ -437,8 +451,8 @@ export function createPaypalSandboxInstalledTransport(
     service,
     profile: "hosted-collection-v1",
     simulated: false,
-    write: async ({ inputs, idempotencyKey }): Promise<PayswapProfileWriteAnswer> => {
-      const auth = await resolveAuth();
+    write: async ({ account, inputs, idempotencyKey }): Promise<PayswapProfileWriteAnswer> => {
+      const auth = await resolveAuth(account.connectionId);
       if (auth.kind === "refused") {
         return { kind: "refused", code: auth.code, message: auth.detail };
       }
@@ -470,7 +484,8 @@ export function createPaypalSandboxInstalledTransport(
       const order = parseJsonObject(reply.body);
       const id = order ? readOptionalString(order, "id") : undefined;
       const checkoutActionUrl = order ? extractApprovalUrl(order) : undefined;
-      if (!id || !checkoutActionUrl) {
+      const tokens = checkoutActionUrl ? new URL(checkoutActionUrl).searchParams.getAll("token") : [];
+      if (!id || !checkoutActionUrl || tokens.length !== 1 || tokens[0] !== id) {
         throw new Error("PayPal order create response omitted id or approve link");
       }
       return {
@@ -488,14 +503,23 @@ export function createPaypalSandboxInstalledTransport(
     service,
     profile: "order-capture-v1",
     simulated: false,
-    write: async ({ inputs, idempotencyKey }): Promise<PayswapProfileWriteAnswer> => {
-      const auth = await resolveAuth();
+    write: async ({ account, inputs, idempotencyKey, approvedAmount }): Promise<PayswapProfileWriteAnswer> => {
+      const auth = await resolveAuth(account.connectionId);
       if (auth.kind === "refused") {
         return { kind: "refused", code: auth.code, message: auth.detail };
       }
       const orderId = inputs.paymentReference ?? "";
       if (!orderId) {
         return { kind: "refused", code: "missing_payment_reference", message: "Capture requires paymentReference" };
+      }
+      const check = await sendGet(auth, "/v2/checkout/orders/" + encodeURIComponent(orderId));
+      const before = check.status === 200 ? parseJsonObject(check.body) : null;
+      const unit = before ? orderUnit(before, orderId) : null;
+      const approved = approvedAmount ? payswapToMinorUnits(approvedAmount) : null;
+      if (!unit || before?.status !== "APPROVED" || !approved?.ok ||
+          approved.value !== unit.amountMinor || approvedAmount?.currency !== unit.currency ||
+          unit.payments?.captures !== undefined) {
+        return { kind: "refused", code: "order_changed", message: "Confirm the current PayPal order and amount." };
       }
       const reply = await sendPost(
         auth,
@@ -513,21 +537,9 @@ export function createPaypalSandboxInstalledTransport(
       }
       const order = parseJsonObject(reply.body);
       if (!order) throw new Error("PayPal order capture returned non-JSON payload");
-      const amount = extractOrderAmount(order);
-      const capture = extractOrderCapture(order);
-      const settledAt =
-        (capture ? readOptionalString(capture, "create_time") ?? readOptionalString(capture, "update_time") : undefined) ??
-        readOptionalString(order, "update_time") ??
-        new Date().toISOString();
-      return {
-        kind: "created",
-        fields: {
-          reference: readOptionalString(order, "id") ?? orderId,
-          status: mapPaypalOrderStatus(order.status),
-          ...(amount ? { amountMinor: amount.amountMinor, currency: amount.currency } : {}),
-          settledAt,
-        },
-      };
+      if (order.id !== orderId) throw new Error("PayPal capture response named a different order");
+      // Only the independent order + capture read can settle a submitted capture.
+      return { kind: "created", fields: { reference: orderId, status: "pending" } };
     },
   };
 
@@ -535,8 +547,8 @@ export function createPaypalSandboxInstalledTransport(
     service,
     profile: "payment-refund-v1",
     simulated: false,
-    write: async ({ inputs, idempotencyKey }): Promise<PayswapProfileWriteAnswer> => {
-      const auth = await resolveAuth();
+    write: async ({ account, inputs, idempotencyKey }): Promise<PayswapProfileWriteAnswer> => {
+      const auth = await resolveAuth(account.connectionId);
       if (auth.kind === "refused") {
         return { kind: "refused", code: auth.code, message: auth.detail };
       }
@@ -549,25 +561,11 @@ export function createPaypalSandboxInstalledTransport(
       if (!formatted.ok) {
         return { kind: "refused", code: formatted.code, message: "Invalid PayPal refund amount" };
       }
-      // Resolve capture ID from order when paymentReference is an order ID.
-      let captureId = ref;
-      const orderReply = await sendGet(auth, `/v2/checkout/orders/${encodeURIComponent(ref)}`);
-      if (orderReply.status === 200) {
-        const order = parseJsonObject(orderReply.body);
-        const capture = order ? extractOrderCapture(order) : null;
-        const resolvedId = capture ? readOptionalString(capture, "id") : undefined;
-        if (!resolvedId) {
-          return {
-            kind: "refused",
-            code: "CAPTURE_NOT_FOUND",
-            message: "No captured PayPal payment found for this order",
-          };
-        }
-        captureId = resolvedId;
-      } else if (orderReply.status !== 404) {
-        throw new Error(`PayPal order lookup before refund failed with HTTP ${orderReply.status}`);
+      const verified = await refundEvidence(auth, { providerObjectId: ref, canonicalKind: "collection" });
+      if (!verified || !withinSandboxBalance(verified.evidence, currency, inputs.amountMinor ?? "")) {
+        return { kind: "refused", code: "refund_capacity_unverified", message: "Check this capture and its remaining balance." };
       }
-
+      const captureId = verified.captureId;
       const body = JSON.stringify({
         amount: {
           value: formatted.value,
@@ -608,78 +606,55 @@ export function createPaypalSandboxInstalledTransport(
     },
   };
 
+  async function refundEvidence(
+    auth: Extract<ResolvedPaypalAuth, { kind: "legacy" | "custodian" }>,
+    target: Pick<PayswapResolvedTransaction, "providerObjectId" | "canonicalKind">,
+  ) {
+    // Follow a capture back to the order. Its gross amount alone is not a balance.
+    let ref = target.providerObjectId;
+    let response = await sendGet(auth, "/v2/checkout/orders/" + encodeURIComponent(ref));
+    if (response.status === 404) {
+      const reply = await sendGet(auth, "/v2/payments/captures/" + encodeURIComponent(ref));
+      const detail = reply.status === 200 ? parseJsonObject(reply.body) : null;
+      const linked = record(record(detail?.supplementary_data)?.related_ids)?.order_id;
+      if (!detail || detail.id !== ref || typeof linked !== "string" || !linked) return null;
+      ref = linked;
+      response = await sendGet(auth, "/v2/checkout/orders/" + encodeURIComponent(ref));
+    }
+    const order = response.status === 200 ? parseJsonObject(response.body) : null;
+    const capture = order ? await captureEvidence(auth, order, ref) : null;
+    if (!capture || (target.providerObjectId !== ref && target.providerObjectId !== capture.id)) return null;
+    const { unit } = capture;
+    const list = unit.payments?.refunds === undefined ? [] : unit.payments.refunds;
+    if (!Array.isArray(list) || list.length > 100) return null;
+    const refunds: RefundEntry[] = [];
+    for (const summary of list) {
+      if (typeof summary?.id !== "string" || !/^[A-Za-z0-9_-]+$/.test(summary.id)) return null;
+      const result = await sendGet(auth, "/v2/payments/refunds/" + summary.id);
+      const item = result.status === 200 ? parseJsonObject(result.body) : null;
+      const amount = parsePaypalAmountToMinor(item?.amount);
+      const expected = parsePaypalAmountToMinor(summary.amount);
+      if (!item || item.id !== summary.id || item.status !== summary.status || !amount ||
+          amount.currency !== expected?.currency || amount.amountMinor !== expected.amountMinor ||
+          !["COMPLETED", "PENDING", "CANCELLED", "FAILED"].includes(String(item.status))) return null;
+      refunds.push({ ...amount, id: summary.id, state: item.status === "COMPLETED" ? "complete"
+        : item.status === "PENDING" ? "held" : "failed" });
+    }
+    const evidence = sandboxRefundEvidence(target, unit.currency, unit.amountMinor, refunds);
+    if (!evidence || (capture.status === "PARTIALLY_REFUNDED" && !refunds.some(r => r.state === "complete")) ||
+        (capture.status === "REFUNDED" && evidence.lifecyclePermitsRefund)) return null;
+    return { captureId: capture.id, evidence };
+  }
+
   async function resolveTransaction(input: {
+    readonly connectionId: string;
     readonly providerObjectId: string;
     readonly canonicalKind: "charge" | "collection";
   }): Promise<PayswapResolvedTransaction | null> {
-    const auth = await resolveAuth();
-    if (auth.kind === "refused") return null;
     try {
-      const orderReply = await sendGet(auth, `/v2/checkout/orders/${encodeURIComponent(input.providerObjectId)}`);
-      if (orderReply.status === 200) {
-        const order = parseJsonObject(orderReply.body);
-        if (!order) return null;
-        const capture = extractOrderCapture(order);
-        const amount = extractOrderAmount(order);
-        const captureStatus = capture ? readOptionalString(capture, "status")?.toUpperCase() : undefined;
-        const permits =
-          mapPaypalOrderStatus(order.status) === "settled" &&
-          (capture === null || captureStatus === "COMPLETED" || captureStatus === "PARTIALLY_REFUNDED");
-        const formatted = amount ? payswapFromMinorUnits(amount.amountMinor, amount.currency) : null;
-        const zero = amount ? payswapFromMinorUnits("0", amount.currency) : null;
-        return {
-          providerObjectId: input.providerObjectId,
-          canonicalKind: input.canonicalKind,
-          owned: true,
-          lifecyclePermitsRefund: permits,
-          currency: amount?.currency ?? null,
-          ...(permits && formatted && formatted.ok
-            ? {
-                settledAmount: formatted.value,
-                refundedAmount: zero && zero.ok ? zero.value : "0.00",
-                pendingRefundAmount: zero && zero.ok ? zero.value : "0.00",
-                remainingRefundable: formatted.value,
-              }
-            : {}),
-        };
-      }
-      if (orderReply.status === 404) {
-        const capReply = await sendGet(auth, `/v2/payments/captures/${encodeURIComponent(input.providerObjectId)}`);
-        if (capReply.status === 200) {
-          const capture = parseJsonObject(capReply.body);
-          if (!capture) return null;
-          const amount = parsePaypalAmountToMinor(capture.amount);
-          const status = readOptionalString(capture, "status")?.toUpperCase();
-          const permitsCap = status === "COMPLETED" || status === "PARTIALLY_REFUNDED";
-          const formattedCap = amount ? payswapFromMinorUnits(amount.amountMinor, amount.currency) : null;
-          const zeroCap = amount ? payswapFromMinorUnits("0", amount.currency) : null;
-          return {
-            providerObjectId: input.providerObjectId,
-            canonicalKind: input.canonicalKind,
-            owned: true,
-            lifecyclePermitsRefund: permitsCap,
-            currency: amount?.currency ?? null,
-            ...(permitsCap && formattedCap && formattedCap.ok
-              ? {
-                  settledAmount: formattedCap.value,
-                  refundedAmount: zeroCap && zeroCap.ok ? zeroCap.value : "0.00",
-                  pendingRefundAmount: zeroCap && zeroCap.ok ? zeroCap.value : "0.00",
-                  remainingRefundable: formattedCap.value,
-                }
-              : {}),
-          };
-        }
-        if (capReply.status === 404) {
-          return {
-            providerObjectId: input.providerObjectId,
-            canonicalKind: input.canonicalKind,
-            owned: false,
-            lifecyclePermitsRefund: false,
-            currency: null,
-          };
-        }
-      }
-      return null;
+      const auth = await resolveAuth(input.connectionId);
+      if (auth.kind === "refused") return null;
+      return (await refundEvidence(auth, input))?.evidence ?? null;
     } catch {
       return null;
     }

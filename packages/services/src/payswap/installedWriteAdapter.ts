@@ -39,12 +39,13 @@
  *    and the lookup asks the account for the installation that runs now. A lost
  *    reply is the exception — recovered only under the release and installation
  *    that sent the write.
- * 9. **No checkout action.** The official checkout host table is keyed to the built-in
- *    providers; a namespaced provider has no entry, so this adapter attaches none.
+ * 9. Only host-approved sandbox destinations can deliver a checkout via the leg port.
  * 10. **No secrets.** The transport holds the account; this module holds its id.
  */
 
+import { randomUUID } from "node:crypto";
 import {
+  validatePayswapCustomerNextAction,
   PAYSWAP_PAYMENT_LOOKUP,
   comparePayswapAmount,
   compilePayswapInstalledRelease,
@@ -84,6 +85,8 @@ export interface PayswapProfileWriteRequest {
   readonly operation: PayswapCompiledOperation;
   readonly inputs: Readonly<Record<string, string>>;
   readonly account: PayswapInstalledAdapterAccount;
+  /** Host-only check, never supplied as a profile field. */
+  readonly approvedAmount?: PayswapProviderSubmission["amount"];
   /** A retry sends the same key, and the provider creates one collection. */
   readonly idempotencyKey: string;
 }
@@ -128,6 +131,7 @@ export interface PayswapInstalledWriteAdapterDependencies {
    * unknown to it, no read back is attempted.
    */
   readonly resolveAccount?: (idempotencyKey: string) => { readonly connectionId: string } | null;
+  readonly captureApproval?: { readonly key: string; readonly amount: PayswapProviderSubmission["amount"] };
   readonly resolvePlan?: (key: string) => PayswapProviderSubmission | null;
   readonly recordRecovered?: (key: string, ref: PayswapProviderObjectRef, status: string, at: string) => boolean;
   readonly now?: () => number;
@@ -520,6 +524,9 @@ export function createPayswapInstalledWriteAdapter(
         operation,
         inputs: inputs.fields,
         account,
+        approvedAmount: command.operation === "collections.confirm"
+          ? (dependencies.captureApproval?.key === command.idempotencyKey ? dependencies.captureApproval.amount : null)
+          : command.amount,
         idempotencyKey: command.idempotencyKey,
       });
     } catch (error) {
@@ -542,11 +549,29 @@ export function createPayswapInstalledWriteAdapter(
     if (reference === undefined || status === undefined) {
       return { kind: "unknown", note: "answer_not_permitted:the provider named no reference or status" };
     }
+    const acknowledgedAt = new Date(now()).toISOString();
+    const url = outputs.fields.checkoutActionUrl;
+    let checkout;
+    if (url && !compiled.simulated && command.operation === "collections.create" &&
+        command.environment === "sandbox" && status === "pending") {
+      let host: string;
+      try { host = new URL(url).host; } catch { return { kind: "unknown", note: "checkout_destination_invalid" }; }
+      const key = command.idempotencyKey;
+      const action = validatePayswapCustomerNextAction({
+        kind: "provider_checkout", origin: "provider_response", provider: command.provider,
+        environment: command.environment, url, destination: { scheme: "https", host },
+        operationRef: { idempotencyKey: key, operationId: command.operationId, legId: command.legId },
+        actionId: randomUUID(), instruction: "open_and_authorize", createdAt: acknowledgedAt,
+      }, { provider: command.provider, environment: command.environment, idempotencyKey: key });
+      if (!action.ok) return { kind: "unknown", note: action.code };
+      checkout = action.action;
+    }
     return {
       kind: "submitted",
+      ...(checkout ? { customerAction: checkout } : {}),
       providerRef: { canonicalKind: profile.objectKind, providerObjectId: reference },
       providerStatus: status,
-      acknowledgedAt: new Date(now()).toISOString(),
+      acknowledgedAt,
     };
   }
 

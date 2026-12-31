@@ -22,6 +22,7 @@ import {
   PAYSWAP_LOCAL_DESKTOP_PRINCIPAL_ID,
   createPayswapCardInstanceChallengeStore,
   createPayswapDesktopApprovalHost,
+  createPayswapDesktopConnectionHost,
   createPayswapGrantLedger,
   createPayswapProviderAdapterRegistry,
   createPayswapReaderBridgeClient,
@@ -238,7 +239,7 @@ function createStubbedSandboxHttp() {
             JSON.stringify({
               status: true,
               data: {
-                reference: ref,
+                reference: ref, id: 42, domain: "test",
                 status: tx.paid ? "success" : "pending",
                 amount: tx.amount,
                 currency: tx.currency,
@@ -247,6 +248,10 @@ function createStubbedSandboxHttp() {
             }),
             { status: 200 },
           );
+        }
+        if (method === "GET" && parsed.pathname === "/refund" && parsed.searchParams.get("transaction") === "42") {
+          const data = [...paystackRefunds].map(([id, r]) => ({ ...r, transaction: 42, id, status: "processed" }));
+          return Response.json({ status: true, data, meta: { total: data.length, page: 1 } });
         }
         if (method === "POST" && parsed.pathname === "/refund") {
           counts.paystackRefund += 1;
@@ -320,13 +325,17 @@ function createStubbedSandboxHttp() {
               purchase_units: [
                 {
                   amount: { currency_code: order.currency, value: order.amountValue },
+                  payee: { merchant_id: "SELLER" },
                   ...(order.captureId
                     ? {
                         payments: {
+                          refunds: [...paypalRefunds].map(([id, refund]) => ({
+                            id, status: "COMPLETED", amount: { currency_code: refund.currency, value: refund.amountValue },
+                          })),
                           captures: [
                             {
                               id: order.captureId,
-                              status: "COMPLETED",
+                              status: paypalRefunds.size ? "PARTIALLY_REFUNDED" : "COMPLETED",
                               amount: { currency_code: order.currency, value: order.amountValue },
                               create_time: NOW_ISO,
                             },
@@ -371,6 +380,16 @@ function createStubbedSandboxHttp() {
             }),
             { status: 201 },
           );
+        }
+        if (method === "GET" && parsed.pathname.startsWith("/v2/payments/captures/")) {
+          const id = parsed.pathname.split("/").pop();
+          const row = [...paypalOrders].find(([, order]) => order.captureId === id);
+          if (!row) return new Response("{}", { status: 404 });
+          return Response.json({
+            id, status: paypalRefunds.size ? "PARTIALLY_REFUNDED" : "COMPLETED", create_time: NOW_ISO,
+            amount: { currency_code: row[1].currency, value: row[1].amountValue },
+            supplementary_data: { related_ids: { order_id: row[0] } },
+          });
         }
         if (method === "POST" && parsed.pathname.startsWith("/v2/payments/captures/") && parsed.pathname.endsWith("/refund")) {
           counts.paypalRefund += 1;
@@ -457,6 +476,7 @@ async function assembleRealSandboxHost(apiClient: ApiClient) {
     now: () => NOW_ISO,
   });
 
+  const delivered: string[] = [];
   installation = installDesktopPayswapConnections({
     getMainWindowFrameUrl: () => TRUSTED_URL,
     ipcMain: fakeIpcMain(),
@@ -488,6 +508,7 @@ async function assembleRealSandboxHost(apiClient: ApiClient) {
     },
     intentResolvers: live,
     writeExecution: {
+      deliverCustomerAction: (action) => { delivered.push(action.url); },
       now: () => NOW_ISO,
       grantLedger: () => approval.grantLedger(),
       approvalProposals: () => approval.proposals(),
@@ -543,13 +564,13 @@ async function assembleRealSandboxHost(apiClient: ApiClient) {
     return resolution;
   }
 
-  return { dir, installation, client, decideProposal };
+  return { dir, installation, client, decideProposal, delivered };
 }
 
 describe("PaySwap P8 — real sandbox provider transports wired in desktop", () => {
   it("Paystack: real sandbox transport handles decline=0, approve=1, replay=0, verify, refund, and pause", async () => {
     const stub = createStubbedSandboxHttp();
-    const { installation, client, decideProposal } = await assembleRealSandboxHost(stub.apiClient);
+    const { installation, client, decideProposal, delivered } = await assembleRealSandboxHost(stub.apiClient);
     const rt = await installation.runtime.getRuntime();
 
     // 1. Connect built-in test-mode Paystack credentials (existing secure credential path).
@@ -558,15 +579,28 @@ describe("PaySwap P8 — real sandbox provider transports wired in desktop", () 
       operatorSecret: FIXTURE_PAYSTACK_TEST_KEY,
     });
     expect(baseConn.kind).toBe("connected");
+    if (baseConn.kind !== "connected") throw new Error("missing test account");
 
     // 2. Install signed Paystack Sandbox release and connect installed account.
     const installed = installation.runtime.durableState.installedReleases.install(PAYSTACK_SIGNED_PACKAGE);
     expect(installed.kind).toBe("installed");
 
-    const adapterConn = await rt.accountService.connect({
-      providerId: PAYSWAP_PAYSTACK_SANDBOX_PROVIDER_ID,
-      enabledOperations: ["payment_objects.read", "collections.create", "refunds.create"],
+    const channel = createPayswapDesktopConnectionHost({
+      getMainWindowFrameUrl: () => TRUSTED_URL,
+      getAccountService: async () => rt.accountService,
     });
+    const frame = { url: TRUSTED_URL };
+    const connect = (sourceConnectionId?: string) => channel.handleConnectionRequest({
+      ipcEvent: { sender: { id: 1, mainFrame: frame }, senderFrame: frame },
+      payload: { op: "connect", sourceConnectionId, providerId: PAYSWAP_PAYSTACK_SANDBOX_PROVIDER_ID,
+        enabledOperations: ["payment_objects.read", "collections.create", "refunds.create"] },
+    });
+    expect(await connect()).toMatchObject({ result: { kind: "refused" } });
+    expect(await connect("missing")).toMatchObject({ result: { kind: "refused" } });
+    const response = await connect(baseConn.connection.connectionId);
+    if (!response.ok || response.op !== "connect") throw new Error("account channel refused");
+    const adapterConn = response.result;
+    if (Array.isArray(adapterConn)) throw new Error("unexpected list response");
     expect(adapterConn.kind).toBe("connected");
     if (adapterConn.kind !== "connected") throw new Error("expected connected");
     const connId = adapterConn.connection.connectionId;
@@ -627,6 +661,8 @@ describe("PaySwap P8 — real sandbox provider transports wired in desktop", () 
     expect(txRef).toMatch(/^psw-/);
 
     // 5. Customer pays -> verify read-back & reconcile -> GHS 100 partial refund (approve once = 1 POST).
+    expect(delivered).toEqual(["https://checkout.paystack.com/" + txRef]);
+    expect(JSON.stringify(created)).not.toContain("checkout.paystack.com");
     stub.markPaystackPaid(txRef);
     const lookup = await client.adapterLookup(
       { providerId: PAYSWAP_PAYSTACK_SANDBOX_PROVIDER_ID, paymentReference: txRef, profile: "payment-lookup-v1" },
@@ -669,6 +705,10 @@ describe("PaySwap P8 — real sandbox provider transports wired in desktop", () 
     );
     expect(refundOut.kind === "reconciled" || refundOut.kind === "executed").toBe(true);
     expect(stub.counts.paystackRefund).toBe(1);
+    expect(await rt.transactionEvidence({
+      connectionId: connId, providerId: PAYSWAP_PAYSTACK_SANDBOX_PROVIDER_ID, mode: "test",
+      canonicalKind: "collection", providerObjectId: txRef,
+    })).toMatchObject({ remainingRefundable: "400.00" });
 
     // 6. Pause the release -> subsequent write request refused with 0 provider calls.
     installation.runtime.durableState.installedReleases.pause(PAYSWAP_PAYSTACK_SANDBOX_PROVIDER_ID);
@@ -679,7 +719,7 @@ describe("PaySwap P8 — real sandbox provider transports wired in desktop", () 
 
   it("PayPal: real sandbox transport handles decline=0, approve=1, replay=0, capture, refund, and pause", async () => {
     const stub = createStubbedSandboxHttp();
-    const { installation, client, decideProposal } = await assembleRealSandboxHost(stub.apiClient);
+    const { installation, client, decideProposal, delivered } = await assembleRealSandboxHost(stub.apiClient);
     const rt = await installation.runtime.getRuntime();
 
     // 1. Connect built-in test-mode PayPal credentials.
@@ -690,12 +730,14 @@ describe("PaySwap P8 — real sandbox provider transports wired in desktop", () 
       operatorSecret: FIXTURE_PAYPAL_CLIENT_SECRET,
     });
     expect(baseConn.kind).toBe("connected");
+    if (baseConn.kind !== "connected") throw new Error("missing test account");
 
     // 2. Install signed PayPal Sandbox release and connect installed account.
     const installed = installation.runtime.durableState.installedReleases.install(PAYPAL_SIGNED_PACKAGE);
     expect(installed.kind).toBe("installed");
 
     const adapterConn = await rt.accountService.connect({
+      sourceConnectionId: baseConn.connection.connectionId,
       providerId: PAYSWAP_PAYPAL_SANDBOX_PROVIDER_ID,
       enabledOperations: [
         "payment_objects.read",
@@ -764,6 +806,8 @@ describe("PaySwap P8 — real sandbox provider transports wired in desktop", () 
     expect(orderId).toMatch(/^5O190127SB/);
 
     // 5. Buyer approves -> separate capture -> 1 POST to /v2/checkout/orders/{id}/capture.
+    expect(delivered).toEqual(["https://www.sandbox.paypal.com/checkoutnow?token=" + orderId]);
+    expect(JSON.stringify(created)).not.toContain("checkoutnow");
     stub.markPaypalApproved(orderId);
     const capIntent = await client.compileIntent(
       {
@@ -790,7 +834,7 @@ describe("PaySwap P8 — real sandbox provider transports wired in desktop", () 
       SESSION,
       OWNER_SCOPE,
     );
-    expect(captured.kind === "reconciled" || captured.kind === "executed").toBe(true);
+    expect(["reconciled", "executed"]).toContain(captured.kind);
     expect(stub.counts.paypalOrderCapture).toBe(1);
 
     const capRec = await reconcileDesktopPayments(
@@ -827,6 +871,10 @@ describe("PaySwap P8 — real sandbox provider transports wired in desktop", () 
     );
     expect(refunded.kind === "reconciled" || refunded.kind === "executed").toBe(true);
     expect(stub.counts.paypalRefund).toBe(1);
+    expect(await rt.transactionEvidence({
+      connectionId: connId, providerId: PAYSWAP_PAYPAL_SANDBOX_PROVIDER_ID, mode: "test",
+      canonicalKind: "collection", providerObjectId: orderId,
+    })).toMatchObject({ remainingRefundable: "32.00" });
 
     // 7. Pause -> subsequent write refused with 0 provider calls.
     installation.runtime.durableState.installedReleases.pause(PAYSWAP_PAYPAL_SANDBOX_PROVIDER_ID);
@@ -843,6 +891,12 @@ describe("PaySwap P8 — real sandbox provider transports wired in desktop", () 
       connectionStore: {
         readAll: async () => [
           {
+            connectionId: "c1", sourceConnectionId: "conn-live-ps",
+            providerId: PAYSWAP_PAYSTACK_SANDBOX_PROVIDER_ID, mode: "test", status: "connected",
+            displayName: "Merchant", secretKinds: [], createdAt: NOW_ISO, updatedAt: NOW_ISO,
+          },
+          {
+            displayName: "Merchant",
             connectionId: "conn-live-ps",
             providerId: "paystack",
             mode: "test",
@@ -883,11 +937,11 @@ describe("PaySwap P8 — real sandbox provider transports wired in desktop", () 
 
   it("routes custodian-marked credentials through paystackPost and paypalSandboxPost with zero plaintext", async () => {
     const apiClientSpy = vi.fn();
-    const paystackPost = vi.fn(async () => ({
+    const paystackPost = vi.fn(async (input: { body: string }) => ({
       status: 200,
       body: JSON.stringify({
         status: true,
-        data: { reference: "psw-custodian", authorization_url: "https://checkout.paystack.com/psw-custodian" },
+        data: { reference: JSON.parse(input.body).reference, authorization_url: "https://checkout.paystack.com/psw-custodian" },
       }),
     }));
     const paypalSandboxPost = vi.fn(async () => ({
@@ -910,6 +964,12 @@ describe("PaySwap P8 — real sandbox provider transports wired in desktop", () 
       connectionStore: {
         readAll: async () => [
           {
+            connectionId: "c1", sourceConnectionId: "conn-ps-cust",
+            providerId: PAYSWAP_PAYSTACK_SANDBOX_PROVIDER_ID, mode: "test", status: "connected",
+            displayName: "Merchant", secretKinds: [], createdAt: NOW_ISO, updatedAt: NOW_ISO,
+          },
+          {
+            displayName: "Merchant",
             connectionId: "conn-ps-cust",
             providerId: "paystack",
             mode: "test",
@@ -938,6 +998,12 @@ describe("PaySwap P8 — real sandbox provider transports wired in desktop", () 
       connectionStore: {
         readAll: async () => [
           {
+            connectionId: "c2", sourceConnectionId: "conn-pp-cust",
+            providerId: PAYSWAP_PAYPAL_SANDBOX_PROVIDER_ID, mode: "test", status: "connected",
+            displayName: "Merchant", secretKinds: [], createdAt: NOW_ISO, updatedAt: NOW_ISO,
+          },
+          {
+            displayName: "Merchant",
             connectionId: "conn-pp-cust",
             providerId: "paypal",
             mode: "test",
@@ -1040,3 +1106,108 @@ const LIVE_PAYPAL_SECRET = (process.env.ZCODE_PAYSWAP_PAYPAL_SANDBOX_CLIENT_SECR
     });
   },
 );
+
+describe("Sandbox evidence at the installed transport boundary", () => {
+  const amount = { currency_code: "USD", value: "40.00" };
+  function fixture(provider: "paypal" | "paystack", captureStatus = "COMPLETED") {
+    const pp = provider === "paypal";
+    const providerId = pp ? PAYSWAP_PAYPAL_SANDBOX_PROVIDER_ID : PAYSWAP_PAYSTACK_SANDBOX_PROVIDER_ID;
+    const calls: string[] = [];
+    const row = (connectionId: string) => ({
+      connectionId, providerId: provider, displayName: connectionId, status: "connected" as const,
+      mode: "test" as const, secretKinds: pp ? ["client-id" as const, "client-secret" as const] : ["api-key" as const],
+      createdAt: NOW_ISO, updatedAt: NOW_ISO,
+    });
+    const records = [row("first"), row("second"), {
+      ...row("alias"), providerId, sourceConnectionId: "second", secretKinds: [],
+    }];
+    const capture = { id: "CAP", status: captureStatus, amount, create_time: NOW_ISO,
+      supplementary_data: { related_ids: { order_id: "ORDER" } } };
+    const refunds = [{ id: "REF", status: "COMPLETED", amount: { ...amount, value: "8.00" } }];
+    const data = { id: 111, domain: "test", status: "success", reference: "TX", amount: 50000, currency: "GHS", paid_at: NOW_ISO };
+    const psRefunds = [{ id: 123, status: "processed", amount: 10000, transaction: 111, currency: "GHS" }];
+    const apiClient: ApiClient = {
+      async request(url) {
+        calls.push(String(url));
+        const path = new URL(url).pathname;
+        if (path === "/v1/oauth2/token") return Response.json({ access_token: "mock" });
+        if (path === "/v2/checkout/orders/ORDER") return Response.json({
+          id: "ORDER", status: "COMPLETED", purchase_units: [{ amount, payee: { merchant_id: "SELLER" },
+            payments: { captures: [capture], refunds } }],
+        });
+        if (path === "/v2/payments/captures/CAP") return Response.json(capture);
+        if (path === "/v2/payments/refunds/REF") return Response.json(refunds[0]);
+        if (path === "/transaction/verify/TX") return Response.json({ status: true, data });
+        if (path === "/refund" && new URL(url).searchParams.get("transaction") === "111") {
+          return Response.json({ status: true, data: psRefunds, meta: { total: psRefunds.length, pageCount: 1, page: 1 } });
+        }
+        throw new Error("unexpected request");
+      },
+    };
+    const load = vi.fn(async (_key: string) => "sk_test_fixture");
+    const make = () => (pp ? createPaypalSandboxInstalledTransport : createPaystackSandboxInstalledTransport)({
+      connectionStore: { readAll: async () => records }, credentialPort: { load }, apiClient,
+    });
+    const account = { connectionId: "alias", providerId, mode: "test" as const };
+    const paymentReference = pp ? "ORDER" : "TX";
+    const read = () => make().readTransport.read({ account, inputs: { paymentReference }, adapter: {} as never, operation: {} as never });
+    const evidence = () => make().resolveTransaction({ connectionId: "alias", providerObjectId: paymentReference, canonicalKind: "collection" });
+    const write = (profile: string, amountMinor: string) => make().writeTransports.find(row => row.profile === profile)!.write({
+      account, inputs: { amountMinor, currency: pp ? "USD" : "GHS", paymentReference },
+      adapter: {} as never, operation: {} as never, idempotencyKey: "mock-test-idempotency-key",
+    });
+    return { calls, records, load, data, psRefunds, refunds, read, evidence, write };
+  }
+
+  for (const provider of ["paypal", "paystack"] as const) {
+    it(provider + " uses the selected credential and never follows a replacement", async () => {
+      const x = fixture(provider);
+      await x.read();
+      expect(x.load.mock.calls[0]?.[0]).toContain("second");
+      x.load.mockClear();
+      // The fake provider rejects creation. Inspect which credential the attempted write used.
+      await expect(x.write("hosted-collection-v1", "4000")).rejects.toThrow("unexpected request");
+      expect(x.load.mock.calls.length).toBeGreaterThan(0);
+      expect(x.load.mock.calls.every(([key]) => key.includes(":second:"))).toBe(true);
+      x.records.splice(1, 1);
+      x.load.mockClear();
+      await expect(x.read()).rejects.toThrow();
+      expect(await x.evidence()).toBeNull();
+      expect(await x.write("hosted-collection-v1", "4000")).toMatchObject({ kind: "refused" });
+      expect(x.load).not.toHaveBeenCalled();
+    });
+  }
+  it("never declares a pending capture paid even for a completed order", async () => {
+    const x = fixture("paypal", "PENDING");
+    expect(await x.read()).toMatchObject({ status: "pending" });
+    expect((await x.evidence())?.lifecyclePermitsRefund).not.toBe(true);
+  });
+  it("reconstructs a PayPal partial refund after restart and refuses missing history", async () => {
+    const x = fixture("paypal", "PARTIALLY_REFUNDED");
+    expect(await x.evidence()).toMatchObject({ refundedAmount: "8.00", remainingRefundable: "32.00" });
+    expect(await x.write("payment-refund-v1", "3300")).toMatchObject({ kind: "refused", code: "refund_capacity_unverified" });
+    expect(x.calls.some(path => path.endsWith("/CAP/refund"))).toBe(false);
+    x.refunds[0]!.status = "PENDING";
+    expect((await x.evidence())?.lifecyclePermitsRefund).not.toBe(true);
+    x.refunds.length = 0;
+    expect((await x.evidence())?.lifecyclePermitsRefund).not.toBe(true);
+  });
+  it("reserves pending and processed Paystack refunds and refuses contradictory data", async () => {
+    const x = fixture("paystack");
+    expect(await x.evidence()).toMatchObject({ refundedAmount: "100.00", remainingRefundable: "400.00" });
+    expect(await x.write("payment-refund-v1", "40100")).toMatchObject({ kind: "refused", code: "refund_capacity_unverified" });
+    expect(x.calls.some(path => path.endsWith("/refund"))).toBe(false);
+    x.psRefunds[0]!.status = "pending";
+    expect(await x.evidence()).toMatchObject({ pendingRefundAmount: "100.00", remainingRefundable: "400.00" });
+    x.psRefunds[0]!.transaction = 999;
+    expect((await x.evidence())?.lifecyclePermitsRefund).not.toBe(true);
+  });
+  it("holds abandoned payments and rejects a different transaction reference", async () => {
+    const x = fixture("paystack");
+    x.data.status = "abandoned";
+    expect(await x.read()).toMatchObject({ status: "pending" });
+    x.data.status = "success";
+    x.data.reference = "another";
+    await expect(x.read()).rejects.toThrow();
+  });
+});

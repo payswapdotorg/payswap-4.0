@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import net from "node:net";
@@ -111,4 +111,28 @@ test("helper argv dispatch: --custodian-paypal-sandbox-post reaches CustodianCli
   assert.equal(parsed.idempotencyKey, "abcDEF0123456789");
   assert.equal(parsed.body, '{"intent":"CAPTURE"}');
   assert.equal(JSON.parse(stdout).status, 201);
+});
+
+test("compiled Paystack refund history requires one transaction and a bounded page", {
+  skip: process.platform !== "win32",
+}, () => {
+  const probe = `
+    $ErrorActionPreference = 'Stop'
+    $type = [Reflection.Assembly]::LoadFile($env:PAYSWAP_TEST_HELPER).GetType('PayswapBrokerPeerHelper.Program', $true)
+    $history = $type.GetMethod('PaystackRefundHistoryAllowed', [Reflection.BindingFlags]'NonPublic,Static')
+    $read = $type.GetMethod('PaystackGetPathAllowed', [Reflection.BindingFlags]'NonPublic,Static')
+    if ($read.Invoke($null, @('/refund'))) { throw "unscoped list" }
+    $prefix = '/refund?transaction=123&perPage=100&page='
+    foreach ($page in @(1,10)) {
+      if (!$history.Invoke($null, @(($prefix + $page)))) { throw "missing scoped list page" }
+    }
+    foreach ($bad in @('/refund','/refund?transaction=123',($prefix + '0'),($prefix + '11'),
+      ($prefix + '1&transaction=999'),($prefix + '1#x'),($prefix.Replace('123','-1') + '1'))) {
+      if ($history.Invoke($null, @($bad))) { throw "unexpected list" }
+    }
+  `;
+  const result = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", probe], {
+    encoding: "utf8", windowsHide: true, env: { ...process.env, PAYSWAP_TEST_HELPER: HELPER },
+  });
+  assert.equal(result.status, 0, result.stderr || String(result.error));
 });

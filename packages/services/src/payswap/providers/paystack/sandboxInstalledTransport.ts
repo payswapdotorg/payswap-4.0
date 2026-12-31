@@ -15,9 +15,10 @@
  *    ensures retries never create duplicate checkouts.
  */
 
+import { sandboxRefundEvidence, withinSandboxBalance, type RefundEntry } from "../../sandboxRefundEvidence.js";
+import { sandboxCredentialSource } from "../../sandboxAccount.js";
 import type { ApiClient, ApiRequestInit } from "@zcode/shared";
 import {
-  payswapFromMinorUnits,
   payswapPspSecretCredentialKey,
   type PayswapResolvedTransaction,
 } from "@zcode/shared/payswap";
@@ -95,19 +96,13 @@ function parseJsonObject(text: string): Record<string, unknown> | null {
 function mapPaystackTransactionStatus(raw: unknown): "settled" | "pending" | "failed" {
   const status = typeof raw === "string" ? raw.toLowerCase() : "";
   if (status === "success") return "settled";
-  if (status === "pending" || status === "ongoing" || status === "processing" || status === "queued") {
-    return "pending";
-  }
-  return "failed";
+  return status === "failed" ? "failed" : "pending";
 }
 
 function mapPaystackRefundStatus(raw: unknown): "settled" | "pending" | "failed" {
   const status = typeof raw === "string" ? raw.toLowerCase() : "";
   if (status === "processed") return "settled";
-  if (status === "pending" || status === "processing" || status === "needs-attention") {
-    return "pending";
-  }
-  return "failed";
+  return status === "failed" ? "failed" : "pending";
 }
 
 function readOptionalString(record: Record<string, unknown>, key: string): string | undefined {
@@ -129,6 +124,7 @@ export function createPaystackSandboxInstalledTransport(
   readonly readTransport: PayswapProfileReadTransport;
   readonly writeTransports: readonly PayswapProfileWriteTransport[];
   readonly resolveTransaction: (input: {
+    readonly connectionId: string;
     readonly providerObjectId: string;
     readonly canonicalKind: "charge" | "collection";
   }) => Promise<PayswapResolvedTransaction | null>;
@@ -140,11 +136,9 @@ export function createPaystackSandboxInstalledTransport(
   const payerEmail = (deps.defaultPayerEmail ?? DEFAULT_SANDBOX_PAYER_EMAIL).trim() || DEFAULT_SANDBOX_PAYER_EMAIL;
   const apiHost = new URL(apiBase).host;
 
-  async function resolveAuth(): Promise<ResolvedPaystackAuth> {
+  async function resolveAuth(connectionId: string, verifying = false): Promise<ResolvedPaystackAuth> {
     const records = await deps.connectionStore.readAll();
-    const match = records.find(
-      (r) => r.providerId === "paystack" && r.mode === "test" && r.status === "connected",
-    );
+    const match = sandboxCredentialSource(records, connectionId, "paystack", verifying);
     if (!match) {
       return {
         kind: "refused",
@@ -222,9 +216,9 @@ export function createPaystackSandboxInstalledTransport(
   const accounts: PayswapInstalledServiceAccounts = {
     service,
     simulated: false,
-    verify: async ({ mode }) => {
+    verify: async ({ mode, connectionId }) => {
       if (mode !== "test") return { kind: "auth-failed" };
-      const auth = await resolveAuth();
+      const auth = await resolveAuth(connectionId, true);
       if (auth.kind === "refused") {
         return auth.code === "live_key_refused"
           ? { kind: "auth-failed" }
@@ -313,9 +307,13 @@ export function createPaystackSandboxInstalledTransport(
     if (!data) throw new Error("Paystack transaction verify returned an unexpected payload");
     const amountMinor = readMinorString(data, "amount");
     const currency = readOptionalString(data, "currency")?.toUpperCase();
-    const settledAt = readOptionalString(data, "paid_at") ?? readOptionalString(data, "transaction_date");
+    const transactionId = readMinorString(data, "id");
+    if (data.reference !== ref || data.domain !== "test" || !transactionId || !amountMinor || !currency) {
+      throw new Error("Paystack transaction does not match the test payment");
+    }
+    const settledAt = data.status === "success" ? readOptionalString(data, "paid_at") : undefined;
     return {
-      reference: readOptionalString(data, "reference") ?? ref,
+      reference: ref, transactionId,
       status: mapPaystackTransactionStatus(data.status),
       ...(amountMinor !== undefined ? { amountMinor } : {}),
       ...(currency !== undefined ? { currency } : {}),
@@ -327,8 +325,8 @@ export function createPaystackSandboxInstalledTransport(
     service,
     profile: "payment-lookup-v1",
     simulated: false,
-    read: async ({ inputs }) => {
-      const auth = await resolveAuth();
+    read: async ({ account, inputs }) => {
+      const auth = await resolveAuth(account.connectionId);
       if (auth.kind === "refused") throw new Error(auth.detail);
       return lookupByReference(auth, inputs.paymentReference ?? "");
     },
@@ -338,8 +336,8 @@ export function createPaystackSandboxInstalledTransport(
     service,
     profile: "hosted-collection-v1",
     simulated: false,
-    write: async ({ inputs, idempotencyKey }): Promise<PayswapProfileWriteAnswer> => {
-      const auth = await resolveAuth();
+    write: async ({ account, inputs, idempotencyKey }): Promise<PayswapProfileWriteAnswer> => {
+      const auth = await resolveAuth(account.connectionId);
       if (auth.kind === "refused") {
         return { kind: "refused", code: auth.code, message: auth.detail };
       }
@@ -361,15 +359,7 @@ export function createPaystackSandboxInstalledTransport(
         const message = typeof json?.message === "string" ? json.message : `HTTP ${reply.status}`;
         // Duplicate reference on retry: read back existing transaction rather than failing.
         if (message.toLowerCase().includes("duplicate")) {
-          const existing = await lookupByReference(auth, reference);
-          return {
-            kind: "created",
-            fields: {
-              reference,
-              status: typeof existing.status === "string" ? existing.status : "pending",
-              checkoutActionUrl: `https://checkout.paystack.com/${encodeURIComponent(reference)}`,
-            },
-          };
+          throw new Error("Duplicate Paystack reference. Reconcile the original checkout.");
         }
         return { kind: "refused", code: `paystack_http_${reply.status}`, message };
       }
@@ -378,7 +368,8 @@ export function createPaystackSandboxInstalledTransport(
       }
       const data = json.data && typeof json.data === "object" ? (json.data as Record<string, unknown>) : null;
       const checkoutActionUrl = data ? readOptionalString(data, "authorization_url") : undefined;
-      const returnedRef = (data ? readOptionalString(data, "reference") : undefined) ?? reference;
+      const returnedRef = data?.reference;
+      if (returnedRef !== reference) throw new Error("Paystack initialization reference mismatch");
       if (!checkoutActionUrl) {
         throw new Error("Paystack initialize response omitted authorization_url");
       }
@@ -391,8 +382,8 @@ export function createPaystackSandboxInstalledTransport(
         },
       };
     },
-    recoverReference: async ({ idempotencyKey }) => {
-      const auth = await resolveAuth();
+    recoverReference: async ({ account, idempotencyKey }) => {
+      const auth = await resolveAuth(account.connectionId);
       if (auth.kind === "refused") return null;
       const derived = derivePaystackReference(idempotencyKey);
       try {
@@ -408,8 +399,8 @@ export function createPaystackSandboxInstalledTransport(
     service,
     profile: "payment-refund-v1",
     simulated: false,
-    write: async ({ inputs }): Promise<PayswapProfileWriteAnswer> => {
-      const auth = await resolveAuth();
+    write: async ({ account, inputs }): Promise<PayswapProfileWriteAnswer> => {
+      const auth = await resolveAuth(account.connectionId);
       if (auth.kind === "refused") {
         return { kind: "refused", code: auth.code, message: auth.detail };
       }
@@ -420,6 +411,12 @@ export function createPaystackSandboxInstalledTransport(
       const transaction = inputs.paymentReference ?? "";
       if (!transaction) {
         return { kind: "refused", code: "missing_payment_reference", message: "Refund requires paymentReference" };
+      }
+      const evidence = await resolveTransaction({
+        connectionId: account.connectionId, providerObjectId: transaction, canonicalKind: "collection",
+      });
+      if (!withinSandboxBalance(evidence, inputs.currency ?? "", String(amountNum))) {
+        return { kind: "refused", code: "refund_capacity_unverified", message: "Check this payment and its remaining balance." };
       }
       const body = JSON.stringify({
         transaction,
@@ -455,10 +452,11 @@ export function createPaystackSandboxInstalledTransport(
   };
 
   async function resolveTransaction(input: {
+    readonly connectionId: string;
     readonly providerObjectId: string;
     readonly canonicalKind: "charge" | "collection";
   }): Promise<PayswapResolvedTransaction | null> {
-    const auth = await resolveAuth();
+    const auth = await resolveAuth(input.connectionId);
     if (auth.kind === "refused") return null;
     try {
       const found = await lookupByReference(auth, input.providerObjectId);
@@ -473,25 +471,34 @@ export function createPaystackSandboxInstalledTransport(
       }
       const currency = typeof found.currency === "string" ? found.currency : null;
       const amountMinor = typeof found.amountMinor === "string" ? found.amountMinor : null;
-      const formatted =
-        currency && amountMinor ? payswapFromMinorUnits(amountMinor, currency) : null;
-      const zero = currency ? payswapFromMinorUnits("0", currency) : null;
-      const settled = found.status === "settled";
-      return {
-        providerObjectId: input.providerObjectId,
-        canonicalKind: input.canonicalKind,
-        owned: true,
-        lifecyclePermitsRefund: settled,
-        currency,
-        ...(settled && formatted && formatted.ok
-          ? {
-              settledAmount: formatted.value,
-              refundedAmount: zero && zero.ok ? zero.value : "0.00",
-              pendingRefundAmount: zero && zero.ok ? zero.value : "0.00",
-              remainingRefundable: formatted.value,
-            }
-          : {}),
-      };
+      if (found.status !== "settled" || !amountMinor || !currency || typeof found.transactionId !== "string") return null;
+      const transactionId = found.transactionId;
+      if (!/^[1-9][0-9]{0,19}$/.test(transactionId)) return null;
+      const refunds: RefundEntry[] = [];
+      // Refuse an incomplete page or a changing total. Never infer "no refunds" from a failed GET.
+      let total: number | undefined;
+      for (let page = 1; page <= 10; page++) {
+        const result = await sendGet(auth, "/refund?transaction=" + transactionId + "&perPage=100&page=" + page);
+        if (result.status !== 200) return null;
+        const payload = parseJsonObject(result.body);
+        const meta = payload?.meta as Record<string, unknown> | undefined;
+        if (payload?.status !== true || !Array.isArray(payload.data) || !meta ||
+            meta.page !== page || !Number.isSafeInteger(meta.total) || Number(meta.total) < 0 ||
+            (total !== undefined && meta.total !== total)) return null;
+        total = Number(meta.total);
+        if (payload.data.length !== Math.min(100, total - refunds.length)) return null;
+        for (const item of payload.data) {
+          if (!item || String(item.transaction) !== transactionId || (item.domain != null && item.domain !== "test")) return null;
+          const amount = readMinorString(item, "amount");
+          const id = readMinorString(item, "id");
+          if (!id || !amount || item.currency !== currency ||
+              !["processed", "pending", "processing", "needs-attention", "failed"].includes(item.status)) return null;
+          refunds.push({ id, currency, amountMinor: amount, state: item.status === "processed" ? "complete"
+            : item.status === "failed" ? "failed" : "held" });
+        }
+        if (refunds.length === total) return sandboxRefundEvidence(input, currency, amountMinor, refunds);
+      }
+      return null;
     } catch {
       return null;
     }

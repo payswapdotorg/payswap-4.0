@@ -915,6 +915,27 @@ describe("PaySwap P8.3 — a write through an installed release, on the real des
   const freshTask = { ...OWNER_SCOPE, workspaceKey: "a-new-draft-workspace" };
   const merchant = () => ({ owner: "a".repeat(64) as string | null, active: true });
 
+  it("history: independent clean profiles never share AC-90, even with matching merchant and task IDs", async () => {
+    const user = merchant();
+    const { host: a } = await openReviewHost(undefined, false, INTENT_ID, user);
+    await requestByBooking(a, "AC-90");
+    const reference = firstCollection(a);
+    a.installation.runtime.dispose();
+    payer(a, "pay", reference, "300.00");
+
+    const { host: b } = await openReviewHost(undefined, false, INTENT_ID, user);
+    expect(b.dir).not.toBe(a.dir);
+    const find = (host: Host) => host.client.getExecutionStatus({ merchantReference: "AC-90" }, "new-task", freshTask);
+    expect(await find(b)).toMatchObject({ items: [] });
+    expect(await b.client.getExecutionStatus({ history: "all" }, "new-task", freshTask)).toMatchObject({ items: [] });
+    expect(payer(b, "list").counts).toMatchObject({ reads: 0, writes: 0 });
+    b.installation.runtime.dispose();
+
+    const { host: again } = await openReviewHost(a, false, INTENT_ID, user);
+    expect(await find(again)).toMatchObject({ items: [{ merchantReference: "AC-90", paymentReference: reference, status: "settled" }] });
+    expect(payer(again, "list").counts.writes).toBe(1);
+  });
+
   it("history: AC-44 from a fresh task, pending then settled after restart, without a provider call", async () => {
     const user = merchant();
     const { host } = await openReviewHost(undefined, false, INTENT_ID, user);

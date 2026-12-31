@@ -95,6 +95,7 @@ export const payswapConnectionRecordSchema = z
     status: z.enum(["connected", "expired", "revoked"]),
     /** 该连接实际落盘的秘密种类清单（撤销时逐项删除；种类名不是秘密）。 */
     secretKinds: z.array(z.enum(PAYSWAP_PSP_SECRET_KINDS)),
+    sourceConnectionId: z.string().min(1).max(160).optional(),
     createdAt: z.string().min(1),
     updatedAt: z.string().min(1),
   })

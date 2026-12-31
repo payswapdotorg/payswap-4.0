@@ -1263,6 +1263,12 @@ namespace PayswapBrokerPeerHelper
             "/refund/",
         };
 
+        private static bool PaystackRefundHistoryAllowed(string path)
+        {
+            return System.Text.RegularExpressions.Regex.IsMatch(path,
+                @"\A/refund\?transaction=[1-9][0-9]{0,19}&perPage=100&page=([1-9]|10)\z");
+        }
+
         private static bool PaystackGetPathAllowed(string path)
         {
             string exact;
@@ -3058,8 +3064,10 @@ namespace PayswapBrokerPeerHelper
             }
             else if (host == "api.paystack.co")
             {
-                pathAllowed = PaystackGetPathAllowed(pathOnly);
-                paystackObjectRead = pathOnly.StartsWith("/transaction/verify/", StringComparison.Ordinal) ||
+                // Only the test payment's scoped, bounded refund history. Never allow an unfiltered list.
+                bool history = PaystackRefundHistoryAllowed(path);
+                pathAllowed = history || PaystackGetPathAllowed(pathOnly);
+                paystackObjectRead = history || pathOnly.StartsWith("/transaction/verify/", StringComparison.Ordinal) ||
                     pathOnly.StartsWith("/refund/", StringComparison.Ordinal);
             }
             else

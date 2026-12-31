@@ -94,6 +94,7 @@ const connectRequest = z
      */
     clientId: z.string().trim().min(1).max(200).optional(),
     mode: z.enum(["test", "live"]).optional(),
+    sourceConnectionId: z.string().min(1).max(160).optional(),
     enabledOperations: enabledOperations.optional(),
     expectedSequence: z.number().int().positive().optional(),
   })
@@ -111,6 +112,7 @@ const connectRequest = z
       }
       return;
     }
+    if (request.sourceConnectionId !== undefined) notEntitled("sourceConnectionId", "Only an installed adapter can select a credential connection");
     if (request.expectedSequence !== undefined) {
       notEntitled("expectedSequence", "a built-in provider has no installed release");
     }
@@ -226,6 +228,7 @@ export interface PayswapConnectionRpcServiceFace {
     mode?: "test" | "live";
     displayName?: string;
     /** P8.3：已安装 adapter 的账户许可 —— 恰为用户启用的操作。 */
+    sourceConnectionId?: string;
     enabledOperations?: readonly string[];
     expectedSequence?: number;
   }): Promise<PayswapConnectResult>;
@@ -322,6 +325,7 @@ export function createPayswapDesktopConnectionHost(
               ...(request.data.expectedSequence !== undefined
                 ? { expectedSequence: request.data.expectedSequence }
                 : {}),
+              ...(request.data.sourceConnectionId ? { sourceConnectionId: request.data.sourceConnectionId } : {}),
               ...(request.data.enabledOperations !== undefined
                 ? { enabledOperations: request.data.enabledOperations }
                 : {}),
