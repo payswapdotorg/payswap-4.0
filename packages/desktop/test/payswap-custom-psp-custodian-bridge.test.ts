@@ -55,6 +55,25 @@ describe("provisionDesktopCustodianBridge().customPsp", () => {
       .toMatchObject({status:200,merchant,proofReference:""});
   });
 
+  it("accepts only a digest for a missing transaction and only on a lookup", async () => {
+    const merchant = "fp_" + "a".repeat(32);
+    const digest = "1".repeat(64);
+    const reply = { v:1,status:400,country:"GH",merchant,proofReference:"",missingMessageDigest:digest };
+    const prov = provisionDesktopCustodianBridge({
+      endpointFile,helperPath:process.execPath,
+      runClient: (_helper,args) => ({exitCode:0,stderr:"",stdout:JSON.stringify(args.includes("--custodian-register")
+        ? {v:1,ok:true} : reply)}),
+    });
+    if (prov.state !== "active") throw new Error("missing bridge");
+    const request = {policyDigest,bindingDigest,merchant,reference:"ps_" + "2".repeat(32)};
+    const call = prov.bridge.customPsp!;
+    expect(await call({...request,op:"read"})).toMatchObject({status:400,body:"",missingMessageDigest:digest});
+    await expect(call({...request,op:"checkout",currency:"GHS",amountMinor:"100"})).rejects.toThrow();
+    await expect(call({policyDigest,bindingDigest,op:"proof"})).rejects.toThrow();
+    reply.missingMessageDigest = "bad";
+    await expect(call({...request,op:"read"})).rejects.toThrow();
+  });
+
   it("never retries checkout when helper exits non-zero (lost reply safety)", async () => {
     const calls: Array<{ args: string[]; stdin?: string }> = [];
     const prov = provisionDesktopCustodianBridge({

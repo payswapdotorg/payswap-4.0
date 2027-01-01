@@ -1767,6 +1767,7 @@ const enUS: Record<string, string> = {
   "payswap.builder.custom.readCurrency": "Payment currency",
   "payswap.builder.custom.readStatus": "Payment status",
   "payswap.builder.custom.credentialCheckPath": "Key check (optional GET with no input, e.g. /balance)",
+  "payswap.builder.custom.missingPaymentMessage": "Exact message for a missing payment (optional, HTTP 400 with null data)",
   "payswap.builder.custom.accountIdPath": "Account ID field in the key-check reply (optional)",
   "payswap.builder.custom.paid": "Paid value",
   "payswap.builder.custom.pending": "Pending value",

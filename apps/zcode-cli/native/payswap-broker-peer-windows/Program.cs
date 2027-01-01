@@ -3450,7 +3450,14 @@ namespace PayswapBrokerPeerHelper
                 throw new InvalidDataException();
             int status;
             byte[] raw;
-            PspExchange(p, url, body, out status, out raw);
+            PspExchange(p, url, body, out status, out raw, q[2] == "read");
+            if (status == 400 && q[2] == "read")
+            {
+                string digest = PspMissingDigest(q[2], status, raw);
+                if (digest == "") throw new InvalidDataException();
+                return "{\"v\":1,\"status\":400,\"merchant\":\"" + p[11] + "\",\"country\":\"" +
+                    p[6] + "\",\"proofReference\":\"\",\"missingMessageDigest\":\"" + digest + "\"}";
+            }
             if (q[2] == "proof" && p.Length == 23 && p[21] != "")
             {
                 if (status == 401 || status == 403)
@@ -3640,7 +3647,50 @@ namespace PayswapBrokerPeerHelper
             finally { Array.Clear(key, 0, key.Length); }
         }
 
-        private static void PspExchange(string[] p, string url, string body, out int status, out byte[] raw)
+        // 未付款的托管结账也可能返回 400。只传递受限格式的消息摘要，不暴露错误正文。
+        private static string PspMissingDigest(string operation, int status, byte[] raw)
+        {
+            if (operation != "read" || status != 400 || raw == null || raw.Length > 4096) return "";
+            try
+            {
+                string json = new UTF8Encoding(false, true).GetString(raw);
+                if (json.IndexOf('\\') >= 0) return "";
+                int i = 0;
+                PspSkipWs(json, ref i);
+                if (i >= json.Length || json[i++] != '{') return "";
+                bool error = false, emptyData = false;
+                string message = null;
+                for (int field = 0; field < 3; field++)
+                {
+                    PspSkipWs(json, ref i);
+                    if (field != 0 && (i >= json.Length || json[i++] != ',')) return "";
+                    PspSkipWs(json, ref i);
+                    string name = PspReadString(json, ref i);
+                    PspSkipWs(json, ref i);
+                    if (i >= json.Length || json[i++] != ':') return "";
+                    PspSkipWs(json, ref i);
+                    if (name == "status" && !error) error = PspReadString(json, ref i) == "error";
+                    else if (name == "message" && message == null) message = PspReadString(json, ref i);
+                    else if (name == "data" && !emptyData && i + 4 <= json.Length && json.Substring(i, 4) == "null")
+                    {
+                        emptyData = true;
+                        i += 4;
+                    }
+                    else return "";
+                }
+                PspSkipWs(json, ref i);
+                if (i >= json.Length || json[i++] != '}') return "";
+                PspSkipWs(json, ref i);
+                if (i != json.Length || !error || !emptyData || !PspMatches(message, "[A-Za-z][A-Za-z0-9 .,'!?_-]{2,95}"))
+                    return "";
+                using (var hash = System.Security.Cryptography.SHA256.Create())
+                    return BitConverter.ToString(hash.ComputeHash(Encoding.UTF8.GetBytes(message))).Replace("-", "").ToLowerInvariant();
+            }
+            catch (InvalidDataException) { return ""; }
+            catch (DecoderFallbackException) { return ""; }
+        }
+
+        private static void PspExchange(string[] p, string url, string body, out int status, out byte[] raw, bool lookup = false)
         {
             var utf8 = new UTF8Encoding(false, true);
             status = 0;
@@ -3688,20 +3738,22 @@ namespace PayswapBrokerPeerHelper
             {
                 const int max = 131072;
                 status = (int)response.StatusCode;
-                if (status < 200 || status > 299)
+                bool inspectMissing = lookup && status == 400;
+                int limit = inspectMissing ? 4096 : max;
+                if ((status < 200 || status > 299) && !inspectMissing)
                 {
-                    // Error replies are classified by status only; their bodies are not returned.
+                    // All other errors are classified by status only.
                     raw = null;
                     return;
                 }
-                if (response.ContentLength > max ||
+                if (response.ContentLength > limit ||
                     !string.Equals((response.ContentType ?? "").Split(';')[0].Trim(), "application/json", StringComparison.OrdinalIgnoreCase))
                     throw new InvalidDataException();
                 byte[] block = new byte[4096];
                 int count;
                 while ((count = stream.Read(block, 0, block.Length)) > 0)
                 {
-                    if (buffer.Length + count > max) throw new InvalidDataException();
+                    if (buffer.Length + count > limit) throw new InvalidDataException();
                     buffer.Write(block, 0, count);
                 }
                 raw = buffer.ToArray();

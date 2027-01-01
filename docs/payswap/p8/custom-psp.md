@@ -36,6 +36,16 @@ A successful comparison is labelled as a mapping match only. Present the publish
 
 Windows stores the test credential under the signed policy digest. A newly signed policy needs a fresh connection even when the mapping is unchanged. A prior connection becomes inactive and remains visible for its history. Settings must offer Connect account for the current release and must not offer a permission change on the superseded connection. No planning, payment, lookup or credential check may use the old record under the new policy. A same-package reinstall still requires fresh consent. Other kinds of adapters retain their existing update rules.
 
+## Guided setup and a checkout before the first payment
+
+In the guided builder, ask for the merchant's return URL when the preset sends it. An unlisted provider must let the merchant edit the missing technical fields before validation. After preview, compare the returned signed package with the current mapping and refuse a signed ceiling higher than the amount requested in that draft. The signed policy remains authoritative. No preview, comparison or installation grants an account or authorizes a payment.
+
+The Flutterwave v3 sandbox template accepts checkout links only on https://checkout-v2.dev-flutterwave.com, observed on a successful test checkout on 1 January 2027. The bearer key goes only to the API origin. No domain wildcard, fallback hostname or unsigned change to an installed binding is permitted. Older packages require a reviewed update.
+
+An adapter may declare an exact English missing-payment message for an HTTP 400 lookup. The Windows helper examines only bounded JSON for the read operation. It requires exactly status equal to error, a short literal message and null data. A matching envelope crosses the helper boundary as a SHA-256 message digest only. No raw error body crosses that boundary. The service must match the digest to the signed message after checking permission and the same merchant pin. Ordinary lookup then returns the requested reference and no-record. All other errors remain unavailable. Credential checks and checkout submissions never use this rule.
+
+An unpaid hosted checkout can legitimately have no transaction yet. Keep a previously accepted checkout pending when its exact reference has this response. A lost checkout reply without a confirmed reference stays unknown. Neither condition authorizes a second POST. A subsequent provider read can still confirm settlement after checking the amount, currency, owner and reference. The normal pause, consent, release and recovery gates remain in force.
+
 ## Evidence
 
 Prove successful independent read and write, deny, no credentials in the profile, missing contact, altered fields, unknown response, lost reply with no second checkout, merchant substitution, response destination substitution, revoked or replaced mapping, restart and isolation. Keep fixture, customer sandbox and installed New Task evidence separate. Do not claim support for providers outside this pattern.

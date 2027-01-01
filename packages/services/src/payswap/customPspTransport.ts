@@ -388,6 +388,11 @@ export function createCustomPspTransport(
       const reply = await call({ ...identity(adapter), op: "read", reference, merchant });
       if (reply.merchant !== merchant || !permitted(adapter, account.connectionId, operation))
         throw new Error("Stale account");
+      // 仅接受签名映射中明确声明的未找到消息。普通 400、鉴权失败和未知错误不能当成无记录。
+      if (reply.status === 400 && reply.country === m.region && !reply.body && m.missingPaymentMessage &&
+          reply.missingMessageDigest === createHash("sha256").update(m.missingPaymentMessage).digest("hex")) {
+        return { reference, status: "no-record" };
+      }
       return customPspPayment(m, decode(reply), reference, expected);
     },
   };

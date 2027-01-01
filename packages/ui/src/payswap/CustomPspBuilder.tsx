@@ -30,7 +30,7 @@ const sections: { label: string; fields: Field[] }[] = [
   },
   {
     label: "read",
-    fields: ["lookupPath", "readReference", "readMerchant", "readStatus", "credentialCheckPath", "accountIdPath", "readAmount", "readCurrency", "paid", "pending", "failed"],
+    fields: ["lookupPath", "readReference", "readMerchant", "readStatus", "credentialCheckPath", "accountIdPath", "readAmount", "readCurrency", "paid", "pending", "failed", "missingPaymentMessage"],
   },
 ];
 const examples: Partial<Record<Field, string>> = {
@@ -139,7 +139,7 @@ export function CustomPspBuilder({ t: builder, signedCopy }: {
             autoComplete="off"
             spellCheck={false}
             data-testid={id}
-            value={draft[name]}
+            value={draft[name] ?? ""}
             placeholder={examples[name]}
             maxLength={350}
             list={paths?.length ? id + "-paths" : undefined}

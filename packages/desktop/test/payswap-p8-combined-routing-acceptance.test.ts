@@ -13,6 +13,7 @@
  * Mapping to acceptance criteria: see `docs/payswap/p8/combined-routing-acceptance.md`.
  */
 
+import { createHash } from "node:crypto";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -908,9 +909,10 @@ function unavailableAnswer(providerId: string, connectionId: string, note: strin
 }
 
 describe("PaySwap P8 — Offline combined payment-routing acceptance matrix", () => {
-  it.each(["Flutterwave", "known payment", "River", "deny", "merchant changed", "lost reply", "wrong host", "wrong amount", "paused", "missing contact"] as const)(
+  it.each(["Flutterwave", "known payment", "River", "deny", "merchant changed", "lost reply", "wrong host", "wrong amount", "paused", "missing contact",
+    "unpaid checkout", "unconfirmed checkout", "different error", "unmapped error"] as const)(
     "custom PSP from Settings through approval and reconciliation (%s)", async scenario => {
-      const river = scenario === "River";
+      const river = scenario === "River" || scenario === "unmapped error";
       const m = parseCustomPsp(JSON.stringify(river ? {
         ...customPspSeed("https://docs.river.example/api"), providerId:"lodge.river", apiOrigin:"https://api.river.example",
         checkoutOrigin:"https://pay.river.example", checkoutPath:"/pay", lookupPath:"/status/{reference}",
@@ -949,11 +951,16 @@ describe("PaySwap P8 — Offline combined payment-routing acceptance matrix", ()
           expect(body).toEqual(river ? {order:{code:reference,cents:50000,ccy:"GHS"}} :
             {tx_ref:reference,amount:"500.00",currency:"GHS",customer:{email:"guest@example.com"},redirect_url:m.redirectUrl});
           posts.push(reference);
-          if(scenario === "lost reply") throw new Error("connection closed after acceptance");
+          if(scenario === "lost reply" || scenario === "unconfirmed checkout") throw new Error("connection closed after acceptance");
           const link = (scenario === "wrong host" ? "https://other.example" : m.checkoutOrigin) + "/checkout/order1";
           return wrap(river ? {payment:{page:link}} : {data:{link}});
         }
         if(req.op==="read") seen.push(customPspLookupPath(m,reference));
+        if (!paid && (reference === "MISSING" || reference === "OTHER" ||
+          (reference.startsWith("ps_") && ["unpaid checkout","unconfirmed checkout"].includes(scenario)))) {
+          const message = reference === "OTHER" ? "Invalid input" : "No transaction was found for this id";
+          return {...wrap(null),status:400,body:"",missingMessageDigest:createHash("sha256").update(message).digest("hex")};
+        }
         const status = paid ? m.paid : m.pending;
         return wrap(river ? {owner:merchant,code:reference,cents:50000,ccy:"GHS",state:status} :
           {data:{account_id:merchant,tx_ref:reference,amount:paid && scenario==="wrong amount"?1:500,currency:"GHS",status}});
@@ -979,6 +986,17 @@ describe("PaySwap P8 — Offline combined payment-routing acceptance matrix", ()
       const lookup = {providerId:m.providerId,paymentReference:"AC-42",profile:"payment-lookup-v1"} as const;
       expect(await client.adapterLookup(lookup,SESSION,OWNER_SCOPE)).toMatchObject({kind:"read",fields:{status:"pending"}});
       expect(seen).toEqual([river?"/status/AC-42":"/v3/transactions/verify_by_reference?tx_ref=AC-42"]);
+      if (scenario === "unpaid checkout" || scenario === "different error" || scenario === "unmapped error") {
+        const reference = scenario === "different error" ? "OTHER" : "MISSING";
+        const checked = await client.adapterLookup({...lookup,paymentReference:reference},SESSION,OWNER_SCOPE);
+        if (scenario !== "unpaid checkout") {
+          expect(checked.kind).toBe("refused");
+          expect(posts).toHaveLength(0);
+          return;
+        }
+        expect(checked).toMatchObject({kind:"read",fields:{reference,status:"no-record"}});
+        if (checked.kind === "read") expect(Object.keys(checked.fields).sort()).toEqual(["reference","status"]);
+      }
       const intent = await client.compileIntent({
         description:"Collect GHS 500 for AC-95",kind:"collect",reference:"AC-95",amount:"500.00",currency:"GHS",
         senderConnectionId:account.connection.connectionId,operation:"collections.create",
@@ -1005,11 +1023,19 @@ describe("PaySwap P8 — Offline combined payment-routing acceptance matrix", ()
       if(posts.length!==1) throw new Error(JSON.stringify(answer));
       const ref=posts[0]!;
       expect(ref).toMatch(/^ps_[0-9a-f]{32}$/);
-      if(scenario !== "lost reply" && scenario !== "wrong host") {
+      if(scenario !== "lost reply" && scenario !== "wrong host" && scenario !== "unconfirmed checkout") {
         expect(answer).toMatchObject({kind:"executed",legs:[{providerRef:ref}]});
       }
       await client.submitProviderWrite(command,SESSION,OWNER_SCOPE);
       expect(posts).toEqual([ref]);
+      if (scenario === "unpaid checkout" || scenario === "unconfirmed checkout") {
+        await reconcileDesktopPayments(host.current.installation.runtime,host.current.makeAdapterRegistry);
+        const before = await client.getExecutionStatus({intentId:intent.intentId},SESSION,OWNER_SCOPE);
+        expect(before).toMatchObject({items:[scenario === "unpaid checkout"
+          ? {status:"pending_at_provider",paymentReference:ref}
+          : {status:"unknown_do_not_resubmit",paymentReference:null}]});
+        expect(posts).toEqual([ref]);
+      }
       paid=true;
       const restarted=await host.restart();
       await reconcileDesktopPayments(restarted.installation.runtime,restarted.makeAdapterRegistry);

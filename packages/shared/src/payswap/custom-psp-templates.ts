@@ -11,7 +11,7 @@ export interface CustomPspTemplate {
   readonly mapping: CustomPsp;
 }
 
-const flutterwaveDocs = "https://developer.flutterwave.com/docs/collecting-payments/standard";
+const flutterwaveDocs = "https://developer.flutterwave.com/docs/collections-inflow/flutterwave-standard";
 
 // PayBridge Custom profile proven against Paystack test mode: hosted checkout plus verify-by-reference,
 // and the no-input GET /balance key check. Data only; choosing a template grants no network access.
@@ -75,6 +75,7 @@ export function customPspTemplate(id: string): CustomPspTemplate | undefined {
 /** Same serialization the builder has always exported: empty optional fields are omitted. */
 export function customPspMappingText(value: CustomPsp & { credentialCheckPath?: string; accountIdPath?: string }): string {
   const { credentialCheckPath, accountIdPath, ...rest } = value;
+  if (rest.missingPaymentMessage === "") delete rest.missingPaymentMessage;
   return JSON.stringify({
     ...rest,
     ...(credentialCheckPath?.trim() ? { credentialCheckPath: credentialCheckPath.trim() } : {}),

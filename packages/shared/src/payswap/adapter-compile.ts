@@ -115,6 +115,7 @@ export function compilePayswapInstalledRelease(
           "Checkout · " + mapping.checkoutOrigin,
           ...(mapping.redirectUrl ? ["Return · " + mapping.redirectUrl] : []),
           mapping.currency + " · " + mapping.unit + " · " + mapping.readStatus + " = " + mapping.paid,
+          ...(mapping.missingPaymentMessage ? ["GET 400 · " + mapping.missingPaymentMessage + " → no-record"] : []),
         ],
       });
     } catch { return { kind: "refused", code: "unknown_destination" }; }

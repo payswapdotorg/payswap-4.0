@@ -285,7 +285,15 @@ export function provisionDesktopCustodianBridge(
   function customReply(result:CustodianClientResult, op:"proof"|"checkout"|"read") {
     if (result.exitCode !== 0) throw new Error("Sandbox account unavailable");
     const reply = parseReply(result.stdout) as ClientReply & {merchant?:string;proofReference?:string;country?:string;
-      payload?:string;proofKind?:string;fingerprint?:string;knownPayload?:string};
+      payload?:string;proofKind?:string;fingerprint?:string;knownPayload?:string;missingMessageDigest?:string};
+    if (reply.status === 400) {
+      if (op !== "read" || !reply.merchant || !reply.country || reply.proofReference !== "" ||
+          reply.payload !== undefined || typeof reply.missingMessageDigest !== "string" ||
+          !/^[0-9a-f]{64}$/.test(reply.missingMessageDigest))
+        throw new Error("Invalid lookup result");
+      return {status:400, merchant:reply.merchant, country:reply.country, proofReference:"", body:"",
+        missingMessageDigest:reply.missingMessageDigest};
+    }
     const credentialCheck = op === "proof" && reply.proofKind === "credential";
     if ((reply.status === 401 || reply.status === 403) && op !== "checkout")
       return {status:reply.status,merchant:"",proofReference:"",country:reply.country ?? "",body:""};

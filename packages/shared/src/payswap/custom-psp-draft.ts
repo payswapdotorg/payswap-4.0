@@ -35,7 +35,8 @@ export function customPspSeed(docsUrl = ""): CustomPsp {
     ...initial,
     providerId: "my-shop.flutterwave",
     apiOrigin: "https://api.flutterwave.com",
-    checkoutOrigin: "https://checkout.flutterwave.com",
+    // 测试密钥返回独立的结账域名。只接受审核过的精确地址。
+    checkoutOrigin: "https://checkout-v2.dev-flutterwave.com",
     checkoutPath: "/v3/payments",
     credentialCheckPath: "/v3/balances",
     lookupPath: "/v3/transactions/verify_by_reference?tx_ref={reference}",
@@ -45,6 +46,7 @@ export function customPspSeed(docsUrl = ""): CustomPsp {
     link: "data.link",
     readReference: "data.tx_ref",
     readMerchant: "data.account_id",
+    missingPaymentMessage: "No transaction was found for this id",
     paid: "successful",
   };
 }

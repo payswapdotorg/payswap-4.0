@@ -49,7 +49,7 @@ function legacyMappingText(draft: Record<string, string>) { const { credentialCh
 
 describe("Guided custom PSP templates", () => {
   it("prefills Flutterwave exactly as the existing documentation template", () => {
-    const docs = "https://developer.flutterwave.com/docs/collecting-payments/standard";
+    const docs = "https://developer.flutterwave.com/docs/collections-inflow/flutterwave-standard";
     expect(customPspTemplate("flutterwave")?.mapping).toEqual(customPspSeed(docs));
   });
 
