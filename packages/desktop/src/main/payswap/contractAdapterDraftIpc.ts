@@ -1,4 +1,6 @@
 import type { IpcMain } from "electron";
+import { PAYSWAP_PRIVY_CHAIN_ID, PAYSWAP_PRIVY_LIVE_WRITES_ENV } from "@zcode/shared/payswap";
+import type { PrivyCredentialStore } from "./privyCredentialStore.js";
 import { encodeProviderDraft, inspectProviderDraft } from "@zcode/shared/payswap-provider-draft";
 import { getAddress, isAddress } from "viem";
 import {
@@ -175,6 +177,7 @@ export function installContractAdapterDraftIpc(options: {
   createRpcClient?: (chain: PayswapContractAdapterChainOption) => PayswapContractRpcClient;
   sourcifyBaseUrl?: string;
   explorerBaseUrl?: string;
+  privyCredentialStore?: PrivyCredentialStore;
 }) {
   const isEnabled =
     options.isEnabled ?? (() => process.env[PAYSWAP_CONTRACT_ADAPTER_UI_ENV] === "1");
@@ -213,6 +216,82 @@ export function installContractAdapterDraftIpc(options: {
 
         const req = payload as unknown as PayswapContractAdapterDraftRequest;
         const enabled = isEnabled();
+
+        if (req.kind === "privyStatus") {
+          if (!options.privyCredentialStore) {
+            return {
+              kind: "privyStatus",
+              status: {
+                configured: false,
+                appSecretStored: false,
+                authKeyStored: false,
+                chainId: PAYSWAP_PRIVY_CHAIN_ID,
+                liveWritesEnabled: process.env[PAYSWAP_PRIVY_LIVE_WRITES_ENV] === "1",
+                custodianAvailable: false,
+              },
+            };
+          }
+          return { kind: "privyStatus", status: await options.privyCredentialStore.getStatus() };
+        }
+
+        if (req.kind === "privySaveAndCheck") {
+          if (!options.privyCredentialStore) {
+            return {
+              kind: "privyCheckResult",
+              ok: false,
+              code: "custodian_unavailable",
+              message: "PaySwap's secure key store is not configured in this host.",
+              status: {
+                configured: false,
+                appSecretStored: false,
+                authKeyStored: false,
+                chainId: PAYSWAP_PRIVY_CHAIN_ID,
+                liveWritesEnabled: process.env[PAYSWAP_PRIVY_LIVE_WRITES_ENV] === "1",
+                custodianAvailable: false,
+              },
+            };
+          }
+          const result = await options.privyCredentialStore.saveAndCheck({
+            appId: typeof req.appId === "string" ? req.appId : "",
+            appSecret: typeof req.appSecret === "string" ? req.appSecret : "",
+            authPrivateKey: typeof req.authPrivateKey === "string" ? req.authPrivateKey : "",
+          });
+          return result.ok
+            ? {
+                kind: "privyCheckResult",
+                ok: true,
+                walletCount: result.walletCount,
+                message: result.message,
+                status: result.status,
+              }
+            : {
+                kind: "privyCheckResult",
+                ok: false,
+                code: result.code,
+                message: result.message,
+                status: result.status,
+              };
+        }
+
+        if (req.kind === "privyClearCredentials") {
+          if (!options.privyCredentialStore) {
+            return {
+              kind: "privyCleared",
+              status: {
+                configured: false,
+                appSecretStored: false,
+                authKeyStored: false,
+                chainId: PAYSWAP_PRIVY_CHAIN_ID,
+                liveWritesEnabled: process.env[PAYSWAP_PRIVY_LIVE_WRITES_ENV] === "1",
+                custodianAvailable: false,
+              },
+            };
+          }
+          return {
+            kind: "privyCleared",
+            status: await options.privyCredentialStore.clearCredentials(),
+          };
+        }
 
         if (req.kind === "status") {
           return {

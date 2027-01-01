@@ -114,3 +114,47 @@ export function slugifyContractIdentifier(name: string | undefined, fallbackAddr
   if (base.length >= 2) return base;
   return `contract-${fallbackAddress.slice(2, 10).toLowerCase()}`;
 }
+
+const PRIVY_APP_ID_RE = /^[a-zA-Z0-9_-]{4,128}$/;
+const PRIVY_BASE64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
+
+export function validatePrivyCredentialsClient(input: {
+  readonly appId: string;
+  readonly appSecret: string;
+  readonly authPrivateKey: string;
+}): { readonly ok: true } | { readonly ok: false; readonly message: string } {
+  const appId = input.appId.trim();
+  if (!PRIVY_APP_ID_RE.test(appId)) {
+    return {
+      ok: false,
+      message: "Enter a valid Privy App ID (letters, numbers, hyphens, or underscores).",
+    };
+  }
+  const appSecret = input.appSecret.trim();
+  if (appSecret.length < 8 || /\s/.test(appSecret)) {
+    return {
+      ok: false,
+      message: "Enter a valid Privy App Secret (at least 8 characters with no spaces).",
+    };
+  }
+  const rawKey = input.authPrivateKey.trim();
+  let b64 = rawKey;
+  if (b64.startsWith("wallet-auth:")) {
+    b64 = b64.slice("wallet-auth:".length).trim().replace(/\s+/g, "");
+  } else if (b64.includes("-----BEGIN PRIVATE KEY-----")) {
+    b64 = b64
+      .replace(/-----BEGIN PRIVATE KEY-----/g, "")
+      .replace(/-----END PRIVATE KEY-----/g, "")
+      .replace(/\s+/g, "");
+  } else {
+    b64 = b64.replace(/\s+/g, "");
+  }
+  if (b64.length < 32 || !PRIVY_BASE64_RE.test(b64)) {
+    return {
+      ok: false,
+      message:
+        "Enter a valid P-256 authorization private key (wallet-auth:... or PEM/base64 PKCS#8).",
+    };
+  }
+  return { ok: true };
+}

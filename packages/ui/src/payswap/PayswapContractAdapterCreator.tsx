@@ -18,6 +18,7 @@ import {
   PayswapContractAlertsSection,
   type ContractAlertToggleState,
 } from "./PayswapContractAlertsSection.js";
+import { PayswapPrivyWalletSection } from "./PayswapPrivyWalletSection.js";
 
 type InspectedState = Extract<PayswapContractAdapterDraftResponse, { kind: "inspected" }>;
 
@@ -277,6 +278,8 @@ export function PayswapContractAdapterCreator({
       {open && (
         <div className="space-y-4 border-t border-border pt-3">
           <p className="text-ui-xs text-foreground-subtle">{t("unsignedNote")}</p>
+
+          <PayswapPrivyWalletSection rpc={rpc} format={format} />
 
           <div className="grid gap-3 sm:grid-cols-3">
             <label className="space-y-1 text-ui-xs">

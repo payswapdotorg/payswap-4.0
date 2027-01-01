@@ -101,7 +101,20 @@ describe("PaySwap P8 Settings contract-adapter validation", () => {
       "payswap.contract.alertViewExplorer",
       "payswap.contract.alertsSignedNote",
     ] as const;
-    for (const key of requiredKeys) {
+    const privyKeys = [
+      "payswap.contract.privyTitle",
+      "payswap.contract.privySubtitle",
+      "payswap.contract.privyStatusConnected",
+      "payswap.contract.privyStatusNotConnected",
+      "payswap.contract.privySecurityNote",
+      "payswap.contract.privyLiveWritesOff",
+      "payswap.contract.privyAppIdLabel",
+      "payswap.contract.privyAppSecretLabel",
+      "payswap.contract.privyAuthKeyLabel",
+      "payswap.contract.privySaveAndCheck",
+      "payswap.contract.privyRemoveKeys",
+    ] as const;
+    for (const key of [...requiredKeys, ...privyKeys]) {
       expect(typeof (enUS as Record<string, string>)[key]).toBe("string");
       expect((enUS as Record<string, string>)[key]!.length).toBeGreaterThan(0);
       expect(typeof (zhCN as Record<string, string>)[key]).toBe("string");
