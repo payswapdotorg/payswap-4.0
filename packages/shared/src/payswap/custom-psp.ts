@@ -54,6 +54,10 @@ export interface CustomPspProvisionInput {
   readonly redirectUrl: string;
   readonly sandboxKeyPrefix: string;
   readonly secret: string;
+  /** Signed no-input GET used to check the key when no test payment reference is known. */
+  readonly credentialCheckPath?: string;
+  /** Signed JSON path of a stable account identifier in the credential-check reply. */
+  readonly accountIdPath?: string;
 }
 export type CustomPspProvisionPort = (input: CustomPspProvisionInput) => Promise<void>;
 
@@ -88,6 +92,10 @@ export type CustomPspPort = (request: CustomPspRequest) => Promise<{
   merchant: string;
   proofReference: string;
   country: string;
+  /** "credential" when the reply came from the signed no-input credential check. */
+  proofKind?: string;
+  /** Non-reversible account fingerprint computed by the custodian; never the key. */
+  fingerprint?: string;
 }>;
 const key = /^[A-Za-z_][A-Za-z0-9_-]{0,47}$/;
 const unsafe = new Set(["__proto__", "constructor", "prototype"]);
@@ -99,6 +107,16 @@ function path(value: string) {
   return (
     value.length <= 220 &&
     /^\/[a-zA-Z0-9_~-][a-zA-Z0-9_~.-]*(\/[a-zA-Z0-9_~-][a-zA-Z0-9_~.-]*)*$/.test(value)
+  );
+}
+// A no-input read-only GET: a plain path, optionally with fixed query values. No placeholders.
+function credentialCheck(value: string) {
+  if (value.length > 220 || value.includes("{") || value.includes("}")) return false;
+  const [route, query, ...rest] = value.split("?");
+  if (rest.length || !path(route!)) return false;
+  return (
+    query === undefined ||
+    query.split("&").every((pair) => /^[A-Za-z][A-Za-z0-9_]{0,39}=[A-Za-z0-9_.-]{1,40}$/.test(pair))
   );
 }
 function lookup(value: string) {
@@ -177,6 +195,8 @@ const schema = z
     readAmount: field,
     readCurrency: field,
     readStatus: field,
+    credentialCheckPath: z.string().refine(credentialCheck).optional(),
+    accountIdPath: field.optional(),
     paid: word,
     pending: word,
     failed: word,
@@ -228,6 +248,7 @@ export function parseCustomPsp(text: string): CustomPsp {
     );
   }
   check(new Set([m.paid, m.pending, m.failed]).size === 3, "paid");
+  check(!m.accountIdPath || !!m.credentialCheckPath, "accountIdPath");
   return Object.freeze(m);
 }
 
@@ -347,6 +368,22 @@ export function customPspMerchant(m: CustomPsp, response: unknown, reference: st
   );
   return merchant;
 }
+/** Reads a declared account identifier; "" when the reply does not carry one. */
+export function customPspAccountId(response: unknown, accountIdPath: string | undefined) {
+  if (!accountIdPath) return "";
+  let current = response;
+  for (const part of accountIdPath.split(".")) {
+    if (!current || typeof current !== "object" || Array.isArray(current) || !Object.hasOwn(current, part))
+      return "";
+    current = (current as Record<string, unknown>)[part];
+  }
+  const value =
+    typeof current === "string" || (typeof current === "number" && Number.isSafeInteger(current))
+      ? String(current).trim()
+      : "";
+  return /^[A-Za-z0-9_-]{1,128}$/.test(value) ? value : "";
+}
+export const CUSTOM_PSP_FINGERPRINT = /^fp_[a-f0-9]{32}$/;
 export function customPspPayment(
   m: CustomPsp,
   response: unknown,

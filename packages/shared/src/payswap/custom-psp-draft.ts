@@ -69,6 +69,7 @@ export function importCustomPspOperations(text: string) {
     throw new Error("openapi");
   const writes: string[] = [];
   const reads: string[] = [];
+  const checks: string[] = [];
   const server = doc.servers?.[0]?.url;
   const origin =
     typeof server === "string" && /^https:\/\/[a-z0-9.-]+\.[a-z]{2,63}\/?$/.test(server)
@@ -85,6 +86,7 @@ export function importCustomPspOperations(text: string) {
     )
       continue;
     if ("post" in op && !key.includes("{")) writes.push(key);
+    if ("get" in op && !key.includes("{")) checks.push(key);
     if ("get" in op) {
       if (/\/\{\w+\}$/.test(key)) reads.push(key.replace(/\{\w+\}$/, "{reference}"));
       const params = (op.get as { parameters?: unknown } | null)?.parameters;
@@ -101,5 +103,5 @@ export function importCustomPspOperations(text: string) {
     }
     if (reads.length + writes.length > 300) throw new Error("size");
   }
-  return { origin, reads, writes };
+  return { origin, reads, writes, checks };
 }

@@ -128,7 +128,7 @@ describe("Merchant-authored PSP mapping", () => {
       importCustomPspOperations(
         JSON.stringify({ openapi: "3.0.3", servers: [{ url: sample.apiOrigin }], paths }),
       ),
-    ).toEqual({ origin: sample.apiOrigin, reads: ["/lookup/{reference}"], writes: ["/payments"] });
+    ).toEqual({ origin: sample.apiOrigin, reads: ["/lookup/{reference}"], writes: ["/payments"], checks: [] });
     expect(() =>
       importCustomPspOperations(
         JSON.stringify({ openapi: "3.1.0", paths, extra: { $ref: "http://localhost" } }),

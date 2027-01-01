@@ -67,7 +67,14 @@ try {
   if (-not $secret.StartsWith($SandboxKeyPrefix,[StringComparison]::Ordinal) -or $secret -cnotmatch '^[A-Za-z0-9._~+/=-]{12,512}$') {
     throw 'Unexpected sandbox key format.'
   }
-  $plain = [Text.Encoding]::UTF8.GetBytes((($fields + $secret) -join [char]10))
+  $stored = @($fields) + $secret
+  # Signed no-input credential check and optional account id path follow the key (fields 22 and 23).
+  if ($m.PSObject.Properties['credentialCheckPath'] -and $m.credentialCheckPath) {
+    $accountId = if ($m.PSObject.Properties['accountIdPath'] -and $m.accountIdPath) { [string]$m.accountIdPath } else { '' }
+    $stored = $stored + @([string]$m.credentialCheckPath, $accountId)
+  }
+  foreach ($field in $stored) { if ($field -match '[\r\n]') { throw 'Invalid profile field.' } }
+  $plain = [Text.Encoding]::UTF8.GetBytes(($stored -join [char]10))
   try {
     $blob = [Security.Cryptography.ProtectedData]::Protect($plain,$null,[Security.Cryptography.DataProtectionScope]::LocalMachine)
   } finally { [Array]::Clear($plain,0,$plain.Length) }

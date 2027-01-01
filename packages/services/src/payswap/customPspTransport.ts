@@ -2,7 +2,7 @@
 import { createHash } from "node:crypto";
 import {
   CUSTOM_PSP_SERVICE, coversPayswapAdapterConsent, customPspCheckout, customPspLink,
-  customPspLookupPath, customPspPayment, deriveCustomPspSandboxPrefix, payswapMinorUnitExponent, payswapToMinorUnits,
+  customPspLookupPath, customPspPayment, customPspAccountId, CUSTOM_PSP_FINGERPRINT, deriveCustomPspSandboxPrefix, payswapMinorUnitExponent, payswapToMinorUnits,
   type CustomPspConnectCredentials, type CustomPspPort, type CustomPspProvisionPort, type PayswapCompiledAdapter, type PayswapCompiledOperation,
 } from "@zcode/shared/payswap";
 import type { PayswapConnectionRecordStore } from "./accounts/connectionRecordStore.js";
@@ -62,14 +62,40 @@ export function createCustomPspTransport(
     return /^[a-zA-Z0-9_-]{1,128}$/.test(val) ? val : "";
   }
 
+  class InvalidKey extends Error {}
+
+  function checkReply(reply: Awaited<ReturnType<CustomPspPort>>) {
+    if (reply.status === 401 || reply.status === 403) throw new InvalidKey("invalid key");
+    return decode(reply);
+  }
+
+  // Returns the account pin: a declared provider account id, else the custodian's key fingerprint,
+  // else (legacy profiles proved by a known payment) the merchant field of that payment.
   async function proof(adapter: PayswapCompiledAdapter) {
     const mapping = adapter.customPsp;
     if (!mapping) throw new Error("Missing mapping");
     const before = running(adapter);
     const reply = await call({ ...identity(adapter), op: "proof" });
     if (running(adapter).sequence !== before.sequence || reply.country !== mapping.region) throw new Error("Stale proof");
+    if (reply.proofKind === "credential" && mapping.credentialCheckPath) {
+      const parsed = checkReply(reply);
+      if (!parsed || typeof parsed !== "object") throw new Error("Provider reply unavailable");
+      const declared = customPspAccountId(parsed, mapping.accountIdPath);
+      const pin = declared || reply.fingerprint || "";
+      if (!declared && !CUSTOM_PSP_FINGERPRINT.test(pin)) throw new Error("Missing account identity");
+      if (reply.proofReference) {
+        // Optional extra check: the known test payment must be readable with this key.
+        const known = await call({ ...identity(adapter), op: "read", reference: reply.proofReference, merchant: reply.merchant });
+        const body = checkReply(known);
+        if (mapping.apiOrigin === "https://api.paystack.co" &&
+            readMerchantFromBody(body, "data.domain") !== "test") throw new Error("Not a test payment");
+        const seen = readMerchantFromBody(body, mapping.readMerchant);
+        customPspPayment(mapping, body, reply.proofReference, seen);
+      }
+      return pin;
+    }
     if (reply.proofReference) {
-      const parsed = decode(reply);
+      const parsed = checkReply(reply);
       const merchant = reply.merchant || readMerchantFromBody(parsed, mapping.readMerchant);
       if (!merchant) throw new Error("Missing merchant identity");
       if (mapping.apiOrigin === "https://api.paystack.co" &&
@@ -106,7 +132,7 @@ export function createCustomPspTransport(
         return { ok: false as const, code: "validation_failed" as const, message: "This adapter does not have a valid payment limit. Ask for a reviewed adapter." };
       }
       const knownReference = credentials.knownReference?.trim() ?? "";
-      if (!knownReference) {
+      if (!knownReference && !m.credentialCheckPath) {
         return { ok: false as const, code: "validation_failed" as const, message: "This provider needs an existing test payment to check your key. Open Advanced options and enter its test payment reference." };
       }
       try {
@@ -141,6 +167,8 @@ export function createCustomPspTransport(
           redirectUrl: m.redirectUrl,
           sandboxKeyPrefix: prefix,
           secret: credentials.secret,
+          ...(m.credentialCheckPath ? { credentialCheckPath: m.credentialCheckPath } : {}),
+          ...(m.accountIdPath ? { accountIdPath: m.accountIdPath } : {}),
         });
         return { ok: true as const };
       } catch (err) {
@@ -157,8 +185,9 @@ export function createCustomPspTransport(
         if (record && record.verifiedSourceAccountId !== merchant) return {kind:"auth-failed"};
         return {kind:"verified",providerAccountId:merchant,currencies:[adapter.customPsp.currency],
           country:adapter.customPsp.region};
-      } catch {
-        return {kind:"unavailable",detail:"Could not verify this account. Check that your test key and test payment reference are correct, then try again."};
+      } catch (error) {
+        if (error instanceof InvalidKey) return {kind:"auth-failed"};
+        return {kind:"unavailable",detail:"Could not verify this account. Check that your test key is correct, then try again."};
       }
     },
   };
@@ -175,7 +204,12 @@ export function createCustomPspTransport(
       const merchant = record.verifiedSourceAccountId;
       const reply = await call({...identity(adapter),op:"read",reference,merchant});
       if (reply.merchant !== merchant || !permitted(adapter,account.connectionId,operation)) throw new Error("Stale account");
-      return customPspPayment(m,decode(reply),reference,merchant);
+      const body = decode(reply);
+      // A fingerprint or declared account id is not the payment's merchant field.
+      const expected = m.credentialCheckPath ? readMerchantFromBody(body, m.readMerchant) : merchant;
+      if (m.apiOrigin === "https://api.paystack.co" && m.credentialCheckPath &&
+          readMerchantFromBody(body, "data.domain") !== "test") throw new Error("Not a test payment");
+      return customPspPayment(m,body,reference,expected);
     },
   };
   const writeTransport: PayswapProfileWriteTransport = {

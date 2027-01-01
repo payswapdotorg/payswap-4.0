@@ -3360,13 +3360,16 @@ namespace PayswapBrokerPeerHelper
         private static string BuildPspRequest(string[] p, string[] q, out string body)
         {
             body = null;
-            if (p.Length != 21 || q.Length != 8 || p[0] != q[0] || p[1] != q[1] ||
+            // 21 fields = legacy profile. 23 = adds the signed no-input credential check path and account id path.
+            if ((p.Length != 21 && p.Length != 23) || q.Length != 8 || p[0] != q[0] || p[1] != q[1] ||
                 !PspMatches(p[0], "[a-f0-9]{64}") || !PspMatches(p[1], "[a-f0-9]{64}") ||
                 !PspMatches(p[3], @"https://[a-z0-9-]+(\.[a-z0-9-]+)*\.[a-z]{2,63}") ||
                 !PspMatches(p[6], "[A-Z]{2}") || !PspMatches(p[7], "[A-Z]{3}") ||
                 !PspMatches(p[8], "[0-6]") || (p[9] != "major" && p[9] != "minor") ||
-                !PspMatches(p[10], "[1-9][0-9]{0,15}") || !((p[11] == "" && q[2] == "proof") || PspMatches(p[11], "[a-zA-Z0-9_-]{1,128}")) ||
+                !PspMatches(p[10], "[1-9][0-9]{0,15}") || !((p[11] == "" && (q[2] == "proof" || (q[2] == "read" && p.Length == 23 && p[21] != ""))) || PspMatches(p[11], "[a-zA-Z0-9_-]{1,128}")) ||
                 !PspMatches(p[19], @"[A-Za-z0-9_.-]{4,48}") || !PspMatches(p[20], @"[A-Za-z0-9._~+/=-]{12,512}") ||
+                (p.Length == 23 && (!PspCredentialCheckPath(p[21]) ||
+                    (p[22] != "" && !PspMatches(p[22], @"[A-Za-z_][A-Za-z0-9_-]{0,47}(\.[A-Za-z_][A-Za-z0-9_-]{0,47}){0,4}")))) ||
                 !p[20].StartsWith(p[19], StringComparison.Ordinal) ||
                 DateTimeOffset.Parse(p[2],System.Globalization.CultureInfo.InvariantCulture) <= DateTimeOffset.UtcNow)
                 throw new InvalidDataException();
@@ -3374,7 +3377,10 @@ namespace PayswapBrokerPeerHelper
             if (!PspMatches(p[4], route) || !PspMatches(p[5], route + @"(/|\?[A-Za-z][A-Za-z0-9_]{0,39}=)\{reference\}"))
                 throw new InvalidDataException();
             if (q[2] == "proof" && (q[3] != "" || q[4] != "")) throw new InvalidDataException();
-            if (q[2] != "proof" && q[4] != p[11]) throw new InvalidDataException();
+            // Before the learned pin is stored, a credential-check profile may read the optional known payment.
+            bool unpinnedCredentialRead = q[2] == "read" && p[11] == "" && p.Length == 23 && p[21] != "";
+            if (q[2] != "proof" && q[4] != p[11] && !unpinnedCredentialRead) throw new InvalidDataException();
+            if (q[2] == "proof" && p.Length == 23 && p[21] != "") return p[3] + p[21];
             string reference = q[2] == "proof" ? (p[12] == "" ? "payswap-verify-probe" : p[12]) : q[3];
             if (!PspMatches(reference, "[A-Za-z0-9][A-Za-z0-9_-]{0,99}")) throw new InvalidDataException();
             if (q[2] == "proof" || q[2] == "read")
@@ -3425,6 +3431,196 @@ namespace PayswapBrokerPeerHelper
             finally { Array.Clear(bytes,0,bytes.Length); }
             string body;
             string url = BuildPspRequest(p,q,out body);
+            int status;
+            byte[] raw;
+            PspExchange(p, url, body, out status, out raw);
+            if (q[2] == "proof" && p.Length == 23 && p[21] != "")
+            {
+                if (status == 401 || status == 403)
+                    return "{\"v\":1,\"status\":" + status + ",\"proofKind\":\"credential\",\"country\":\"" + p[6] + "\"}";
+                if (status < 200 || status > 299 || raw == null) throw new InvalidDataException();
+                string fingerprint = CustomPspFingerprint(p[0], p[20]);
+                string account = p[22] == "" ? "" : PspJsonField(utf8.GetString(raw), p[22]);
+                string pin = account != "" ? account : fingerprint;
+                // Optional extra check: a stored known payment reference must also be readable with this key.
+                if (p[12] != "")
+                {
+                    int knownStatus;
+                    byte[] knownRaw;
+                    PspExchange(p, p[3] + p[5].Replace("{reference}", p[12]), null, out knownStatus, out knownRaw);
+                    if (knownStatus == 401 || knownStatus == 403)
+                        return "{\"v\":1,\"status\":" + knownStatus + ",\"proofKind\":\"credential\",\"country\":\"" + p[6] + "\"}";
+                    if (knownStatus < 200 || knownStatus > 299 || knownRaw == null) throw new InvalidDataException();
+                }
+                return "{\"v\":1,\"status\":" + status + ",\"merchant\":\"" + pin + "\",\"country\":\"" +
+                    p[6] + "\",\"proofReference\":\"" + EscapeJson(p[12]) + "\",\"proofKind\":\"credential\",\"fingerprint\":\"" +
+                    fingerprint + "\",\"payload\":\"" + Convert.ToBase64String(raw) + "\"}";
+            }
+            if ((status == 401 || status == 403) && q[2] != "checkout")
+                return "{\"v\":1,\"status\":" + status + ",\"country\":\"" + p[6] + "\"}";
+            if (status < 200 || status > 299 || raw == null) throw new InvalidDataException();
+            return "{\"v\":1,\"status\":" + status + ",\"merchant\":\"" + p[11] + "\",\"country\":\"" +
+                p[6] + "\",\"proofReference\":\"" + EscapeJson(p[12]) + "\",\"payload\":\"" + Convert.ToBase64String(raw) + "\"}";
+        }
+
+        private static bool PspCredentialCheckPath(string value)
+        {
+            if (value == null || value == "" || value.Length > 220 || value.Contains("{") || value.Contains("}")) return false;
+            string[] parts = value.Split('?');
+            if (parts.Length > 2 || !PspMatches(parts[0], @"(/[a-zA-Z0-9_~-][a-zA-Z0-9_~.-]*)+")) return false;
+            if (parts.Length == 2)
+                foreach (string pair in parts[1].Split('&'))
+                    if (!PspMatches(pair, @"[A-Za-z][A-Za-z0-9_]{0,39}=[A-Za-z0-9_.-]{1,40}")) return false;
+            return true;
+        }
+
+        // Reads a dotted field from a JSON reply. Arrays are not traversed. Returns "" when absent or unsuitable.
+        private static string PspJsonField(string json, string field)
+        {
+            try
+            {
+                int i = 0;
+                foreach (string part in field.Split('.'))
+                {
+                    PspSkipWs(json, ref i);
+                    if (i >= json.Length || json[i] != '{') return "";
+                    i++;
+                    string found = null;
+                    bool matched = false;
+                    while (true)
+                    {
+                        PspSkipWs(json, ref i);
+                        if (i >= json.Length) return "";
+                        if (json[i] == '}') { i++; break; }
+                        string name = PspReadString(json, ref i);
+                        PspSkipWs(json, ref i);
+                        if (i >= json.Length || json[i] != ':') return "";
+                        i++;
+                        PspSkipWs(json, ref i);
+                        if (name == part && !matched) { matched = true; found = i.ToString(); }
+                        PspSkipValue(json, ref i);
+                        PspSkipWs(json, ref i);
+                        if (i < json.Length && json[i] == ',') { i++; continue; }
+                        if (i < json.Length && json[i] == '}') { i++; break; }
+                        return "";
+                    }
+                    if (!matched) return "";
+                    i = int.Parse(found, System.Globalization.CultureInfo.InvariantCulture);
+                }
+                PspSkipWs(json, ref i);
+                string value;
+                if (i < json.Length && json[i] == '"') value = PspReadString(json, ref i);
+                else
+                {
+                    int startAt = i;
+                    while (i < json.Length && (char.IsDigit(json[i]) || json[i] == '-')) i++;
+                    value = json.Substring(startAt, i - startAt);
+                }
+                value = value.Trim();
+                return PspMatches(value, "[A-Za-z0-9_-]{1,128}") ? value : "";
+            }
+            catch { return ""; }
+        }
+
+        private static void PspSkipWs(string s, ref int i)
+        {
+            while (i < s.Length && (s[i] == ' ' || s[i] == '\t' || s[i] == '\r' || s[i] == '\n')) i++;
+        }
+
+        private static string PspReadString(string s, ref int i)
+        {
+            if (i >= s.Length || s[i] != '"') throw new InvalidDataException();
+            i++;
+            var sb = new StringBuilder();
+            while (i < s.Length && s[i] != '"')
+            {
+                if (s[i] == '\\')
+                {
+                    i++;
+                    if (i >= s.Length) throw new InvalidDataException();
+                    char c = s[i];
+                    if (c == 'u')
+                    {
+                        sb.Append((char)Convert.ToInt32(s.Substring(i + 1, 4), 16));
+                        i += 4;
+                    }
+                    else sb.Append(c == 'n' ? '\n' : c == 't' ? '\t' : c == 'r' ? '\r' : c == 'b' ? '\b' : c == 'f' ? '\f' : c);
+                }
+                else sb.Append(s[i]);
+                i++;
+            }
+            if (i >= s.Length) throw new InvalidDataException();
+            i++;
+            return sb.ToString();
+        }
+
+        private static void PspSkipValue(string s, ref int i)
+        {
+            PspSkipWs(s, ref i);
+            if (i >= s.Length) throw new InvalidDataException();
+            if (s[i] == '"') { PspReadString(s, ref i); return; }
+            if (s[i] == '{' || s[i] == '[')
+            {
+                int depth = 0;
+                while (i < s.Length)
+                {
+                    char c = s[i];
+                    if (c == '"') { PspReadString(s, ref i); continue; }
+                    if (c == '{' || c == '[') depth++;
+                    else if (c == '}' || c == ']') { depth--; if (depth == 0) { i++; return; } }
+                    i++;
+                }
+                throw new InvalidDataException();
+            }
+            while (i < s.Length && ",}] \t\r\n".IndexOf(s[i]) < 0) i++;
+        }
+
+        // Stable, non-reversible account fingerprint: HMAC-SHA256 of the key under a SYSTEM-held secret.
+        private static string CustomPspFingerprint(string policyDigest, string secret)
+        {
+            string file = Path.Combine(CustodianProgramDataDir, "custom-psp-fingerprint.key");
+            AssertProtectedPath(CustodianProgramDataDir, true);
+            byte[] key;
+            if (!File.Exists(file))
+            {
+                key = new byte[32];
+                using (var rng = System.Security.Cryptography.RandomNumberGenerator.Create()) rng.GetBytes(key);
+                byte[] blob = CryptProtectBytes(key);
+                string tmp = file + "." + Guid.NewGuid().ToString("N") + ".tmp";
+                File.WriteAllBytes(tmp, blob);
+                try
+                {
+                    HardenFileSystemAdminsOnly(tmp);
+                    if (File.Exists(file)) File.Delete(tmp); else File.Move(tmp, file);
+                    if (File.Exists(file)) HardenFileSystemAdminsOnly(file);
+                }
+                finally { if (File.Exists(tmp)) { try { File.Delete(tmp); } catch { } } }
+                key = CryptUnprotectBytes(File.ReadAllBytes(file));
+            }
+            else
+            {
+                AssertProtectedPath(file, false);
+                var owner = File.GetAccessControl(file).GetOwner(typeof(SecurityIdentifier)).Value;
+                if (owner != "S-1-5-18" && owner != "S-1-5-32-544") throw new InvalidDataException();
+                key = CryptUnprotectBytes(File.ReadAllBytes(file));
+            }
+            try
+            {
+                if (key.Length != 32) throw new InvalidDataException();
+                using (var hmac = new System.Security.Cryptography.HMACSHA256(key))
+                {
+                    byte[] mac = hmac.ComputeHash(new UTF8Encoding(false).GetBytes("payswap-custom-psp-account-v1\n" + policyDigest + "\n" + secret));
+                    return "fp_" + BitConverter.ToString(mac, 0, 16).Replace("-", "").ToLowerInvariant();
+                }
+            }
+            finally { Array.Clear(key, 0, key.Length); }
+        }
+
+        private static void PspExchange(string[] p, string url, string body, out int status, out byte[] raw)
+        {
+            var utf8 = new UTF8Encoding(false, true);
+            status = 0;
+            raw = null;
             var uri = new Uri(url, UriKind.Absolute);
             if (uri.GetLeftPart(UriPartial.Authority) != p[3] || uri.HostNameType != UriHostNameType.Dns)
                 throw new InvalidDataException();
@@ -3439,7 +3635,6 @@ namespace PayswapBrokerPeerHelper
             request.Timeout = 15000;
             request.ReadWriteTimeout = 15000;
             request.ConnectionGroupName = "sandbox-psp-" + p[0];
-            // Check the actual endpoint too, including a DNS change between validation and connect.
             request.ServicePoint.BindIPEndPointDelegate = (point, remote, retry) => {
                 if (remote.Port != 443 || !addresses.Contains(remote.Address) || retry > 0)
                     throw new InvalidOperationException();
@@ -3454,28 +3649,39 @@ namespace PayswapBrokerPeerHelper
                 request.ContentType = "application/json";
                 request.ContentLength = upload.Length;
                 request.AllowWriteStreamBuffering = false;
-                using (Stream stream = request.GetRequestStream()) stream.Write(upload,0,upload.Length);
+                using (Stream stream = request.GetRequestStream()) stream.Write(upload, 0, upload.Length);
             }
-            using (var response = (System.Net.HttpWebResponse)request.GetResponse())
+            System.Net.HttpWebResponse response;
+            try { response = (System.Net.HttpWebResponse)request.GetResponse(); }
+            catch (System.Net.WebException ex)
+            {
+                response = ex.Response as System.Net.HttpWebResponse;
+                if (response == null) throw;
+            }
+            using (response)
             using (var stream = response.GetResponseStream())
             using (var buffer = new MemoryStream())
             {
                 const int max = 131072;
-                int status = (int)response.StatusCode;
-                if (status < 200 || status > 299 || response.ContentLength > max ||
-                    !string.Equals((response.ContentType ?? "").Split(';')[0].Trim(),"application/json",StringComparison.OrdinalIgnoreCase))
+                status = (int)response.StatusCode;
+                if (status < 200 || status > 299)
+                {
+                    // Error replies are classified by status only; their bodies are not returned.
+                    raw = null;
+                    return;
+                }
+                if (response.ContentLength > max ||
+                    !string.Equals((response.ContentType ?? "").Split(';')[0].Trim(), "application/json", StringComparison.OrdinalIgnoreCase))
                     throw new InvalidDataException();
                 byte[] block = new byte[4096];
                 int count;
-                while ((count = stream.Read(block,0,block.Length)) > 0)
+                while ((count = stream.Read(block, 0, block.Length)) > 0)
                 {
                     if (buffer.Length + count > max) throw new InvalidDataException();
-                    buffer.Write(block,0,count);
+                    buffer.Write(block, 0, count);
                 }
-                byte[] raw = buffer.ToArray();
+                raw = buffer.ToArray();
                 if (utf8.GetString(raw).Contains(p[20])) throw new InvalidDataException();
-                return "{\"v\":1,\"status\":" + status + ",\"merchant\":\"" + p[11] + "\",\"country\":\"" +
-                    p[6] + "\",\"proofReference\":\"" + EscapeJson(p[12]) + "\",\"payload\":\"" + Convert.ToBase64String(raw) + "\"}";
             }
         }
 
@@ -3489,7 +3695,7 @@ namespace PayswapBrokerPeerHelper
 
         private static void ValidateCustomPspProvisionFields(string[] p)
         {
-            if (p == null || p.Length != 21) throw new InvalidDataException();
+            if (p == null || (p.Length != 21 && p.Length != 23)) throw new InvalidDataException();
             bool hasTestPrefix = System.Text.RegularExpressions.Regex.IsMatch(
                 p[19] ?? "", @"test|sandbox|demo",
                 System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant,

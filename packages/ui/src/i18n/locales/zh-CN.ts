@@ -1620,6 +1620,8 @@ const zhCN: Record<string, string> = {
   "payswap.builder.custom.readAmount": "付款金额",
   "payswap.builder.custom.readCurrency": "付款币种",
   "payswap.builder.custom.readStatus": "付款状态",
+  "payswap.builder.custom.credentialCheckPath": "密钥检查（可选，无需输入的 GET，例如 /balance）",
+  "payswap.builder.custom.accountIdPath": "密钥检查响应中的账户 ID 字段（可选）",
   "payswap.builder.custom.paid": "已付款值",
   "payswap.builder.custom.pending": "待处理值",
   "payswap.builder.custom.failed": "失败值",

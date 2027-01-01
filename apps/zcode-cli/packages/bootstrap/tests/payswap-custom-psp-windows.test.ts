@@ -282,6 +282,55 @@ $results | ConvertTo-Json -Depth 6 -Compress
     }
   });
 
+
+  it("routes proof to the signed no-input credential check and keeps legacy profiles on the known payment", () => {
+    const policyDigest = "a".repeat(64);
+    const bindingDigest = "b".repeat(64);
+    const expiresAt = new Date(Date.now() + 3_600_000).toISOString();
+    const legacy = [
+      policyDigest, bindingDigest, expiresAt, "https://api.paystack.co", "/transaction/initialize", "/transaction/verify/{reference}",
+      "GH", "GHS", "2", "minor", "50000", "", "",
+      "reference", "amount", "currency", "email", "", "",
+      "sk_test_", "sk_test_dummysecretvalue12345",
+    ];
+    const casesFile = join(tmpDir, "credential-check-cases.json");
+    writeFileSync(casesFile, JSON.stringify({ helperExe, legacy, policyDigest, bindingDigest }), "utf8");
+    const out = runPs(`
+$ErrorActionPreference = 'Stop'
+$cfg = Get-Content -Raw -LiteralPath '${casesFile}' | ConvertFrom-Json
+$asm = [System.Reflection.Assembly]::LoadFrom($cfg.helperExe)
+$prog = $asm.GetType('PayswapBrokerPeerHelper.Program')
+$build = $prog.GetMethod('BuildPspRequest', [System.Reflection.BindingFlags]'NonPublic,Static')
+function Invoke-Build([string[]]$p, [string[]]$q) {
+  $args = [object[]]@([string[]]$p, [string[]]$q, $null)
+  try { return @{ ok = $true; url = [string]$build.Invoke($null, $args) } } catch { return @{ ok = $false } }
+}
+$legacy = [string[]]$cfg.legacy
+$checked = [string[]]($legacy + @('/balance', ''))
+$queried = [string[]]($legacy + @('/transaction?perPage=1', 'data.integration'))
+$bad = [string[]]($legacy + @('/transaction/verify/{reference}', ''))
+$pol = $cfg.policyDigest
+$bin = $cfg.bindingDigest
+@{
+  legacyProof = Invoke-Build $legacy @($pol, $bin, 'proof', '', '', '', '', '')
+  checkProof = Invoke-Build $checked @($pol, $bin, 'proof', '', '', '', '', '')
+  queryProof = Invoke-Build $queried @($pol, $bin, 'proof', '', '', '', '', '')
+  badCheck = Invoke-Build $bad @($pol, $bin, 'proof', '', '', '', '', '')
+  unpinnedRead = Invoke-Build $checked @($pol, $bin, 'read', '399n9atbb8', '', '', '', '')
+  legacyUnpinnedRead = Invoke-Build $legacy @($pol, $bin, 'read', '399n9atbb8', '', '', '', '')
+  lookupStill = Invoke-Build $checked @($pol, $bin, 'read', '399n9atbb8', 'fp_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', '', '', '')
+} | ConvertTo-Json -Compress -Depth 4
+`);
+    const r = JSON.parse(out.trim().split(/\r?\n/).at(-1)!);
+    expect(r.legacyProof).toEqual({ ok: true, url: "https://api.paystack.co/transaction/verify/payswap-verify-probe" });
+    expect(r.checkProof).toEqual({ ok: true, url: "https://api.paystack.co/balance" });
+    expect(r.queryProof).toEqual({ ok: true, url: "https://api.paystack.co/transaction?perPage=1" });
+    expect(r.badCheck.ok).toBe(false);
+    expect(r.unpinnedRead).toEqual({ ok: true, url: "https://api.paystack.co/transaction/verify/399n9atbb8" });
+    expect(r.legacyUnpinnedRead.ok).toBe(false);
+    expect(r.lookupStill).toEqual({ ok: true, url: "https://api.paystack.co/transaction/verify/399n9atbb8" });
+  });
+
   it("--custodian-custom-psp CLI rejects invalid stdin before touching any pipe", () => {
     writeFileSync(join(tmpDir, "bad-stdin.txt"), "not!valid!base64\n", "utf8");
     const res = execFileSync(

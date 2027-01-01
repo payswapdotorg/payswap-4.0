@@ -14,6 +14,8 @@ import { Input } from "@/components/ui/input.js";
 import type { BuilderText } from "./AdapterDefinitionForm.js";
 
 type Field = Exclude<keyof CustomPsp, "format">;
+// Optional signed fields are absent from older exports; the form edits them as empty text.
+type Draft = CustomPsp & { credentialCheckPath: string; accountIdPath: string };
 const sections: { label: string; fields: Field[] }[] = [
   {
     label: "identity",
@@ -39,6 +41,8 @@ const sections: { label: string; fields: Field[] }[] = [
       "readReference",
       "readMerchant",
       "readStatus",
+      "credentialCheckPath",
+      "accountIdPath",
       "readAmount",
       "readCurrency",
       "paid",
@@ -54,6 +58,8 @@ const examples: Partial<Record<Field, string>> = {
   checkoutOrigin: "https://pay.example.com",
   checkoutPath: "/v1/payments",
   lookupPath: "/v1/payments/{reference}",
+  credentialCheckPath: "/v1/balance",
+  accountIdPath: "data.account_id",
   redirectUrl: "https://merchant.example/thanks",
   writeRedirect: "redirect_url",
   writeEmail: "customer.email",
@@ -62,7 +68,16 @@ type Hints = ReturnType<typeof importCustomPspOperations>;
 
 export function CustomPspBuilder({ t: builder }: { t: BuilderText }) {
   const t: BuilderText = (key) => builder("custom." + key);
-  const [draft, setDraft] = useState(() => customPspSeed());
+  // Empty optional fields are omitted so older mappings and exports stay byte-identical.
+  function mappingText(value: Draft) {
+    const { credentialCheckPath, accountIdPath, ...rest } = value;
+    return JSON.stringify({
+      ...rest,
+      ...(credentialCheckPath.trim() ? { credentialCheckPath: credentialCheckPath.trim() } : {}),
+      ...(accountIdPath.trim() ? { accountIdPath: accountIdPath.trim() } : {}),
+    });
+  }
+  const [draft, setDraft] = useState<Draft>(() => ({ credentialCheckPath: "", accountIdPath: "", ...customPspSeed() }));
   const [hints, setHints] = useState<Hints>();
   const [preview, setPreview] = useState<ReturnType<typeof previewCustomPsp>>();
   const [message, setMessage] = useState("");
@@ -80,7 +95,11 @@ export function CustomPspBuilder({ t: builder }: { t: BuilderText }) {
   }
   function field(name: Field) {
     const paths =
-      name === "checkoutPath" ? hints?.writes : name === "lookupPath" ? hints?.reads : undefined;
+      name === "checkoutPath" ? hints?.writes : name === "lookupPath"
+        ? hints?.reads
+        : name === "credentialCheckPath"
+          ? hints?.checks
+          : undefined;
     const id = "custom-psp-" + name;
     return (
       <label
@@ -135,10 +154,12 @@ export function CustomPspBuilder({ t: builder }: { t: BuilderText }) {
         const operations = importCustomPspOperations(text);
         setHints(operations);
         setDraft((prev) => ({
+          accountIdPath: "",
           ...customPspSeed(prev.docsUrl),
           apiOrigin: operations.origin,
           lookupPath: operations.reads.length === 1 ? operations.reads[0]! : "",
           checkoutPath: operations.writes.length === 1 ? operations.writes[0]! : "",
+          credentialCheckPath: operations.checks.length === 1 ? operations.checks[0]! : "",
         }));
         setMessage(
           t("imported") + " GET " + operations.reads.length + " · POST " + operations.writes.length,
@@ -146,7 +167,7 @@ export function CustomPspBuilder({ t: builder }: { t: BuilderText }) {
       } else {
         const restored = parseCustomPsp(text);
         setHints(undefined);
-        setDraft(restored);
+        setDraft({ credentialCheckPath: "", accountIdPath: "", ...restored });
         setMessage(t("restored"));
       }
     } catch {
@@ -156,7 +177,7 @@ export function CustomPspBuilder({ t: builder }: { t: BuilderText }) {
   function test() {
     reset();
     try {
-      const mapping = parseCustomPsp(JSON.stringify(draft));
+      const mapping = parseCustomPsp(mappingText(draft));
       if (inspectProviderDraft(encodeProviderDraft(customPspDefinition(mapping))).kind !== "ready")
         throw new Error("providerId");
       setPreview(previewCustomPsp(mapping));
@@ -168,7 +189,7 @@ export function CustomPspBuilder({ t: builder }: { t: BuilderText }) {
   }
   function save() {
     if (!preview) return;
-    const m = parseCustomPsp(JSON.stringify(draft));
+    const m = parseCustomPsp(mappingText(draft));
     const a = document.createElement("a");
     const url = URL.createObjectURL(
       new Blob([JSON.stringify(m, null, 2) + "\n"], { type: "application/json" }),
@@ -196,7 +217,7 @@ export function CustomPspBuilder({ t: builder }: { t: BuilderText }) {
             reset();
             setHints(undefined);
             const next = customPspSeed(draft.docsUrl.trim());
-            setDraft(next);
+            setDraft({ credentialCheckPath: "", accountIdPath: "", ...next });
             setMessage(t(next.apiOrigin ? "template" : "manual"));
           }}
         >

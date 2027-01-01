@@ -253,6 +253,7 @@
   "packages/services/test/payswap-p8-provider-leg-port.test.ts",
   "packages/services/test/payswap-p8-provider-profiles.test.ts",
   "packages/services/test/payswap-p8-custom-psp.test.ts",
+  "packages/services/test/payswap-p8-custom-psp-credential-check.test.ts",
   "packages/services/test/payswap-p8-read-back-port.test.ts",
   "packages/services/test/payswap-p8-installed-releases.test.ts",
   "packages/services/test/payswap-p8-installed-read.test.ts",
@@ -313,5 +314,6 @@
   "packages/zcode-server-cli/test/verifyRemoteSshTarget.test.ts",
   "packages/desktop/test/previewCredentialStoreEnv.test.ts",
   "packages/services/test/preview-credential-isolation.test.ts",
-  "packages/desktop/test/payswap-custom-psp-custodian-bridge.test.ts"
+  "packages/desktop/test/payswap-custom-psp-custodian-bridge.test.ts",
+  "packages/desktop/test/payswap-custom-psp-connect-gaps.test.ts"
 ]

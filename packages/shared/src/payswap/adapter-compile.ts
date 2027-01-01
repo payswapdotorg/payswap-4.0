@@ -110,6 +110,7 @@ export function compilePayswapInstalledRelease(
         domains: [new URL(mapping.apiOrigin).hostname,new URL(mapping.checkoutOrigin).hostname],
         destinations: [
           "GET " + mapping.apiOrigin + mapping.lookupPath,
+          ...(mapping.credentialCheckPath ? ["GET " + mapping.apiOrigin + mapping.credentialCheckPath] : []),
           "POST " + mapping.apiOrigin + mapping.checkoutPath,
           "Checkout · " + mapping.checkoutOrigin,
           ...(mapping.redirectUrl ? ["Return · " + mapping.redirectUrl] : []),
