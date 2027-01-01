@@ -291,6 +291,11 @@ export function PayswapAdapterInstaller({
                   ? t("accountConnected")
                   : accounts.some((a) => a.providerId === entry.providerId) ? t("inactive") : t("separate")}
               </p>
+              {entry.state === "active" &&
+                accounts.some(a => a.providerId === entry.providerId && a.adapterReconnectRequired) &&
+                !accounts.some(a => a.providerId === entry.providerId && !a.adapterReconnectRequired) && (
+                  <p className="text-ui-sm" data-testid="adapter-reconnect-required">{t("reconnect")}</p>
+                )}
               {confirm?.entry.providerId === entry.providerId ? (
                 <div className="space-y-2">
                   <p>{t(confirm.action + "Confirm")}</p>
@@ -313,7 +318,7 @@ export function PayswapAdapterInstaller({
                   {onConnectAccount &&
                     entry.state === "active" &&
                     entry.operations.length > 0 &&
-                    !accounts.some((a) => a.providerId === entry.providerId) && (
+                    !accounts.some((a) => a.providerId === entry.providerId && !a.adapterReconnectRequired) && (
                       <Button
                         type="button"
                         data-testid="adapter-action-connect"
@@ -324,7 +329,7 @@ export function PayswapAdapterInstaller({
                       </Button>
                     )}
                   {onConnectAccount && entry.state === "active" && entry.operations.length > 0 &&
-                    accounts.filter((a) => a.providerId === entry.providerId).map((account) => (
+                    accounts.filter((a) => a.providerId === entry.providerId && !a.adapterReconnectRequired).map((account) => (
                       <Button
                         key={account.connectionId}
                         type="button"

@@ -68,15 +68,15 @@ async function setup(
       }
     : mapping(withCheck);
   const def = customPspDefinition(map);
-  const signed = signer.bundle({
+  const release = (revision = 1, newOrigin = false) => signer.bundle({
     definition: encodeProviderDraft(def),
-    binding: new TextEncoder().encode(JSON.stringify(map)),
+    binding: new TextEncoder().encode(JSON.stringify(newOrigin ? {...map, docsUrl: "https://paystack.com/docs/review"} : map)),
     policyOverrides: {
       providerId: def.providerId,
       publisher: def.publisher,
       version: def.version,
       mode: "sandbox",
-      revision: 1,
+      revision,
       issuedAt: "2026-12-30T00:00:00.000Z",
       expiresAt: RELEASE_FIXTURE_EXPIRES_AT,
       regions: ["GH"],
@@ -114,9 +114,9 @@ async function setup(
       return { ok: true, policyDigest: input.policyDigest, apiOrigin: input.apiOrigin };
     },
   });
-  const installed = durable.installedReleases.install(signed);
+  const installed = durable.installedReleases.install(release());
   if (installed.kind !== "installed") throw new Error(JSON.stringify(installed));
-  return { rt, durable, provisioned, calls, providerId: def.providerId };
+  return { rt, durable, provisioned, calls, providerId: def.providerId, release };
 }
 
 const balance = (fingerprint: string, status = 200) => ({
@@ -149,6 +149,39 @@ describe("Custom PSP connect without a known payment reference", () => {
     const listed = await s.rt.accountService.listConnections();
     expect(listed.find((c) => c.providerId === s.providerId)?.status).toBe("connected");
     s.durable.close();
+  });
+
+  it.each([false, true])("offers a fresh connection after re-signing (mapping changed: %s)", async change => {
+    let key = fingerprintA;
+    const s = await setup(true, () => balance(key));
+    const connect = () => s.rt.accountService.connect({
+      providerId: s.providerId,
+      enabledOperations: ["payment_objects.read"],
+      customPspCredentials: { secret: "sk_test_1234567890abcdef" },
+    });
+    try {
+      const first = await connect();
+      if (first.kind !== "connected") throw new Error(first.kind);
+      const connectionId = first.connection.connectionId;
+      expect(s.durable.installedReleases.install(s.release(2, change)).kind).toBe("installed");
+      const listed = await s.rt.accountService.listConnections();
+      expect(listed).toMatchObject([{connectionId, adapterReconnectRequired:true, adapterOperations:[]}]);
+      expect(JSON.stringify(listed)).not.toContain(fingerprintA);
+      const old = await s.rt.accountService.consent({connectionId, enabledOperations:["payment_objects.read"]});
+      expect(old.kind).toBe("refused");
+      expect(s.calls).toHaveLength(0);
+      key = fingerprintB;
+      const next = await connect();
+      if (next.kind !== "connected") throw new Error(next.kind);
+      expect(next.connection.connectionId).not.toBe(connectionId);
+      const current = await s.rt.accountService.listConnections();
+      expect(current.filter(c=>c.adapterOperations?.length)).toMatchObject([
+        {connectionId:next.connection.connectionId,adapterOperations:["payment_objects.read"]},
+      ]);
+      expect(s.provisioned).toHaveLength(2);
+    } finally {
+      s.durable.close();
+    }
   });
 
   it("still refuses a blank reference when the signed profile has no credential check", async () => {

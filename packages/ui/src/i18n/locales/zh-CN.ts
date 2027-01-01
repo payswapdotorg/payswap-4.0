@@ -1558,6 +1558,7 @@ const zhCN: Record<string, string> = {
   "payswap.install.savePermissions": "保存权限",
   "payswap.install.saving": "正在保存权限…",
   "payswap.install.inactive": "访问已停用",
+  "payswap.install.reconnect": "更新后需要重新连接测试账户。原账户和收据仍保留在历史记录中。",
   "payswap.install.accountHint": "选择此账户可以执行的操作。只有您勾选的操作会被允许，且仅限列出的字段。默认不勾选任何操作。",
   "payswap.install.accountConnecting": "连接中…",
   "payswap.install.active": "已安装",

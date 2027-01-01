@@ -130,6 +130,7 @@ export const payswapConnectionStatusProjectionSchema = z
     displayName: z.string().trim().min(1).max(120),
     status: z.enum(["connected", "expired", "revoked"]),
     adapterOperations: z.array(z.string().min(1)).max(32).optional(),
+    adapterReconnectRequired: z.literal(true).optional(),
   })
   .strict();
 

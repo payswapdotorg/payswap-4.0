@@ -32,6 +32,10 @@ From the offline preview, let a merchant select the signed package returned by t
 
 A successful comparison is labelled as a mapping match only. Present the publisher, requested permissions, payment limit and expiry for a separate decision. Ordinary signed packages can still be reviewed directly. Comparison, review and installation never authorize a payment or connect an account.
 
+## Reconnect after a new review
+
+Windows stores the test credential under the signed policy digest. A newly signed policy needs a fresh connection even when the mapping is unchanged. A prior connection becomes inactive and remains visible for its history. Settings must offer Connect account for the current release and must not offer a permission change on the superseded connection. No planning, payment, lookup or credential check may use the old record under the new policy. A same-package reinstall still requires fresh consent. Other kinds of adapters retain their existing update rules.
+
 ## Evidence
 
 Prove successful independent read and write, deny, no credentials in the profile, missing contact, altered fields, unknown response, lost reply with no second checkout, merchant substitution, response destination substitution, revoked or replaced mapping, restart and isolation. Keep fixture, customer sandbox and installed New Task evidence separate. Do not claim support for providers outside this pattern.

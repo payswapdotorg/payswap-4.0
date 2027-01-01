@@ -432,7 +432,9 @@ export function createPayswapAccountService(
       return records.map((record) => {
         const row = projectPayswapConnectionStatus(record);
         if (!isPayswapExtensionProviderId(record.providerId) || record.status !== "connected") return row;
-        return { ...row, adapterOperations: installedAccounts?.enabledOperations(record) ?? [] };
+        const operations = installedAccounts?.enabledOperations(record);
+        if (operations === null) return { ...row, adapterOperations: [], adapterReconnectRequired: true as const };
+        return { ...row, adapterOperations: operations ?? [] };
       });
     },
 

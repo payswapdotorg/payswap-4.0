@@ -1695,6 +1695,7 @@ const enUS: Record<string, string> = {
   "payswap.install.savePermissions": "Save permissions",
   "payswap.install.saving": "Saving permissions…",
   "payswap.install.inactive": "Access inactive",
+  "payswap.install.reconnect": "This update needs a new test connection. Your earlier account and receipts are still in your history.",
   "payswap.install.accountHint": "Choose what this account may do. Only the operations you select are permitted, with exactly the fields listed. Nothing is selected for you.",
   "payswap.install.accountConnecting": "Connecting…",
   "payswap.install.active": "Installed",

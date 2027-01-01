@@ -99,7 +99,8 @@ export interface PayswapInstalledAdapterAccountsDependencies {
 export interface PayswapInstalledAdapterAccounts {
   /** The account half the reader asks. */
   readonly accounts: PayswapInstalledAdapterReaderDependencies["accounts"];
-  readonly enabledOperations: (record: PayswapConnectionRecord) => string[];
+  /** Null means a new vault connection is needed. An empty array just means no active grant. */
+  readonly enabledOperations: (record: PayswapConnectionRecord) => string[] | null;
   readonly connect: (input: {
     readonly providerId: string;
     readonly displayName?: string;
@@ -318,13 +319,22 @@ export function createPayswapInstalledAdapterAccounts(
     return { kind: "connected", connection: projectPayswapConnectionStatus(record) };
   }
 
+  function matchesConnection(record: PayswapConnectionRecord, adapter: PayswapCompiledAdapter) {
+    if (!adapter.customPsp) return record.customPspBinding === undefined;
+    if (record.customPspBinding !== adapter.bindingDigest) return false;
+    // Windows keeps one credential per signed policy. A new policy needs a new connection.
+    const previous = consents.current(record.connectionId);
+    return previous.kind === "consent" && previous.consent.providerId === adapter.providerId &&
+      previous.consent.policyDigest === adapter.policyDigest;
+  }
+
   const connecting = new Set<string>();
   return {
     enabledOperations(record) {
       if (record.status !== "connected") return [];
       const current = running(record.providerId);
-      if (current.kind !== "compiled" || record.customPspBinding !==
-          (current.adapter.customPsp ? current.adapter.bindingDigest : undefined)) return [];
+      if (current.kind !== "compiled") return [];
+      if (!matchesConnection(record, current.adapter)) return current.adapter.customPsp ? null : [];
       const decision = activeGrant(record.connectionId, record.providerId, current.consentBarrier);
       if (!decision) return [];
       return current.adapter.operations
@@ -335,9 +345,9 @@ export function createPayswapInstalledAdapterAccounts(
     accounts: {
       async connected(providerId, connectionId) {
         const current = running(providerId);
-        const binding = current.kind === "compiled" && current.adapter.customPsp
-          ? current.adapter.bindingDigest : undefined;
-        const records = (await connectionStore.readAll()).filter(record => record.customPspBinding === binding);
+        const records = (await connectionStore.readAll()).filter(record =>
+          record.providerId === providerId &&
+          (current.kind === "compiled" ? matchesConnection(record, current.adapter) : !record.customPspBinding));
         if (connectionId !== undefined) {
           const record = records.find((candidate) => candidate.connectionId === connectionId);
           if (record === undefined || record.providerId !== providerId || record.status !== "connected") {
@@ -388,7 +398,7 @@ export function createPayswapInstalledAdapterAccounts(
       const current = running(record.providerId);
       if (current.kind === "refused") return refusedResult(current.code, current.message);
       if (input.expectedSequence !== undefined && input.expectedSequence !== current.sequence) return stale();
-      if (record.customPspBinding !== (current.adapter.customPsp ? current.adapter.bindingDigest : undefined)) return stale();
+      if (!matchesConnection(record, current.adapter)) return stale();
       const selection = selectPayswapAdapterConsent(current.adapter, input.enabledOperations);
       if (selection.kind === "refused") return refusedResult("validation_failed", selectionMessage(selection));
       // The account's name is the merchant's word for it — what the authorization card shows.

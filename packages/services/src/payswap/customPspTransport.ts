@@ -82,9 +82,16 @@ export function createCustomPspTransport(
     return (
       grant.kind === "consent" &&
       grant.consent.providerId === adapter.providerId &&
+      grant.consent.policyDigest === adapter.policyDigest &&
       (grant.consent.consentBarrier ?? 0) === current.consentBarrier &&
       coversPayswapAdapterConsent(grant.consent, operation)
     );
+  }
+
+  function superseded(connectionId: string, adapter: PayswapCompiledAdapter) {
+    const grant = host.consents.current(connectionId);
+    return grant.kind === "consent" && grant.consent.providerId === adapter.providerId &&
+      grant.consent.policyDigest !== adapter.policyDigest;
   }
 
   class InvalidKey extends Error {}
@@ -270,7 +277,8 @@ export function createCustomPspTransport(
           (record) =>
             record.providerId === adapter.providerId &&
             record.customPspBinding === adapter.bindingDigest &&
-            record.status !== "revoked",
+            record.status !== "revoked" &&
+            !superseded(record.connectionId, adapter),
         );
         if (
           existing.some(
@@ -322,7 +330,8 @@ export function createCustomPspTransport(
           record &&
           (record.status === "revoked" ||
             record.providerId !== adapter.providerId ||
-            record.customPspBinding !== adapter.bindingDigest)
+            record.customPspBinding !== adapter.bindingDigest ||
+            superseded(record.connectionId, adapter))
         )
           return { kind: "auth-failed" };
         const { pin, paymentOwner } = await proof(adapter, record?.customPspPaymentOwner);
