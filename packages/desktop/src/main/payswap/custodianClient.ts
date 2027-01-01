@@ -296,7 +296,8 @@ export function provisionDesktopCustodianBridge(
     const decode = (encoded:string) => new TextDecoder("utf-8",{fatal:true}).decode(Buffer.from(encoded,"base64"));
     return {status:reply.status,merchant:reply.merchant,proofReference:reply.proofReference,
       country:reply.country,body:decode(reply.payload),
-      ...(credentialCheck ? {proofKind:"credential",fingerprint:reply.fingerprint ?? ""} : {}),
+      ...(credentialCheck ? {proofKind:"credential"} : {}),
+      ...(op === "proof" && reply.fingerprint ? {fingerprint:reply.fingerprint} : {}),
       ...(credentialCheck && reply.knownPayload ? {knownBody:decode(reply.knownPayload)} : {})};
   }
   const bridge: PayswapCustodianBridge = {

@@ -18,6 +18,8 @@ The connection service owns one credential per reviewed profile. Inspect a candi
 
 A signed account ID path is mandatory evidence when present. Its absence in a response is a refusal. A fingerprint identifies a key, never the merchant field of a payment. Without an account ID in the provider's credential response, bind the owner separately from a known test payment or the merchant's dashboard ID. On Paystack's key-scoped test verification endpoint the domain field proves only test mode. Require the same key fingerprint at the custodian. A normal lookup may never choose its own expected merchant. Reject a foreign payment even if reference, amount and currency match. Without a historical reference, the read and checkout replies still need to work.
 
+The older Paystack mapping verifies a known payment instead of checking a balance. It still needs the key fingerprint as its account pin and a response in the test domain. An old connection pinned only to the word “test” must be reconnected before it can run. A missing fingerprint or a change of key must never silently move an approval to a different account.
+
 ## Settings for a new account
 
 Show the verified API origin next to the masked test key. Use the signed mapping to request the minimum evidence. A profile that uses lookup for its proof needs an existing test payment reference. A profile whose credential response includes the mapped account ID can use the key alone. Other credential profiles need a dashboard merchant ID or an existing test reference, except the specifically reviewed credential-scoped Paystack test endpoint.

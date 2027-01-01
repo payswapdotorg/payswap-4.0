@@ -3433,12 +3433,20 @@ namespace PayswapBrokerPeerHelper
             return ExchangeCustomPsp(p, q);
         }
 
+        private static bool PspUsesCredentialPin(string[] p)
+        {
+            // A reference-only verification can also require a credential pin if
+            // the provider reports only a mode (e.g. "test") on its payments.
+            return (p.Length == 23 && p[22] == "") ||
+                (p.Length == 21 && PspMatches(p[11], @"fp_[a-f0-9]{32}"));
+        }
+
         private static string ExchangeCustomPsp(string[] p, string[] q)
         {
             var utf8 = new UTF8Encoding(false,true);
             string body;
             string url = BuildPspRequest(p,q,out body);
-            if (p.Length == 23 && p[22] == "" && q[2] != "proof" && p[11] != CustomPspFingerprint(p[0],p[20]))
+            if (PspUsesCredentialPin(p) && p[11] != "" && p[11] != CustomPspFingerprint(p[0],p[20]))
                 throw new InvalidDataException();
             int status;
             byte[] raw;
@@ -3473,8 +3481,10 @@ namespace PayswapBrokerPeerHelper
             if ((status == 401 || status == 403) && q[2] != "checkout")
                 return "{\"v\":1,\"status\":" + status + ",\"country\":\"" + p[6] + "\"}";
             if (status < 200 || status > 299 || raw == null) throw new InvalidDataException();
+            string credential = q[2] == "proof" && p.Length == 21
+                ? ",\"fingerprint\":\"" + CustomPspFingerprint(p[0],p[20]) + "\"" : "";
             return "{\"v\":1,\"status\":" + status + ",\"merchant\":\"" + p[11] + "\",\"country\":\"" +
-                p[6] + "\",\"proofReference\":\"" + EscapeJson(p[12]) + "\",\"payload\":\"" + Convert.ToBase64String(raw) + "\"}";
+                p[6] + "\",\"proofReference\":\"" + EscapeJson(p[12]) + "\",\"payload\":\"" + Convert.ToBase64String(raw) + "\"" + credential + "}";
         }
 
         private static bool PspCredentialCheckPath(string value)
@@ -3735,7 +3745,7 @@ namespace PayswapBrokerPeerHelper
                     if (p[11] != "" || (p.Length == 21 && p[12] == "")) throw new InvalidDataException();
                     return ExchangeCustomPsp(p, new[] { p[0], p[1], "proof", "", "", "", "", "" });
                 }
-                if (p[11] == "" || (p.Length == 23 && p[22] == "" && p[11] != CustomPspFingerprint(p[0],p[20])))
+                if (p[11] == "" || (PspUsesCredentialPin(p) && p[11] != CustomPspFingerprint(p[0],p[20])))
                     throw new InvalidDataException();
                 AssertProtectedPath(CustodianProgramDataDir, true);
                 string dest = Path.Combine(CustodianProgramDataDir, "sandbox-psp-" + p[0] + ".bin");

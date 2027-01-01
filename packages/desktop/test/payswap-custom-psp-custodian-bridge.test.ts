@@ -118,6 +118,7 @@ describe("provisionDesktopCustodianBridge().customPsp", () => {
             merchant: "merch_1",
             country: "GH",
             proofReference: "REF-1",
+            fingerprint: "fp_" + "a".repeat(32),
             payload: Buffer.from(payload, "utf8").toString("base64"),
           }),
           stderr: "",
@@ -136,6 +137,7 @@ describe("provisionDesktopCustodianBridge().customPsp", () => {
       status: 200,
       merchant: "merch_1",
       proofReference: "REF-1",
+      fingerprint: "fp_" + "a".repeat(32),
       country: "GH",
       body: payload,
     });
@@ -274,7 +276,8 @@ describe("customPspCredentials IPC & sandbox prefix rules", () => {
 
 
 describe("custom PSP in-app provisioning end-to-end & restart persistence", () => {
-  it("refuses live keys, auto-learns and pins merchant on first verify, and persists connected custom PSP account across runtime restart", async () => {
+  it("refuses live keys, pins the Paystack credential rather than test mode, and keeps the account across restart", async ({ onTestFinished }) => {
+    const fingerprint = "fp_" + "f".repeat(32);
     const storeDir = await mkdtemp(join(tmpdir(), "payswap-custom-psp-persist-"));
     createdDirs.push(storeDir);
     const signer = createPayswapReleaseFixture();
@@ -324,6 +327,7 @@ describe("custom PSP in-app provisioning end-to-end & restart persistence", () =
     const provisionedCalls: Array<Record<string, unknown>> = [];
     const proofCalls: Array<Record<string, unknown>> = [];
     const openStates: Array<{ close(): void }> = [];
+    onTestFinished(() => { for (const state of openStates.splice(0)) state.close(); });
     const makeRuntime = () => {
       const durable = createPayswapDurableStateProduction({
         dataRoot: storeDir,
@@ -358,6 +362,7 @@ describe("custom PSP in-app provisioning end-to-end & restart persistence", () =
             }),
             merchant: "",
             proofReference: "399n9atbb8",
+            fingerprint,
           };
         },
         customPspProvisionPort: async (input) => {
@@ -383,7 +388,7 @@ describe("custom PSP in-app provisioning end-to-end & restart persistence", () =
     expect(liveRefused.kind).toBe("refused");
     expect(provisionedCalls).toHaveLength(0);
 
-    // 2. Sandbox key with NO merchant entered: provisions, auto-verifies read-only, learns merchant "test", and pins it!
+    // The observed domain never serves as the merchant identity.
     const connected = await rt1.accountService.connect({
       providerId: def.providerId,
       displayName: "PayBridge Custom (GHS)",
@@ -398,18 +403,18 @@ describe("custom PSP in-app provisioning end-to-end & restart persistence", () =
     expect(provisionedCalls[0]?.apiOrigin).toBe("https://api.paystack.co");
     expect(provisionedCalls[0]?.maxAmountMinor).toBe("10000");
     expect(provisionedCalls[0]?.sandboxKeyPrefix).toBe("sk_test_");
-    expect(provisionedCalls[0]?.merchant).toBe("test");
+    expect(provisionedCalls[0]?.merchant).toBe(fingerprint);
     expect(proofCalls).toHaveLength(1);
     expect(proofCalls[0]?.op).toBe("proof");
 
     // 3. Restart persistence: a fresh runtime over the same storeDir sees the connected account.
     for (const s of openStates.splice(0)) s.close();
-    const { rt: rt2, durable: d2 } = makeRuntime();
+    const { rt: rt2 } = makeRuntime();
     const afterRestart = await rt2.accountService.listConnections();
     const found = afterRestart.find((c) => c.providerId === def.providerId);
     expect(found).toBeDefined();
     expect(found?.status).toBe("connected");
     expect(found?.displayName).toBe("PayBridge Custom (GHS)");
-    d2.close();
+    expect(proofCalls).toHaveLength(1);
   });
 });

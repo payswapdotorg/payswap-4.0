@@ -105,12 +105,23 @@ export function createCustomPspTransport(
     if (!m.credentialCheckPath) {
       if (reply.proofKind === "credential" || !reply.proofReference)
         throw new Error("Missing reference");
+      if (scopedTestDomain(m)) {
+        const pin = reply.fingerprint;
+        if (
+          !pin ||
+          !CUSTOM_PSP_FINGERPRINT.test(pin) ||
+          (reply.merchant && reply.merchant !== pin) ||
+          (owner && owner !== "test")
+        ) throw new Error("Unverified test account");
+        customPspPayment(m, response, reply.proofReference, "test");
+        return { pin, paymentOwner: "test" };
+      }
       const observed = customPspMerchant(m, response, reply.proofReference);
       const expected = owner || reply.merchant || observed;
       if (reply.merchant && reply.merchant !== expected) throw new Error("Merchant changed");
       if (
         m.apiOrigin === "https://api.paystack.co" &&
-        customPspAccountId(response, "data.domain") !== "test"
+        (m.readMerchant === "data.domain" || customPspAccountId(response, "data.domain") !== "test")
       )
         throw new Error("Test payments only");
       customPspPayment(m, response, reply.proofReference, expected);
@@ -353,6 +364,8 @@ export function createCustomPspTransport(
         throw new Error("Inactive account");
       customPspLookupPath(m, reference);
       const merchant = record.verifiedSourceAccountId;
+      if (scopedTestDomain(m) && !CUSTOM_PSP_FINGERPRINT.test(merchant))
+        throw new Error("Reconnect the test account");
       // The expected owner must come from the connection, never from this payment.
       const expected =
         record.customPspPaymentOwner ??

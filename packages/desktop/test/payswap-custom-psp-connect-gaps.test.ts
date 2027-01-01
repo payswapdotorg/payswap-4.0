@@ -163,6 +163,33 @@ describe("Custom PSP connect without a known payment reference", () => {
     s.durable.close();
   });
 
+  it("does not let a second key take over a legacy Paystack test account", async () => {
+    let key: string | undefined;
+    let domain = "test";
+    const s = await setup(false, () => ({
+      merchant: "", country: "GH", status: 200, proofReference: "LEGACY", fingerprint: key,
+      body: JSON.stringify({data:{domain,reference:"LEGACY",amount:1000,currency:"GHS",status:"success"}}),
+    }));
+    const connect = () => s.rt.accountService.connect({
+      providerId: s.providerId,
+      enabledOperations: ["payment_objects.read"],
+      customPspCredentials: {secret:"sk_test_1234567890abcdef",knownReference:"LEGACY"},
+    });
+    try {
+      expect((await connect()).kind).toBe("refused");
+      key = fingerprintA;
+      domain = "live";
+      expect((await connect()).kind).toBe("refused");
+      domain = "test";
+      expect((await connect()).kind).toBe("connected");
+      key = fingerprintB;
+      expect((await connect()).kind).toBe("refused");
+      expect(s.provisioned.map(({merchant})=>merchant)).toEqual([fingerprintA]);
+    } finally {
+      s.durable.close();
+    }
+  });
+
   it.each([401, 403])("refuses a key the provider rejects with %i", async (status) => {
     const s = await setup(true, () => ({
       status,
