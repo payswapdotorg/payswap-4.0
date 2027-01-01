@@ -2,9 +2,19 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
-import { createPayswapAccountRuntime, createPayswapDurableStateProduction } from "@zcode/services/node";
-import { createPayswapReleaseFixture, RELEASE_FIXTURE_EXPIRES_AT } from "../../services/test/helpers/payswapReleaseFixture.js";
-import { customPspDefinition, customPspSeed, encodeProviderDraft } from "@zcode/shared/payswap-provider-draft";
+import {
+  createPayswapAccountRuntime,
+  createPayswapDurableStateProduction,
+} from "@zcode/services/node";
+import {
+  createPayswapReleaseFixture,
+  RELEASE_FIXTURE_EXPIRES_AT,
+} from "../../services/test/helpers/payswapReleaseFixture.js";
+import {
+  customPspDefinition,
+  customPspSeed,
+  encodeProviderDraft,
+} from "@zcode/shared/payswap-provider-draft";
 
 const dirs: string[] = [];
 afterAll(async () => {
@@ -39,11 +49,24 @@ function mapping(withCheck: boolean) {
   };
 }
 
-async function setup(withCheck: boolean, reply: (req: { op: string; reference?: string }) => Record<string, unknown>) {
+async function setup(
+  withCheck: boolean,
+  reply: (req: { op: string; reference?: string }) => Record<string, unknown>,
+  declared = false,
+) {
   const storeDir = await mkdtemp(join(tmpdir(), "payswap-custom-psp-gaps-"));
   dirs.push(storeDir);
   const signer = createPayswapReleaseFixture();
-  const map = mapping(withCheck);
+  const map = declared
+    ? {
+        ...mapping(true),
+        providerId: "lodge.river",
+        apiOrigin: "https://api.river.example",
+        checkoutOrigin: "https://pay.river.example",
+        accountIdPath: "data.integration",
+        readMerchant: "data.owner",
+      }
+    : mapping(withCheck);
   const def = customPspDefinition(map);
   const signed = signer.bundle({
     definition: encodeProviderDraft(def),
@@ -67,7 +90,10 @@ async function setup(withCheck: boolean, reply: (req: { op: string; reference?: 
   });
   const provisioned: Array<Record<string, unknown>> = [];
   const calls: Array<Record<string, unknown>> = [];
-  const durable = createPayswapDurableStateProduction({ dataRoot: storeDir, releaseTrustAnchors: [signer.anchor] });
+  const durable = createPayswapDurableStateProduction({
+    dataRoot: storeDir,
+    releaseTrustAnchors: [signer.anchor],
+  });
   const rt = createPayswapAccountRuntime({
     resolveStorePath: () => join(storeDir, "payswap-connections.json"),
     installedAdapters: {
@@ -82,6 +108,7 @@ async function setup(withCheck: boolean, reply: (req: { op: string; reference?: 
       calls.push(req as unknown as Record<string, unknown>);
       return reply(req as unknown as { op: string; reference?: string }) as never;
     },
+    customPspProbePort: async () => reply({ op: "proof" }) as never,
     customPspProvisionPort: async (input) => {
       provisioned.push(input as unknown as Record<string, unknown>);
       return { ok: true, policyDigest: input.policyDigest, apiOrigin: input.apiOrigin };
@@ -95,7 +122,11 @@ async function setup(withCheck: boolean, reply: (req: { op: string; reference?: 
 const balance = (fingerprint: string, status = 200) => ({
   status,
   country: "GH",
-  body: JSON.stringify({ status: true, message: "Balance retrieved", data: [{ currency: "GHS", balance: 0 }] }),
+  body: JSON.stringify({
+    status: true,
+    message: "Balance retrieved",
+    data: [{ currency: "GHS", balance: 0 }],
+  }),
   merchant: fingerprint,
   proofReference: "",
   proofKind: "credential",
@@ -133,7 +164,14 @@ describe("Custom PSP connect without a known payment reference", () => {
   });
 
   it.each([401, 403])("refuses a key the provider rejects with %i", async (status) => {
-    const s = await setup(true, () => ({ status, country: "GH", body: "", merchant: "", proofReference: "", proofKind: "credential" }));
+    const s = await setup(true, () => ({
+      status,
+      country: "GH",
+      body: "",
+      merchant: "",
+      proofReference: "",
+      proofKind: "credential",
+    }));
     const refused = await s.rt.accountService.connect({
       providerId: s.providerId,
       enabledOperations: ["payment_objects.read"],
@@ -141,35 +179,171 @@ describe("Custom PSP connect without a known payment reference", () => {
     });
     expect(refused.kind).toBe("refused");
     const listed = await s.rt.accountService.listConnections();
-    expect(listed.find((c) => c.providerId === s.providerId && c.status === "connected")).toBeUndefined();
+    expect(
+      listed.find((c) => c.providerId === s.providerId && c.status === "connected"),
+    ).toBeUndefined();
     s.durable.close();
   });
 
-  it.each([400, 404])("does not treat provider status %i as a successful key check", async (status) => {
-    const s = await setup(true, () => ({ ...balance(fingerprintA, status), body: "{}" }));
-    const refused = await s.rt.accountService.connect({
-      providerId: s.providerId,
-      enabledOperations: ["payment_objects.read"],
-      customPspCredentials: { secret: "sk_test_1234567890abcdef" },
+  it.each([400, 404])(
+    "does not treat provider status %i as a successful key check",
+    async (status) => {
+      const s = await setup(true, () => ({ ...balance(fingerprintA, status), body: "{}" }));
+      const refused = await s.rt.accountService.connect({
+        providerId: s.providerId,
+        enabledOperations: ["payment_objects.read"],
+        customPspCredentials: { secret: "sk_test_1234567890abcdef" },
+      });
+      expect(refused.kind).toBe("refused");
+      s.durable.close();
+    },
+  );
+
+  it("keeps a working credential after a bad key or another merchant tries to replace it", async () => {
+    let proof = balance(fingerprintA);
+    const s = await setup(true, () => proof);
+    const connect = (suffix: string) =>
+      s.rt.accountService.connect({
+        providerId: s.providerId,
+        enabledOperations: ["payment_objects.read"],
+        customPspCredentials: { secret: "sk_test_1234567890" + suffix },
+      });
+    try {
+      expect((await connect("abc")).kind).toBe("connected");
+      const committed = [...s.provisioned];
+      proof = balance(fingerprintB, 401);
+      expect((await connect("def")).kind).toBe("refused");
+      expect(s.provisioned).toEqual(committed);
+      proof = balance(fingerprintB);
+      expect((await connect("ghi")).kind).toBe("refused");
+      expect(s.provisioned).toEqual(committed);
+      expect(await s.rt.accountService.listConnections()).toHaveLength(1);
+    } finally {
+      s.durable.close();
+    }
+  });
+
+  it("a pause during credential inspection leaves the vault untouched", async () => {
+    const s = await setup(true, () => {
+      s.durable.installedReleases.pause(s.providerId);
+      return balance(fingerprintA);
     });
-    expect(refused.kind).toBe("refused");
-    s.durable.close();
+    try {
+      const result = await s.rt.accountService.connect({
+        providerId: s.providerId,
+        enabledOperations: ["payment_objects.read"],
+        customPspCredentials: { secret: "sk_test_1234567890abcdef" },
+      });
+      expect(result.kind).toBe("refused");
+      expect(s.provisioned).toEqual([]);
+      expect(await s.rt.accountService.listConnections()).toHaveLength(0);
+    } finally {
+      s.durable.close();
+    }
+  });
+
+  it("rejects a known payment belonging to another declared account before saving the key", async () => {
+    const s = await setup(
+      true,
+      () => ({
+        ...balance(fingerprintA),
+        merchant: "42",
+        proofReference: "AC-1",
+        body: JSON.stringify({ status: true, data: { integration: 42 } }),
+        knownBody: JSON.stringify({
+          data: { owner: 84, amount: 500, currency: "GHS", status: "success", reference: "AC-1" },
+        }),
+      }),
+      true,
+    );
+    try {
+      const result = await s.rt.accountService.connect({
+        providerId: s.providerId,
+        enabledOperations: ["payment_objects.read"],
+        customPspCredentials: { secret: "sk_test_1234567890abcdef", knownReference: "AC-1" },
+      });
+      expect(result.kind).toBe("refused");
+      expect(s.provisioned).toEqual([]);
+    } finally {
+      s.durable.close();
+    }
+  });
+
+  it("declared account id is mandatory even if a fingerprint is present", async () => {
+    const s = await setup(true, () => balance(fingerprintA), true);
+    try {
+      expect(
+        (
+          await s.rt.accountService.connect({
+            providerId: s.providerId,
+            enabledOperations: ["payment_objects.read"],
+            customPspCredentials: { secret: "sk_test_1234567890abcdef" },
+          })
+        ).kind,
+      ).toBe("refused");
+      expect(s.provisioned).toHaveLength(0);
+    } finally {
+      s.durable.close();
+    }
+  });
+
+  it("refuses a foreign merchant for the same booking and amount", async () => {
+    let owner = "424242";
+    const s = await setup(
+      true,
+      (req) => ({
+        ...balance(fingerprintA),
+        merchant: "424242",
+        body: JSON.stringify({
+          status: true,
+          data:
+            req.op === "proof"
+              ? { integration: 424242 }
+              : { reference: "AC-42", status: "success", amount: 50000, currency: "GHS", owner },
+        }),
+      }),
+      true,
+    );
+    try {
+      const connected = await s.rt.accountService.connect({
+        providerId: s.providerId,
+        enabledOperations: ["payment_objects.read"],
+        customPspCredentials: { secret: "sk_test_1234567890abcdef" },
+      });
+      expect(connected.kind).toBe("connected");
+      const read = () =>
+        s.rt.installedAdapterReader!.lookup({
+          providerId: s.providerId,
+          paymentReference: "AC-42",
+        });
+      expect(await read()).toMatchObject({
+        kind: "read",
+        fields: { status: "settled", amountMinor: "50000" },
+      });
+      owner = "987654";
+      expect(await read()).toMatchObject({ kind: "refused", code: "provider_read_failed" });
+    } finally {
+      s.durable.close();
+    }
   });
 
   it("pins a declared provider account id instead of the fingerprint", async () => {
-    const s = await setup(true, () => ({
-      ...balance(fingerprintA),
-      body: JSON.stringify({ status: true, data: { integration: 424242 } }),
-    }));
-    // accountIdPath is not declared in this mapping, so the fingerprint remains the pin.
+    const s = await setup(
+      true,
+      () => ({
+        ...balance(fingerprintA),
+        merchant: "424242",
+        body: JSON.stringify({ status: true, data: { integration: 424242 } }),
+      }),
+      true,
+    );
     const connected = await s.rt.accountService.connect({
       providerId: s.providerId,
       enabledOperations: ["payment_objects.read"],
       customPspCredentials: { secret: "sk_test_1234567890abcdef" },
     });
     expect(connected.kind).toBe("connected");
-    expect(s.provisioned.at(-1)?.merchant).toBe(fingerprintA);
-    expect(fingerprintB).not.toBe(fingerprintA);
+    expect(s.provisioned.at(-1)?.merchant).toBe("424242");
     s.durable.close();
   });
 });

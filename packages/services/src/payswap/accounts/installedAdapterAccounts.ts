@@ -56,6 +56,7 @@ export type PayswapInstalledServiceVerification =
   | {
       readonly kind: "verified";
       readonly providerAccountId: string;
+      readonly paymentOwner?: string;
       readonly currencies?: readonly string[];
       readonly country?: string;
       readonly maxAmountMinor?: string;
@@ -67,7 +68,14 @@ export type PayswapInstalledServiceVerification =
 export interface PayswapInstalledServiceAccounts {
   readonly service: string;
   readonly simulated: boolean;
-  readonly provision?: (input: { readonly adapter: PayswapCompiledAdapter; readonly credentials: CustomPspConnectCredentials }) => Promise<{ readonly ok: true } | { readonly ok: false; readonly code: PayswapAccountRefusalCode; readonly message: string }>;
+  readonly provision?: (input: {
+    readonly adapter: PayswapCompiledAdapter;
+    readonly credentials: CustomPspConnectCredentials;
+    readonly sequence: number;
+  }) => Promise<
+    | {readonly ok:true; readonly verification: Extract<PayswapInstalledServiceVerification, {kind:"verified"}>}
+    | {readonly ok:false; readonly code:PayswapAccountRefusalCode; readonly message:string}
+  >;
   readonly verify: (account: {
     readonly adapter?: PayswapCompiledAdapter;
     readonly connectionId: string;
@@ -229,6 +237,88 @@ export function createPayswapInstalledAdapterAccounts(
     }
   }
 
+  async function connectAccount(input: Parameters<PayswapInstalledAdapterAccounts["connect"]>[0]): Promise<PayswapConnectResult> {
+    const current = running(input.providerId);
+    if (current.kind === "refused") return refusedResult(current.code, current.message);
+    if (input.expectedSequence !== undefined && input.expectedSequence !== current.sequence) return stale();
+    const { adapter } = current;
+    const service = serviceFor(adapter);
+    if (service === undefined) {
+      return refusedResult(
+        "unsupported_provider",
+        `This host cannot hold accounts for ${adapter.service}.`,
+      );
+    }
+    const selection = selectPayswapAdapterConsent(adapter, input.enabledOperations);
+    if (selection.kind === "refused") return refusedResult("validation_failed", selectionMessage(selection));
+    if (adapter.customPsp && input.sourceConnectionId) {
+      return refusedResult("validation_failed", "This provider requires its own reviewed sandbox credential.");
+    }
+    if (!adapter.customPsp && service.simulated === Boolean(input.sourceConnectionId)) {
+      return refusedResult("validation_failed", service.simulated
+        ? "A simulated adapter cannot use a credential connection."
+        : "Select a connected test account for this provider.");
+    }
+    const connectionId = mintConnectionId();
+    const at = now();
+    let record: PayswapConnectionRecord;
+    try {
+      record = payswapConnectionRecordSchema.parse({
+        connectionId,
+        providerId: adapter.providerId,
+        mode: "test",
+        displayName: input.displayName?.trim() || `${adapter.publisher} ${adapter.release.version} (test)`,
+        status: "connected",
+        secretKinds: [],
+        ...(input.sourceConnectionId ? { sourceConnectionId: input.sourceConnectionId } : {}),
+        createdAt: at,
+        updatedAt: at,
+      });
+    } catch (error) {
+      return refusedResult("validation_failed", `The connection metadata is invalid: ${(error as Error).message}`);
+    }
+    if (input.sourceConnectionId) {
+      const source = await connectionStore.find(input.sourceConnectionId);
+      if (!source || isPayswapExtensionProviderId(source.providerId) || source.mode !== "test" || source.status !== "connected") {
+        return refusedResult("validation_failed", "Choose a connected test account.");
+      }
+    }
+    let verification: PayswapInstalledServiceVerification;
+    if (adapter.customPsp && input.customPspCredentials) {
+      if (!service.provision) {
+        return refusedResult("read_back_unavailable", "This host cannot store custom adapter credentials.");
+      }
+      const candidate = await service.provision({ adapter, credentials:input.customPspCredentials, sequence:current.sequence });
+      if (!candidate.ok) return refusedResult(candidate.code,candidate.message);
+      verification = candidate.verification;
+    } else {
+      verification = await verify(service, { connectionId: input.sourceConnectionId ?? connectionId, mode: record.mode,
+        ...(adapter.customPsp ? {adapter} : {}) });
+    }
+    if (verification.kind === "auth-failed") {
+      return refusedResult("read_back_unavailable", `${adapter.service} did not confirm the account.`);
+    }
+    if (verification.kind === "unavailable") {
+      return refusedResult("read_back_unavailable", verification.detail);
+    }
+    const latest = dependencies.installedReleases.resolve(adapter.providerId);
+    if (latest.kind !== "active" || latest.sequence !== current.sequence) return stale();
+
+    if (input.sourceConnectionId || adapter.customPsp) {
+      const bound = payswapConnectionRecordSchema.safeParse({
+        ...(adapter.customPsp ? {customPspBinding: adapter.bindingDigest} : {}),
+        ...(adapter.customPsp && verification.paymentOwner ? {customPspPaymentOwner: verification.paymentOwner} : {}),
+        ...record, verifiedSourceAccountId: verification.providerAccountId,
+      });
+      if (!bound.success) return refusedResult("read_back_unavailable", "Unable to confirm this merchant.");
+      record = bound.data;
+    }
+    grant(adapter, connectionId, selection.operations, current.consentBarrier);
+    await connectionStore.upsert(record);
+    return { kind: "connected", connection: projectPayswapConnectionStatus(record) };
+  }
+
+  const connecting = new Set<string>();
   return {
     enabledOperations(record) {
       if (record.status !== "connected") return [];
@@ -271,88 +361,14 @@ export function createPayswapInstalledAdapterAccounts(
     },
 
     async connect(input) {
-      const current = running(input.providerId);
-      if (current.kind === "refused") return refusedResult(current.code, current.message);
-      if (input.expectedSequence !== undefined && input.expectedSequence !== current.sequence) return stale();
-      const { adapter } = current;
-      const service = serviceFor(adapter);
-      if (service === undefined) {
-        return refusedResult(
-          "unsupported_provider",
-          `This host cannot hold accounts for ${adapter.service}.`,
-        );
-      }
-      const selection = selectPayswapAdapterConsent(adapter, input.enabledOperations);
-      if (selection.kind === "refused") return refusedResult("validation_failed", selectionMessage(selection));
-      if (adapter.customPsp && input.sourceConnectionId) {
-        return refusedResult("validation_failed", "This provider requires its own reviewed sandbox credential.");
-      }
-      if (!adapter.customPsp && service.simulated === Boolean(input.sourceConnectionId)) {
-        return refusedResult("validation_failed", service.simulated
-          ? "A simulated adapter cannot use a credential connection."
-          : "Select a connected test account for this provider.");
-      }
-      const connectionId = mintConnectionId();
-      const at = now();
-      let record: PayswapConnectionRecord;
+      // 防止两个连接在验证和写入之间互相覆盖同一凭据。
+      if (connecting.has(input.providerId)) return stale();
+      connecting.add(input.providerId);
       try {
-        record = payswapConnectionRecordSchema.parse({
-          connectionId,
-          providerId: adapter.providerId,
-          mode: "test",
-          displayName: input.displayName?.trim() || `${adapter.publisher} ${adapter.release.version} (test)`,
-          status: "connected",
-          secretKinds: [],
-          ...(input.sourceConnectionId ? { sourceConnectionId: input.sourceConnectionId } : {}),
-          createdAt: at,
-          updatedAt: at,
-        });
-      } catch (error) {
-        return refusedResult("validation_failed", `The connection metadata is invalid: ${(error as Error).message}`);
+        return await connectAccount(input);
+      } finally {
+        connecting.delete(input.providerId);
       }
-      if (input.sourceConnectionId) {
-        const source = await connectionStore.find(input.sourceConnectionId);
-        if (!source || isPayswapExtensionProviderId(source.providerId) || source.mode !== "test" || source.status !== "connected") {
-          return refusedResult("validation_failed", "Choose a connected test account.");
-        }
-      }
-      if (adapter.customPsp && input.customPspCredentials) {
-        if (!service.provision) {
-          return refusedResult("read_back_unavailable", "This host cannot store custom adapter credentials.");
-        }
-        const provisioned = await service.provision({ adapter, credentials: input.customPspCredentials });
-        if (!provisioned.ok) {
-          return refusedResult(provisioned.code, provisioned.message);
-        }
-      }
-      const verification = await verify(service, { connectionId: input.sourceConnectionId ?? connectionId, mode: record.mode,
-        ...(adapter.customPsp ? {adapter} : {}) });
-      if (verification.kind === "auth-failed") {
-        return refusedResult("read_back_unavailable", `${adapter.service} did not confirm the account.`);
-      }
-      if (verification.kind === "unavailable") {
-        return refusedResult("read_back_unavailable", verification.detail);
-      }
-      const latest = dependencies.installedReleases.resolve(adapter.providerId);
-      if (latest.kind !== "active" || latest.sequence !== current.sequence) return stale();
-      if (adapter.customPsp && input.customPspCredentials && !input.customPspCredentials.merchant?.trim() && service.provision && verification.providerAccountId) {
-        const pinned = await service.provision({
-          adapter,
-          credentials: { ...input.customPspCredentials, merchant: verification.providerAccountId },
-        });
-        if (!pinned.ok) return refusedResult(pinned.code, pinned.message);
-      }
-      if (input.sourceConnectionId || adapter.customPsp) {
-        const bound = payswapConnectionRecordSchema.safeParse({
-          ...(adapter.customPsp ? {customPspBinding: adapter.bindingDigest} : {}),
-          ...record, verifiedSourceAccountId: verification.providerAccountId,
-        });
-        if (!bound.success) return refusedResult("read_back_unavailable", "Unable to confirm this merchant.");
-        record = bound.data;
-      }
-      grant(adapter, connectionId, selection.operations, current.consentBarrier);
-      await connectionStore.upsert(record);
-      return { kind: "connected", connection: projectPayswapConnectionStatus(record) };
     },
 
     async consent(input) {

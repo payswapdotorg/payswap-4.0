@@ -12,6 +12,12 @@ The first supported pattern uses bearer authentication, one approved HTTPS API o
 
 An operator must confirm the provider's test mode, merchant-account evidence, reference uniqueness, amount units and status semantics independently. The custodian alone holds authorization material. An active independently reviewed credential profile must match provider, binding digest and revision. Another provider cannot borrow the credential. Changing the mapping requires review and a fresh account binding. An absent transport, missing proof, unrecognized status or expired policy never yields a confirmed payment. A new checkout is pending. Only an authenticated lookup for the same merchant and reference can prove a result. On lost reply, query that reference and keep the request locked.
 
+## Account evidence and replacement
+
+The connection service owns one credential per reviewed profile. Inspect a candidate by a read-only call in the custodian. Do not modify the active credential during inspection. Check the release sequence, merchant, currency, proof reference, pinned account identity and existing connections before committing the verified candidate once. A failed probe, new merchant, withdrawn release or stale attempt must leave the previous account usable. A helper without inspection support cannot change a credential.
+
+A signed account ID path is mandatory evidence when present. Its absence in a response is a refusal. A fingerprint identifies a key, never the merchant field of a payment. Without an account ID in the provider's credential response, bind the owner separately from a known test payment or the merchant's dashboard ID. On Paystack's key-scoped test verification endpoint the domain field proves only test mode. Require the same key fingerprint at the custodian. A normal lookup may never choose its own expected merchant. Reject a foreign payment even if reference, amount and currency match. Without a historical reference, the read and checkout replies still need to work.
+
 ## Evidence
 
 Prove successful independent read and write, deny, no credentials in the profile, missing contact, altered fields, unknown response, lost reply with no second checkout, merchant substitution, response destination substitution, revoked or replaced mapping, restart and isolation. Keep fixture, customer sandbox and installed New Task evidence separate. Do not claim support for providers outside this pattern.

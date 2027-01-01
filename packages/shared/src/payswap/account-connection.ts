@@ -99,6 +99,7 @@ export const payswapConnectionRecordSchema = z
     // Host-only. Never supplied through the connect request or the public status projection.
     verifiedSourceAccountId: z.string().regex(/^[a-zA-Z0-9_-]{1,160}$/).optional(),
     customPspBinding: z.string().regex(/^[0-9a-f]{64}$/).optional(),
+    customPspPaymentOwner: z.string().regex(/^[a-zA-Z0-9_-]{1,128}$/).optional(),
     createdAt: z.string().min(1),
     updatedAt: z.string().min(1),
   })

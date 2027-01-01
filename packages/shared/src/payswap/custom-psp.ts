@@ -60,6 +60,8 @@ export interface CustomPspProvisionInput {
   readonly accountIdPath?: string;
 }
 export type CustomPspProvisionPort = (input: CustomPspProvisionInput) => Promise<void>;
+/** Inspect in memory only. No fallback to provisioning on older hosts. */
+export type CustomPspProbePort = (input: CustomPspProvisionInput) => ReturnType<CustomPspPort>;
 
 /**
  * Derives and validates a sandbox-only bearer key prefix. Refuses live keys and
@@ -94,6 +96,7 @@ export type CustomPspPort = (request: CustomPspRequest) => Promise<{
   country: string;
   /** "credential" when the reply came from the signed no-input credential check. */
   proofKind?: string;
+  knownBody?: string;
   /** Non-reversible account fingerprint computed by the custodian; never the key. */
   fingerprint?: string;
 }>;

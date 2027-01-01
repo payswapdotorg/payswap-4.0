@@ -42,6 +42,19 @@ describe("provisionDesktopCustodianBridge().customPsp", () => {
   const policyDigest = "a".repeat(64);
   const bindingDigest = "b".repeat(64);
 
+  it.each(["read","checkout"] as const)("continues a verified key-only account through %s with no historical reference", async op => {
+    const merchant = "fp_" + "a".repeat(32);
+    const prov = provisionDesktopCustodianBridge({
+      endpointFile, helperPath:process.execPath,
+      runClient: (_helper,args) => ({exitCode:0,stderr:"",stdout:JSON.stringify(args.includes("--custodian-register")
+        ? {v:1,ok:true} : {v:1,status:200,merchant,country:"GH",proofReference:"",payload:Buffer.from("{}").toString("base64")})}),
+    });
+    if (prov.state !== "active") throw new Error("missing bridge");
+    const base = {policyDigest,bindingDigest,merchant,reference:"ps_" + "2".repeat(32)};
+    expect(await prov.bridge.customPsp!(op==="read" ? {...base,op} : {...base,op,currency:"GHS",amountMinor:"100"}))
+      .toMatchObject({status:200,merchant,proofReference:""});
+  });
+
   it("never retries checkout when helper exits non-zero (lost reply safety)", async () => {
     const calls: Array<{ args: string[]; stdin?: string }> = [];
     const prov = provisionDesktopCustodianBridge({
@@ -326,8 +339,9 @@ describe("custom PSP in-app provisioning end-to-end & restart persistence", () =
           transports: [],
           writeTransports: [],
         },
-        customPspPort: async (req) => {
-          proofCalls.push(req as unknown as Record<string, unknown>);
+        customPspPort: async () => {throw new Error("must not inspect stored key");},
+        customPspProbePort: async () => {
+          proofCalls.push({op:"proof"});
           return {
             status: 200,
             country: "GH",
@@ -379,13 +393,11 @@ describe("custom PSP in-app provisioning end-to-end & restart persistence", () =
       },
     });
     if (connected.kind !== "connected") { for (const st of openStates) st.close(); throw new Error(JSON.stringify(connected)); }
-    expect(provisionedCalls).toHaveLength(2);
+    expect(provisionedCalls).toHaveLength(1);
     expect(provisionedCalls[0]?.apiOrigin).toBe("https://api.paystack.co");
     expect(provisionedCalls[0]?.maxAmountMinor).toBe("10000");
-    expect(provisionedCalls[1]?.maxAmountMinor).toBe("10000");
     expect(provisionedCalls[0]?.sandboxKeyPrefix).toBe("sk_test_");
-    expect(provisionedCalls[0]?.merchant).toBe("");
-    expect(provisionedCalls[1]?.merchant).toBe("test");
+    expect(provisionedCalls[0]?.merchant).toBe("test");
     expect(proofCalls).toHaveLength(1);
     expect(proofCalls[0]?.op).toBe("proof");
 
