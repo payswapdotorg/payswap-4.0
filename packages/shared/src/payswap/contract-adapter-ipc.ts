@@ -11,6 +11,10 @@ import type {
   PayswapContractVerificationPolicy,
 } from "./contract-adapter-binding.js";
 import type { PayswapContractWriteRiskFlag } from "./contract-adapter-abi.js";
+import type {
+  PayswapPrivyConfigStatus,
+  PayswapPrivyErrorCode,
+} from "./contract-adapter-privy.js";
 
 export const PAYSWAP_CONTRACT_ADAPTER_DRAFT_CHANNEL =
   "payswap:contract-adapter-draft" as const;
@@ -99,7 +103,15 @@ export type PayswapContractAdapterDraftRequest =
       readonly ownAddress?: string;
       readonly enabledWrites: readonly PayswapContractWriteRuleDraftInput[];
       readonly alertEventTopics?: readonly string[];
-    };
+    }
+  | { readonly kind: "privyStatus" }
+  | {
+      readonly kind: "privySaveAndCheck";
+      readonly appId: string;
+      readonly appSecret: string;
+      readonly authPrivateKey: string;
+    }
+  | { readonly kind: "privyClearCredentials" };
 
 export type PayswapContractAdapterDraftRefusalCode =
   | "disabled"
@@ -141,6 +153,28 @@ export type PayswapContractAdapterDraftResponse =
       readonly draftJson: string;
       readonly bindingDigest: string;
       readonly enabledWriteCount: number;
+    }
+  | {
+      readonly kind: "privyStatus";
+      readonly status: PayswapPrivyConfigStatus;
+    }
+  | {
+      readonly kind: "privyCheckResult";
+      readonly ok: true;
+      readonly walletCount: number;
+      readonly message: string;
+      readonly status: PayswapPrivyConfigStatus;
+    }
+  | {
+      readonly kind: "privyCheckResult";
+      readonly ok: false;
+      readonly code: PayswapPrivyErrorCode;
+      readonly message: string;
+      readonly status: PayswapPrivyConfigStatus;
+    }
+  | {
+      readonly kind: "privyCleared";
+      readonly status: PayswapPrivyConfigStatus;
     }
   | {
       readonly kind: "refused";
