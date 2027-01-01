@@ -3306,15 +3306,32 @@ namespace PayswapBrokerPeerHelper
 
         private static bool PublicPspAddress(System.Net.IPAddress address)
         {
-            if (address.AddressFamily != System.Net.Sockets.AddressFamily.InterNetwork) return false;
-            byte[] a = address.GetAddressBytes();
-            return a[0] != 0 && a[0] != 10 && a[0] != 127 && a[0] < 224 &&
-                !(a[0] == 100 && a[1] >= 64 && a[1] <= 127) &&
-                !(a[0] == 169 && a[1] == 254) && !(a[0] == 172 && a[1] >= 16 && a[1] <= 31) &&
-                !(a[0] == 192 && (a[1] == 0 || a[1] == 168 || a[1] == 88)) &&
-                !(a[0] == 198 && (a[1] == 18 || a[1] == 19 || a[1] == 51)) &&
-                !(a[0] == 203 && a[1] == 0 && a[2] == 113) &&
-                !address.Equals(System.Net.IPAddress.Parse("168.63.129.16"));
+            if (address == null) return false;
+            if (address.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork)
+            {
+                byte[] a = address.GetAddressBytes();
+                return a[0] != 0 && a[0] != 10 && a[0] != 127 && a[0] < 224 &&
+                    !(a[0] == 100 && a[1] >= 64 && a[1] <= 127) &&
+                    !(a[0] == 169 && a[1] == 254) && !(a[0] == 172 && a[1] >= 16 && a[1] <= 31) &&
+                    !(a[0] == 192 && (a[1] == 0 || a[1] == 168 || a[1] == 88)) &&
+                    !(a[0] == 198 && (a[1] == 18 || a[1] == 19 || a[1] == 51)) &&
+                    !(a[0] == 203 && a[1] == 0 && a[2] == 113) &&
+                    !address.Equals(System.Net.IPAddress.Parse("168.63.129.16"));
+            }
+            if (address.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6)
+            {
+                if (address.IsIPv4MappedToIPv6 || address.IsIPv6LinkLocal || address.IsIPv6SiteLocal ||
+                    address.IsIPv6Multicast || address.IsIPv6Teredo || System.Net.IPAddress.IsLoopback(address))
+                    return false;
+                byte[] b = address.GetAddressBytes();
+                // Require global unicast 2000::/3 and reject reserved subranges (Teredo, 6to4, docs, bench, ORCHID).
+                if ((b[0] & 0xe0) != 0x20) return false;
+                if (b[0] == 0x20 && b[1] == 0x01 && b[2] == 0x0d && b[3] == 0xb8) return false;
+                if (b[0] == 0x20 && b[1] == 0x01 && b[2] == 0x00 && (b[3] == 0x00 || b[3] == 0x02 || (b[3] & 0xf0) == 0x10 || (b[3] & 0xf0) == 0x20)) return false;
+                if (b[0] == 0x20 && b[1] == 0x02) return false;
+                return true;
+            }
+            return false;
         }
 
         private static void PspPut(Dictionary<string,object> root, string field, string value, bool number)
@@ -3409,8 +3426,9 @@ namespace PayswapBrokerPeerHelper
             var uri = new Uri(url, UriKind.Absolute);
             if (uri.GetLeftPart(UriPartial.Authority) != p[3] || uri.HostNameType != UriHostNameType.Dns)
                 throw new InvalidDataException();
-            var addresses = System.Net.Dns.GetHostAddresses(uri.Host).Where(PublicPspAddress).ToArray();
-            if (addresses.Length == 0) throw new InvalidDataException();
+            var allAddresses = System.Net.Dns.GetHostAddresses(uri.Host);
+            if (allAddresses.Length == 0 || allAddresses.Any(a => !PublicPspAddress(a))) throw new InvalidDataException();
+            var addresses = allAddresses;
             System.Net.ServicePointManager.SecurityProtocol |= System.Net.SecurityProtocolType.Tls12;
             var request = (System.Net.HttpWebRequest)System.Net.WebRequest.Create(uri);
             request.Proxy = null;
@@ -3423,7 +3441,7 @@ namespace PayswapBrokerPeerHelper
             request.ServicePoint.BindIPEndPointDelegate = (point, remote, retry) => {
                 if (remote.Port != 443 || !addresses.Contains(remote.Address) || retry > 0)
                     throw new InvalidOperationException();
-                return new System.Net.IPEndPoint(System.Net.IPAddress.Any,0);
+                return new System.Net.IPEndPoint(remote.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6 ? System.Net.IPAddress.IPv6Any : System.Net.IPAddress.Any, 0);
             };
             request.Accept = "application/json";
             request.Headers[System.Net.HttpRequestHeader.Authorization] = "Bearer " + p[20];
@@ -3443,7 +3461,7 @@ namespace PayswapBrokerPeerHelper
                 const int max = 131072;
                 int status = (int)response.StatusCode;
                 if (status < 200 || status > 299 || response.ContentLength > max ||
-                    !string.Equals(response.ContentType.Split(';')[0].Trim(),"application/json",StringComparison.OrdinalIgnoreCase))
+                    !string.Equals((response.ContentType ?? "").Split(';')[0].Trim(),"application/json",StringComparison.OrdinalIgnoreCase))
                     throw new InvalidDataException();
                 byte[] block = new byte[4096];
                 int count;

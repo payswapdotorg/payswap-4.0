@@ -413,11 +413,9 @@ export function createPayswapDesktopAccountRuntime(
       : createPayswapIntentRuntime({
           resolvePrincipal: (sessionId) => intentResolvers.resolvePrincipal(sessionId),
           requiresPayerEmail: (id) => {
-            if (!options.installedAdapters || !isPayswapExtensionProviderId(id)) return false;
-            const release = getDurableState().installedReleases.resolve(id);
-            if (release.kind !== "active") return false;
-            const compiled = compilePayswapInstalledRelease(release.release, options.installedAdapters.catalogue);
-            return compiled.kind === "compiled" && !!compiled.adapter.customPsp?.writeEmail;
+            const r = options.installedAdapters && isPayswapExtensionProviderId(id) ? getDurableState().installedReleases.resolve(id) : null;
+            const c = r?.kind === "active" ? compilePayswapInstalledRelease(r.release, options.installedAdapters!.catalogue) : null;
+            return c?.kind === "compiled" && !!c.adapter.customPsp?.writeEmail;
           },
           resolveSenderCapability: (senderConnectionId) =>
             intentResolvers.resolveSenderCapability(senderConnectionId),
@@ -438,11 +436,8 @@ export function createPayswapDesktopAccountRuntime(
               }),
           now: intentNowSource,
           idMinter: options.intentRuntimeOptions?.idMinter ?? mintPayswapIntentId,
-          ...(options.intentRuntimeOptions?.resolveCollectionQuotes
-            ? { resolveCollectionQuotes: options.intentRuntimeOptions.resolveCollectionQuotes } : {}),
-          ...(options.intentRuntimeOptions?.stalenessMs !== undefined
-            ? { stalenessMs: options.intentRuntimeOptions.stalenessMs }
-            : {}),
+          ...(options.intentRuntimeOptions?.resolveCollectionQuotes ? { resolveCollectionQuotes: options.intentRuntimeOptions.resolveCollectionQuotes } : {}),
+          ...(options.intentRuntimeOptions?.stalenessMs !== undefined ? { stalenessMs: options.intentRuntimeOptions.stalenessMs } : {}),
         });
 
   // P8 wave D3：单一 production durable 装配 —— 首次访问时解析 CLI 数据根

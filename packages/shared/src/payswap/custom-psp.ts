@@ -154,7 +154,7 @@ export function parseCustomPsp(text: string): CustomPsp {
       name,
     );
     check(
-      !/(?:api[-_]?key|private[-_]?key|secret[-_]?key|authorization|password|bearer|sk_live|FLWSECK|access_token)/i.test(
+      !/(?:api[-_]?key|private[-_]?key|secret[-_]?key|authorization(?!_url\b)|password|bearer|sk_live|FLWSECK|access_token)/i.test(
         value,
       ),
       name,
