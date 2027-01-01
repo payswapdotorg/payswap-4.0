@@ -92,10 +92,13 @@ describe("Guided custom PSP templates", () => {
     const en = readFileSync(new URL("../../ui/src/i18n/locales/en-US.ts", import.meta.url), "utf8");
     const zh = readFileSync(new URL("../../ui/src/i18n/locales/zh-CN.ts", import.meta.url), "utf8");
     for (const source of [en, zh]) {
-      for (const key of ["guidedCan", "guidedCannot", "guidedCannotRefund", "plainGeneric", "guidedUnlisted", "guidedAdvanced"]) {
+      for (const key of ["intro", "guidedTechnicalRequirements", "guidedCan", "guidedCannot", "guidedCannotRefund", "plainGeneric", "guidedUnlisted", "guidedAdvanced"]) {
         expect(source).toContain('"payswap.builder.custom.' + key + '"');
       }
     }
+    expect(en).toContain("Pick your payment provider, or add a new one. You'll only need its test (sandbox) account. Never paste a key here; you add it later when you connect your account.");
+    expect(en).toContain("Supported providers use a sandbox account with bearer authentication, a JSON hosted checkout, and payment lookup by reference.");
+    expect(en).not.toContain("Start with your provider’s API documentation.");
     expect(en).toContain("create hosted checkout links up to");
     expect(en).toContain("refund or transfer money.");
   });

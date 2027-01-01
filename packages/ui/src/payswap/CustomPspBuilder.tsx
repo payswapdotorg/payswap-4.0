@@ -199,6 +199,7 @@ export function CustomPspBuilder({ t: builder }: { t: BuilderText }) {
   }
   const sourceTools = (
     <div className="space-y-3" data-testid="custom-psp-source-tools">
+      <p className="text-ui-sm text-foreground-subtle" data-testid="custom-psp-technical-requirements">{t("guidedTechnicalRequirements")}</p>
       {field("docsUrl")}
       <div className="flex flex-wrap items-center gap-2">
         <Button
