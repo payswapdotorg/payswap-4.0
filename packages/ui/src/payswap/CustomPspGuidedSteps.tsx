@@ -15,6 +15,8 @@ type Draft = {
   region: string;
   currency: string;
   credentialCheckPath?: string;
+  writeRedirect: string;
+  redirectUrl: string;
   providerId: string;
 };
 
@@ -40,7 +42,7 @@ export function CustomPspGuidedSteps({
   onStep: (step: 1 | 2 | 3) => void;
   onTemplate: (id: CustomPspTemplateId) => void;
   onUnlisted: () => void;
-  onBasics: (next: { region?: string; currency?: string }) => void;
+  onBasics: (next: { region?: string; currency?: string; redirectUrl?: string }) => void;
   onLimit: (value: string) => void;
 }) {
   const [query, setQuery] = useState("");
@@ -131,6 +133,15 @@ export function CustomPspGuidedSteps({
               />
             </label>
           </div>
+          {draft.writeRedirect && (
+            <label className="block min-w-0 space-y-1">
+              <span className="font-medium">{t("redirectUrl")}</span>
+              <Input value={draft.redirectUrl} type="url" data-testid="custom-psp-guided-redirect"
+                autoComplete="off" spellCheck={false} placeholder="https://merchant.example/thanks"
+                onChange={(e) => onBasics({ redirectUrl: e.target.value })} />
+              <span className="block text-ui-sm text-foreground-subtle">{t("returnHint")}</span>
+            </label>
+          )}
           <p className="text-ui-sm text-foreground-subtle">{t("guidedLimitNote")}</p>
           <div className="flex flex-wrap gap-2">
             <Button type="button" variant="outline" onClick={() => onStep(1)}>{t("guidedBack")}</Button>

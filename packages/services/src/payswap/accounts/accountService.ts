@@ -85,6 +85,7 @@ export interface PayswapAccountCredentialPort {
 export interface PayswapCustodianBridge {
   customPsp?: import("@zcode/shared/payswap").CustomPspPort;
   provisionCustomPsp?: import("@zcode/shared/payswap").CustomPspProvisionPort;
+  probeCustomPsp?: import("@zcode/shared/payswap").CustomPspProbePort;
   push(key: string, slot?: string): Promise<void>;
   /** v1.2：host 可选（缺省 api.stripe.com —— 旧 wire 逐字不变）；per-host 路径
    *  闭集在服务端强制（PayStack = /balance|/transaction|/customer|/dispute）。
@@ -431,7 +432,9 @@ export function createPayswapAccountService(
       return records.map((record) => {
         const row = projectPayswapConnectionStatus(record);
         if (!isPayswapExtensionProviderId(record.providerId) || record.status !== "connected") return row;
-        return { ...row, adapterOperations: installedAccounts?.enabledOperations(record) ?? [] };
+        const operations = installedAccounts?.enabledOperations(record);
+        if (operations === null) return { ...row, adapterOperations: [], adapterReconnectRequired: true as const };
+        return { ...row, adapterOperations: operations ?? [] };
       });
     },
 

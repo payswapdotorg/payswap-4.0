@@ -14,7 +14,7 @@ import {
 import { Button } from "@/components/ui/button.js";
 import { AdapterDefinitionForm, newDefinition, type BuilderText } from "./AdapterDefinitionForm.js";
 import { AdapterDraftPreview } from "./AdapterDraftPreview.js";
-import { CustomPspBuilder } from "./CustomPspBuilder.js";
+import { CustomPspBuilder, type SignedCopyPicker } from "./CustomPspBuilder.js";
 
 type Draft = PayswapProviderDefinition | string;
 type Inspection = ReturnType<typeof inspectProviderDraft>;
@@ -291,9 +291,11 @@ function DraftEditor({ t }: { t: BuilderText }) {
 export function PayswapAdapterBuilder({
   format,
   defaultOpen = false,
+  signedCopy,
 }: {
   format: BuilderText;
   defaultOpen?: boolean;
+  signedCopy?: SignedCopyPicker;
 }) {
   const [open, setOpen] = useState(defaultOpen);
   const [custom, setCustom] = useState(false);
@@ -317,7 +319,7 @@ export function PayswapAdapterBuilder({
       {open && <>
         <Button type="button" variant="outline" data-testid="custom-psp-toggle" aria-expanded={custom}
           onClick={()=>setCustom(value=>!value)}>{t(custom ? "custom.back" : "custom.title")}</Button>
-        <div hidden={!custom}><CustomPspBuilder t={t} /></div>
+        <div hidden={!custom}><CustomPspBuilder t={t} signedCopy={signedCopy} /></div>
         <div hidden={custom}><DraftEditor t={t} /></div>
       </>}
     </section>

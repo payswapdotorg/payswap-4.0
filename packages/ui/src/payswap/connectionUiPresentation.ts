@@ -295,5 +295,10 @@ export const PAYSWAP_ADAPTER_ACCOUNT_STATIC_I18N_KEYS: readonly string[] = [
   "payswap.install.saving",
   "payswap.install.inactive",
   "payswap.install.accountHint",
+  "payswap.install.customDestination",
+  "payswap.install.customNeedReference",
+  "payswap.install.customNeedOwner",
+  "payswap.install.customReferenceLabel",
+  "payswap.install.customMerchantLabel",
   "payswap.install.accountConnecting",
 ];

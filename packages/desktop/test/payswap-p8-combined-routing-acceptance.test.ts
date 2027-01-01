@@ -27,6 +27,8 @@ import {
   createPayswapProviderAdapterRegistry,
   createPayswapReaderBridgeClient,
   type CustomPspPort,
+  type CustomPspProvisionPort,
+  type CustomPspProbePort,
   type PayswapDesktopApprovalHost,
   type PayswapReaderBridgePort,
 } from "@zcode/shared/payswap";
@@ -561,6 +563,7 @@ async function createCombinedAcceptanceHost(
   stub: ReturnType<typeof createUnifiedProviderStubHttp>,
   resolveCollectionQuotes?: PayswapIntentRuntimeDependencies["resolveCollectionQuotes"],
   customPspPort?: CustomPspPort,
+  provision?: {customPspProvisionPort:CustomPspProvisionPort;customPspProbePort:CustomPspProbePort},
 ) {
   const dir = await mkdtemp(join(tmpdir(), "payswap-p8-combined-accept-"));
   createdDirs.push(dir);
@@ -655,6 +658,7 @@ async function createCombinedAcceptanceHost(
       },
       runtimeDependencies: {
         ...(customPspPort ? {customPspPort} : {}),
+        ...provision,
         apiClient: stub.apiClient,
         resolveStorePath: () => join(dir, "payswap-connections.json"),
         mintConnectionId: () => `conn-${++connSeq}`,
@@ -904,12 +908,13 @@ function unavailableAnswer(providerId: string, connectionId: string, note: strin
 }
 
 describe("PaySwap P8 — Offline combined payment-routing acceptance matrix", () => {
-  it.each(["Flutterwave", "River", "deny", "merchant changed", "lost reply", "wrong host", "wrong amount", "paused", "missing contact"] as const)(
+  it.each(["Flutterwave", "known payment", "River", "deny", "merchant changed", "lost reply", "wrong host", "wrong amount", "paused", "missing contact"] as const)(
     "custom PSP from Settings through approval and reconciliation (%s)", async scenario => {
       const river = scenario === "River";
       const m = parseCustomPsp(JSON.stringify(river ? {
         ...customPspSeed("https://docs.river.example/api"), providerId:"lodge.river", apiOrigin:"https://api.river.example",
         checkoutOrigin:"https://pay.river.example", checkoutPath:"/pay", lookupPath:"/status/{reference}",
+        credentialCheckPath:"/account",accountIdPath:"account.shop",
         unit:"minor", writeReference:"order.code",writeCurrency:"order.ccy",writeAmount:"order.cents",
         link:"payment.page",readReference:"code",readMerchant:"owner",readAmount:"cents",readStatus:"state",readCurrency:"ccy",paid:"DONE",
       } : {...customPspSeed("https://developer.flutterwave.com/docs/collections-inflow/flutterwave-standard"),
@@ -926,10 +931,19 @@ describe("PaySwap P8 — Offline combined payment-routing acceptance matrix", ()
       let paid = false;
       const posts:string[] = [];
       const seen:string[] = [];
+      const proofReference = scenario === "known payment" ? "EXISTING" : "";
+      const keyPin = () => river ? merchant : "fp_" + (merchant==="17"?"a":"b").repeat(32);
+      const proof = () => ({merchant:keyPin(),proofReference,country:"GH",status:200,
+        proofKind:"credential",fingerprint:keyPin(),body:JSON.stringify(river ? {account:{shop:merchant}} :
+          {status:"success",data:[{currency:"GHS",available_balance:0,ledger_balance:0}]}),
+        ...(proofReference ? {knownBody:JSON.stringify({data:{account_id:merchant,tx_ref:proofReference,
+          amount:1,currency:"GHS",status:"successful"}})} : {})});
+      const storedPins:string[]=[];
       const host = await createCombinedAcceptanceHost(createUnifiedProviderStubHttp(),undefined,async req=>{
-        const proofReference = "setup-ref";
-        const reference = req.op === "proof" ? proofReference : req.reference;
-        const wrap = (payload:unknown)=>({merchant,proofReference,country:"GH",status:200,body:JSON.stringify(payload)});
+        if(req.op==="proof") return proof();
+        if(req.merchant!==keyPin()) throw new Error("different credential");
+        const reference = req.reference;
+        const wrap = (payload:unknown)=>({merchant:keyPin(),proofReference,country:"GH",status:200,body:JSON.stringify(payload)});
         if(req.op === "checkout"){
           const body = customPspCheckout(m,req);
           expect(body).toEqual(river ? {order:{code:reference,cents:50000,ccy:"GHS"}} :
@@ -940,16 +954,27 @@ describe("PaySwap P8 — Offline combined payment-routing acceptance matrix", ()
           return wrap(river ? {payment:{page:link}} : {data:{link}});
         }
         if(req.op==="read") seen.push(customPspLookupPath(m,reference));
-        const status = paid || req.op === "proof" ? m.paid : m.pending;
+        const status = paid ? m.paid : m.pending;
         return wrap(river ? {owner:merchant,code:reference,cents:50000,ccy:"GHS",state:status} :
           {data:{account_id:merchant,tx_ref:reference,amount:paid && scenario==="wrong amount"?1:500,currency:"GHS",status}});
+      },{
+        customPspProbePort:async input=>{
+          expect(input.credentialCheckPath).toBe(river?"/account":"/v3/balances");
+          expect(input.knownReference).toBe(proofReference);
+          expect(input.merchant).toBe("");
+          return proof();
+        },
+        customPspProvisionPort:async input=>{storedPins.push(input.merchant);},
       });
       const {installation,client,decideProposal} = host.current;
       const rt = await installation.runtime.getRuntime();
       const state = installation.runtime.durableState;
       expect(state.installedReleases.install(signed)).toMatchObject({kind:"installed"});
       const account = await rt.accountService.connect({providerId:m.providerId,displayName:"My Guest House",
+        customPspCredentials:river?{secret:"river_test_example1234"}:{secret:"FLWSECK_TEST-example1234",
+          ...(proofReference ? {knownReference:proofReference} : {merchant})},
         enabledOperations:["payment_objects.read","collections.create"]});
+      expect(storedPins).toEqual([keyPin()]);
       if(account.kind!=="connected") throw new Error(JSON.stringify(account));
       const lookup = {providerId:m.providerId,paymentReference:"AC-42",profile:"payment-lookup-v1"} as const;
       expect(await client.adapterLookup(lookup,SESSION,OWNER_SCOPE)).toMatchObject({kind:"read",fields:{status:"pending"}});

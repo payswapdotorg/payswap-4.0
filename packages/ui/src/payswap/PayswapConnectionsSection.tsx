@@ -272,9 +272,10 @@ export function PayswapConnectionsSection(): React.ReactNode {
         </p>
       )}
 
-      <PayswapAdapterBuilder format={(id) => intl.formatMessage({ id })} />
+      {!platform?.payswapAdapterRpc && <PayswapAdapterBuilder format={(id) => intl.formatMessage({ id })} />}
       {platform?.payswapAdapterRpc && (
         <PayswapAdapterInstaller
+          withBuilder
           rpc={platform.payswapAdapterRpc}
           format={(id) => intl.formatMessage({ id })}
           accounts={connectedAccounts}

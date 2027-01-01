@@ -307,6 +307,8 @@ function Invoke-Build([string[]]$p, [string[]]$q) {
 }
 $legacy = [string[]]$cfg.legacy
 $checked = [string[]]($legacy + @('/balance', ''))
+$pinned = [string[]]$checked.Clone()
+$pinned[11] = 'fp_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
 $queried = [string[]]($legacy + @('/transaction?perPage=1', 'data.integration'))
 $bad = [string[]]($legacy + @('/transaction/verify/{reference}', ''))
 $pol = $cfg.policyDigest
@@ -318,7 +320,8 @@ $bin = $cfg.bindingDigest
   badCheck = Invoke-Build $bad @($pol, $bin, 'proof', '', '', '', '', '')
   unpinnedRead = Invoke-Build $checked @($pol, $bin, 'read', '399n9atbb8', '', '', '', '')
   legacyUnpinnedRead = Invoke-Build $legacy @($pol, $bin, 'read', '399n9atbb8', '', '', '', '')
-  lookupStill = Invoke-Build $checked @($pol, $bin, 'read', '399n9atbb8', 'fp_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', '', '', '')
+  lookupStill = Invoke-Build $pinned @($pol, $bin, 'read', '399n9atbb8', 'fp_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', '', '', '')
+  badPin = Invoke-Build $pinned @($pol, $bin, 'read', '399n9atbb8', 'fp_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb', '', '', '')
 } | ConvertTo-Json -Compress -Depth 4
 `);
     const r = JSON.parse(out.trim().split(/\r?\n/).at(-1)!);
@@ -326,7 +329,8 @@ $bin = $cfg.bindingDigest
     expect(r.checkProof).toEqual({ ok: true, url: "https://api.paystack.co/balance" });
     expect(r.queryProof).toEqual({ ok: true, url: "https://api.paystack.co/transaction?perPage=1" });
     expect(r.badCheck.ok).toBe(false);
-    expect(r.unpinnedRead).toEqual({ ok: true, url: "https://api.paystack.co/transaction/verify/399n9atbb8" });
+    expect(r.unpinnedRead.ok).toBe(false);
+    expect(r.badPin.ok).toBe(false);
     expect(r.legacyUnpinnedRead.ok).toBe(false);
     expect(r.lookupStill).toEqual({ ok: true, url: "https://api.paystack.co/transaction/verify/399n9atbb8" });
   });

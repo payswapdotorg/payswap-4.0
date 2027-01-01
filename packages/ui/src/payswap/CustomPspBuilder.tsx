@@ -70,7 +70,16 @@ function blank(): Draft {
   return { credentialCheckPath: "", accountIdPath: "", ...customPspSeed() };
 }
 
-export function CustomPspBuilder({ t: builder }: { t: BuilderText }) {
+export type SignedCopyPicker = {
+  disabled: boolean;
+  compare: (file: File, expectedDraft: string) => void;
+};
+
+export function CustomPspBuilder({ t: builder, signedCopy }: {
+  t: BuilderText;
+  signedCopy?: SignedCopyPicker;
+}) {
+  const picker = useRef<HTMLInputElement>(null);
   const t: BuilderText = (key) => builder("custom." + key);
   const [draft, setDraft] = useState<Draft>(blank);
   const [hints, setHints] = useState<Hints>();
@@ -98,6 +107,7 @@ export function CustomPspBuilder({ t: builder }: { t: BuilderText }) {
     reset();
     setHints(undefined);
     setUnlisted(false);
+    setRequestedLimit("");
     setProviderName(template.name);
     setDraft({ credentialCheckPath: "", accountIdPath: "", ...template.mapping });
     setMessage(t(id === "flutterwave" ? "template" : "paystackTemplate"));
@@ -155,6 +165,7 @@ export function CustomPspBuilder({ t: builder }: { t: BuilderText }) {
       if (current !== seq.current) return;
       if (JSON.parse(text)?.openapi) {
         const operations = importCustomPspOperations(text);
+        setRequestedLimit("");
         setHints(operations);
         setDraft((prev) => ({
           accountIdPath: "",
@@ -199,7 +210,7 @@ export function CustomPspBuilder({ t: builder }: { t: BuilderText }) {
   function save() {
     if (!preview) return;
     downloadCustomPsp(parseCustomPsp(customPspMappingText(draft)), requestedLimit);
-    setMessage(t("review"));
+    setMessage(t("exported"));
   }
   function go(next: 1 | 2 | 3) {
     if (next === 3 && !test()) return;
@@ -218,6 +229,7 @@ export function CustomPspBuilder({ t: builder }: { t: BuilderText }) {
             reset();
             setHints(undefined);
             const next = customPspSeed(draft.docsUrl.trim());
+            setRequestedLimit("");
             setDraft({ credentialCheckPath: "", accountIdPath: "", ...next });
             setProviderName(next.apiOrigin ? "Flutterwave" : "");
             setMessage(t(next.apiOrigin ? "template" : "manual"));
@@ -274,7 +286,7 @@ export function CustomPspBuilder({ t: builder }: { t: BuilderText }) {
       )}
       {message && <p role="status">{message}</p>}
       {error && <p role="alert" className="text-destructive">{error}</p>}
-      {step === 3 && (
+      {step >= 2 && (
         <>
           <details className="rounded-md border border-border p-3" data-testid="custom-psp-advanced">
             <summary className="cursor-pointer font-medium">{t("guidedAdvanced")}</summary>
@@ -289,7 +301,7 @@ export function CustomPspBuilder({ t: builder }: { t: BuilderText }) {
                   </div>
                 </section>
               ))}
-              <Button type="button" data-testid="custom-psp-preview" onClick={test}>{t("preview")}</Button>
+              {step === 3 && <Button type="button" data-testid="custom-psp-preview" onClick={test}>{t("preview")}</Button>}
               {preview && (
                 <section className="space-y-2" data-testid="custom-psp-result">
                   <h4 className="font-medium">{t("simulated")}</h4>
@@ -301,12 +313,40 @@ export function CustomPspBuilder({ t: builder }: { t: BuilderText }) {
               )}
             </div>
           </details>
-          <div className="flex flex-wrap gap-2">
+          {step === 3 && <div className="flex flex-wrap gap-2">
             <Button type="button" variant="outline" disabled={!preview} data-testid="custom-psp-export" onClick={save}>
               {t("export")}
             </Button>
-          </div>
-          {preview && <p>{t("review")}</p>}
+          </div>}
+          {step === 3 && preview && <p>{t("review")}</p>}
+          {step === 3 && preview && signedCopy && (
+            <div className="space-y-2 rounded-lg border border-border p-3">
+              <h4 className="font-medium">{t("returned")}</h4>
+              <p className="text-ui-sm text-foreground-subtle">{t("compareHint")}</p>
+              <Button
+                type="button"
+                variant="outline"
+                data-testid="custom-psp-compare"
+                disabled={signedCopy.disabled}
+                onClick={() => picker.current?.click()}
+              >
+                {t("compare")}
+              </Button>
+              <input
+                hidden
+                type="file"
+                accept=".json,application/json"
+                ref={picker}
+                disabled={signedCopy.disabled}
+                data-testid="custom-psp-signed"
+                onChange={(event) => {
+                  const file = event.target.files?.[0];
+                  event.target.value = "";
+                  if (file && !signedCopy.disabled) signedCopy.compare(file, customPspReviewExportText(parseCustomPsp(customPspMappingText(draft)), requestedLimit));
+                }}
+              />
+            </div>
+          )}
         </>
       )}
     </fieldset>

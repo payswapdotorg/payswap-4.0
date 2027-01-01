@@ -1,5 +1,7 @@
 # Windows sandbox account profiles
 
+Candidate inspection is a separate read-only operation. It accepts signed profile fields via stdin and returns proof using only the candidate in memory. It never changes the active credential. The trusted desktop verifies the response and current release, then submits the reviewed profile once with its pin. A key-only account may have an empty proof reference on subsequent lookups or checkouts. A signed provider account ID may not be replaced by a fingerprint on malformed or incomplete evidence.
+
 The native Windows helper admits one additional custodian operation through its existing registered-parent gate. Only the trusted desktop can request a proof lookup, a reference lookup, or one hosted checkout. The operation crosses stdin as bounded UTF-8 fields, with no command-line account secrets or arbitrary JSON. No agent tool or environment variable is added.
 
 A separately provisioned, access-controlled DPAPI profile pins a single reviewed policy digest, mapping digest, expiry, sandbox origin, operation templates, currency, amount ceiling, test credential, merchant and known reference. The custodian creates the request from this profile, checks the final network address, uses system certificate validation and refuses redirects. Provisioning must use a reviewed test-only account. Never infer that a credential is safe from an adapter's display name. If the provider uses a shared live and sandbox hostname the operator must verify a test-only credential prefix. No default profile or direct HTTP fallback exists.

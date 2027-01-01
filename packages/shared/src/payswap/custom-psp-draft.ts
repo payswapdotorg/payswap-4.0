@@ -37,6 +37,7 @@ export function customPspSeed(docsUrl = ""): CustomPsp {
     apiOrigin: "https://api.flutterwave.com",
     checkoutOrigin: "https://checkout.flutterwave.com",
     checkoutPath: "/v3/payments",
+    credentialCheckPath: "/v3/balances",
     lookupPath: "/v3/transactions/verify_by_reference?tx_ref={reference}",
     writeReference: "tx_ref",
     writeEmail: "customer.email",
