@@ -7,48 +7,27 @@ import {
   importCustomPspOperations,
   parseCustomPsp,
   previewCustomPsp,
+  customPspMappingText,
+  customPspTemplate,
   type CustomPsp,
+  type CustomPspTemplateId,
 } from "@zcode/shared/payswap-provider-draft";
 import { Button } from "@/components/ui/button.js";
 import { Input } from "@/components/ui/input.js";
 import type { BuilderText } from "./AdapterDefinitionForm.js";
+import { CustomPspGuidedSteps, downloadCustomPsp } from "./CustomPspGuidedSteps.js";
 
 type Field = Exclude<keyof CustomPsp, "format">;
-// Optional signed fields are absent from older exports; the form edits them as empty text.
 type Draft = CustomPsp & { credentialCheckPath: string; accountIdPath: string };
 const sections: { label: string; fields: Field[] }[] = [
-  {
-    label: "identity",
-    fields: ["providerId", "version", "apiOrigin", "checkoutOrigin", "currency", "region", "unit"],
-  },
+  { label: "identity", fields: ["providerId", "version", "apiOrigin", "checkoutOrigin", "currency", "region", "unit"] },
   {
     label: "write",
-    fields: [
-      "checkoutPath",
-      "writeReference",
-      "writeAmount",
-      "writeCurrency",
-      "writeEmail",
-      "writeRedirect",
-      "redirectUrl",
-      "link",
-    ],
+    fields: ["checkoutPath", "writeReference", "writeAmount", "writeCurrency", "writeEmail", "writeRedirect", "redirectUrl", "link"],
   },
   {
     label: "read",
-    fields: [
-      "lookupPath",
-      "readReference",
-      "readMerchant",
-      "readStatus",
-      "credentialCheckPath",
-      "accountIdPath",
-      "readAmount",
-      "readCurrency",
-      "paid",
-      "pending",
-      "failed",
-    ],
+    fields: ["lookupPath", "readReference", "readMerchant", "readStatus", "credentialCheckPath", "accountIdPath", "readAmount", "readCurrency", "paid", "pending", "failed"],
   },
 ];
 const examples: Partial<Record<Field, string>> = {
@@ -66,22 +45,38 @@ const examples: Partial<Record<Field, string>> = {
 };
 type Hints = ReturnType<typeof importCustomPspOperations>;
 
+const plainErrors: Record<string, string> = {
+  docsUrl: "plainDocsUrl",
+  providerId: "plainProviderId",
+  version: "plainVersion",
+  apiOrigin: "plainApiOrigin",
+  checkoutOrigin: "plainCheckoutOrigin",
+  currency: "plainCurrency",
+  region: "plainRegion",
+  checkoutPath: "plainCheckoutPath",
+  lookupPath: "plainLookupPath",
+  redirectUrl: "plainRedirect",
+  credentialCheckPath: "plainKeyCheck",
+  accountIdPath: "plainAccountId",
+  mapping: "mapping",
+  paid: "plainStatus",
+};
+
+function blank(): Draft {
+  return { credentialCheckPath: "", accountIdPath: "", ...customPspSeed() };
+}
+
 export function CustomPspBuilder({ t: builder }: { t: BuilderText }) {
   const t: BuilderText = (key) => builder("custom." + key);
-  // Empty optional fields are omitted so older mappings and exports stay byte-identical.
-  function mappingText(value: Draft) {
-    const { credentialCheckPath, accountIdPath, ...rest } = value;
-    return JSON.stringify({
-      ...rest,
-      ...(credentialCheckPath.trim() ? { credentialCheckPath: credentialCheckPath.trim() } : {}),
-      ...(accountIdPath.trim() ? { accountIdPath: accountIdPath.trim() } : {}),
-    });
-  }
-  const [draft, setDraft] = useState<Draft>(() => ({ credentialCheckPath: "", accountIdPath: "", ...customPspSeed() }));
+  const [draft, setDraft] = useState<Draft>(blank);
   const [hints, setHints] = useState<Hints>();
   const [preview, setPreview] = useState<ReturnType<typeof previewCustomPsp>>();
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
+  const [step, setStep] = useState<1 | 2 | 3>(1);
+  const [unlisted, setUnlisted] = useState(false);
+  const [providerName, setProviderName] = useState("");
+  const [requestedLimit, setRequestedLimit] = useState("");
   const seq = useRef(0);
   function reset() {
     seq.current++;
@@ -93,6 +88,17 @@ export function CustomPspBuilder({ t: builder }: { t: BuilderText }) {
     reset();
     setDraft((current) => ({ ...current, ...next }));
   }
+  function chooseTemplate(id: CustomPspTemplateId) {
+    const template = customPspTemplate(id);
+    if (!template) return;
+    reset();
+    setHints(undefined);
+    setUnlisted(false);
+    setProviderName(template.name);
+    setDraft({ credentialCheckPath: "", accountIdPath: "", ...template.mapping });
+    setMessage(t(id === "flutterwave" ? "template" : "paystackTemplate"));
+    setStep(2);
+  }
   function field(name: Field) {
     const paths =
       name === "checkoutPath" ? hints?.writes : name === "lookupPath"
@@ -102,14 +108,7 @@ export function CustomPspBuilder({ t: builder }: { t: BuilderText }) {
           : undefined;
     const id = "custom-psp-" + name;
     return (
-      <label
-        key={name}
-        className={
-          name === "checkoutPath" || name === "lookupPath" || name === "docsUrl"
-            ? "block min-w-0 col-span-full"
-            : "block min-w-0"
-        }
-      >
+      <label key={name} className={name === "checkoutPath" || name === "lookupPath" || name === "docsUrl" ? "block min-w-0 col-span-full" : "block min-w-0"}>
         <span className="mb-1 block font-medium">{t(name)}</span>
         {name === "unit" ? (
           <select
@@ -161,15 +160,16 @@ export function CustomPspBuilder({ t: builder }: { t: BuilderText }) {
           checkoutPath: operations.writes.length === 1 ? operations.writes[0]! : "",
           credentialCheckPath: operations.checks.length === 1 ? operations.checks[0]! : "",
         }));
-        setMessage(
-          t("imported") + " GET " + operations.reads.length + " · POST " + operations.writes.length,
-        );
+        setMessage(t("imported") + " GET " + operations.reads.length + " · POST " + operations.writes.length);
       } else {
         const restored = parseCustomPsp(text);
         setHints(undefined);
         setDraft({ credentialCheckPath: "", accountIdPath: "", ...restored });
         setMessage(t("restored"));
       }
+      setUnlisted(true);
+      setProviderName("");
+      setStep(2);
     } catch {
       if (current === seq.current) setError(t("badImport"));
     }
@@ -177,36 +177,28 @@ export function CustomPspBuilder({ t: builder }: { t: BuilderText }) {
   function test() {
     reset();
     try {
-      const mapping = parseCustomPsp(mappingText(draft));
-      if (inspectProviderDraft(encodeProviderDraft(customPspDefinition(mapping))).kind !== "ready")
-        throw new Error("providerId");
+      const mapping = parseCustomPsp(customPspMappingText(draft));
+      if (inspectProviderDraft(encodeProviderDraft(customPspDefinition(mapping))).kind !== "ready") throw new Error("providerId");
       setPreview(previewCustomPsp(mapping));
+      return true;
     } catch (e) {
-      const fieldName =
-        e instanceof Error && Object.hasOwn(draft, e.message) ? e.message : "mapping";
-      setError(t("check") + " " + t(fieldName));
+      const fieldName = e instanceof Error && Object.hasOwn(draft, e.message) ? e.message : e instanceof Error ? e.message : "mapping";
+      const plain = plainErrors[fieldName];
+      setError(plain ? t(plain) : t("plainGeneric"));
+      return false;
     }
   }
   function save() {
     if (!preview) return;
-    const m = parseCustomPsp(mappingText(draft));
-    const a = document.createElement("a");
-    const url = URL.createObjectURL(
-      new Blob([JSON.stringify(m, null, 2) + "\n"], { type: "application/json" }),
-    );
-    a.href = url;
-    a.download = m.providerId + ".psp.json";
-    a.click();
-    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    downloadCustomPsp(parseCustomPsp(customPspMappingText(draft)));
     setMessage(t("review"));
   }
-  return (
-    <fieldset
-      className="min-w-0 space-y-4 rounded-xl border border-border p-3"
-      data-testid="custom-psp-form"
-    >
-      <legend className="px-1 font-medium">{t("title")}</legend>
-      <p className="text-ui-sm text-foreground-subtle">{t("intro")}</p>
+  function go(next: 1 | 2 | 3) {
+    if (next === 3 && !test()) return;
+    setStep(next);
+  }
+  const sourceTools = (
+    <div className="space-y-3" data-testid="custom-psp-source-tools">
       {field("docsUrl")}
       <div className="flex flex-wrap items-center gap-2">
         <Button
@@ -218,7 +210,9 @@ export function CustomPspBuilder({ t: builder }: { t: BuilderText }) {
             setHints(undefined);
             const next = customPspSeed(draft.docsUrl.trim());
             setDraft({ credentialCheckPath: "", accountIdPath: "", ...next });
+            setProviderName(next.apiOrigin ? "Flutterwave" : "");
             setMessage(t(next.apiOrigin ? "template" : "manual"));
+            setStep(2);
           }}
         >
           {t("start")}
@@ -238,43 +232,70 @@ export function CustomPspBuilder({ t: builder }: { t: BuilderText }) {
           />
         </label>
       </div>
-      {message && <p role="status">{message}</p>}
-      {sections.map(({ label, fields }) => (
-        <section className="space-y-2" key={label}>
-          <h4 className="font-medium">{t(label)}</h4>
-          <p className="text-ui-sm text-foreground-subtle">{t(label + "Hint")}</p>
-          <div className="grid gap-3 [grid-template-columns:repeat(auto-fit,minmax(min(100%,14rem),1fr))]">
-            {fields.map(field)}
-          </div>
-        </section>
-      ))}
-      <div className="flex flex-wrap gap-2">
-        <Button type="button" data-testid="custom-psp-preview" onClick={test}>
-          {t("preview")}
+    </div>
+  );
+  return (
+    <fieldset className="min-w-0 space-y-4 rounded-xl border border-border p-3" data-testid="custom-psp-form">
+      <legend className="px-1 font-medium">{t("title")}</legend>
+      <p className="text-ui-sm text-foreground-subtle">{t("intro")}</p>
+      <CustomPspGuidedSteps
+        t={t}
+        draft={draft}
+        step={step}
+        providerName={providerName}
+        requestedLimit={requestedLimit}
+        unlisted={unlisted}
+        onStep={go}
+        onTemplate={chooseTemplate}
+        onUnlisted={() => {
+          setUnlisted(true);
+          setProviderName("");
+        }}
+        onBasics={(next) => update(next)}
+        onLimit={setRequestedLimit}
+      />
+      {step === 1 && unlisted && sourceTools}
+      {step === 1 && unlisted && (
+        <Button type="button" data-testid="custom-psp-unlisted-continue" onClick={() => setStep(2)}>
+          {t("guidedContinue")}
         </Button>
-        <Button
-          type="button"
-          variant="outline"
-          disabled={!preview}
-          data-testid="custom-psp-export"
-          onClick={save}
-        >
-          {t("export")}
-        </Button>
-      </div>
-      {error && (
-        <p role="alert" className="text-destructive">
-          {error}
-        </p>
       )}
-      {preview && (
-        <section className="space-y-2" data-testid="custom-psp-result">
-          <h4 className="font-medium">{t("simulated")}</h4>
-          <pre className="whitespace-pre-wrap break-all rounded-md bg-muted p-3 text-ui-sm">
-            {JSON.stringify(preview, null, 2)}
-          </pre>
-          <p>{t("review")}</p>
-        </section>
+      {message && <p role="status">{message}</p>}
+      {error && <p role="alert" className="text-destructive">{error}</p>}
+      {step === 3 && (
+        <>
+          <details className="rounded-md border border-border p-3" data-testid="custom-psp-advanced">
+            <summary className="cursor-pointer font-medium">{t("guidedAdvanced")}</summary>
+            <div className="mt-3 space-y-4">
+              {sourceTools}
+              {sections.map(({ label, fields }) => (
+                <section className="space-y-2" key={label}>
+                  <h4 className="font-medium">{t(label)}</h4>
+                  <p className="text-ui-sm text-foreground-subtle">{t(label + "Hint")}</p>
+                  <div className="grid gap-3 [grid-template-columns:repeat(auto-fit,minmax(min(100%,14rem),1fr))]">
+                    {fields.map(field)}
+                  </div>
+                </section>
+              ))}
+              <Button type="button" data-testid="custom-psp-preview" onClick={test}>{t("preview")}</Button>
+              {preview && (
+                <section className="space-y-2" data-testid="custom-psp-result">
+                  <h4 className="font-medium">{t("simulated")}</h4>
+                  <pre className="whitespace-pre-wrap break-all rounded-md bg-muted p-3 text-ui-sm">{JSON.stringify(preview, null, 2)}</pre>
+                  <pre className="whitespace-pre-wrap break-all rounded-md bg-muted p-3 text-ui-sm" data-testid="custom-psp-raw-mapping">
+                    {customPspMappingText(draft)}
+                  </pre>
+                </section>
+              )}
+            </div>
+          </details>
+          <div className="flex flex-wrap gap-2">
+            <Button type="button" variant="outline" disabled={!preview} data-testid="custom-psp-export" onClick={save}>
+              {t("export")}
+            </Button>
+          </div>
+          {preview && <p>{t("review")}</p>}
+        </>
       )}
     </fieldset>
   );
