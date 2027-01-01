@@ -472,6 +472,22 @@ describe("P8.3 已安装 adapter 的账户许可请求 —— 恰为所选、无
 
 
 describe("PaySwap P8 — custom PSP in-app credential form validation & i18n", () => {
+  it("submits only the key when advanced fields are blank and rejects invalid or live values", async () => {
+    const { customPspFormCredentials } = await import("@/payswap/PayswapAdapterAccountForm.js");
+    const credentials = customPspFormCredentials(" sk_test_1234567890abcdef ", "", "");
+    expect(credentials).toEqual({ secret: "sk_test_1234567890abcdef" });
+    expect(payswapConnectionRpcRequestSchema.safeParse({
+      op: "connect", providerId: "paybridge.paystack-custom",
+      enabledOperations: ["payment_objects.read"], customPspCredentials: credentials,
+    }).success).toBe(true);
+    expect(customPspFormCredentials("sk_test_1234567890abcdef", "", "399n9atbb8"))
+      .toEqual({ secret: "sk_test_1234567890abcdef", knownReference: "399n9atbb8" });
+    expect(customPspFormCredentials("sk_live_1234567890abcdef", "", "")).toBeNull();
+    expect(customPspFormCredentials("short", "", "")).toBeNull();
+    expect(customPspFormCredentials("sk_test_1234567890abcdef", "bad merchant", "")).toBeNull();
+    expect(customPspFormCredentials("sk_test_1234567890abcdef", "", "../bad")).toBeNull();
+  });
+
   it("exposes all custom PSP credential form i18n keys in both en-US and zh-CN", () => {
     const keys = [
       "payswap.install.customSecretKey",

@@ -98,8 +98,8 @@ const connectRequest = z
     customPspCredentials: z
       .object({
         secret: z.string().min(12).max(512),
-        merchant: z.string().regex(/^[A-Za-z0-9_-]{1,128}$/),
-        knownReference: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,99}$/),
+        merchant: z.string().regex(/^[A-Za-z0-9_-]{1,128}$/).optional(),
+        knownReference: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,99}$/).optional(),
         sandboxKeyPrefix: z.string().regex(/^[A-Za-z0-9_.-]{4,48}$/).optional(),
       })
       .strict()

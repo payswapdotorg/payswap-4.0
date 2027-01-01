@@ -28,8 +28,8 @@ export type CustomPspRequest = {
 );
 export interface CustomPspConnectCredentials {
   readonly secret: string;
-  readonly merchant: string;
-  readonly knownReference: string;
+  readonly merchant?: string;
+  readonly knownReference?: string;
   readonly sandboxKeyPrefix?: string;
 }
 export interface CustomPspProvisionInput {

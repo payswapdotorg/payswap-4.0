@@ -298,9 +298,12 @@ export function provisionDesktopCustodianBridge(
         : executeDataOp(helperPath,clientArgs,run,args,options);
       if (result.exitCode !== 0) throw new Error("Sandbox account unavailable");
       const reply = parseReply(result.stdout) as ClientReply & {merchant?: string; proofReference?: string; country?: string; payload?: string};
-      if (!reply.status || !reply.payload || !reply.merchant || !reply.proofReference || !reply.country)
+      // Only the initial proof may omit the merchant; the service layer then learns it
+      // from the provider response and pins it before saving the connection.
+      const learningMerchant = input.op === "proof" && reply.merchant === "";
+      if (!reply.status || !reply.payload || (!reply.merchant && !learningMerchant) || !reply.proofReference || !reply.country)
         throw new Error("Reviewed sandbox profile unavailable");
-      return {status: reply.status, merchant: reply.merchant, proofReference: reply.proofReference,
+      return {status: reply.status, merchant: reply.merchant ?? "", proofReference: reply.proofReference,
         country: reply.country, body: new TextDecoder("utf-8",{fatal:true}).decode(Buffer.from(reply.payload,"base64"))};
     },
     async push(key: string, slot?: string): Promise<void> {

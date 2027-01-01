@@ -72,16 +72,10 @@ export function createCustomPspTransport(
       const parsed = decode(reply);
       const merchant = reply.merchant || readMerchantFromBody(parsed, mapping.readMerchant);
       if (!merchant) throw new Error("Missing merchant identity");
+      if (mapping.apiOrigin === "https://api.paystack.co" &&
+          readMerchantFromBody(parsed, "data.domain") !== "test") throw new Error("Not a test payment");
       customPspPayment(mapping, parsed, reply.proofReference, merchant);
       return merchant;
-    }
-    if (reply.status === 401 || reply.status === 403) throw new Error("Invalid API key");
-    if (reply.status >= 200 && reply.status < 300) {
-      const parsed = decode(reply);
-      return reply.merchant || readMerchantFromBody(parsed, mapping.readMerchant) || "sandbox";
-    }
-    if (reply.status === 400 || reply.status === 404) {
-      return reply.merchant || "sandbox";
     }
     throw new Error("Provider reply unavailable");
   }
@@ -104,10 +98,27 @@ export function createCustomPspTransport(
         return { ok: false as const, code: "validation_failed" as const, message: "Only sandbox or test API keys are allowed (for example sk_test_... or FLWSECK_TEST-...)." };
       }
       const exponent = payswapMinorUnitExponent(m.currency);
-      if (exponent === undefined) {
+      if (exponent === null || exponent === undefined) {
         return { ok: false as const, code: "validation_failed" as const, message: "Unsupported currency in adapter profile." };
       }
+      const maxAmountMinor = current.release.policy.limits?.maxAmountMinor;
+      if (!maxAmountMinor || maxAmountMinor !== adapter.maxAmountMinor) {
+        return { ok: false as const, code: "validation_failed" as const, message: "This adapter does not have a valid payment limit. Ask for a reviewed adapter." };
+      }
+      const knownReference = credentials.knownReference?.trim() ?? "";
+      if (!knownReference) {
+        return { ok: false as const, code: "validation_failed" as const, message: "This provider needs an existing test payment to check your key. Open Advanced options and enter its test payment reference." };
+      }
       try {
+      const pinned = (await store.readAll()).filter(record =>
+        record.providerId === adapter.providerId && record.customPspBinding === adapter.bindingDigest &&
+        record.status === "connected" && !!record.verifiedSourceAccountId,
+      ).map(record => record.verifiedSourceAccountId!);
+      const requestedMerchant = credentials.merchant?.trim() ?? "";
+      if (pinned.some(value => value !== pinned[0]) ||
+          (requestedMerchant && pinned.length > 0 && requestedMerchant !== pinned[0])) {
+        return { ok: false as const, code: "validation_failed" as const, message: "This adapter is already connected to a different merchant." };
+      }
         await provisionPort({
           policyDigest: adapter.policyDigest,
           bindingDigest: adapter.bindingDigest,
@@ -119,9 +130,9 @@ export function createCustomPspTransport(
           currency: m.currency,
           exponent: String(exponent),
           unit: m.unit,
-          maxAmountMinor: current.release.policy.maxAmountMinor,
-          merchant: credentials.merchant?.trim() ?? "",
-          knownReference: credentials.knownReference?.trim() ?? "",
+          maxAmountMinor,
+          merchant: requestedMerchant || pinned[0] || "",
+          knownReference,
           writeReference: m.writeReference,
           writeAmount: m.writeAmount,
           writeCurrency: m.writeCurrency,
@@ -147,7 +158,7 @@ export function createCustomPspTransport(
         return {kind:"verified",providerAccountId:merchant,currencies:[adapter.customPsp.currency],
           country:adapter.customPsp.region};
       } catch {
-        return {kind:"unavailable",detail:"Could not verify this reviewed sandbox account."};
+        return {kind:"unavailable",detail:"Could not verify this account. Check that your test key and test payment reference are correct, then try again."};
       }
     },
   };

@@ -345,6 +345,7 @@ export function createPayswapAccountService(
   const installedAccounts = dependencies.installedAccounts;
   const connectInstalledAdapter = (input: {
     providerId: string;
+    customPspCredentials?: import("@zcode/shared/payswap").CustomPspConnectCredentials;
     displayName?: string;
     sourceConnectionId?: string;
     enabledOperations?: readonly string[];

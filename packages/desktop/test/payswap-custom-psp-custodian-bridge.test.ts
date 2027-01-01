@@ -140,6 +140,27 @@ describe("provisionDesktopCustodianBridge().customPsp", () => {
     expect(calls.length).toBe(beforeCount);
   });
 
+  it("accepts an unpinned merchant only on initial proof and refuses it for reads", async () => {
+    const payload = JSON.stringify({ data: { domain: "test", reference: "REF-1" } });
+    const prov = provisionDesktopCustodianBridge({
+      endpointFile,
+      helperPath: process.execPath,
+      runClient: (_helper, args) => ({
+        exitCode: 0,
+        stdout: JSON.stringify(args.includes("--custodian-register")
+          ? { v: 1, ok: true }
+          : { v: 1, status: 200, merchant: "", country: "GH", proofReference: "REF-1",
+              payload: Buffer.from(payload, "utf8").toString("base64") }),
+        stderr: "",
+      }),
+    });
+    if (prov.state !== "active") throw new Error("bridge inactive");
+    await expect(prov.bridge.customPsp({ policyDigest, bindingDigest, op: "proof" }))
+      .resolves.toMatchObject({ merchant: "", proofReference: "REF-1", body: payload });
+    await expect(prov.bridge.customPsp({ policyDigest, bindingDigest, op: "read", reference: "REF-1", merchant: "test" }))
+      .rejects.toThrow("Reviewed sandbox profile unavailable");
+  });
+
   it("fails closed when custodian returns status 0 or missing fields", async () => {
     const prov = provisionDesktopCustodianBridge({
       endpointFile,
@@ -198,6 +219,18 @@ describe("customPspCredentials IPC & sandbox prefix rules", () => {
     });
     expect(okRes.ok).toBe(true);
     expect(received).toHaveLength(1);
+    const automatic = await host.handleConnectionRequest({
+      ipcEvent: makeIpcEvent() as never,
+      payload: {
+        op: "connect",
+        providerId: "paybridge.paystack-custom",
+        enabledOperations: ["payment_objects.read"],
+        customPspCredentials: { secret: "sk_test_1234567890abcdef", knownReference: "399n9atbb8" },
+      },
+    });
+    expect(automatic.ok).toBe(true);
+    expect(received).toHaveLength(2);
+    received.pop();
     expect((received[0] as { customPspCredentials?: { merchant: string } }).customPspCredentials?.merchant).toBe("test");
 
     const builtInBad = await host.handleConnectionRequest({
@@ -348,6 +381,8 @@ describe("custom PSP in-app provisioning end-to-end & restart persistence", () =
     if (connected.kind !== "connected") { for (const st of openStates) st.close(); throw new Error(JSON.stringify(connected)); }
     expect(provisionedCalls).toHaveLength(2);
     expect(provisionedCalls[0]?.apiOrigin).toBe("https://api.paystack.co");
+    expect(provisionedCalls[0]?.maxAmountMinor).toBe("10000");
+    expect(provisionedCalls[1]?.maxAmountMinor).toBe("10000");
     expect(provisionedCalls[0]?.sandboxKeyPrefix).toBe("sk_test_");
     expect(provisionedCalls[0]?.merchant).toBe("");
     expect(provisionedCalls[1]?.merchant).toBe("test");

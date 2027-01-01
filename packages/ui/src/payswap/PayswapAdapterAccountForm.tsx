@@ -40,6 +40,20 @@ function operationLabel(format: BuilderText, operation: string): string {
   return label.startsWith("payswap.install.") ? operation : label;
 }
 
+/** Optional verification fields are omitted so the provider and signed profile supply them. */
+export function customPspFormCredentials(
+  secret: string,
+  merchant: string,
+  reference: string,
+): import("@zcode/shared/payswap").CustomPspConnectCredentials | null {
+  const s = secret.trim(), m = merchant.trim(), r = reference.trim();
+  if (!/^[A-Za-z0-9._~+/=-]{12,512}$/.test(s)) return null;
+  if (/^(?:sk|pk|rk)_live_|^FLWSECK-(?!.*TEST)/i.test(s)) return null;
+  if (m && !/^[A-Za-z0-9_-]{1,128}$/.test(m)) return null;
+  if (r && !/^[A-Za-z0-9][A-Za-z0-9_-]{0,99}$/.test(r)) return null;
+  return { secret: s, ...(m ? { merchant: m } : {}), ...(r ? { knownReference: r } : {}) };
+}
+
 export function PayswapAdapterAccountForm({
   entry,
   sources,
@@ -76,16 +90,9 @@ export function PayswapAdapterAccountForm({
   const [customSecret, setCustomSecret] = useState("");
   const [customReference, setCustomReference] = useState("");
   const [customMerchant, setCustomMerchant] = useState("");
-  const trimmedSecret = customSecret.trim();
-  const trimmedRef = customReference.trim();
-  const trimmedMerchant = customMerchant.trim();
-  const liveKeyBlocked = needsCustomKey && /^(?:sk|pk|rk)_live_|^FLWSECK-(?!.*TEST)/i.test(trimmedSecret);
-  const missingCustomKey = needsCustomKey && (
-    liveKeyBlocked ||
-    !/^[A-Za-z0-9._~+/=-]{12,512}$/.test(trimmedSecret) ||
-    !/^[A-Za-z0-9][A-Za-z0-9_-]{0,99}$/.test(trimmedRef) ||
-    !/^[A-Za-z0-9_-]{1,128}$/.test(trimmedMerchant)
-  );
+  const liveKeyBlocked = needsCustomKey && /^(?:sk|pk|rk)_live_|^FLWSECK-(?!.*TEST)/i.test(customSecret.trim());
+  const customCredentials = customPspFormCredentials(customSecret, customMerchant, customReference);
+  const missingCustomKey = needsCustomKey && (liveKeyBlocked || customCredentials === null);
   const [busy, setBusy] = useState(false);
   // The account's name in the merchant's own words — what every authorization card shows.
   const [name, setName] = useState(() => account?.displayName ?? "");
@@ -118,7 +125,7 @@ export function PayswapAdapterAccountForm({
               ...selection,
               ...(needsSource ? { sourceConnectionId } : {}),
               ...(needsCustomKey
-                ? { customPspCredentials: { secret: trimmedSecret, merchant: trimmedMerchant, knownReference: trimmedRef } }
+                ? { customPspCredentials: customCredentials! }
                 : {}),
             },
       );
