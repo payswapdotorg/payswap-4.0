@@ -254,6 +254,8 @@
   "packages/services/test/payswap-p8-provider-profiles.test.ts",
   "packages/services/test/payswap-p8-custom-psp.test.ts",
   "packages/services/test/payswap-p8-custom-psp-credential-check.test.ts",
+  "packages/services/test/payswap-p8-custom-psp-guided-builder.test.ts",
+  "packages/services/test/payswap-p8-custom-psp-requested-limit.test.ts",
   "packages/services/test/payswap-p8-read-back-port.test.ts",
   "packages/services/test/payswap-p8-installed-releases.test.ts",
   "packages/services/test/payswap-p8-installed-read.test.ts",

@@ -60,6 +60,8 @@ export interface CustomPspProvisionInput {
   readonly accountIdPath?: string;
 }
 export type CustomPspProvisionPort = (input: CustomPspProvisionInput) => Promise<void>;
+/** Inspect in memory only. No fallback to provisioning on older hosts. */
+export type CustomPspProbePort = (input: CustomPspProvisionInput) => ReturnType<CustomPspPort>;
 
 /**
  * Derives and validates a sandbox-only bearer key prefix. Refuses live keys and
@@ -94,6 +96,9 @@ export type CustomPspPort = (request: CustomPspRequest) => Promise<{
   country: string;
   /** "credential" when the reply came from the signed no-input credential check. */
   proofKind?: string;
+  knownBody?: string;
+  /** Only a bounded, empty-data HTTP 400 lookup can supply this digest. */
+  missingMessageDigest?: string;
   /** Non-reversible account fingerprint computed by the custodian; never the key. */
   fingerprint?: string;
 }>;
@@ -197,12 +202,23 @@ const schema = z
     readStatus: field,
     credentialCheckPath: z.string().refine(credentialCheck).optional(),
     accountIdPath: field.optional(),
+    missingPaymentMessage: z.string().regex(/^[A-Za-z][A-Za-z0-9 .,'!?_-]{2,95}$/).refine((v) => v === v.trim()).optional(),
     paid: word,
     pending: word,
     failed: word,
   })
   .strict();
 export type CustomPsp = z.infer<typeof schema>;
+
+/** One signed description drives both Settings and the host's account evidence gate. */
+export function customPspSetup(m: CustomPsp) {
+  const scoped = m.apiOrigin === "https://api.paystack.co" && m.readMerchant === "data.domain" &&
+    m.lookupPath === "/transaction/verify/{reference}" &&
+    (!m.credentialCheckPath || m.credentialCheckPath === "/balance") && !m.accountIdPath;
+  const evidence = !m.credentialCheckPath ? "reference" as const :
+    m.accountIdPath || scoped ? "key" as const : "merchantOrReference" as const;
+  return {origin:m.apiOrigin,evidence,scoped};
+}
 
 function check(ok: unknown, label: string): asserts ok {
   if (!ok) throw new Error(label);
@@ -225,7 +241,8 @@ export function parseCustomPsp(text: string): CustomPsp {
     const value = v.replace(/^https:\/\//, "");
     check(
       value
-        .split(/[/?={}]/)
+        // 缺失提示是短句，逐词检查，避免把整句误判成长密钥。
+        .split(name === "missingPaymentMessage" ? / +/ : /[/?={}]/)
         .every((token) => contentIssue(token, name)?.code !== "definition_embedded_secret"),
       name,
     );

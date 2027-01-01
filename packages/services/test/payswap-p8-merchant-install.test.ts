@@ -7,6 +7,11 @@ import { createPayswapDurableStateStore } from "../src/payswap/durableState.js";
 import { createPayswapAdapterInstaller } from "../src/payswap/adapterInstaller.js";
 import type { PayswapAdapterDestination } from "@zcode/shared/payswap";
 import {
+  customPspDefinition,
+  customPspSeed,
+  encodeProviderDraft,
+} from "@zcode/shared/payswap-provider-draft";
+import {
   RELEASE_FIXTURE_NOW,
   RELEASE_FIXTURE_PROVIDER_ID as id,
   createPayswapReleaseFixture,
@@ -73,6 +78,57 @@ function open(catalogue: readonly PayswapAdapterDestination[] = bindings) {
     },
   };
 }
+
+it("compares the signed copy with the merchant's original mapping before issuing a review", () => {
+  const db = open();
+  const mapping = {
+    ...customPspSeed("https://developer.flutterwave.com/docs"),
+    redirectUrl: "https://guesthouse.example/paid",
+  };
+  const definition = customPspDefinition(mapping);
+  const bytes = fixture.bundle({
+    definition: encodeProviderDraft(definition),
+    binding: utf8(JSON.stringify(mapping)),
+    policyOverrides: {
+      providerId: mapping.providerId, publisher: definition.publisher, version: mapping.version, regions: ["GH"],
+    },
+  });
+  const compare = (expectedDraft: string) => db.run({ op: "review", bytes, expectedDraft });
+  const original = JSON.stringify(Object.fromEntries(Object.entries(mapping).reverse()), null, 2);
+  const withLimit = (maxAmountMinor: string) => compare(JSON.stringify({
+    ...mapping, requestedLimits:{ currency:mapping.currency, maxAmountMinor },
+  }));
+  expect(withLimit("249999")).toEqual({kind:"refused",code:"draft_mismatch"});
+  expect(withLimit("250000")).toMatchObject({kind:"review",matchesDraft:true});
+  expect(withLimit("250001")).toMatchObject({kind:"review",matchesDraft:true});
+  const first = compare(original);
+  expect(first).toMatchObject({
+    kind: "review", matchesDraft: true, current: { providerId: mapping.providerId, paymentLimit: "GHS 2500.00" },
+  });
+  if (first.kind !== "review") throw Error(first.kind);
+  for (const change of [
+    { apiOrigin: "https://api.another.example" },
+    { redirectUrl: "https://guesthouse.example/other" },
+    { readMerchant: "data.id" },
+    { credentialCheckPath: "/v3/other" },
+    { currency: "USD" },
+    { writeAmount: "total" },
+  ]) {
+    expect(compare(JSON.stringify({ ...mapping, ...change }))).toEqual({
+      kind: "refused", code: "draft_mismatch",
+    });
+  }
+  expect(compare("invalid").kind).toBe("refused");
+  expect(db.run({op:"review",bytes:fixture.bundle(),expectedDraft:original}).kind).toBe("refused");
+  expect(db.run({ op:"install", reviewId:first.reviewId }).kind).toBe("refused");
+  expect(db.run({op:"list"})).toEqual({kind:"list",entries:[]});
+  const matched = compare(original);
+  if (matched.kind !== "review") throw Error(matched.kind);
+  expect(db.run({op:"install",reviewId:matched.reviewId}).kind).toBe("changed");
+  expect(db.restart().run({op:"list"})).toMatchObject({
+    entries:[{providerId:mapping.providerId,customSetup:{origin:mapping.apiOrigin,evidence:"merchantOrReference"}}],
+  });
+});
 
 it("shows effective permissions without writing, then installs the exact bytes once and survives restart", () => {
   const db = open();

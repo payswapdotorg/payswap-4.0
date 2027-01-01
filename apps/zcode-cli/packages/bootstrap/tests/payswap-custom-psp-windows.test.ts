@@ -307,6 +307,8 @@ function Invoke-Build([string[]]$p, [string[]]$q) {
 }
 $legacy = [string[]]$cfg.legacy
 $checked = [string[]]($legacy + @('/balance', ''))
+$pinned = [string[]]$checked.Clone()
+$pinned[11] = 'fp_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
 $queried = [string[]]($legacy + @('/transaction?perPage=1', 'data.integration'))
 $bad = [string[]]($legacy + @('/transaction/verify/{reference}', ''))
 $pol = $cfg.policyDigest
@@ -318,7 +320,8 @@ $bin = $cfg.bindingDigest
   badCheck = Invoke-Build $bad @($pol, $bin, 'proof', '', '', '', '', '')
   unpinnedRead = Invoke-Build $checked @($pol, $bin, 'read', '399n9atbb8', '', '', '', '')
   legacyUnpinnedRead = Invoke-Build $legacy @($pol, $bin, 'read', '399n9atbb8', '', '', '', '')
-  lookupStill = Invoke-Build $checked @($pol, $bin, 'read', '399n9atbb8', 'fp_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', '', '', '')
+  lookupStill = Invoke-Build $pinned @($pol, $bin, 'read', '399n9atbb8', 'fp_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', '', '', '')
+  badPin = Invoke-Build $pinned @($pol, $bin, 'read', '399n9atbb8', 'fp_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb', '', '', '')
 } | ConvertTo-Json -Compress -Depth 4
 `);
     const r = JSON.parse(out.trim().split(/\r?\n/).at(-1)!);
@@ -326,9 +329,42 @@ $bin = $cfg.bindingDigest
     expect(r.checkProof).toEqual({ ok: true, url: "https://api.paystack.co/balance" });
     expect(r.queryProof).toEqual({ ok: true, url: "https://api.paystack.co/transaction?perPage=1" });
     expect(r.badCheck.ok).toBe(false);
-    expect(r.unpinnedRead).toEqual({ ok: true, url: "https://api.paystack.co/transaction/verify/399n9atbb8" });
+    expect(r.unpinnedRead.ok).toBe(false);
+    expect(r.badPin.ok).toBe(false);
     expect(r.legacyUnpinnedRead.ok).toBe(false);
     expect(r.lookupStill).toEqual({ ok: true, url: "https://api.paystack.co/transaction/verify/399n9atbb8" });
+  });
+
+  it("reduces only an exact lookup error envelope to an opaque message digest", () => {
+    const message = "No transaction was found for this id";
+    const cases = [
+      ["read", 400, JSON.stringify({status:"error",message,data:null})],
+      ["read", 400, JSON.stringify({message,data:null,status:"error"},null,2)],
+      ["read", 400, JSON.stringify({message,data:{id:1},status:"error"})],
+      ["read", 400, JSON.stringify({message,status:"error"})],
+      ["read", 400, JSON.stringify({message,data:null,status:"success"})],
+      ["read", 400, JSON.stringify({message,data:null,status:"error",extra:true})],
+      ["read", 400, '{"message":"ambiguous","status":"error","data":null,"data":null}'],
+      ["read", 400, '{"message":"ambiguous","status":"error","data":null,}'],
+      ["read", 400, '{"message":"ambiguous","status":"error","data":null}extra'],
+      ...[["proof",400],["checkout",400],["read",401],["read",403],["read",500]].map(([op,code]) =>
+        [op,code,JSON.stringify({status:"error",message,data:null})]),
+    ];
+    const inputs = join(tmpDir, "lookup-envelopes.json");
+    writeFileSync(inputs, JSON.stringify({helperExe,cases}));
+    const result = JSON.parse(runPs(`
+$cfg = Get-Content -Raw -LiteralPath '${inputs}' | ConvertFrom-Json
+$prog = [System.Reflection.Assembly]::LoadFrom($cfg.helperExe).GetType('PayswapBrokerPeerHelper.Program')
+$method = $prog.GetMethod('PspMissingDigest', [System.Reflection.BindingFlags]'NonPublic,Static')
+if (!$method) {throw 'Missing classifier'}
+$hashes = foreach ($row in $cfg.cases) {
+  $raw = [Text.Encoding]::UTF8.GetBytes($row[2])
+  $method.Invoke($null, [object[]]@([string]$row[0],[int]$row[1],$raw))
+}
+ConvertTo-Json -InputObject @($hashes) -Compress
+`));
+    const hash = createHash("sha256").update(message).digest("hex");
+    expect(result).toEqual([hash,hash,...cases.slice(2).map(()=>"")]);
   });
 
   it("--custodian-custom-psp CLI rejects invalid stdin before touching any pipe", () => {

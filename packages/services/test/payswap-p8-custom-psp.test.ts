@@ -4,6 +4,7 @@ import {
   customPspSeed,
   parseCustomPsp,
   customPspCheckout,
+  customPspLink,
   customPspPayment,
   customPspLookupPath,
   importCustomPspOperations,
@@ -43,6 +44,15 @@ describe("Merchant-authored PSP mapping", () => {
       status: "settled",
     });
     expect(inspectProviderDraft(encodeProviderDraft(customPspDefinition(map))).kind).toBe("ready");
+  });
+  it("uses only the Flutterwave v3 sandbox checkout host returned for the test account", () => {
+    const m = parseCustomPsp(JSON.stringify(sample));
+    const link = "https://checkout-v2.dev-flutterwave.com/v3/hosted/pay/test-checkout";
+    expect(customPspLink(m, {status:"success",data:{link}})).toBe(link);
+    expect(m.missingPaymentMessage).toBe("No transaction was found for this id");
+    for (const host of ["checkout.flutterwave.com","checkout-v2.dev-flutterwave.com.elsewhere.example","other.example"]) {
+      expect(()=>customPspLink(m, {data:{link:"https://"+host+"/v3/hosted/pay/x"}})).toThrow();
+    }
   });
   it("a new provider can choose different endpoints, minor units, nested fields and status names", () => {
     const map = parseCustomPsp(
@@ -93,6 +103,10 @@ describe("Merchant-authored PSP mapping", () => {
     { readAmount: "data.constructor" },
     { readAmount: "data.tx_ref" },
     { paid: "pending" },
+    { missingPaymentMessage: ".*" },
+    { missingPaymentMessage: "No transaction\nfound" },
+    { missingPaymentMessage: "Not found " + "x".repeat(60) },
+    { missingPaymentMessage: "No bearer token" },
     { providerId: "paystack-sandbox.paystack" },
     { key: "secret" },
     { docsUrl: "https://docs.example/api?key=abc" },

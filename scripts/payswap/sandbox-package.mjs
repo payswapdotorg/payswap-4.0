@@ -15,7 +15,7 @@ import {
   verifyPayswapReleaseBundle,
 } from "../../packages/shared/dist/payswap/index.js";
 import {
-  encodeProviderDraft, inspectProviderDraft, paypalSandboxDefinition, paystackSandboxDefinition,
+  encodeProviderDraft, inspectProviderDraft, paypalSandboxDefinition, paystackSandboxDefinition, parseCustomPspReviewExport,
 } from "../../packages/shared/dist/payswap/provider-draft.js";
 import {
   PAYSWAP_PAYPAL_SANDBOX_BINDING_BYTES, PAYSWAP_PAYSTACK_SANDBOX_BINDING_BYTES,
@@ -44,11 +44,13 @@ const sha = bytes => createHash("sha256").update(bytes).digest("hex");
 const b64 = bytes => Buffer.from(bytes).toString("base64");
 const fresh = (file, data) => writeFileSync(file, data, { flag: "wx" });
 
-function customInput(bytes) {
-  const mapping = parseCustomPsp(new TextDecoder("utf-8", {fatal:true}).decode(bytes));
+function customInput(bytes, reviewMetadata = false) {
+  const text = new TextDecoder("utf-8", {fatal:true}).decode(bytes);
+  const { mapping, requestedLimits } = reviewMetadata ? parseCustomPspReviewExport(text) : { mapping: parseCustomPsp(text) };
   const draft = customPspDefinition(mapping);
   return {draft, binding:Buffer.from(JSON.stringify(mapping)), region:mapping.region,
-    scopes:["payments.read","checkouts.create"], maximum: Number.MAX_SAFE_INTEGER};
+    scopes:["payments.read","checkouts.create"], maximum: Number.MAX_SAFE_INTEGER,
+    ...(requestedLimits ? { requestedLimits } : {})};
 }
 
 function releaseFiles(definition, terms, custom) {
@@ -74,17 +76,38 @@ function releaseFiles(definition, terms, custom) {
 
 export function prepare(exportPath, termsPath, directory) {
   const bytes = read(exportPath);
-  const custom = JSON.parse(bytes)?.format === "sandbox-https-json-v1" ? customInput(bytes) : null;
+  const custom = JSON.parse(bytes)?.format === "sandbox-https-json-v1" ? customInput(bytes, true) : null;
   const definition = custom ? encodeProviderDraft(custom.draft) : bytes;
-  const terms = JSON.parse(read(termsPath));
-  check(Object.keys(terms).sort().join(",") === "expiresAt,issuedAt,maxAmountMinor,publisherKey,revision",
+  const inputTerms = JSON.parse(read(termsPath));
+  check(inputTerms && typeof inputTerms === "object" && !Array.isArray(inputTerms),
     "Supply only the five public review terms.");
+  const requested = custom?.requestedLimits;
+  const keys = Object.keys(inputTerms).sort().join(",");
+  check(keys === "expiresAt,issuedAt,maxAmountMinor,publisherKey,revision" ||
+    (requested && keys === "expiresAt,issuedAt,publisherKey,revision"),
+    "Supply only the five public review terms.");
+  const terms = { ...inputTerms };
+  const prefilled = !!requested && (terms.maxAmountMinor === undefined || terms.maxAmountMinor === null);
+  if (prefilled) terms.maxAmountMinor = requested.maxAmountMinor;
   const { policy, binding } = releaseFiles(definition, terms, custom);
   mkdirSync(directory);
   fresh(join(directory, "definition.json"), definition);
   fresh(join(directory, "binding.json"), binding);
   fresh(join(directory, "policy.json"), policy);
-  return { definitionDigest: sha(definition), policyDigest: sha(policy) };
+  if (!requested) return { definitionDigest: sha(definition), policyDigest: sha(policy) };
+  const higher = BigInt(terms.maxAmountMinor) > BigInt(requested.maxAmountMinor);
+  const warning = higher
+    ? "Warning: the proposed signed limit (" + terms.maxAmountMinor + ") is higher than the merchant requested (" + requested.maxAmountMinor + " " + requested.currency + ", minor units)."
+    : undefined;
+  const metadata = {
+    requestedLimits: requested,
+    proposedMaxAmountMinor: terms.maxAmountMinor,
+    limitSource: prefilled ? "merchant-request" : "reviewer",
+    ...(warning ? { warning } : {}),
+  };
+  // Unsigned note for the reviewer. assemble does not include this file in the signed package.
+  fresh(join(directory, "requested-limits.json"), JSON.stringify(metadata, null, 2) + "\n");
+  return { definitionDigest: sha(definition), policyDigest: sha(policy), ...metadata };
 }
 
 export function assemble(directory, trustedAnchorPath, output) {
@@ -144,7 +167,13 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     process.exitCode = 1;
   } else {
     try {
-      console.log(JSON.stringify(action(...args)));
+      const result = action(...args);
+      if (operation === "prepare" && result.requestedLimits) {
+        console.error("Merchant requested limit: " + result.requestedLimits.maxAmountMinor + " minor units (" + result.requestedLimits.currency + "). This is an unsigned request.");
+        console.error("Proposed policy limit: " + result.proposedMaxAmountMinor + " minor units (" + result.limitSource + "). To lower or change it, set maxAmountMinor in the terms file and prepare again in a new directory. Only the signed policy limit is enforced.");
+        if (result.warning) console.error(result.warning);
+      }
+      console.log(JSON.stringify(result));
     } catch (error) {
       console.error(error instanceof SyntaxError ? "Invalid JSON." : error.message);
       process.exitCode = 1;

@@ -21,7 +21,10 @@ export interface PayswapAdapterOperationProjection {
   outputs: readonly string[];
 }
 
+type CustomSetup = { readonly origin: string; readonly evidence: "key" | "reference" | "merchantOrReference" };
+
 export interface PayswapAdapterReview extends PayswapAdapterDestination {
+  readonly customSetup?: CustomSetup;
   publisher: string;
   version: string;
   revision: number;
@@ -31,10 +34,13 @@ export interface PayswapAdapterReview extends PayswapAdapterDestination {
   regions: readonly string[];
   scopes: readonly string[];
   maxAmountMinor: string | null;
+  /** Exact major units in the one reviewed currency of a custom PSP. */
+  paymentLimit?: string;
   operations: readonly PayswapAdapterOperationProjection[];
 }
 
 export interface PayswapInstalledAdapterRow {
+  readonly customSetup?: CustomSetup;
   providerId: string;
   version: string;
   revision: number;
@@ -48,7 +54,7 @@ export interface PayswapInstalledAdapterRow {
 export type PayswapAdapterAction = "pause" | "resume" | "revoke" | "remove";
 export type PayswapAdapterRequest =
   | { op: "list" }
-  | { op: "review"; bytes: Uint8Array }
+  | { op: "review"; bytes: Uint8Array; expectedDraft?: string }
   | { op: "cancel" | "install"; reviewId: string }
   | { op: "manage"; action: PayswapAdapterAction; providerId: string; sequence: number };
 
@@ -57,6 +63,8 @@ export type PayswapAdapterResponse =
   | {
       kind: "review";
       reviewId: string;
+      /** Only when the signed mapping matched the draft supplied with this review. */
+      matchesDraft?: true;
       current: PayswapAdapterReview;
       previous: PayswapAdapterReview | null;
       replacing: boolean;
