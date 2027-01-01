@@ -902,6 +902,9 @@ export interface IPlatformService {
   /** Review and install signed definitions independently of account connection. */
   payswapAdapterRpc?: import("./payswap/index.js").PayswapAdapterRpc;
 
+  /** Opt-in smart-contract adapter authoring from a contract address (gated). */
+  payswapContractAdapterRpc?: import("./payswap/index.js").PayswapContractAdapterDraftRpc;
+
   /**
    * PaySwap P2.2 账户连接 RPC（ADR-P2-2 Decision 4）：connect/revoke/refresh/list 四
    * 操作经 desktop main 的连接通道（三检/闭集法则在 main 侧执法；typed refusal 作

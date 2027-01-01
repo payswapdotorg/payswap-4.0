@@ -4,9 +4,9 @@ import {
   type PayswapProviderDefinition,
 } from "./provider-definition.js";
 import {
-  checkPayswapDefinitionProfilesWithChainRail,
-  type PayswapResolvedProfileRequest,
-} from "./chain-rail-profiles.js";
+  checkPayswapDefinitionProfilesWithContract,
+  type PayswapExtendedResolvedProfileRequest,
+} from "./contract-adapter-profiles.js";
 import {
   PAYSWAP_PAYER_EMAIL_PROVIDER,
   projectPayswapProfileFields,
@@ -187,11 +187,62 @@ export function baseSepoliaUsdcSandboxDefinition(): PayswapProviderDefinition {
   };
 }
 
+/**
+ * P8 Smart-contract adapter sandbox definition (Catalogue v3): Circle USDC ERC-20 on Base Sepolia
+ * (0x036CbD53842c5426634e7929541eC2318f3dCF7e). Read functions + explicitly allowlisted transfer.
+ */
+export function baseSepoliaUsdcContractSandboxDefinition(): PayswapProviderDefinition {
+  return {
+    schemaVersion: 1,
+    publisher: "example-contract",
+    providerId: "example-contract.base-sepolia-usdc",
+    version: "0.1.0",
+    requestedOperations: [
+      {
+        operation: "payment_objects.read",
+        environment: "sandbox",
+        profile: "contract-call-read-v1",
+        inputFields: ["contractAddress", "functionName", "argsJson"],
+        outputFields: ["reference", "status", "decodedResultJson", "amountMinor", "currency", "settledAt"],
+      },
+      {
+        operation: "transfers.create",
+        environment: "sandbox",
+        profile: "contract-call-write-v1",
+        inputFields: ["contractAddress", "functionName", "argsJson", "amountMinor", "currency"],
+        outputFields: ["reference", "status", "amountMinor", "currency"],
+      },
+    ],
+  };
+}
+
+/**
+ * P8 Smart-contract adapter sandbox definition (Catalogue v3): Uniswap V3 QuoterV2 on Base Sepolia
+ * (0xC5290058841028F1614F3A6F0F5816cAd0df5E27). Read-only quote adapter with zero write selectors.
+ */
+export function baseSepoliaUniswapQuoterSandboxDefinition(): PayswapProviderDefinition {
+  return {
+    schemaVersion: 1,
+    publisher: "example-contract",
+    providerId: "example-contract.base-sepolia-uniswap-quoter",
+    version: "0.1.0",
+    requestedOperations: [
+      {
+        operation: "payment_objects.read",
+        environment: "sandbox",
+        profile: "contract-call-read-v1",
+        inputFields: ["contractAddress", "functionName", "argsJson"],
+        outputFields: ["reference", "status", "decodedResultJson", "settledAt"],
+      },
+    ],
+  };
+}
+
 export function encodeProviderDraft(definition: PayswapProviderDefinition): Uint8Array {
   return new TextEncoder().encode(JSON.stringify(definition, null, 2) + "\n");
 }
 
-export function inspectProviderDraft(bytes: Uint8Array, options?: { readonly includeChainRail?: boolean }) {
+export function inspectProviderDraft(bytes: Uint8Array, options?: { readonly includeChainRail?: boolean; readonly includeContractAdapter?: boolean }) {
   const parsed = parsePayswapProviderDefinition(bytes);
   if (parsed.kind === "invalid") {
     const { code, path } = parsed.issues[0] ?? { code: "definition_invalid_input", path: "" };
@@ -203,7 +254,7 @@ export function inspectProviderDraft(bytes: Uint8Array, options?: { readonly inc
     return { kind: "invalid", issue: { code, path: location } } as const;
   }
   const { definition } = parsed;
-  const result = checkPayswapDefinitionProfilesWithChainRail(definition, options);
+  const result = checkPayswapDefinitionProfilesWithContract(definition, options);
   if (result.kind === "compatible") {
     return { kind: "ready", definition, requests: result.requests } as const;
   }
@@ -216,12 +267,12 @@ export function inspectProviderDraft(bytes: Uint8Array, options?: { readonly inc
 type Ready = Extract<ReturnType<typeof inspectProviderDraft>, { kind: "ready" }>;
 type ExampleFields = Readonly<Record<string, string | null>>;
 export interface ProviderDraftExample {
-  operation: PayswapResolvedProfileRequest["operation"];
+  operation: PayswapExtendedResolvedProfileRequest["operation"];
   inputs: ExampleFields;
   outputs: ExampleFields;
 }
 
-function projectExample(request: PayswapResolvedProfileRequest, side: "inputs" | "outputs") {
+function projectExample(request: PayswapExtendedResolvedProfileRequest, side: "inputs" | "outputs") {
   const { profile } = request;
   const result = projectPayswapProfileFields({
     profile: profile as PayswapProviderProfile,

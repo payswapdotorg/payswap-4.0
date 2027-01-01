@@ -13,6 +13,7 @@
 import { payswapCanonicalChainIdSchema } from "./chain.js";
 import { payswapMinorUnitExponent } from "./money-units.js";
 import { isPayswapExtensionProviderId, type PayswapExtensionProviderId } from "./provider-identity.js";
+import { parsePayswapContractProfileBlock, type PayswapContractProfileBlock } from "./contract-adapter-binding.js";
 
 export const PAYSWAP_ADAPTER_BINDING_SCHEMA_VERSIONS = [1, 2] as const;
 export type PayswapAdapterBindingSchemaVersion = (typeof PAYSWAP_ADAPTER_BINDING_SCHEMA_VERSIONS)[number];
@@ -90,6 +91,7 @@ export interface PayswapAdapterBindingV2 {
   readonly schemaVersion: 2;
   readonly providerId: PayswapExtensionProviderId;
   readonly rail: PayswapChainRailProfile;
+  readonly contract?: PayswapContractProfileBlock;
 }
 
 export type PayswapAdapterBinding = PayswapAdapterBindingV1 | PayswapAdapterBindingV2;
@@ -205,6 +207,7 @@ export function canonicalizePayswapAdapterBinding(binding: PayswapAdapterBinding
         },
         infrastructure: [...rail.infrastructure],
       },
+      ...(binding.contract ? { contract: binding.contract } : {}),
     }),
   );
 }
@@ -276,7 +279,7 @@ export function parsePayswapAdapterBinding(bytes: Uint8Array): PayswapBindingPar
   }
 
   // schemaVersion === 2
-  checkAllowedKeys(raw, ["schemaVersion", "providerId", "rail"], "", issues);
+  checkAllowedKeys(raw, ["schemaVersion", "providerId", "rail", "contract"], "", issues);
   if (!isPlainObject(raw.rail)) {
     addIssue(
       issues,
@@ -629,6 +632,18 @@ export function parsePayswapAdapterBinding(bytes: Uint8Array): PayswapBindingPar
     });
   }
 
+  let contractOut: PayswapContractProfileBlock | undefined;
+  if (raw.contract !== undefined) {
+    const parsedContract = parsePayswapContractProfileBlock(raw.contract);
+    if (parsedContract.kind === "invalid") {
+      for (const ci of parsedContract.issues) {
+        addIssue(issues, ci.code, ci.path, ci.message);
+      }
+    } else {
+      contractOut = parsedContract.contract;
+    }
+  }
+
   if (
     issues.length > 0 ||
     providerId === null ||
@@ -670,6 +685,7 @@ export function parsePayswapAdapterBinding(bytes: Uint8Array): PayswapBindingPar
         refund: refundOut,
         infrastructure: Object.freeze(infraOut),
       }),
+      ...(contractOut ? { contract: contractOut } : {}),
     }),
   };
 }

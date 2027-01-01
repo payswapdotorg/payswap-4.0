@@ -132,6 +132,8 @@ export interface PayswapCustodianBridge {
     readonly idempotencyKey: string;
     readonly body: string;
   }): Promise<{ status: number; body: string }>;
+  /** Bounded Privy proxy via custodian (https://api.privy.io, Base Sepolia 84532, service-side P-256 signing). */
+  privyRequest?(input: { readonly method: "GET" | "POST"; readonly path: string; readonly appId: string; readonly secretSlot: string; readonly authSlot?: string; readonly idempotencyKey?: string; readonly body?: string; readonly sign?: boolean }): Promise<{ status: number; body: string }>;
   drop(slot?: string): Promise<void>;
   /**
    * v1.4（J-FIX-1，TL handoff 2026-12-13 §4）—— 托管自有凭据权威元数据：push 时

@@ -33,18 +33,22 @@ import type { PayswapExtensionProviderId, PayswapExtensionReleaseRef } from "./p
 import { parsePayswapAdapterBinding } from "./chain-rail-binding.js";
 import {
   PAYSWAP_CHAIN_PAYMENT_LOOKUP,
-  checkPayswapDefinitionProfilesWithChainRail,
   isPayswapChainRailProfileId,
-  resolvePayswapAnyProviderProfile,
-  type PayswapAnyProviderProfileId,
 } from "./chain-rail-profiles.js";
+import {
+  PAYSWAP_CONTRACT_STATE_LOOKUP,
+  checkPayswapDefinitionProfilesWithContract,
+  isPayswapContractAdapterProfileId,
+  resolvePayswapAnyProviderProfileWithContract,
+  type PayswapExtendedProviderProfileId,
+} from "./contract-adapter-profiles.js";
 import { PAYSWAP_PAYER_EMAIL_PROVIDER } from "./provider-profiles.js";
 import type { PayswapResolvedRelease } from "./release-policy.js";
 
 /** One operation as the installed release may run it. */
 export interface PayswapCompiledOperation {
   readonly operation: PayswapOperationId;
-  readonly profile: PayswapAnyProviderProfileId;
+  readonly profile: PayswapExtendedProviderProfileId;
   readonly inputs: readonly string[];
   readonly outputs: readonly string[];
 }
@@ -86,7 +90,7 @@ export type PayswapAdapterCompile =
 export function compilePayswapInstalledRelease(
   release: PayswapResolvedRelease,
   catalogue: readonly PayswapAdapterDestination[],
-  options?: { readonly allowChainRail?: boolean },
+  options?: { readonly allowChainRail?: boolean; readonly allowContractAdapter?: boolean },
 ): PayswapAdapterCompile {
   const { policy, definition, ref, bindingDigest, policyDigest } = release;
   const matches = catalogue.filter(
@@ -102,8 +106,9 @@ export function compilePayswapInstalledRelease(
   ) {
     return { kind: "refused", code: "unknown_destination" };
   }
-  const allowChainRail = options?.allowChainRail === true;
-  const checked = checkPayswapDefinitionProfilesWithChainRail(definition, { includeChainRail: allowChainRail });
+  const allowContractAdapter = options?.allowContractAdapter === true;
+  const allowChainRail = options?.allowChainRail === true || allowContractAdapter;
+  const checked = checkPayswapDefinitionProfilesWithContract(definition, { includeChainRail: allowChainRail, includeContractAdapter: allowContractAdapter });
   if (checked.kind !== "compatible") return { kind: "refused", code: "profile_incompatible" };
   const permitted = (operation: string, profile: string) =>
     policy.operations.some((candidate) => candidate.operation === operation && candidate.profile === profile);
@@ -120,9 +125,14 @@ export function compilePayswapInstalledRelease(
   if (operations.length !== policy.operations.length) {
     return { kind: "refused", code: "operation_unserved" };
   }
-  if (allowChainRail && operations.some((item) => isPayswapChainRailProfileId(item.profile))) {
+  const hasChainOp = operations.some((item) => isPayswapChainRailProfileId(item.profile));
+  const hasContractOp = operations.some((item) => isPayswapContractAdapterProfileId(item.profile));
+  if ((allowChainRail && hasChainOp) || (allowContractAdapter && hasContractOp)) {
     const parsedBinding = parsePayswapAdapterBinding(release.binding);
     if (parsedBinding.kind !== "valid" || parsedBinding.binding.schemaVersion !== 2) {
+      return { kind: "refused", code: "unknown_destination" };
+    }
+    if (hasContractOp && !parsedBinding.binding.contract) {
       return { kind: "refused", code: "unknown_destination" };
     }
     const hostDomains = new Set(entry.domains);
@@ -203,7 +213,8 @@ export function describePayswapInstalledWrite(
     return { kind: "unserved", operation, reason: "not_a_write" };
   }
   const isChainWrite = isPayswapChainRailProfileId(operation.profile);
-  const profile = resolvePayswapAnyProviderProfile(operation.profile, { includeChainRail: isChainWrite });
+  const isContractWrite = isPayswapContractAdapterProfileId(operation.profile);
+  const profile = resolvePayswapAnyProviderProfileWithContract(operation.profile, { includeChainRail: isChainWrite, includeContractAdapter: isContractWrite });
   const needsContact = adapter.providerId === PAYSWAP_PAYER_EMAIL_PROVIDER &&
     operation.profile === "hosted-collection-v1";
   const plannable =
@@ -212,7 +223,11 @@ export function describePayswapInstalledWrite(
     operation.inputs.every((name) => name === "payerContactRef" ||
       profile.inputs.some((field) => field.name === name && field.material === true));
   if (!plannable) return { kind: "unserved", operation, reason: "write_input_not_plannable" };
-  const expectedLookup = isChainWrite ? PAYSWAP_CHAIN_PAYMENT_LOOKUP : PAYSWAP_PAYMENT_LOOKUP;
+  const expectedLookup = isContractWrite
+    ? PAYSWAP_CONTRACT_STATE_LOOKUP
+    : isChainWrite
+      ? PAYSWAP_CHAIN_PAYMENT_LOOKUP
+      : PAYSWAP_PAYMENT_LOOKUP;
   const read = adapter.operations.find(
     (candidate) =>
       candidate.operation === expectedLookup.operation && candidate.profile === expectedLookup.profile,

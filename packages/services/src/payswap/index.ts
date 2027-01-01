@@ -629,3 +629,4 @@ export {
   type BaseSepoliaRpcPort,
   type BaseSepoliaUsdcTransportDeps,
 } from "./providers/chain/baseSepoliaUsdcTransport.js";
+export * from "./contractAdapter/index.js";
