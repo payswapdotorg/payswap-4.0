@@ -4,6 +4,9 @@ import {
   slugifyContractIdentifier,
   validateContractWriteRuleClient,
 } from "../src/payswap/contractAdapterCreatorValidation.js";
+import { isValidOptionalFilterAddress } from "../src/payswap/PayswapContractAlertsSection.js";
+import enUS from "../src/i18n/locales/en-US.js";
+import zhCN from "../src/i18n/locales/zh-CN.js";
 
 describe("PaySwap P8 Settings contract-adapter validation", () => {
   it("validates EVM hex address syntax and slugifies contract names", () => {
@@ -75,5 +78,34 @@ describe("PaySwap P8 Settings contract-adapter validation", () => {
       "0x1111111111111111111111111111111111111111",
     );
     expect(valid).toBeNull();
+  });
+
+  it("validates optional alert address filters and exposes en-US & zh-CN alert strings", () => {
+    expect(isValidOptionalFilterAddress("")).toBe(true);
+    expect(isValidOptionalFilterAddress("   ")).toBe(true);
+    expect(isValidOptionalFilterAddress("0x036CbD53842c5426634e7929541eC2318f3dCF7e")).toBe(true);
+    expect(isValidOptionalFilterAddress("0x1234")).toBe(false);
+    expect(isValidOptionalFilterAddress("not-an-address")).toBe(false);
+
+    const requiredKeys = [
+      "payswap.contract.alertsTitle",
+      "payswap.contract.alertsSubtitle",
+      "payswap.contract.alertsUnverifiedBlocked",
+      "payswap.contract.alertsNoEvents",
+      "payswap.contract.alertEventTransferDesc",
+      "payswap.contract.alertEventSwapDesc",
+      "payswap.contract.alertFilterField",
+      "payswap.contract.alertFilterAddress",
+      "payswap.contract.alertFilterAddressInvalid",
+      "payswap.contract.alertsRecentTitle",
+      "payswap.contract.alertViewExplorer",
+      "payswap.contract.alertsSignedNote",
+    ] as const;
+    for (const key of requiredKeys) {
+      expect(typeof (enUS as Record<string, string>)[key]).toBe("string");
+      expect((enUS as Record<string, string>)[key]!.length).toBeGreaterThan(0);
+      expect(typeof (zhCN as Record<string, string>)[key]).toBe("string");
+      expect((zhCN as Record<string, string>)[key]!.length).toBeGreaterThan(0);
+    }
   });
 });

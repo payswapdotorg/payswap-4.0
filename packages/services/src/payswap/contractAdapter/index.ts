@@ -4,3 +4,6 @@ export * from "./readExecutor.js";
 export * from "./simulator.js";
 export * from "./contractCatalogue.js";
 export * from "./writeExecutor.js";
+export * from "./rpcEgressGuard.js";
+export * from "./alertStore.js";
+export * from "./alertPoller.js";

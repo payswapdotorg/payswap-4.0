@@ -13,6 +13,11 @@ import {
   slugifyContractIdentifier,
   validateContractWriteRuleClient,
 } from "./contractAdapterCreatorValidation.js";
+import {
+  isValidOptionalFilterAddress,
+  PayswapContractAlertsSection,
+  type ContractAlertToggleState,
+} from "./PayswapContractAlertsSection.js";
 
 type InspectedState = Extract<PayswapContractAdapterDraftResponse, { kind: "inspected" }>;
 
@@ -56,6 +61,7 @@ export function PayswapContractAdapterCreator({
   const [refusal, setRefusal] = useState<{ code: string; message: string } | null>(null);
   const [inspected, setInspected] = useState<InspectedState | null>(null);
   const [writeRules, setWriteRules] = useState<Record<string, WriteRuleUiState>>({});
+  const [alertRules, setAlertRules] = useState<Record<string, ContractAlertToggleState>>({});
   const [publisher, setPublisher] = useState("community");
   const [providerId, setProviderId] = useState("");
   const [version, setVersion] = useState("1.0.0");
@@ -165,6 +171,15 @@ export function PayswapContractAdapterCreator({
           };
         }
         setWriteRules(initialRules);
+        const initialAlerts: Record<string, ContractAlertToggleState> = {};
+        for (const ev of res.events) {
+          initialAlerts[ev.topic0] = {
+            enabled: false,
+            filterParam: ev.indexedAddressParams?.[0] ?? "",
+            filterAddress: "",
+          };
+        }
+        setAlertRules(initialAlerts);
         const slug = slugifyContractIdentifier(res.contractName, res.contractAddress);
         setProviderId(`community.${slug}`);
       }
@@ -196,6 +211,9 @@ export function PayswapContractAdapterCreator({
         ...(inspected.contractName ? { label: inspected.contractName } : {}),
         ...(ownAddress.trim().length > 0 ? { ownAddress: ownAddress.trim() } : {}),
         enabledWrites: buildEnabledWriteInputs(),
+        alertEventTopics: Object.entries(alertRules)
+          .filter(([, rule]) => rule.enabled)
+          .map(([topic0]) => topic0),
       });
       if (res.kind === "refused") {
         setRefusal({ code: res.code, message: res.message });
@@ -215,6 +233,17 @@ export function PayswapContractAdapterCreator({
       setBusy(false);
     }
   }
+
+  function updateAlertRule(topic0: string, patch: Partial<ContractAlertToggleState>) {
+    setAlertRules((prev) => {
+      const cur = prev[topic0] ?? { enabled: false, filterParam: "", filterAddress: "" };
+      return { ...prev, [topic0]: { ...cur, ...patch } };
+    });
+  }
+
+  const alertValidationInvalid = Object.values(alertRules).some(
+    (r) => r.enabled && !isValidOptionalFilterAddress(r.filterAddress),
+  );
 
   function updateRule(selector: string, patch: Partial<WriteRuleUiState>) {
     setWriteRules((prev) => {
@@ -397,6 +426,14 @@ export function PayswapContractAdapterCreator({
               </div>
 
               <div className="space-y-2" data-testid="payswap-contract-writes">
+                <PayswapContractAlertsSection
+                  events={inspected.events}
+                  abiVerified={inspected.abiVerified}
+                  alertRules={alertRules}
+                  onChangeAlertRule={updateAlertRule}
+                  format={format}
+                />
+
                 <div className="text-ui-xs font-medium">
                   {t("writeFunctions")} ({inspected.writeCandidates.length}) — {t("writesOffNote")}
                 </div>
@@ -529,7 +566,7 @@ export function PayswapContractAdapterCreator({
                 <Button
                   type="button"
                   size="sm"
-                  disabled={busy || clientValidationErrors.length > 0}
+                  disabled={busy || clientValidationErrors.length > 0 || alertValidationInvalid}
                   data-testid="payswap-contract-export"
                   onClick={() => void handleExport()}
                 >

@@ -24,6 +24,7 @@ All smart-contract adapter paths are gated behind explicit opt-in (`allowContrac
 
 | Area | Status | Notes |
 | --- | --- | --- |
+| Phase 2 on-chain alerts (`alertEventTopics` in signed binding, egress-hardened `eth_getLogs` poller, durable cursor/reorg/dedupe/rate-limit, plain-language decoder & Settings Alerts UI) | Green (offline + live Base Sepolia USDC Transfer log read) | `packages/shared/src/payswap/contract-adapter-alerts.ts`, `packages/services/src/payswap/contractAdapter/alertPoller.ts`, `alertStore.ts`, `rpcEgressGuard.ts`, `packages/ui/src/payswap/PayswapContractAlertsSection.tsx` |
 | Binding v2 `contract` profile block, canonical digest & secret-field refusal | Green (offline) | `packages/shared/src/payswap/contract-adapter-binding.ts`, `chain-rail-binding.ts` |
 | Catalogue v3 profiles (`contract-call-read-v1`, `contract-call-write-v1`) & opt-in gate | Green (offline) | `packages/shared/src/payswap/contract-adapter-profiles.ts`, `release-policy.ts`, `adapter-compile.ts`, `provider-draft.ts` |
 | ABI classifier, typed-intent validator, host calldata encoder (`viem`) & read decoder | Green (offline) | `packages/shared/src/payswap/contract-adapter-abi.ts` |

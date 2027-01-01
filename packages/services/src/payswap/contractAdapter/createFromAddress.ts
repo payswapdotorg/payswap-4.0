@@ -44,6 +44,8 @@ export interface CreateContractAdapterDraftInput {
   readonly verificationPolicy?: PayswapContractVerificationPolicy;
   /** Reviewed, signed static-call read selectors (e.g. Uniswap QuoterV2). Never inferred by name. */
   readonly staticCallReadSelectors?: readonly string[];
+  /** Reviewed, signed event topic0s allowlisted for on-chain alerts. Empty/omitted by default. */
+  readonly alertEventTopics?: readonly string[];
   /** Write function names or 4-byte selectors explicitly ticked ON by the user. Empty by default. */
   readonly enabledWriteFunctions?: readonly string[];
   /** Explicit per-function write policy rules to embed inside the signed binding.contract.writePolicy. */

@@ -295,6 +295,15 @@ export function installContractAdapterDraftIpc(options: {
               name: ev.name,
               signature: ev.signature,
               topic0: ev.topic0,
+              indexedAddressParams: ev.inputs
+                .filter(
+                  (inp) =>
+                    "indexed" in inp && (inp as { indexed?: boolean }).indexed === true &&
+                    inp.type === "address" &&
+                    typeof inp.name === "string" &&
+                    inp.name.length > 0,
+                )
+                .map((inp) => inp.name as string),
             })),
             writeCandidates: draft.classification.writeCandidates.map((cand) => ({
               name: cand.name,
@@ -408,6 +417,9 @@ export function installContractAdapterDraftIpc(options: {
             staticCallReadSelectors: getReviewedStaticCallReadSelectors(chain.id, checksummed),
             enabledWriteFunctions: enabledWrites.map((w) => w.selector),
             allowlistedTokens: [...allTokens],
+            ...(Array.isArray(req.alertEventTopics) && req.alertEventTopics.length > 0
+              ? { alertEventTopics: req.alertEventTopics }
+              : {}),
             httpClient: getHttp(),
             rpcClient: getRpc(chain),
             sourcifyBaseUrl: options.sourcifyBaseUrl,

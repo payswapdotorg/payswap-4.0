@@ -53,6 +53,7 @@ export interface PayswapContractTarget {
   readonly readSelectors: readonly string[];
   readonly staticCallReadSelectors?: readonly string[];
   readonly eventTopics: readonly string[];
+  readonly alertEventTopics?: readonly string[];
   readonly allowedWriteSelectors: readonly string[];
   readonly erc7730MetadataDigest?: string;
 }
@@ -310,6 +311,7 @@ export function parsePayswapContractProfileBlock(raw: unknown): PayswapContractP
           "readSelectors",
           "staticCallReadSelectors",
           "eventTopics",
+          "alertEventTopics",
           "allowedWriteSelectors",
           "erc7730MetadataDigest",
         ],
@@ -404,6 +406,10 @@ export function parsePayswapContractProfileBlock(raw: unknown): PayswapContractP
           ? parseHexList(entry.staticCallReadSelectors, SELECTOR_HEX, `${p}.staticCallReadSelectors`, 64, issues)
           : undefined;
       const eventTopics = parseHexList(entry.eventTopics ?? [], TOPIC_HEX, `${p}.eventTopics`, 128, issues);
+      const alertEventTopics =
+        entry.alertEventTopics !== undefined
+          ? parseHexList(entry.alertEventTopics, TOPIC_HEX, `${p}.alertEventTopics`, 64, issues)
+          : undefined;
       const allowedWriteSelectors = parseHexList(
         entry.allowedWriteSelectors,
         SELECTOR_HEX,
@@ -420,6 +426,18 @@ export function parsePayswapContractProfileBlock(raw: unknown): PayswapContractP
               code: "binding_invalid_field",
               path: `${p}.staticCallReadSelectors`,
               message: `selector ${sel} cannot appear in both staticCallReadSelectors and allowedWriteSelectors`,
+            });
+          }
+        }
+      }
+      if (alertEventTopics && eventTopics && eventTopics.length > 0) {
+        const knownEvents = new Set(eventTopics);
+        for (const topic of alertEventTopics) {
+          if (!knownEvents.has(topic)) {
+            issues.push({
+              code: "binding_invalid_field",
+              path: `${p}.alertEventTopics`,
+              message: `alert event topic ${topic} must also be listed in eventTopics`,
             });
           }
         }
@@ -475,6 +493,7 @@ export function parsePayswapContractProfileBlock(raw: unknown): PayswapContractP
             readSelectors,
             ...(staticCallReadSelectors ? { staticCallReadSelectors } : {}),
             eventTopics,
+            ...(alertEventTopics ? { alertEventTopics } : {}),
             allowedWriteSelectors,
             ...(erc7730MetadataDigest ? { erc7730MetadataDigest } : {}),
           }),

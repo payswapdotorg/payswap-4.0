@@ -294,4 +294,92 @@ suite("PaySwap P8 smart-contract adapter live read-only verification (Base Sepol
     },
     60_000,
   );
+
+  it(
+    "polls real recent Base Sepolia USDC Transfer logs via PayswapContractAlertPoller (read-only)",
+    async () => {
+      const {
+        BASE_SEPOLIA_USDC_ERC20_ABI,
+        PAYSWAP_BASE_SEPOLIA_USDC_CONTRACT_BINDING,
+        PayswapContractAlertPoller,
+        PayswapContractAlertStore,
+      } = await import("../src/payswap/contractAdapter/index.js");
+      const { canonicalizePayswapAdapterBinding, sha256PrefixedHex } = await import(
+        "@zcode/shared/payswap"
+      );
+      const os = await import("node:os");
+      const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "payswap-live-alerts-"));
+      try {
+        const store = new PayswapContractAlertStore({
+          filePath: path.join(tmpDir, "alerts.json"),
+        });
+        const transferTopic0 =
+          "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef" as const;
+        store.upsertRule({
+          alertId: "live-usdc-transfer",
+          providerId: PAYSWAP_BASE_SEPOLIA_USDC_CONTRACT_BINDING.providerId,
+          chainId: BASE_SEPOLIA_CHAIN_ID,
+          contractAddress: BASE_SEPOLIA_USDC,
+          eventName: "Transfer",
+          topic0: transferTopic0,
+          tokenMeta: { symbol: "USDC", decimals: 6 },
+          enabled: true,
+        });
+
+        const bindingBytes = canonicalizePayswapAdapterBinding(
+          PAYSWAP_BASE_SEPOLIA_USDC_CONTRACT_BINDING,
+        );
+        const bindingDigest = sha256PrefixedHex(bindingBytes);
+
+        const poller = new PayswapContractAlertPoller({
+          store,
+          rpcUrl: BASE_SEPOLIA_RPC,
+          abi: BASE_SEPOLIA_USDC_ERC20_ABI,
+          bindingBytes,
+          expectedBindingDigest: bindingDigest,
+          confirmationDepth: 3,
+          initialLookbackBlocks: 40,
+          maxBlockRange: 50,
+          minRequestIntervalMs: 50,
+        });
+
+        const result = await poller.pollOnce();
+        expect(result.kind).toBe("ok");
+        expect(result.safeHead).toBeGreaterThan(0);
+        expect(result.chunksScanned).toBeGreaterThanOrEqual(1);
+        for (const n of result.notifications) {
+          expect(n.eventName).toBe("Transfer");
+          expect(n.summary).toContain("USDC");
+          expect(n.summary).toContain("Base Sepolia");
+          expect(n.explorerTxUrl).toMatch(/^https:\/\/sepolia\.basescan\.org\/tx\/0x[0-9a-f]{64}$/);
+        }
+
+        const outDir = process.env.PAYSWAP_LIVE_ALERTS_EVIDENCE_DIR ?? EVIDENCE_OUT_DIR;
+        if (outDir) {
+          fs.mkdirSync(outDir, { recursive: true });
+          const fromBlock = Math.max(0, (result.safeHead ?? 0) - 40);
+          const evidence = {
+            recordedAt: new Date().toISOString(),
+            rpcUrl: BASE_SEPOLIA_RPC,
+            chainId: BASE_SEPOLIA_CHAIN_ID,
+            contractAddress: BASE_SEPOLIA_USDC,
+            latestBlock: result.latestBlock ?? null,
+            safeHead: result.safeHead ?? null,
+            blockRange: { fromBlock, toBlock: result.safeHead ?? null },
+            decodedCount: result.notifications.length,
+            sampleNotification: result.notifications[0] ?? null,
+            signedOrBroadcast: false,
+          };
+          fs.writeFileSync(
+            path.join(outDir, "live-alerts-evidence.json"),
+            JSON.stringify(evidence, null, 2) + "\n",
+            "utf8",
+          );
+        }
+      } finally {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+      }
+    },
+    60_000,
+  );
 });

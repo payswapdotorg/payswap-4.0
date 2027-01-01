@@ -260,6 +260,8 @@ export const PAYSWAP_BASE_SEPOLIA_USDC_CONTRACT_BINDING: PayswapAdapterBindingV2
         abiSource: "sourcify",
         readSelectors: usdcMeta.readSelectors,
         eventTopics: usdcMeta.eventTopics,
+        // Reviewed alert topics: Transfer(address,address,uint256) enabled for on-chain alerts.
+        alertEventTopics: Object.freeze(["0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef"]),
         // Only transfer(address,uint256) (0xa9059cbb) is enabled; approve remains OFF by default.
         allowedWriteSelectors: Object.freeze(["0xa9059cbb"]),
       }),

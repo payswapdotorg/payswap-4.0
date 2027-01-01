@@ -56,6 +56,7 @@ export interface PayswapContractUiEventSummary {
   readonly name: string;
   readonly signature: string;
   readonly topic0: string;
+  readonly indexedAddressParams?: readonly string[];
 }
 
 export interface PayswapContractUiWriteSummary {
@@ -97,6 +98,7 @@ export type PayswapContractAdapterDraftRequest =
       readonly label?: string;
       readonly ownAddress?: string;
       readonly enabledWrites: readonly PayswapContractWriteRuleDraftInput[];
+      readonly alertEventTopics?: readonly string[];
     };
 
 export type PayswapContractAdapterDraftRefusalCode =
