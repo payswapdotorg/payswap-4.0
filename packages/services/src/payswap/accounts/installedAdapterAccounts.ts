@@ -34,6 +34,7 @@ import {
   type PayswapAdapterConsentOperation,
   type PayswapAdapterDestination,
   type PayswapCompiledAdapter,
+  type CustomPspConnectCredentials,
   type PayswapConnectResult,
   type PayswapConnectionRecord,
   type PayswapRefreshResult,
@@ -66,6 +67,7 @@ export type PayswapInstalledServiceVerification =
 export interface PayswapInstalledServiceAccounts {
   readonly service: string;
   readonly simulated: boolean;
+  readonly provision?: (input: { readonly adapter: PayswapCompiledAdapter; readonly credentials: CustomPspConnectCredentials }) => Promise<{ readonly ok: true } | { readonly ok: false; readonly code: PayswapAccountRefusalCode; readonly message: string }>;
   readonly verify: (account: {
     readonly adapter?: PayswapCompiledAdapter;
     readonly connectionId: string;
@@ -94,6 +96,7 @@ export interface PayswapInstalledAdapterAccounts {
     readonly providerId: string;
     readonly displayName?: string;
     readonly sourceConnectionId?: string;
+    readonly customPspCredentials?: CustomPspConnectCredentials;
     readonly enabledOperations: readonly string[];
     readonly expectedSequence?: number;
   }) => Promise<PayswapConnectResult>;
@@ -313,6 +316,15 @@ export function createPayswapInstalledAdapterAccounts(
           return refusedResult("validation_failed", "Choose a connected test account.");
         }
       }
+      if (adapter.customPsp && input.customPspCredentials) {
+        if (!service.provision) {
+          return refusedResult("read_back_unavailable", "This host cannot store custom adapter credentials.");
+        }
+        const provisioned = await service.provision({ adapter, credentials: input.customPspCredentials });
+        if (!provisioned.ok) {
+          return refusedResult(provisioned.code, provisioned.message);
+        }
+      }
       const verification = await verify(service, { connectionId: input.sourceConnectionId ?? connectionId, mode: record.mode,
         ...(adapter.customPsp ? {adapter} : {}) });
       if (verification.kind === "auth-failed") {
@@ -323,6 +335,13 @@ export function createPayswapInstalledAdapterAccounts(
       }
       const latest = dependencies.installedReleases.resolve(adapter.providerId);
       if (latest.kind !== "active" || latest.sequence !== current.sequence) return stale();
+      if (adapter.customPsp && input.customPspCredentials && !input.customPspCredentials.merchant?.trim() && service.provision && verification.providerAccountId) {
+        const pinned = await service.provision({
+          adapter,
+          credentials: { ...input.customPspCredentials, merchant: verification.providerAccountId },
+        });
+        if (!pinned.ok) return refusedResult(pinned.code, pinned.message);
+      }
       if (input.sourceConnectionId || adapter.customPsp) {
         const bound = payswapConnectionRecordSchema.safeParse({
           ...(adapter.customPsp ? {customPspBinding: adapter.bindingDigest} : {}),

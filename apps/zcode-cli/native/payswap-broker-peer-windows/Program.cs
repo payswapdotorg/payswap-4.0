@@ -90,6 +90,7 @@ namespace PayswapBrokerPeerHelper
                 // session、svc 日志零 POST）。argv 派发与客户端臂一一对应是法则。
                 if (HasArgument(args, "--custodian-stripe-post")) return CustodianClient(args, "stripe-post");
             if (HasArgument(args, "--custodian-custom-psp")) return CustodianClient(args, "custom-psp");
+            if (HasArgument(args, "--custodian-custom-psp-provision")) return CustodianClient(args, "custom-psp-provision");
             if (HasArgument(args, "--custodian-paystack-post")) return CustodianClient(args, "paystack-post");
                 if (HasArgument(args, "--custodian-paypal-sandbox-post")) return CustodianClient(args, "paypal-sandbox-post");
                 if (HasArgument(args, "--custodian-token-get")) return CustodianClient(args, "token-get");
@@ -2630,6 +2631,7 @@ namespace PayswapBrokerPeerHelper
             if (op == "token-get") { ServeCustodianTokenGet(pipe, opLine); return; }
             if (op == "stripe-post") { ServeCustodianStripePost(pipe, opLine); return; }
             if (op == "custom-psp") { ServeCustodianCustomPsp(pipe, opLine); return; }
+            if (op == "custom-psp-provision") { ServeCustodianCustomPspProvision(pipe, opLine); return; }
             if (op == "paystack-post") { ServeCustodianPaystackPost(pipe, opLine); return; }
             if (op == "paypal-sandbox-post") { ServeCustodianPaypalSandboxPost(pipe, opLine); return; }
             if (op == "describe") { ServeCustodianDescribe(pipe, opLine); return; }
@@ -3363,7 +3365,7 @@ namespace PayswapBrokerPeerHelper
                 !PspMatches(p[3], @"https://[a-z0-9-]+(\.[a-z0-9-]+)*\.[a-z]{2,63}") ||
                 !PspMatches(p[6], "[A-Z]{2}") || !PspMatches(p[7], "[A-Z]{3}") ||
                 !PspMatches(p[8], "[0-6]") || (p[9] != "major" && p[9] != "minor") ||
-                !PspMatches(p[10], "[1-9][0-9]{0,15}") || !PspMatches(p[11], "[a-zA-Z0-9_-]{1,128}") ||
+                !PspMatches(p[10], "[1-9][0-9]{0,15}") || !((p[11] == "" && q[2] == "proof") || PspMatches(p[11], "[a-zA-Z0-9_-]{1,128}")) ||
                 !PspMatches(p[19], @"[A-Za-z0-9_.-]{4,48}") || !PspMatches(p[20], @"[A-Za-z0-9._~+/=-]{12,512}") ||
                 !p[20].StartsWith(p[19], StringComparison.Ordinal) ||
                 DateTimeOffset.Parse(p[2],System.Globalization.CultureInfo.InvariantCulture) <= DateTimeOffset.UtcNow)
@@ -3373,7 +3375,7 @@ namespace PayswapBrokerPeerHelper
                 throw new InvalidDataException();
             if (q[2] == "proof" && (q[3] != "" || q[4] != "")) throw new InvalidDataException();
             if (q[2] != "proof" && q[4] != p[11]) throw new InvalidDataException();
-            string reference = q[2] == "proof" ? p[12] : q[3];
+            string reference = q[2] == "proof" ? (p[12] == "" ? "payswap-verify-probe" : p[12]) : q[3];
             if (!PspMatches(reference, "[A-Za-z0-9][A-Za-z0-9_-]{0,99}")) throw new InvalidDataException();
             if (q[2] == "proof" || q[2] == "read")
             {
@@ -3483,6 +3485,61 @@ namespace PayswapBrokerPeerHelper
             try { reply = RequestCustomPsp(ExtractJsonString(opLine, "\"data\":\"")); }
             catch { reply = "{\"v\":1,\"status\":0}"; }
             WritePipeLine(pipe,reply);
+        }
+
+        private static void ValidateCustomPspProvisionFields(string[] p)
+        {
+            if (p == null || p.Length != 21) throw new InvalidDataException();
+            bool hasTestPrefix = System.Text.RegularExpressions.Regex.IsMatch(
+                p[19] ?? "", @"test|sandbox|demo",
+                System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant,
+                TimeSpan.FromMilliseconds(100));
+            bool hasTestHost = PspMatches(p[3], @"https://(sandbox|test|demo)[.-][a-z0-9.-]+.[a-z]{2,63}");
+            if (!hasTestPrefix && !hasTestHost) throw new InvalidDataException();
+            string unusedBody;
+            BuildPspRequest(p, new[] { p[0], p[1], "proof", "", "", "", "", "" }, out unusedBody);
+        }
+
+        private static string ProvisionCustomPsp(string data)
+        {
+            var utf8 = new UTF8Encoding(false, true);
+            if (data == null || data.Length == 0 || data.Length > 16384) throw new InvalidDataException();
+            byte[] plain = Convert.FromBase64String(data);
+            try
+            {
+                string[] p = utf8.GetString(plain).Split('\n');
+                ValidateCustomPspProvisionFields(p);
+                AssertProtectedPath(CustodianProgramDataDir, true);
+                string dest = Path.Combine(CustodianProgramDataDir, "sandbox-psp-" + p[0] + ".bin");
+                if (File.Exists(dest)) AssertProtectedPath(dest, false);
+                byte[] blob = CryptProtectBytes(plain);
+                string tmp = Path.Combine(CustodianProgramDataDir, "sandbox-psp-" + p[0] + "." + Guid.NewGuid().ToString("N") + ".tmp");
+                File.WriteAllBytes(tmp, blob);
+                try
+                {
+                    HardenFileSystemAdminsOnly(tmp);
+                    if (File.Exists(dest)) File.Replace(tmp, dest, null, true);
+                    else File.Move(tmp, dest);
+                    HardenFileSystemAdminsOnly(dest);
+                }
+                finally
+                {
+                    if (File.Exists(tmp)) { try { File.Delete(tmp); } catch { } }
+                }
+                return "{\"v\":1,\"ok\":true}";
+            }
+            finally
+            {
+                Array.Clear(plain, 0, plain.Length);
+            }
+        }
+
+        private static void ServeCustodianCustomPspProvision(NamedPipeServerStream pipe, string opLine)
+        {
+            string reply;
+            try { reply = ProvisionCustomPsp(ExtractJsonString(opLine, "\"data\":\"")); }
+            catch { reply = "{\"v\":1,\"ok\":false,\"code\":\"invalid_profile\"}"; }
+            WritePipeLine(pipe, reply);
         }
 
         private static void ServeCustodianPaystackPost(NamedPipeServerStream pipe, string opLine)
@@ -4055,6 +4112,12 @@ namespace PayswapBrokerPeerHelper
                     if (!PspMatches(data, "[A-Za-z0-9+/=]{1,2048}")) return 1;
                     opLine = "{\"op\":\"custom-psp\",\"data\":\"" + data + "\"}";
                 }
+                else if (op == "custom-psp-provision")
+                {
+                    string data = Console.ReadLine();
+                    if (!PspMatches(data, "[A-Za-z0-9+/=]{1,16384}")) return 1;
+                    opLine = "{\"op\":\"custom-psp-provision\",\"data\":\"" + data + "\"}";
+                }
                 else if (op == "paystack-post")
                 {
                     string path = RequireArgument(parsed, "--path");
@@ -4125,7 +4188,7 @@ namespace PayswapBrokerPeerHelper
                     Console.Error.WriteLine("custodian_client:protocol-failed");
                     return 72;
                 }
-                if (op == "custom-psp" || op == "get" || op == "post" || op == "token-get" || op == "describe" || op == "stripe-post" || op == "paystack-post" || op == "paypal-sandbox-post")
+                if (op == "custom-psp" || op == "custom-psp-provision" || op == "get" || op == "post" || op == "token-get" || op == "describe" || op == "stripe-post" || op == "paystack-post" || op == "paypal-sandbox-post")
                 {
                     // get/post/token-get/describe/stripe-post 应答 = 结局形状（非 ok:true
                     // 单语义 —— describe 的 found:false 是诚实缺席）—— 原样交桌面。

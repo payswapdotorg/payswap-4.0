@@ -95,6 +95,15 @@ const connectRequest = z
     clientId: z.string().trim().min(1).max(200).optional(),
     mode: z.enum(["test", "live"]).optional(),
     sourceConnectionId: z.string().min(1).max(160).optional(),
+    customPspCredentials: z
+      .object({
+        secret: z.string().min(12).max(512),
+        merchant: z.string().regex(/^[A-Za-z0-9_-]{1,128}$/),
+        knownReference: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,99}$/),
+        sandboxKeyPrefix: z.string().regex(/^[A-Za-z0-9_.-]{4,48}$/).optional(),
+      })
+      .strict()
+      .optional(),
     enabledOperations: enabledOperations.optional(),
     expectedSequence: z.number().int().positive().optional(),
   })
@@ -107,12 +116,16 @@ const connectRequest = z
       }
       if (request.clientId !== undefined) notEntitled("clientId", "an installed adapter holds no credential pair");
       if (request.mode !== undefined) notEntitled("mode", "an installed adapter's account is a test account");
+      if (request.sourceConnectionId !== undefined && request.customPspCredentials !== undefined) {
+        notEntitled("customPspCredentials", "choose either a connected account or a sandbox key");
+      }
       if (request.enabledOperations === undefined) {
         notEntitled("enabledOperations", "an installed adapter's account is connected for the operations the user enables");
       }
       return;
     }
     if (request.sourceConnectionId !== undefined) notEntitled("sourceConnectionId", "Only an installed adapter can select a credential connection");
+    if (request.customPspCredentials !== undefined) notEntitled("customPspCredentials", "Only a custom adapter can provision a custom sandbox key");
     if (request.expectedSequence !== undefined) {
       notEntitled("expectedSequence", "a built-in provider has no installed release");
     }
@@ -229,6 +242,7 @@ export interface PayswapConnectionRpcServiceFace {
     displayName?: string;
     /** P8.3：已安装 adapter 的账户许可 —— 恰为用户启用的操作。 */
     sourceConnectionId?: string;
+    customPspCredentials?: import("./custom-psp.js").CustomPspConnectCredentials;
     enabledOperations?: readonly string[];
     expectedSequence?: number;
   }): Promise<PayswapConnectResult>;
@@ -326,6 +340,7 @@ export function createPayswapDesktopConnectionHost(
                 ? { expectedSequence: request.data.expectedSequence }
                 : {}),
               ...(request.data.sourceConnectionId ? { sourceConnectionId: request.data.sourceConnectionId } : {}),
+              ...(request.data.customPspCredentials ? { customPspCredentials: request.data.customPspCredentials } : {}),
               ...(request.data.enabledOperations !== undefined
                 ? { enabledOperations: request.data.enabledOperations }
                 : {}),

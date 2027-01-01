@@ -104,6 +104,7 @@ import { createPaypalCapabilityEvidencePort } from "./providers/paypal/capabilit
 
 export interface PayswapAccountRuntimeDependencies {
   customPspPort?: import("@zcode/shared/payswap").CustomPspPort;
+  customPspProvisionPort?: import("@zcode/shared/payswap").CustomPspProvisionPort;
   /** host 进程 env（缺省 = process.env；`ZCODE_PAYSWAP_PSP_KEY` 的交付通道）。 */
   env?: NodeJS.ProcessEnv;
   /** 连接记录 store 路径（缺省 = 应用配置目录 + payswap-connections.json）。 */
@@ -365,7 +366,8 @@ export function createPayswapAccountRuntime(
   // 经它认识 namespaced provider。缺席 = 不装配（下方不传，行为与此前一字不变）。
   const rawAssembly = dependencies.installedAdapters;
   const customPort = dependencies.customPspPort ?? custodianBridge?.customPsp;
-  const custom = customPort && rawAssembly ? createCustomPspTransport(customPort,connectionStore,rawAssembly) : null;
+  const customProvisionPort = dependencies.customPspProvisionPort ?? custodianBridge?.provisionCustomPsp;
+  const custom = customPort && rawAssembly ? createCustomPspTransport(customPort,connectionStore,rawAssembly,customProvisionPort) : null;
   const paypalSandboxTransport =
     rawAssembly?.enableSandboxProviderTransports === true
       ? createPaypalSandboxInstalledTransport({

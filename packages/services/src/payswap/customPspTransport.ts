@@ -2,8 +2,8 @@
 import { createHash } from "node:crypto";
 import {
   CUSTOM_PSP_SERVICE, coversPayswapAdapterConsent, customPspCheckout, customPspLink,
-  customPspLookupPath, customPspPayment, payswapToMinorUnits,
-  type CustomPspPort, type PayswapCompiledAdapter, type PayswapCompiledOperation,
+  customPspLookupPath, customPspPayment, deriveCustomPspSandboxPrefix, payswapMinorUnitExponent, payswapToMinorUnits,
+  type CustomPspConnectCredentials, type CustomPspPort, type CustomPspProvisionPort, type PayswapCompiledAdapter, type PayswapCompiledOperation,
 } from "@zcode/shared/payswap";
 import type { PayswapConnectionRecordStore } from "./accounts/connectionRecordStore.js";
 import type { PayswapInstalledServiceAccounts } from "./accounts/installedAdapterAccounts.js";
@@ -33,6 +33,7 @@ export function createCustomPspTransport(
     installedReleases: Pick<PayswapInstalledReleaseStore, "resolve">;
     consents: PayswapAdapterConsentStore;
   },
+  provisionPort?: CustomPspProvisionPort,
 ) {
   const base = { service: CUSTOM_PSP_SERVICE, simulated: false };
   function running(adapter: PayswapCompiledAdapter) {
@@ -51,17 +52,90 @@ export function createCustomPspTransport(
       coversPayswapAdapterConsent(grant.consent,operation);
   }
 
+  function readMerchantFromBody(body: unknown, path: string): string {
+    let cur: unknown = body;
+    for (const part of path.split(".")) {
+      if (typeof cur !== "object" || cur === null || !Object.prototype.hasOwnProperty.call(cur, part)) return "";
+      cur = (cur as Record<string, unknown>)[part];
+    }
+    const val = typeof cur === "string" || typeof cur === "number" ? String(cur).trim() : "";
+    return /^[a-zA-Z0-9_-]{1,128}$/.test(val) ? val : "";
+  }
+
   async function proof(adapter: PayswapCompiledAdapter) {
     const mapping = adapter.customPsp;
     if (!mapping) throw new Error("Missing mapping");
     const before = running(adapter);
     const reply = await call({ ...identity(adapter), op: "proof" });
     if (running(adapter).sequence !== before.sequence || reply.country !== mapping.region) throw new Error("Stale proof");
-    customPspPayment(mapping, decode(reply), reply.proofReference, reply.merchant);
-    return reply.merchant;
+    if (reply.proofReference) {
+      const parsed = decode(reply);
+      const merchant = reply.merchant || readMerchantFromBody(parsed, mapping.readMerchant);
+      if (!merchant) throw new Error("Missing merchant identity");
+      customPspPayment(mapping, parsed, reply.proofReference, merchant);
+      return merchant;
+    }
+    if (reply.status === 401 || reply.status === 403) throw new Error("Invalid API key");
+    if (reply.status >= 200 && reply.status < 300) {
+      const parsed = decode(reply);
+      return reply.merchant || readMerchantFromBody(parsed, mapping.readMerchant) || "sandbox";
+    }
+    if (reply.status === 400 || reply.status === 404) {
+      return reply.merchant || "sandbox";
+    }
+    throw new Error("Provider reply unavailable");
   }
   const accounts: PayswapInstalledServiceAccounts = {
     ...base,
+    async provision({ adapter, credentials }: { adapter: PayswapCompiledAdapter; credentials: CustomPspConnectCredentials }) {
+      if (!provisionPort) {
+        return { ok: false as const, code: "read_back_unavailable" as const, message: "The Windows credential vault is unavailable. Check that PaySwap setup completed." };
+      }
+      const m = adapter.customPsp;
+      if (!m || adapter.mode !== "sandbox") {
+        return { ok: false as const, code: "validation_failed" as const, message: "This adapter is not a sandbox custom PSP." };
+      }
+      let current;
+      try { current = running(adapter); } catch {
+        return { ok: false as const, code: "adapter_not_running" as const, message: "This adapter is not running." };
+      }
+      const prefix = deriveCustomPspSandboxPrefix(credentials.secret, m.apiOrigin, credentials.sandboxKeyPrefix);
+      if (!prefix) {
+        return { ok: false as const, code: "validation_failed" as const, message: "Only sandbox or test API keys are allowed (for example sk_test_... or FLWSECK_TEST-...)." };
+      }
+      const exponent = payswapMinorUnitExponent(m.currency);
+      if (exponent === undefined) {
+        return { ok: false as const, code: "validation_failed" as const, message: "Unsupported currency in adapter profile." };
+      }
+      try {
+        await provisionPort({
+          policyDigest: adapter.policyDigest,
+          bindingDigest: adapter.bindingDigest,
+          expiresAt: current.release.policy.expiresAt,
+          apiOrigin: m.apiOrigin,
+          checkoutPath: m.checkoutPath,
+          lookupPath: m.lookupPath,
+          region: m.region,
+          currency: m.currency,
+          exponent: String(exponent),
+          unit: m.unit,
+          maxAmountMinor: current.release.policy.maxAmountMinor,
+          merchant: credentials.merchant?.trim() ?? "",
+          knownReference: credentials.knownReference?.trim() ?? "",
+          writeReference: m.writeReference,
+          writeAmount: m.writeAmount,
+          writeCurrency: m.writeCurrency,
+          writeEmail: m.writeEmail,
+          writeRedirect: m.writeRedirect,
+          redirectUrl: m.redirectUrl,
+          sandboxKeyPrefix: prefix,
+          secret: credentials.secret,
+        });
+        return { ok: true as const };
+      } catch (err) {
+        return { ok: false as const, code: "read_back_unavailable" as const, message: (err as Error).message || "Could not store the sandbox API key securely." };
+      }
+    },
     async verify({ connectionId, mode, adapter }) {
       try {
         if (!adapter?.customPsp || mode !== "test") return {kind:"auth-failed"};

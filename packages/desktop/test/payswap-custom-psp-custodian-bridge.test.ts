@@ -9,7 +9,10 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeEach, describe, expect, it } from "vitest";
-import { setDataBaseDir } from "@zcode/services/node";
+import { createPayswapAccountRuntime, createPayswapDurableStateProduction, setDataBaseDir } from "@zcode/services/node";
+import { createPayswapDesktopConnectionHost, deriveCustomPspSandboxPrefix } from "@zcode/shared/payswap";
+import { createPayswapReleaseFixture, RELEASE_FIXTURE_EXPIRES_AT } from "../../services/test/helpers/payswapReleaseFixture.js";
+import { customPspDefinition, customPspSeed, encodeProviderDraft } from "@zcode/shared/payswap-provider-draft";
 import { provisionDesktopCustodianBridge } from "../src/main/payswap/custodianClient.js";
 
 const createdDirs: string[] = [];
@@ -154,5 +157,211 @@ describe("provisionDesktopCustodianBridge().customPsp", () => {
     await expect(
       prov.bridge.customPsp({ policyDigest, bindingDigest, op: "proof" }),
     ).rejects.toThrow("Reviewed sandbox profile unavailable");
+  });
+});
+
+describe("customPspCredentials IPC & sandbox prefix rules", () => {
+  const frameUrl = "http://localhost:5173/index.html";
+  const makeIpcEvent = () => {
+    const frame = { url: frameUrl };
+    return { sender: { id: 1, mainFrame: frame }, senderFrame: frame };
+  };
+
+  it("forwards customPspCredentials for extension providers and refuses built-in or mixed requests", async () => {
+    const received: unknown[] = [];
+    const host = createPayswapDesktopConnectionHost({
+      getMainWindowFrameUrl: () => frameUrl,
+      getAccountService: async () => ({
+        connect: async (input) => {
+          received.push(input);
+          return { kind: "refused", refusal: { code: "read_back_unavailable", message: "test" } };
+        },
+        revoke: async () => ({ kind: "refused", refusal: { code: "unknown_connection", message: "test" } }),
+        refreshEvidence: async () => ({ kind: "refused", refusal: { code: "unknown_connection", message: "test" } }),
+        listConnections: async () => [],
+        consent: async () => ({ kind: "refused", refusal: { code: "unknown_connection", message: "test" } }),
+      }),
+    });
+
+    const okRes = await host.handleConnectionRequest({
+      ipcEvent: makeIpcEvent() as never,
+      payload: {
+        op: "connect",
+        providerId: "paybridge.paystack-custom",
+        enabledOperations: ["payment_objects.read"],
+        customPspCredentials: {
+          secret: "sk_test_1234567890abcdef",
+          merchant: "test",
+          knownReference: "399n9atbb8",
+        },
+      },
+    });
+    expect(okRes.ok).toBe(true);
+    expect(received).toHaveLength(1);
+    expect((received[0] as { customPspCredentials?: { merchant: string } }).customPspCredentials?.merchant).toBe("test");
+
+    const builtInBad = await host.handleConnectionRequest({
+      ipcEvent: makeIpcEvent() as never,
+      payload: {
+        op: "connect",
+        providerId: "stripe",
+        operatorSecret: "sk_test_1234567890abcdef",
+        customPspCredentials: {
+          secret: "sk_test_1234567890abcdef",
+          merchant: "test",
+          knownReference: "399n9atbb8",
+        },
+      },
+    });
+    expect(builtInBad).toMatchObject({ ok: false, code: "malformed_request" });
+  });
+
+  it("deriveCustomPspSandboxPrefix accepts sandbox keys and refuses live keys", () => {
+    expect(deriveCustomPspSandboxPrefix("sk_test_1234567890abcdef", "https://api.paystack.co")).toBe("sk_test_");
+    expect(deriveCustomPspSandboxPrefix("FLWSECK_TEST-1234567890", "https://api.flutterwave.com")).toBe("FLWSECK_TEST-");
+    expect(deriveCustomPspSandboxPrefix("sk_live_1234567890abcdef", "https://api.paystack.co")).toBeNull();
+    expect(deriveCustomPspSandboxPrefix("FLWSECK-1234567890abcdef", "https://api.flutterwave.com")).toBeNull();
+    expect(deriveCustomPspSandboxPrefix("plain_key_1234567890", "https://api.paystack.co")).toBeNull();
+    expect(deriveCustomPspSandboxPrefix("plain_key_1234567890", "https://sandbox.river.example")).toBe("plain_ke");
+  });
+});
+
+
+describe("custom PSP in-app provisioning end-to-end & restart persistence", () => {
+  it("refuses live keys, auto-learns and pins merchant on first verify, and persists connected custom PSP account across runtime restart", async () => {
+    const storeDir = await mkdtemp(join(tmpdir(), "payswap-custom-psp-persist-"));
+    createdDirs.push(storeDir);
+    const signer = createPayswapReleaseFixture();
+    const mapping = {
+      ...customPspSeed("https://developer.flutterwave.com/docs/collections-inflow/flutterwave-standard"),
+      providerId: "paybridge.paystack-custom",
+      version: "1.0.0",
+      apiOrigin: "https://api.paystack.co",
+      checkoutOrigin: "https://checkout.paystack.com",
+      lookupPath: "/transaction/verify/{reference}",
+      checkoutPath: "/transaction/initialize",
+      readReference: "data.reference",
+      readMerchant: "data.domain",
+      readAmount: "data.amount",
+      readCurrency: "data.currency",
+      readStatus: "data.status",
+      paid: "success",
+      unit: "minor" as const,
+      currency: "GHS",
+      region: "GH",
+      writeRedirect: "",
+      redirectUrl: "",
+      link: "data.authorization_url",
+    };
+    const def = customPspDefinition(mapping);
+    const signedPkg = signer.bundle({
+      definition: encodeProviderDraft(def),
+      binding: new TextEncoder().encode(JSON.stringify(mapping)),
+      policyOverrides: {
+        providerId: def.providerId,
+        publisher: def.publisher,
+        version: def.version,
+        mode: "sandbox",
+        revision: 1,
+        issuedAt: "2026-12-30T00:00:00.000Z",
+        expiresAt: RELEASE_FIXTURE_EXPIRES_AT,
+        regions: ["GH"],
+        limits: { maxAmountMinor: "10000" },
+        scopes: ["payments.read", "checkouts.create"],
+        operations: [
+          { operation: "payment_objects.read", profile: "payment-lookup-v1" },
+          { operation: "collections.create", profile: "hosted-collection-v1" },
+        ],
+      },
+    });
+    const provisionedCalls: Array<Record<string, unknown>> = [];
+    const proofCalls: Array<Record<string, unknown>> = [];
+    const openStates: Array<{ close(): void }> = [];
+    const makeRuntime = () => {
+      const durable = createPayswapDurableStateProduction({
+        dataRoot: storeDir,
+        releaseTrustAnchors: [signer.anchor],
+      });
+      openStates.push(durable);
+      const rt = createPayswapAccountRuntime({
+        resolveStorePath: () => join(storeDir, "payswap-connections.json"),
+        installedAdapters: {
+          installedReleases: durable.installedReleases,
+          catalogue: [],
+          services: [],
+          consents: durable.adapterConsents,
+          transports: [],
+          writeTransports: [],
+        },
+        customPspPort: async (req) => {
+          proofCalls.push(req as unknown as Record<string, unknown>);
+          return {
+            status: 200,
+            country: "GH",
+            body: JSON.stringify({
+              status: true,
+              data: {
+                reference: "399n9atbb8",
+                domain: "test",
+                amount: 1000,
+                currency: "GHS",
+                status: "success",
+              },
+            }),
+            merchant: "",
+            proofReference: "399n9atbb8",
+          };
+        },
+        customPspProvisionPort: async (input) => {
+          provisionedCalls.push(input as unknown as Record<string, unknown>);
+          return { ok: true, policyDigest: input.policyDigest, apiOrigin: input.apiOrigin };
+        },
+      });
+      return { rt, releases: durable.installedReleases, durable };
+    };
+
+    const { rt: rt1, releases: rel1 } = makeRuntime();
+    const installed = rel1.install(signedPkg);
+    if (installed.kind !== "installed") throw new Error(JSON.stringify(installed));
+
+    // 1. Live key refused before provisioning.
+    const liveRefused = await rt1.accountService.connect({
+      providerId: def.providerId,
+      enabledOperations: ["payment_objects.read"],
+      customPspCredentials: {
+        secret: "sk_live_1234567890abcdef",
+      },
+    });
+    expect(liveRefused.kind).toBe("refused");
+    expect(provisionedCalls).toHaveLength(0);
+
+    // 2. Sandbox key with NO merchant entered: provisions, auto-verifies read-only, learns merchant "test", and pins it!
+    const connected = await rt1.accountService.connect({
+      providerId: def.providerId,
+      displayName: "PayBridge Custom (GHS)",
+      enabledOperations: ["payment_objects.read"],
+      customPspCredentials: {
+        secret: "sk_test_1234567890abcdef",
+        knownReference: "399n9atbb8",
+      },
+    });
+    if (connected.kind !== "connected") { for (const st of openStates) st.close(); throw new Error(JSON.stringify(connected)); }
+    expect(provisionedCalls).toHaveLength(2);
+    expect(provisionedCalls[0]?.apiOrigin).toBe("https://api.paystack.co");
+    expect(provisionedCalls[0]?.sandboxKeyPrefix).toBe("sk_test_");
+    expect(provisionedCalls[0]?.merchant).toBe("");
+    expect(provisionedCalls[1]?.merchant).toBe("test");
+    expect(proofCalls).toHaveLength(1);
+    expect(proofCalls[0]?.op).toBe("proof");
+
+    // 3. Restart persistence: a fresh runtime over the same storeDir sees the connected account.
+    for (const s of openStates.splice(0)) s.close();
+    const { rt: rt2, durable: d2 } = makeRuntime();
+    const afterRestart = await rt2.accountService.listConnections();
+    const found = afterRestart.find((c) => c.providerId === def.providerId);
+    expect(found).toBeDefined();
+    expect(found?.status).toBe("connected");
+    expect(found?.displayName).toBe("PayBridge Custom (GHS)");
+    d2.close();
   });
 });

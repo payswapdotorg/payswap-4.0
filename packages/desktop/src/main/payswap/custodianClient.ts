@@ -264,6 +264,27 @@ export function provisionDesktopCustodianBridge(
     };
   }
   const bridge: PayswapCustodianBridge = {
+    async provisionCustomPsp(input) {
+      const fields = [
+        input.policyDigest, input.bindingDigest, input.expiresAt, input.apiOrigin,
+        input.checkoutPath, input.lookupPath, input.region, input.currency,
+        input.exponent, input.unit, input.maxAmountMinor, input.merchant,
+        input.knownReference, input.writeReference, input.writeAmount, input.writeCurrency,
+        input.writeEmail, input.writeRedirect, input.redirectUrl, input.sandboxKeyPrefix,
+        input.secret,
+      ];
+      if (fields.some((v) => typeof v !== "string" || /[\r\n]/.test(v))) {
+        throw new Error("Invalid custom PSP credential profile");
+      }
+      if (!input.secret.startsWith(input.sandboxKeyPrefix)) {
+        throw new Error("Sandbox API key does not match the required test prefix");
+      }
+      const options = { stdin: Buffer.from(fields.join("\n"), "utf8").toString("base64") };
+      const result = executeDataOp(helperPath, clientArgs, run, ["--custodian-custom-psp-provision"], options);
+      if (result.exitCode !== 0) throw new Error("Windows credential vault is unavailable");
+      const reply = parseReply(result.stdout) as ClientReply & { ok?: boolean; code?: string };
+      if (!reply.ok) throw new Error("Could not store the sandbox credential in the Windows vault");
+    },
     async customPsp(input) {
       const fields = [input.policyDigest, input.bindingDigest, input.op,
         input.op === "proof" ? "" : input.reference, input.op === "proof" ? "" : input.merchant,

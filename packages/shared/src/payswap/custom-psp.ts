@@ -26,6 +26,62 @@ export type CustomPspRequest = {
   | { op: "read"; reference: string; merchant: string }
   | { op: "checkout"; reference: string; merchant: string; amountMinor: string; currency: string; email?: string }
 );
+export interface CustomPspConnectCredentials {
+  readonly secret: string;
+  readonly merchant: string;
+  readonly knownReference: string;
+  readonly sandboxKeyPrefix?: string;
+}
+export interface CustomPspProvisionInput {
+  readonly policyDigest: string;
+  readonly bindingDigest: string;
+  readonly expiresAt: string;
+  readonly apiOrigin: string;
+  readonly checkoutPath: string;
+  readonly lookupPath: string;
+  readonly region: string;
+  readonly currency: string;
+  readonly exponent: string;
+  readonly unit: "major" | "minor";
+  readonly maxAmountMinor: string;
+  readonly merchant: string;
+  readonly knownReference: string;
+  readonly writeReference: string;
+  readonly writeAmount: string;
+  readonly writeCurrency: string;
+  readonly writeEmail: string;
+  readonly writeRedirect: string;
+  readonly redirectUrl: string;
+  readonly sandboxKeyPrefix: string;
+  readonly secret: string;
+}
+export type CustomPspProvisionPort = (input: CustomPspProvisionInput) => Promise<void>;
+
+/**
+ * Derives and validates a sandbox-only bearer key prefix. Refuses live keys and
+ * keys without a documented test/sandbox/demo prefix on shared hostnames.
+ */
+export function deriveCustomPspSandboxPrefix(
+  secret: string,
+  apiOrigin: string,
+  explicitPrefix?: string,
+): string | null {
+  if (!/^[A-Za-z0-9._~+/=-]{12,512}$/.test(secret)) return null;
+  if (/^(?:sk|pk|rk)_live_|^FLWSECK-(?!.*TEST)/i.test(secret)) return null;
+  const hasSandboxHost = /^https:\/\/(?:sandbox|test|demo)[.-][a-z0-9.-]+\.[a-z]{2,63}$/.test(apiOrigin);
+  if (explicitPrefix !== undefined) {
+    if (!/^[A-Za-z0-9_.-]{4,48}$/.test(explicitPrefix) || !secret.startsWith(explicitPrefix)) return null;
+    if (!/test|sandbox|demo/i.test(explicitPrefix) && !hasSandboxHost) return null;
+    return explicitPrefix;
+  }
+  const matched = secret.match(/^([A-Za-z0-9_.-]{0,36}(?:test|sandbox|demo)[_-])/i);
+  if (matched && matched[1]!.length >= 4 && matched[1]!.length <= 48) return matched[1]!;
+  if (hasSandboxHost) {
+    const fallback = secret.slice(0, 8);
+    if (/^[A-Za-z0-9_.-]{4,48}$/.test(fallback)) return fallback;
+  }
+  return null;
+}
 export type CustomPspPort = (request: CustomPspRequest) => Promise<{
   status: number;
   body: string;
