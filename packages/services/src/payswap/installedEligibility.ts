@@ -102,10 +102,11 @@ export async function readPayswapInstalledAccountWriteEvidence(
   const service = serviceFor(adapter, path.services);
   if (service === undefined) return null;
 
+  if (record.customPspBinding !== (adapter.customPsp ? adapter.bindingDigest : undefined)) return null;
   const account = { connectionId: record.connectionId, mode: record.mode };
   let verification: Awaited<ReturnType<PayswapInstalledServiceAccounts["verify"]>>;
   try {
-    verification = await service.verify(account);
+    verification = await service.verify(adapter.customPsp ? { ...account, adapter } : account);
   } catch {
     return null;
   }

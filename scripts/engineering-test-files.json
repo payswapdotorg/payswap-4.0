@@ -135,7 +135,7 @@
   "packages/desktop/test/payswap-p8-installed-lookup-journey.test.ts",
   "packages/desktop/test/payswap-p8-installed-write-journey.test.ts",
   "packages/desktop/test/payswap-p8-paypal-adapter-journey.test.ts",
-      "packages/desktop/test/payswap-p8-sandbox-provider-transports.test.ts",
+  "packages/desktop/test/payswap-p8-sandbox-provider-transports.test.ts",
   "packages/desktop/test/payswap-p8-paystack-adapter-journey.test.ts",
   "packages/desktop/test/payswap-p8-combined-route-demo.test.ts",
   "packages/desktop/test/payswap-p8-combined-routing-acceptance.test.ts",
@@ -252,6 +252,8 @@
   "packages/services/test/payswap-p8-provider-identity.test.ts",
   "packages/services/test/payswap-p8-provider-leg-port.test.ts",
   "packages/services/test/payswap-p8-provider-profiles.test.ts",
+  "packages/services/test/payswap-p8-custom-psp.test.ts",
+  "packages/services/test/payswap-p8-custom-psp-credential-check.test.ts",
   "packages/services/test/payswap-p8-read-back-port.test.ts",
   "packages/services/test/payswap-p8-installed-releases.test.ts",
   "packages/services/test/payswap-p8-installed-read.test.ts",
@@ -311,5 +313,7 @@
   "packages/zcode-server-cli/test/tsupConfig.test.ts",
   "packages/zcode-server-cli/test/verifyRemoteSshTarget.test.ts",
   "packages/desktop/test/previewCredentialStoreEnv.test.ts",
-  "packages/services/test/preview-credential-isolation.test.ts"
+  "packages/services/test/preview-credential-isolation.test.ts",
+  "packages/desktop/test/payswap-custom-psp-custodian-bridge.test.ts",
+  "packages/desktop/test/payswap-custom-psp-connect-gaps.test.ts"
 ]

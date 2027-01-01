@@ -121,6 +121,7 @@ export * from "./adapter-install.js";
 // P8.3（用户适配器工作流）：编译器 —— 一个已验证的 release 按宿主目录编译成执行可用的形状。
 // Settings 的评审投影与执行用同一函数；可达性（service / destinations / simulated）只来自宿主目录。
 export * from "./adapter-compile.js";
+export * from "./custom-psp.js";
 // P8.3（用户适配器工作流）：账户对一个已安装 adapter 的许可 —— 独立于安装的决定；按操作、
 // 按精确字段记录；收窄沿用、扩张需重新同意；只属于一个连接。纯函数。
 export * from "./adapter-consent.js";

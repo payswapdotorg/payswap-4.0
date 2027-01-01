@@ -14,6 +14,7 @@ import {
 import { Button } from "@/components/ui/button.js";
 import { AdapterDefinitionForm, newDefinition, type BuilderText } from "./AdapterDefinitionForm.js";
 import { AdapterDraftPreview } from "./AdapterDraftPreview.js";
+import { CustomPspBuilder } from "./CustomPspBuilder.js";
 
 type Draft = PayswapProviderDefinition | string;
 type Inspection = ReturnType<typeof inspectProviderDraft>;
@@ -295,6 +296,7 @@ export function PayswapAdapterBuilder({
   defaultOpen?: boolean;
 }) {
   const [open, setOpen] = useState(defaultOpen);
+  const [custom, setCustom] = useState(false);
   const t: BuilderText = (key) => format("payswap.builder." + key);
   return (
     <section className="space-y-3 rounded-xl border border-border p-4 text-ui-base text-foreground">
@@ -312,7 +314,12 @@ export function PayswapAdapterBuilder({
         </Button>
       </div>
       <p className="text-ui-sm text-foreground-subtle">{t(open ? "offline" : "intro")}</p>
-      {open && <DraftEditor t={t} />}
+      {open && <>
+        <Button type="button" variant="outline" data-testid="custom-psp-toggle" aria-expanded={custom}
+          onClick={()=>setCustom(value=>!value)}>{t(custom ? "custom.back" : "custom.title")}</Button>
+        <div hidden={!custom}><CustomPspBuilder t={t} /></div>
+        <div hidden={custom}><DraftEditor t={t} /></div>
+      </>}
     </section>
   );
 }

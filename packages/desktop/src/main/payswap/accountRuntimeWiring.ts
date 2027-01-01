@@ -126,7 +126,7 @@ import {
 import { createCollectionGuard } from "./collectionGuard.js";
 import { createPayswapRequestAuthorizationFace } from "./authorizationRequestFace.js";
 import { createPayswapCaptureTargetResolver, createPayswapRefundTargetResolver } from "./refundTarget.js";
-import type { PayswapDesktopApprovalHost } from "@zcode/shared/payswap";
+import { compilePayswapInstalledRelease, isPayswapExtensionProviderId, type PayswapDesktopApprovalHost } from "@zcode/shared/payswap";
 // Approval continues the request: one execution per approved card, and the card's own names.
 import {
   createApprovedProposalContinuation,
@@ -173,6 +173,7 @@ export interface PayswapDesktopIntentResolvers {
 }
 
 export interface PayswapDesktopIntentRuntimeOptions {
+  resolveCollectionQuotes?: Parameters<typeof createPayswapIntentRuntime>[0]["resolveCollectionQuotes"];
   /** 缺省 = 真实时钟（法则 6/7 同款生产缺省）。 */
   now?: () => string;
   /** 缺省 = 本模块的 RFC 9562 UUIDv7 铸造器（法则 7）。 */
@@ -411,6 +412,11 @@ export function createPayswapDesktopAccountRuntime(
       ? null
       : createPayswapIntentRuntime({
           resolvePrincipal: (sessionId) => intentResolvers.resolvePrincipal(sessionId),
+          requiresPayerEmail: (id) => {
+            const r = options.installedAdapters && isPayswapExtensionProviderId(id) ? getDurableState().installedReleases.resolve(id) : null;
+            const c = r?.kind === "active" ? compilePayswapInstalledRelease(r.release, options.installedAdapters!.catalogue) : null;
+            return c?.kind === "compiled" && !!c.adapter.customPsp?.writeEmail;
+          },
           resolveSenderCapability: (senderConnectionId) =>
             intentResolvers.resolveSenderCapability(senderConnectionId),
           resolveRecipientEvidence: (recipientId) =>
@@ -430,9 +436,8 @@ export function createPayswapDesktopAccountRuntime(
               }),
           now: intentNowSource,
           idMinter: options.intentRuntimeOptions?.idMinter ?? mintPayswapIntentId,
-          ...(options.intentRuntimeOptions?.stalenessMs !== undefined
-            ? { stalenessMs: options.intentRuntimeOptions.stalenessMs }
-            : {}),
+          ...(options.intentRuntimeOptions?.resolveCollectionQuotes ? { resolveCollectionQuotes: options.intentRuntimeOptions.resolveCollectionQuotes } : {}),
+          ...(options.intentRuntimeOptions?.stalenessMs !== undefined ? { stalenessMs: options.intentRuntimeOptions.stalenessMs } : {}),
         });
 
   // P8 wave D3：单一 production durable 装配 —— 首次访问时解析 CLI 数据根

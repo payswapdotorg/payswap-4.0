@@ -33,7 +33,7 @@ export {
 
 /** open/copy 的点击时刻裁决（main 侧属主解析 + 允许表 + 过期执法）。 */
 export type PayswapCustomerActionClickResolution =
-  | { readonly ok: true; readonly url: string; readonly expiresAt?: string }
+  | { readonly ok: true; readonly url: string; readonly expiresAt?: string; readonly reviewedCheckoutOrigin?: string }
   | { readonly ok: false; readonly code: string };
 
 /** 显式查询的裁决（main 侧对账半的结果投影）。 */
@@ -72,7 +72,7 @@ export function installPayswapCustomerActionIpc(
         return { ok: false, code: "customer_action_expired" };
       }
     }
-    if (!payswapCustomerActionLinkAllowed(resolution.url)) {
+    if (!payswapCustomerActionLinkAllowed(resolution.url, resolution.reviewedCheckoutOrigin)) {
       return { ok: false, code: "customer_action_url_not_allowed" };
     }
     return { ok: true, url: resolution.url };

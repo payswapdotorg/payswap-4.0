@@ -56,6 +56,7 @@ import {
   type PayswapCustodianBridge,
 } from "./accounts/accountService.js";
 import { createPayswapConnectionRecordStore } from "./accounts/connectionRecordStore.js";
+import { createCustomPspTransport } from "./customPspTransport.js";
 import {
   createPayswapInstalledAdapterAccounts,
   type PayswapInstalledServiceAccounts,
@@ -102,6 +103,8 @@ import {
 import { createPaypalCapabilityEvidencePort } from "./providers/paypal/capabilityEvidence.js";
 
 export interface PayswapAccountRuntimeDependencies {
+  customPspPort?: import("@zcode/shared/payswap").CustomPspPort;
+  customPspProvisionPort?: import("@zcode/shared/payswap").CustomPspProvisionPort;
   /** host 进程 env（缺省 = process.env；`ZCODE_PAYSWAP_PSP_KEY` 的交付通道）。 */
   env?: NodeJS.ProcessEnv;
   /** 连接记录 store 路径（缺省 = 应用配置目录 + payswap-connections.json）。 */
@@ -362,6 +365,9 @@ export function createPayswapAccountRuntime(
   // P8.3（法则 7）：已安装 adapter 的账户半 —— 绑到同一个连接记录 store；账户服务
   // 经它认识 namespaced provider。缺席 = 不装配（下方不传，行为与此前一字不变）。
   const rawAssembly = dependencies.installedAdapters;
+  const customPort = dependencies.customPspPort ?? custodianBridge?.customPsp;
+  const customProvisionPort = dependencies.customPspProvisionPort ?? custodianBridge?.provisionCustomPsp;
+  const custom = customPort && rawAssembly ? createCustomPspTransport(customPort,connectionStore,rawAssembly,customProvisionPort) : null;
   const paypalSandboxTransport =
     rawAssembly?.enableSandboxProviderTransports === true
       ? createPaypalSandboxInstalledTransport({
@@ -389,16 +395,19 @@ export function createPayswapAccountRuntime(
           ...rawAssembly,
           services: [
             ...rawAssembly.services,
+            ...(custom ? [custom.accounts] : []),
             ...(paypalSandboxTransport ? [paypalSandboxTransport.accounts] : []),
             ...(paystackSandboxTransport ? [paystackSandboxTransport.accounts] : []),
           ],
           transports: [
             ...rawAssembly.transports,
+            ...(custom ? [custom.readTransport] : []),
             ...(paypalSandboxTransport ? [paypalSandboxTransport.readTransport] : []),
             ...(paystackSandboxTransport ? [paystackSandboxTransport.readTransport] : []),
           ],
           writeTransports: [
             ...(rawAssembly.writeTransports ?? []),
+            ...(custom ? [custom.writeTransport] : []),
             ...(paypalSandboxTransport ? paypalSandboxTransport.writeTransports : []),
             ...(paystackSandboxTransport ? paystackSandboxTransport.writeTransports : []),
           ],

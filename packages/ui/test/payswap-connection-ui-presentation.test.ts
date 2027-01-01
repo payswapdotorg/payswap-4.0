@@ -45,7 +45,7 @@ import {
   presentPayswapRefreshResponse,
   presentPayswapRevokeResponse,
 } from "@/payswap/connectionUiPresentation.js";
-import { payswapConnectionRpcRequestSchema } from "@zcode/shared/payswap";
+import { deriveCustomPspSandboxPrefix, payswapConnectionRpcRequestSchema } from "@zcode/shared/payswap";
 import type { PayswapConnectionRpcResponse } from "@zcode/shared/payswap";
 import enUS from "@/i18n/locales/en-US.js";
 import zhCN from "@/i18n/locales/zh-CN.js";
@@ -467,5 +467,74 @@ describe("P8.3 已安装 adapter 的账户许可请求 —— 恰为所选、无
         expectedSequence: 9,
       }).success,
     ).toBe(false);
+  });
+});
+
+
+describe("PaySwap P8 — custom PSP in-app credential form validation & i18n", () => {
+  it("submits only the key when advanced fields are blank and rejects invalid or live values", async () => {
+    const { customPspFormCredentials } = await import("@/payswap/PayswapAdapterAccountForm.js");
+    const credentials = customPspFormCredentials(" sk_test_1234567890abcdef ", "", "");
+    expect(credentials).toEqual({ secret: "sk_test_1234567890abcdef" });
+    expect(payswapConnectionRpcRequestSchema.safeParse({
+      op: "connect", providerId: "paybridge.paystack-custom",
+      enabledOperations: ["payment_objects.read"], customPspCredentials: credentials,
+    }).success).toBe(true);
+    expect(customPspFormCredentials("sk_test_1234567890abcdef", "", "399n9atbb8"))
+      .toEqual({ secret: "sk_test_1234567890abcdef", knownReference: "399n9atbb8" });
+    expect(customPspFormCredentials("sk_live_1234567890abcdef", "", "")).toBeNull();
+    expect(customPspFormCredentials("short", "", "")).toBeNull();
+    expect(customPspFormCredentials("sk_test_1234567890abcdef", "bad merchant", "")).toBeNull();
+    expect(customPspFormCredentials("sk_test_1234567890abcdef", "", "../bad")).toBeNull();
+  });
+
+  it("exposes all custom PSP credential form i18n keys in both en-US and zh-CN", () => {
+    const keys = [
+      "payswap.install.customSecretKey",
+      "payswap.install.customSecretPlaceholder",
+      "payswap.install.customSecretHint",
+      "payswap.install.customSecretLiveBlocked",
+      "payswap.install.customKnownReference",
+      "payswap.install.customKnownReferencePlaceholder",
+      "payswap.install.customMerchantId",
+      "payswap.install.customAdvancedOptions",
+    ] as const;
+    for (const k of keys) {
+      const en = (enUS as Record<string, unknown>)[k];
+      const zh = (zhCN as Record<string, unknown>)[k];
+      expect(typeof en === "string" && en.length > 0).toBe(true);
+      expect(typeof zh === "string" && zh.length > 0).toBe(true);
+    }
+  });
+
+  it("validates customPspCredentials schema and refuses live keys", () => {
+    expect(
+      payswapConnectionRpcRequestSchema.safeParse({
+        op: "connect",
+        providerId: "paybridge.paystack-custom",
+        enabledOperations: ["payment_objects.read"],
+        customPspCredentials: {
+          secret: "sk_test_1234567890abcdef",
+          merchant: "test",
+          knownReference: "399n9atbb8",
+        },
+      }).success,
+    ).toBe(true);
+    expect(
+      payswapConnectionRpcRequestSchema.safeParse({
+        op: "connect",
+        providerId: "paybridge.paystack-custom",
+        enabledOperations: ["payment_objects.read"],
+        customPspCredentials: {
+          secret: "short",
+          merchant: "test",
+          knownReference: "399n9atbb8",
+        },
+      }).success,
+    ).toBe(false);
+    expect(deriveCustomPspSandboxPrefix("sk_test_1234567890", "https://api.paystack.co")).toBe("sk_test_");
+    expect(deriveCustomPspSandboxPrefix("FLWSECK_TEST-abcdef1234", "https://api.flutterwave.com")).toBe("FLWSECK_TEST-");
+    expect(deriveCustomPspSandboxPrefix("sk_live_1234567890", "https://api.paystack.co")).toBeNull();
+    expect(deriveCustomPspSandboxPrefix("FLWSECK-live123456", "https://api.flutterwave.com")).toBeNull();
   });
 });

@@ -340,6 +340,13 @@ export function createPayswapRequestAuthorizationFace(
       };
     }
     const nowMs = Date.now();
+    const choice = deps.intentRuntime.collectionChoice?.(intentId, context);
+    if (choice && (choice.routeId !== route.routeId || choice.accountId !== providerAccountId ||
+        choice.expiresAt <= nowMs || !installedLeg || facts.mode !== "test")) {
+      return { kind: "refused", refusal: {
+        code: "collection_quote_changed", message: "Review current prices and the receiving account before requesting approval.",
+      } };
+    }
     const operationKey = payswapLegIdempotencyKey(
       { intentId: obligation.intentId, intentRevision: obligation.intentRevision },
       leg.legId,
@@ -383,7 +390,7 @@ export function createPayswapRequestAuthorizationFace(
         factsDigest: obligation.factsDigest,
       },
       ...(binding === null || binding === undefined ? {} : binding),
-      expiresAt: nowMs + (deps.tupleTtlMs ?? 3_600_000),
+      expiresAt: Math.min(nowMs + (deps.tupleTtlMs ?? 3_600_000), choice?.expiresAt ?? Infinity),
     };
     // ---- 受信卡目标（J-FIX-20 §2：webContentsId 由宿主解析 —— 固定 id 永不回到本面）----
     // The card in the merchant's own terms: the host's records name the provider and the

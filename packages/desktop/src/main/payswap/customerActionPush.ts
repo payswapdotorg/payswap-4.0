@@ -16,7 +16,7 @@ import type {
   PayswapCustomerActionCardStatus,
   PayswapCustomerActionDesktopEvent,
 } from "@zcode/shared/payswap";
-import { PAYSWAP_DESKTOP_CUSTOMER_ACTION_CHANNEL, validatePayswapCustomerNextAction } from "@zcode/shared/payswap";
+import { PAYSWAP_DESKTOP_CUSTOMER_ACTION_CHANNEL, parsePayswapProviderId, validatePayswapCustomerNextAction } from "@zcode/shared/payswap";
 
 export interface PayswapCustomerActionPushPort {
   sendTo(webContentsId: number, event: PayswapCustomerActionDesktopEvent): void;
@@ -32,6 +32,7 @@ export function emitPayswapCustomerActionIssued(
 
 /** 启动投影的输入面（电池注入 —— main 装配传 durable faces 的读取半）。 */
 export interface PayswapCustomerActionStartupProjectionInput {
+  readonly reviewedCheckoutOrigin?: (key:string) => string | undefined;
   /** durable 证据史（leg-submitted / reconciliation-verdict / read-back 行）。 */
   readonly evidenceRecords: readonly PayswapOutcomeEvent[];
   /** 规划表 lookup（幂等键 → 提交记录；workspaceId/provider/environment/amount 在案）。 */
@@ -69,6 +70,7 @@ export interface PayswapCustomerActionStartupProjectionInput {
   }[];
   /** 卡片构造半（shared 单一校验点 —— 直接传 shared 函数）。 */
   readonly buildPayload: (input: {
+    readonly reviewedCheckoutOrigin?: string;
     readonly action: {
       readonly kind: string;
       readonly provider: string;
@@ -115,11 +117,15 @@ function boundAction(
   if (!row?.action || row.actionId !== row.action.actionId || plan.idempotencyKey !== key ||
       row.action.provider !== plan.provider || row.action.environment !== plan.environment ||
       row.action.operationRef?.idempotencyKey !== key) return undefined;
-  const installed = plan.provider === "paypal-sandbox.paypal" || plan.provider === "paystack-sandbox.paystack";
+  const reviewedCheckoutOrigin = input.reviewedCheckoutOrigin?.(key);
+  const installed = !!reviewedCheckoutOrigin || plan.provider === "paypal-sandbox.paypal" || plan.provider === "paystack-sandbox.paystack";
   if (plan.provider !== "stripe" && !installed) return row;
   if (plan.environment !== "sandbox" && plan.environment !== "live") return undefined;
+  const identity = typeof plan.provider === "string" ? parsePayswapProviderId(plan.provider) : null;
+  if (!identity) return undefined;
   const checked = validatePayswapCustomerNextAction(row.action, {
-    provider: plan.provider, environment: plan.environment, idempotencyKey: key,
+    provider: identity.providerId, environment: plan.environment, idempotencyKey: key,
+    ...(reviewedCheckoutOrigin ? {reviewedCheckoutOrigin} : {}),
   });
   if (!checked.ok || checked.action.operationRef.operationId !== plan.operationId ||
       !plan.legId || checked.action.operationRef.legId !== plan.legId) return undefined;
@@ -165,6 +171,7 @@ export function projectPayswapCustomerActionStartupBanners(
     const status = result === undefined || result.status === "pending_at_provider"
       ? "awaiting_payment"
       : result.status === "settled" ? "paid" : "under_review";
+    const reviewedCheckoutOrigin = input.reviewedCheckoutOrigin?.(key);
     const latestAction = boundAction(input, key, plan);
     // 形状守门（fail-closed）：记录缺 action 主体 = 不借动作投影。但 **paid 收据
     // 独立于动作存储**（handoff §2B）：owned plan + 已验证 durable 裁决就足以渲染
@@ -189,6 +196,7 @@ export function projectPayswapCustomerActionStartupBanners(
       // expiresAt 随动作原样进入构造半（§2C：renderer 按它禁用 Open/Copy，main
       // 在点击时刻复核 —— 禁用按钮从来不是权威）。
       action: latestAction.action,
+      ...(reviewedCheckoutOrigin ? {reviewedCheckoutOrigin} : {}),
       status,
       amount: result?.observation?.settledAmount ?? plan.amount,
       ...(status === "paid" && result?.observation?.settledAt

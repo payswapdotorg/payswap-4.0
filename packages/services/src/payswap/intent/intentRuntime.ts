@@ -51,6 +51,7 @@ import { evaluatePayswapRoutes } from "../route/routeEvaluation.js";
 import type { PayswapRouteFxConversionEvidence } from "../route/routeEvaluation.js";
 import { discoverPayswapOpportunities } from "../opportunity/opportunityEngine.js";
 import { buildPayswapDirectOperationCandidate } from "./directOperationDecision.js";
+import { collectionComparison, compareSelfCollection, type CollectionChoice, type CollectionQuoteSource } from "./collectionComparison.js";
 import type { PayswapCapabilityRecord } from "../capability/capabilityRegistry.js";
 import {
   payswapIntentUnknown,
@@ -76,6 +77,8 @@ export interface PayswapIntentScopeResolution {
 }
 
 export interface PayswapIntentRuntimeDependencies {
+  readonly resolveCollectionQuotes?: CollectionQuoteSource;
+  readonly requiresPayerEmail?: (id: string) => boolean;
   /** intent 注册表（缺省 = 进程内新建；测试可注入既存实例）。 */
   readonly registry?: PayswapIntentRegistry;
   /** 唯一时间源（ISO-8601 可解析字符串）。 */
@@ -133,6 +136,7 @@ export interface PayswapIntentRuntimeDependencies {
 }
 
 export interface PayswapIntentRuntime {
+  collectionChoice?(intentId: string, scope: PayswapIntentScopeResolution): Readonly<CollectionChoice> | undefined;
   merchantReference?(intentId: string, scope: PayswapIntentScopeResolution): string | undefined;
   payerContactRef?(intentId: string, scope: PayswapIntentScopeResolution): string | undefined;
   /**
@@ -208,6 +212,7 @@ export function createPayswapIntentRuntime(
     {
       readonly intent: PayswapFinancialIntent;
       readonly merchantReference?: string;
+      selectedCollectionRoute?: CollectionChoice;
       readonly payerContactRef?: string;
       readonly query: PayswapEligibilityQuery;
       readonly scope: PayswapIntentScopeResolution;
@@ -263,11 +268,14 @@ export function createPayswapIntentRuntime(
       typeof draft.senderConnectionId === "string" ? draft.senderConnectionId : "",
     );
     const needsEmail = draft.kind === "collect" && draft.operation === "collections.create" &&
-      senderCapabilityRecord?.providerId === PAYSWAP_PAYER_EMAIL_PROVIDER;
+      (senderCapabilityRecord?.providerId === PAYSWAP_PAYER_EMAIL_PROVIDER ||
+        (!!senderCapabilityRecord && dependencies.requiresPayerEmail?.(senderCapabilityRecord.providerId) === true));
     if (needsEmail && !payerContact) {
       return { kind: "clarification", requests: [{
         field: "payerEmail",
-        reason: "Ask for the payer's email for this Paystack checkout. Never invent an address.",
+        reason: senderCapabilityRecord?.providerId === PAYSWAP_PAYER_EMAIL_PROVIDER
+          ? "Ask for the payer's email for this Paystack checkout. Never invent an address."
+          : "Ask the payer for an email for this checkout. Never invent an address.",
       }] };
     }
     const recipientEvidence = dependencies.resolveRecipientEvidence(
@@ -362,6 +370,11 @@ export function createPayswapIntentRuntime(
     // join 语义）；跨 dispatch 新鲜度不变（下次现取）。生产 resolver 的每次
     // 现取是验证读 + 顺序类别读（≤50s 最坏情形）—— 逐腿重复读同一连接既超
     // 预算又违背快照一致性。
+    if (compareSelfCollection(entry.intent, dependencies)) {
+      const comparison = await collectionComparison(entry, dependencies);
+      return comparison ? { kind: "routes", candidates: comparison.candidates, evaluation: comparison.evaluation }
+        : payswapIntentUnknown();
+    }
     const recordCache = new Map<string, PayswapCapabilityRecord | null>();
     const recordFor = async (connectionId: string): Promise<PayswapCapabilityRecord | null> => {
       const cached = recordCache.get(connectionId);
@@ -620,6 +633,12 @@ export function createPayswapIntentRuntime(
     ) {
       return payswapIntentUnknown();
     }
+    if (compareSelfCollection(entry.intent, dependencies)) {
+      const comparison = await collectionComparison(entry, dependencies);
+      if (!comparison?.decision) return payswapIntentUnknown();
+      return { kind: "opportunities", primaryIntentId: intentId, consideredIntentIds: [intentId],
+        opportunities: [comparison.decision] };
+    }
     const senderRecord = await dependencies.resolveSenderCapability(entry.query.connectionId);
     if (senderRecord === null) {
       return payswapIntentUnknown();
@@ -647,5 +666,12 @@ export function createPayswapIntentRuntime(
     return item && item.scope.principalId === scope.principalId && item.scope.workspaceKey === scope.workspaceKey
       ? item.payerContactRef : undefined;
   }
-  return { compile, checkEligibility, discoverRoutes, discoverOpportunities, directOperationDecision, merchantReference, payerContactRef };
+  function collectionChoice(intentId: string, scope: PayswapIntentScopeResolution) {
+    const item = entries.get(intentId);
+    if (!item?.selectedCollectionRoute || item.scope.principalId !== scope.principalId ||
+        item.scope.workspaceKey !== scope.workspaceKey) return undefined;
+    return { ...item.selectedCollectionRoute };
+  }
+  return { compile, checkEligibility, discoverRoutes, discoverOpportunities, directOperationDecision,
+    merchantReference, payerContactRef, collectionChoice };
 }

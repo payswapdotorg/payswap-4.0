@@ -1,0 +1,17 @@
+# Bring a new payment provider to PaySwap
+
+## Acceptance
+
+A merchant opens Settings → Custom payment adapters → New provider. They enter a documentation link, provide an OpenAPI 3 JSON file or describe the two API calls, and see a preview of a hosted checkout and verification by reference. They can export and reopen that work, have its exact mapping reviewed, install the signed version, authorize the account and approve one payment. A second provider with different paths, field names, amount units and payment states must work without a code change. No model, network, credentials or real payer data are needed to author a mapping.
+
+## Version 1 boundary
+
+This is a sandbox-only, reviewed HTTPS JSON binding for an unknown provider. It is separate from the existing closed five-key provider definition. It cannot override a shipped binding. The creator exports a data file. The package tool derives the existing two operations and signs the canonical mapping through the binding digest under independent release review. The package never contains code, credentials or arbitrary headers. The same parser drives preview, review and runtime. Documentation links are metadata only. OpenAPI is local JSON with no remote fetching or reference expansion. No free-form URL becomes a network capability through preview or import.
+
+The first supported pattern uses bearer authentication, one approved HTTPS API origin, a POST that accepts a merchant-generated unique reference and returns a hosted checkout, and a GET by reference returning merchant, reference, status, currency and amount. A definition selects field names, amount units and exact provider statuses. The host supplies every material value and its own deterministic reference. An email field requires per-payment consent. A redirect, if required, is pinned in the reviewed map. A returned link must belong to the reviewed checkout origin. No direct card collection, unconstrained API caller, arbitrary transformation, OAuth inference, live mode, payout or refund is implied.
+
+An operator must confirm the provider's test mode, merchant-account evidence, reference uniqueness, amount units and status semantics independently. The custodian alone holds authorization material. An active independently reviewed credential profile must match provider, binding digest and revision. Another provider cannot borrow the credential. Changing the mapping requires review and a fresh account binding. An absent transport, missing proof, unrecognized status or expired policy never yields a confirmed payment. A new checkout is pending. Only an authenticated lookup for the same merchant and reference can prove a result. On lost reply, query that reference and keep the request locked.
+
+## Evidence
+
+Prove successful independent read and write, deny, no credentials in the profile, missing contact, altered fields, unknown response, lost reply with no second checkout, merchant substitution, response destination substitution, revoked or replaced mapping, restart and isolation. Keep fixture, customer sandbox and installed New Task evidence separate. Do not claim support for providers outside this pattern.

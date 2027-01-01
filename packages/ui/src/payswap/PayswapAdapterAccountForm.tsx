@@ -40,6 +40,20 @@ function operationLabel(format: BuilderText, operation: string): string {
   return label.startsWith("payswap.install.") ? operation : label;
 }
 
+/** Optional verification fields are omitted so the provider and signed profile supply them. */
+export function customPspFormCredentials(
+  secret: string,
+  merchant: string,
+  reference: string,
+): import("@zcode/shared/payswap").CustomPspConnectCredentials | null {
+  const s = secret.trim(), m = merchant.trim(), r = reference.trim();
+  if (!/^[A-Za-z0-9._~+/=-]{12,512}$/.test(s)) return null;
+  if (/^(?:sk|pk|rk)_live_|^FLWSECK-(?!.*TEST)/i.test(s)) return null;
+  if (m && !/^[A-Za-z0-9_-]{1,128}$/.test(m)) return null;
+  if (r && !/^[A-Za-z0-9][A-Za-z0-9_-]{0,99}$/.test(r)) return null;
+  return { secret: s, ...(m ? { merchant: m } : {}), ...(r ? { knownReference: r } : {}) };
+}
+
 export function PayswapAdapterAccountForm({
   entry,
   sources,
@@ -72,6 +86,13 @@ export function PayswapAdapterAccountForm({
     row.providerId === sourceProvider && row.mode === "test" && row.status === "connected");
   const [sourceConnectionId, selectSource] = useState("");
   const missingSource = needsSource && !available.some((row) => row.connectionId === sourceConnectionId);
+  const needsCustomKey = !account && !entry.simulated && sourceProvider === null;
+  const [customSecret, setCustomSecret] = useState("");
+  const [customReference, setCustomReference] = useState("");
+  const [customMerchant, setCustomMerchant] = useState("");
+  const liveKeyBlocked = needsCustomKey && /^(?:sk|pk|rk)_live_|^FLWSECK-(?!.*TEST)/i.test(customSecret.trim());
+  const customCredentials = customPspFormCredentials(customSecret, customMerchant, customReference);
+  const missingCustomKey = needsCustomKey && (liveKeyBlocked || customCredentials === null);
   const [busy, setBusy] = useState(false);
   // The account's name in the merchant's own words — what every authorization card shows.
   const [name, setName] = useState(() => account?.displayName ?? "");
@@ -87,7 +108,7 @@ export function PayswapAdapterAccountForm({
   async function connect() {
     // The row's release sequence rides on the request: the host refuses a grant against another release.
     const request = payswapAdapterConnectRequest(entry.providerId, enabled, entry.sequence);
-    if (!request || busy || missingSource) return;
+    if (!request || busy || missingSource || missingCustomKey) return;
     setBusy(true);
     try {
       const displayName = name.trim();
@@ -99,7 +120,14 @@ export function PayswapAdapterAccountForm({
       const response = await rpc(
         account
           ? { op: "consent", connectionId: account.connectionId, ...selection }
-          : { ...request, ...selection, ...(needsSource ? { sourceConnectionId } : {}) },
+          : {
+              ...request,
+              ...selection,
+              ...(needsSource ? { sourceConnectionId } : {}),
+              ...(needsCustomKey
+                ? { customPspCredentials: customCredentials! }
+                : {}),
+            },
       );
       const result = response.ok ? response.result : null;
       const connected =
@@ -112,6 +140,7 @@ export function PayswapAdapterAccountForm({
     } catch {
       onResult(presentPayswapConnectResponse({ ok: false, code: "internal_error", message: "" }), false);
     } finally {
+      if (needsCustomKey) setCustomSecret("");
       setBusy(false);
     }
   }
@@ -147,6 +176,61 @@ export function PayswapAdapterAccountForm({
             {t(sourceProvider === "paypal" ? "paypalEvidence" : "paystackEvidence")}
           </span>
         </label>
+      )}
+      {needsCustomKey && (
+        <div className="space-y-3 rounded-lg border border-border/70 bg-muted/20 p-3">
+          <label className="block space-y-1">
+            <span className="font-medium">{t("customSecretKey")}</span>
+            <input
+              type="password"
+              autoComplete="off"
+              data-testid="adapter-custom-secret"
+              value={customSecret}
+              maxLength={512}
+              disabled={busy}
+              placeholder={t("customSecretPlaceholder")}
+              onChange={(event) => setCustomSecret(event.target.value)}
+              className="w-full rounded-md border border-border bg-background px-3 py-1.5 text-ui-base text-foreground"
+            />
+            <span className="block text-ui-sm text-foreground-subtle">{t("customSecretHint")}</span>
+            {liveKeyBlocked && (
+              <span role="alert" data-testid="adapter-custom-error" className="block text-ui-sm text-destructive">
+                {t("customSecretLiveBlocked")}
+              </span>
+            )}
+          </label>
+          <details className="rounded-md border border-border/60 bg-background/40 px-2.5 py-2" data-testid="adapter-custom-advanced">
+            <summary className="cursor-pointer select-none text-ui-sm font-medium text-foreground-muted">{t("customAdvancedOptions")}</summary>
+            <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
+              <label className="block space-y-1 text-ui-sm">
+                <span className="font-medium">{t("customKnownReference")}</span>
+                <input
+                  type="text"
+                  value={customReference}
+                  onChange={(e) => setCustomReference(e.target.value)}
+                  disabled={busy}
+                  placeholder={t("customKnownReferencePlaceholder")}
+                  data-testid="adapter-custom-reference"
+                  className="w-full rounded-md border border-border bg-background px-2.5 py-1.5 text-ui-sm"
+                />
+                <span className="block text-ui-sm text-foreground-subtle">{t("customKnownReferenceHint")}</span>
+              </label>
+              <label className="block space-y-1 text-ui-sm">
+                <span className="font-medium">{t("customMerchantId")}</span>
+                <input
+                  type="text"
+                  value={customMerchant}
+                  onChange={(e) => setCustomMerchant(e.target.value)}
+                  disabled={busy}
+                  placeholder="Auto"
+                  data-testid="adapter-custom-merchant"
+                  className="w-full rounded-md border border-border bg-background px-2.5 py-1.5 text-ui-sm"
+                />
+                <span className="block text-ui-sm text-foreground-subtle">{t("customMerchantIdHint")}</span>
+              </label>
+            </div>
+          </details>
+        </div>
       )}
       <label className="block space-y-1">
         <span className="font-medium">{t("accountName")}</span>
@@ -189,7 +273,7 @@ export function PayswapAdapterAccountForm({
         <Button
           type="button"
           data-testid="adapter-account-connect"
-          disabled={busy || missingSource || enabled.length === 0}
+          disabled={busy || missingSource || missingCustomKey || enabled.length === 0}
           onClick={() => void connect()}
         >
           {t(busy ? (account ? "saving" : "accountConnecting") : account ? "savePermissions" : "accountConnect")}

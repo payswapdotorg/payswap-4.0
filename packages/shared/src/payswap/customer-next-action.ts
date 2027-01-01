@@ -26,7 +26,7 @@
 import { z } from "zod";
 import { PAYSWAP_OPERATION_ENVIRONMENTS, PAYSWAP_PSP_PROVIDERS } from "./operation-ids.js";
 import { payswapProviderIdSchema } from "./operation-contract.js";
-import type { PayswapProviderId } from "./provider-identity.js";
+import { isPayswapExtensionProviderId, type PayswapProviderId } from "./provider-identity.js";
 import { payswapIsoDateTimeSchema } from "./parties.js";
 
 /** 动作种类闭集（FIX-1 的最小闭环 —— 只有 provider checkout 一臂）。 */
@@ -59,13 +59,16 @@ export function payswapCustomerActionHostAllowed(
   provider: string,
   environment: "sandbox" | "live",
   host: string,
+  reviewedCheckoutOrigin?: string,
 ): boolean {
   const table: Readonly<Record<string, Readonly<Record<"sandbox" | "live", readonly string[]>> | undefined>> =
     PAYSWAP_CUSTOMER_ACTION_ALLOWED_HOSTS;
   const key = environment === "sandbox" && provider === "paypal-sandbox.paypal" ? "paypal"
     : environment === "sandbox" && provider === "paystack-sandbox.paystack" ? "paystack" : provider;
   const allowed = Object.hasOwn(table, key) ? (table[key]?.[environment] ?? []) : [];
-  return allowed.includes(host.toLowerCase());
+  if (allowed.length || key !== provider) return allowed.includes(host.toLowerCase());
+  return environment === "sandbox" && isPayswapExtensionProviderId(provider) &&
+    reviewedCheckoutOrigin === "https://" + host.toLowerCase();
 }
 
 /** provider 铸造的 checkout 动作 record（键集封闭；无凭据面 —— 见头注法则）。 */
@@ -128,6 +131,7 @@ export function validatePayswapCustomerNextAction(
     readonly provider: PayswapProviderId;
     readonly environment: "sandbox" | "live";
     readonly idempotencyKey: string;
+    readonly reviewedCheckoutOrigin?: string;
   },
 ): PayswapCustomerNextActionValidation {
   const parsed = payswapCustomerNextActionSchema.safeParse(input);
@@ -169,7 +173,7 @@ export function validatePayswapCustomerNextAction(
       message: "checkout destination does not match the verified url host",
     };
   }
-  if (!payswapCustomerActionHostAllowed(action.provider, action.environment, action.destination.host)) {
+  if (!payswapCustomerActionHostAllowed(action.provider, action.environment, action.destination.host, expected.reviewedCheckoutOrigin)) {
     return {
       ok: false,
       code: "customer_action_destination_refused",

@@ -317,6 +317,8 @@ import { createStripeWriteAdapter, CUSTODIAN_SECRET_MARKER, PAYSWAP_SANDBOX_ADAP
 import { createStripeWriteCustodianApiClient } from "./payswap/stripeWriteCustodianTransport.js";
 import {
   buildPayswapCustomerActionCardPayload,
+  compilePayswapInstalledRelease,
+  coversPayswapAdapterConsent,
   buildPayswapCustomerActionReceiptPayload,
   PAYSWAP_DESKTOP_CUSTOMER_ACTION_CHANNEL,
   PAYSWAP_LOCAL_DESKTOP_PRINCIPAL_ID,
@@ -2394,6 +2396,24 @@ app.whenReady().then(async () => {
   consentTimer.unref();
   app.once("will-quit", () => clearInterval(consentTimer));
 
+  function reviewedCheckoutOrigin(key:string) {
+    const state = payswapConnectionsInstallation.runtime.durableState;
+    const plan = state.plannedOperations.lookup(key);
+    if (!plan?.release || plan.environment !== "sandbox" || plan.operation !== "collections.create") return;
+    const active = state.installedReleases.resolve(plan.provider);
+    if (active.kind !== "active" || active.consentBarrier !== (plan.consentBarrier ?? 0) ||
+        active.release.ref.policyRevision !== plan.release.policyRevision ||
+        active.release.ref.definitionDigest !== plan.release.definitionDigest ||
+        active.release.ref.providerId !== plan.release.providerId || active.release.ref.version !== plan.release.version) return;
+    const result = compilePayswapInstalledRelease(active.release, PAYSWAP_SANDBOX_ADAPTER_CATALOGUE_BINDINGS);
+    if (result.kind !== "compiled" || !result.adapter.customPsp) return;
+    const grant = state.adapterConsents.current(plan.connectedAccountId);
+    const operation = result.adapter.operations.find(op => op.operation === plan.operation);
+    if (!operation || grant.kind !== "consent" || grant.consent.providerId !== plan.provider ||
+        (grant.consent.consentBarrier ?? 0) !== active.consentBarrier || !coversPayswapAdapterConsent(grant.consent, operation)) return;
+    return result.adapter.customPsp.checkoutOrigin;
+  }
+
   function actionsFor(event: Electron.IpcMainInvokeEvent, view?: "history") {
     const sender = event.sender;
     if (sender.isDestroyed() || !event.senderFrame || event.senderFrame !== sender.mainFrame ||
@@ -2414,6 +2434,7 @@ app.whenReady().then(async () => {
       },
       lookupDispatch: (key) => state.plannedOperations.dispatch(key)?.providerRef ?? null,
       listActions: (key) => state.customerActions.list(key),
+      reviewedCheckoutOrigin,
       buildPayload: buildPayswapCustomerActionCardPayload,
       buildReceiptPayload: buildPayswapCustomerActionReceiptPayload,
       mintReceiptId: mintPayswapReceiptId,
@@ -2453,6 +2474,7 @@ app.whenReady().then(async () => {
       return {
         ok: true,
         url: card.openUrl,
+        reviewedCheckoutOrigin: reviewedCheckoutOrigin(payswapConnectionsInstallation.runtime.durableState.customerActions.lookup(actionId)?.idempotencyKey ?? ""),
         ...(card.expiresAt !== undefined ? { expiresAt: card.expiresAt } : {}),
       };
     },

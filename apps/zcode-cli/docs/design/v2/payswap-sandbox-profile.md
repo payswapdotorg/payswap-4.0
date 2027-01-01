@@ -1,0 +1,7 @@
+# Windows sandbox account profiles
+
+The native Windows helper admits one additional custodian operation through its existing registered-parent gate. Only the trusted desktop can request a proof lookup, a reference lookup, or one hosted checkout. The operation crosses stdin as bounded UTF-8 fields, with no command-line account secrets or arbitrary JSON. No agent tool or environment variable is added.
+
+A separately provisioned, access-controlled DPAPI profile pins a single reviewed policy digest, mapping digest, expiry, sandbox origin, operation templates, currency, amount ceiling, test credential, merchant and known reference. The custodian creates the request from this profile, checks the final network address, uses system certificate validation and refuses redirects. Provisioning must use a reviewed test-only account. Never infer that a credential is safe from an adapter's display name. If the provider uses a shared live and sandbox hostname the operator must verify a test-only credential prefix. No default profile or direct HTTP fallback exists.
+
+Proof uses the fixed reference and must return the reviewed merchant and currency. Payment read uses one bounded reference. Only checkout accepts an amount and an optional consented payer email. There is no automatic checkout retry after a pipe failure. Errors with uncertain delivery stay unknown pending a lookup. Removal of the protected profile disables its next use. On other platforms the Windows profile is unavailable.

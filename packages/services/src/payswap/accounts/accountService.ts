@@ -83,6 +83,8 @@ export interface PayswapAccountCredentialPort {
  * slot 缺省（undefined）= 旧版单槽（wire 行为逐字不变 —— 既有电池/还原面全绿）。
  */
 export interface PayswapCustodianBridge {
+  customPsp?: import("@zcode/shared/payswap").CustomPspPort;
+  provisionCustomPsp?: import("@zcode/shared/payswap").CustomPspProvisionPort;
   push(key: string, slot?: string): Promise<void>;
   /** v1.2：host 可选（缺省 api.stripe.com —— 旧 wire 逐字不变）；per-host 路径
    *  闭集在服务端强制（PayStack = /balance|/transaction|/customer|/dispute）。
@@ -238,6 +240,7 @@ export interface PayswapAccountService {
     displayName?: string;
     /** P8.3：已安装 adapter 的账户许可 —— 恰为用户启用的操作（命名空间 provider 必填）。 */
     sourceConnectionId?: string;
+    customPspCredentials?: import("@zcode/shared/payswap").CustomPspConnectCredentials;
     enabledOperations?: readonly string[];
     expectedSequence?: number;
   }): Promise<PayswapConnectResult>;
@@ -342,6 +345,7 @@ export function createPayswapAccountService(
   const installedAccounts = dependencies.installedAccounts;
   const connectInstalledAdapter = (input: {
     providerId: string;
+    customPspCredentials?: import("@zcode/shared/payswap").CustomPspConnectCredentials;
     displayName?: string;
     sourceConnectionId?: string;
     enabledOperations?: readonly string[];
@@ -355,6 +359,7 @@ export function createPayswapAccountService(
           providerId: input.providerId,
           ...(input.displayName !== undefined ? { displayName: input.displayName } : {}),
           ...(input.sourceConnectionId ? { sourceConnectionId: input.sourceConnectionId } : {}),
+          ...(input.customPspCredentials ? { customPspCredentials: input.customPspCredentials } : {}),
           enabledOperations: input.enabledOperations ?? [],
           ...(input.expectedSequence !== undefined ? { expectedSequence: input.expectedSequence } : {}),
         });

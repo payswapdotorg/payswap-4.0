@@ -264,6 +264,57 @@ export function provisionDesktopCustodianBridge(
     };
   }
   const bridge: PayswapCustodianBridge = {
+    async provisionCustomPsp(input) {
+      const fields = [
+        input.policyDigest, input.bindingDigest, input.expiresAt, input.apiOrigin,
+        input.checkoutPath, input.lookupPath, input.region, input.currency,
+        input.exponent, input.unit, input.maxAmountMinor, input.merchant,
+        input.knownReference, input.writeReference, input.writeAmount, input.writeCurrency,
+        input.writeEmail, input.writeRedirect, input.redirectUrl, input.sandboxKeyPrefix,
+        input.secret,
+      ];
+      // Signed no-input credential check and account id path ride as two trailing fields.
+      if (input.credentialCheckPath) fields.push(input.credentialCheckPath, input.accountIdPath ?? "");
+      if (fields.some((v) => typeof v !== "string" || /[\r\n]/.test(v))) {
+        throw new Error("Invalid custom PSP credential profile");
+      }
+      if (!input.secret.startsWith(input.sandboxKeyPrefix)) {
+        throw new Error("Sandbox API key does not match the required test prefix");
+      }
+      const options = { stdin: Buffer.from(fields.join("\n"), "utf8").toString("base64") };
+      const result = executeDataOp(helperPath, clientArgs, run, ["--custodian-custom-psp-provision"], options);
+      if (result.exitCode !== 0) throw new Error("Windows credential vault is unavailable");
+      const reply = parseReply(result.stdout) as ClientReply & { ok?: boolean; code?: string };
+      if (!reply.ok) throw new Error("Could not store the sandbox credential in the Windows vault");
+    },
+    async customPsp(input) {
+      const fields = [input.policyDigest, input.bindingDigest, input.op,
+        input.op === "proof" ? "" : input.reference, input.op === "proof" ? "" : input.merchant,
+        input.op === "checkout" ? input.amountMinor : "", input.op === "checkout" ? input.currency : "",
+        input.op === "checkout" ? input.email ?? "" : ""];
+      if (fields.some(value => typeof value !== "string" || /[\r\n]/.test(value))) throw new Error("Invalid PSP request");
+      const options = {stdin: Buffer.from(fields.join("\n"),"utf8").toString("base64")};
+      const args = ["--custodian-custom-psp"];
+      // A lost response is not permission to re-register and repeat an accepted checkout.
+      const result = input.op === "checkout" ? run(helperPath, clientArgs(args),options)
+        : executeDataOp(helperPath,clientArgs,run,args,options);
+      if (result.exitCode !== 0) throw new Error("Sandbox account unavailable");
+      const reply = parseReply(result.stdout) as ClientReply & {merchant?: string; proofReference?: string; country?: string; payload?: string; proofKind?: string; fingerprint?: string};
+      // Only the initial proof may omit the merchant; the service layer then learns it
+      // from the provider response and pins it before saving the connection.
+      const learningMerchant = input.op === "proof" && reply.merchant === "";
+      const credentialCheck = input.op === "proof" && reply.proofKind === "credential";
+      // A refused key is reported by status alone so the caller can say the key is invalid.
+      if ((reply.status === 401 || reply.status === 403) && input.op !== "checkout")
+        return {status: reply.status, merchant: "", proofReference: "", country: reply.country ?? "", body: "",
+          ...(credentialCheck ? {proofKind: "credential"} : {})};
+      if (!reply.status || !reply.payload || (!reply.merchant && !learningMerchant) ||
+          (!reply.proofReference && !credentialCheck) || !reply.country)
+        throw new Error("Reviewed sandbox profile unavailable");
+      return {status: reply.status, merchant: reply.merchant ?? "", proofReference: reply.proofReference ?? "",
+        country: reply.country, body: new TextDecoder("utf-8",{fatal:true}).decode(Buffer.from(reply.payload,"base64")),
+        ...(credentialCheck ? {proofKind: "credential", fingerprint: reply.fingerprint ?? ""} : {})};
+    },
     async push(key: string, slot?: string): Promise<void> {
       const attempt = executeDataOp(
         helperPath,
