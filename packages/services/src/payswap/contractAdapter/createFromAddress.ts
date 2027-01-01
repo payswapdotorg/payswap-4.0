@@ -23,6 +23,7 @@ import {
   type PayswapContractProfileBlock,
   type PayswapContractVerificationPolicy,
   type PayswapContractWritePolicy,
+  type PayswapContractWriteRule,
   type PayswapExtensionProviderId,
 } from "@zcode/shared/payswap";
 import {
@@ -41,8 +42,12 @@ export interface CreateContractAdapterDraftInput {
   readonly label?: string;
   readonly protocol?: string;
   readonly verificationPolicy?: PayswapContractVerificationPolicy;
+  /** Reviewed, signed static-call read selectors (e.g. Uniswap QuoterV2). Never inferred by name. */
+  readonly staticCallReadSelectors?: readonly string[];
   /** Write function names or 4-byte selectors explicitly ticked ON by the user. Empty by default. */
   readonly enabledWriteFunctions?: readonly string[];
+  /** Explicit per-function write policy rules to embed inside the signed binding.contract.writePolicy. */
+  readonly writePolicyRules?: readonly PayswapContractWriteRule[];
   /** Optional custom ABI for unverified read-only testing when verificationPolicy is allow-unverified-read-only. */
   readonly unverifiedFallbackAbi?: Abi;
   readonly allowlistedTokens?: readonly string[];
@@ -158,7 +163,10 @@ export async function createContractAdapterDraftFromAddress(
     contractLabel = input.label ?? `Unverified ${normalizedAddress.slice(0, 10)}`;
   }
 
-  const classified = classifyContractAbi(abi);
+  const staticCallReadSelectors = (input.staticCallReadSelectors ?? []).map((sel) => sel.toLowerCase());
+  const classified = classifyContractAbi(abi, {
+    ...(staticCallReadSelectors.length > 0 ? { staticCallReadSelectors } : {}),
+  });
   if (classified.kind === "invalid") {
     return {
       kind: "refused",
@@ -187,6 +195,37 @@ export async function createContractAdapterDraftFromAddress(
     }
   }
 
+  const allowlistedTokens = Object.freeze([...(input.allowlistedTokens ?? [DEFAULT_BASE_SEPOLIA_USDC_CAIP19])]);
+  const signedWriteRules: readonly PayswapContractWriteRule[] =
+    input.writePolicyRules !== undefined
+      ? Object.freeze(input.writePolicyRules.map((r) => Object.freeze({ ...r, selector: r.selector.toLowerCase() })))
+      : Object.freeze(
+          enabledWriteSelectors.map((sel) => {
+            const cand = classification.writeCandidates.find((c) => c.selector.toLowerCase() === sel.toLowerCase());
+            return Object.freeze({
+              enabled: true,
+              selector: sel.toLowerCase(),
+              functionName: cand?.name ?? sel,
+              maxAmountBaseUnits: "50000000",
+              dailyMaxAmountBaseUnits: "200000000",
+              allowedTokens: allowlistedTokens,
+              maxSlippageBps: 50,
+            });
+          }),
+        );
+  const signedWritePolicy: PayswapContractWritePolicy | undefined =
+    enabledWriteSelectors.length > 0 || input.writePolicyRules !== undefined
+      ? Object.freeze({
+          unverifiedPolicy: verificationPolicy === "require-verified" ? "refuse_all" : "read_only",
+          ownAddress: input.ownAddress ?? "0x0000000000000000000000000000000000000000",
+          allowedTokens: allowlistedTokens,
+          rules: signedWriteRules,
+        })
+      : undefined;
+  const resolvedStaticSelectors = classification.readOperations
+    .filter((op) => op.staticCallOnly === true)
+    .map((op) => op.selector.toLowerCase());
+
   const contractProfile: PayswapContractProfileBlock = Object.freeze({
     protocol: input.protocol ?? "custom-contract",
     environment: "testnet",
@@ -203,11 +242,14 @@ export async function createContractAdapterDraftFromAddress(
         abiVerified,
         abiSource,
         readSelectors: Object.freeze(classification.readOperations.map((op) => op.selector)),
+        ...(resolvedStaticSelectors.length > 0
+          ? { staticCallReadSelectors: Object.freeze(resolvedStaticSelectors) }
+          : {}),
         eventTopics: Object.freeze(classification.events.map((ev) => ev.topic0)),
         allowedWriteSelectors: Object.freeze(enabledWriteSelectors),
       }),
     ]),
-    allowlistedTokens: Object.freeze([...(input.allowlistedTokens ?? [DEFAULT_BASE_SEPOLIA_USDC_CAIP19])]),
+    allowlistedTokens,
     approvalPolicy: Object.freeze({
       unlimitedApprovalForbidden: true as const,
       preferPermit2SignatureTransfer: true,
@@ -219,6 +261,7 @@ export async function createContractAdapterDraftFromAddress(
       maxSlippageBps: 50,
       maxDeadlineSeconds: 180,
     }),
+    ...(signedWritePolicy ? { writePolicy: signedWritePolicy } : {}),
   });
 
   const bindingCandidate: PayswapAdapterBindingV2 = Object.freeze({

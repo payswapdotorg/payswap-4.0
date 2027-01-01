@@ -32,7 +32,7 @@ Check the output digests independently. The publisher signs the unchanged bytes 
 
 ## Contract drafts exported from Settings
 
-The optional **Create from contract address** form (`PAYSWAP_ENABLE_CONTRACT_ADAPTER_UI=1`) exports an unsigned bundle containing a definition, a Base Sepolia binding and write limits. The same `prepare` command accepts this bundle. It also writes `write-policy.json`, `host-catalogue.json` and `contract-review.json` to the review directory. Review these files before signing. `assemble` requires both independent signatures and unchanged review files. The package does not add the custom adapter to the desktop host catalogue; the host operator must separately approve that catalogue entry. The separate write policy is review material and is not covered by the release signature.
+The optional **Create from contract address** form (`PAYSWAP_ENABLE_CONTRACT_ADAPTER_UI=1`) exports an unsigned bundle containing a definition, a Base Sepolia binding and write limits. The same `prepare` command accepts this bundle. Per-function write limits and argument constraints are embedded directly inside `binding.json` (`contract.writePolicy`) and covered by `policy.json.bindingDigest` and `release.sig`. Any tampering with limits after signing fails both `assemble` and `verifyPayswapReleaseBundle`. The package does not add the custom adapter to the desktop host catalogue; the host operator must separately approve that catalogue entry.
 
 ## Assemble and install
 

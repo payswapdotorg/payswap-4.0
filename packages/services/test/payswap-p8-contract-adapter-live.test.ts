@@ -18,6 +18,7 @@ import {
   validateAndEncodeTypedIntent,
 } from "@zcode/shared/payswap";
 import {
+  BASE_SEPOLIA_UNISWAP_QUOTER_V2_STATIC_READ_SELECTORS,
   createContractAdapterDraftFromAddress,
   createEthSimulateV1Simulator,
   createFetchContractHttpClient,
@@ -155,11 +156,12 @@ suite("PaySwap P8 smart-contract adapter live read-only verification (Base Sepol
       expect(quoterFetch.kind).toBe("verified");
       if (quoterFetch.kind !== "verified") return;
       expect(quoterFetch.source).toBe("sourcify");
-      const quoterClassRes = classifyContractAbi(quoterFetch.abi);
+      const quoterClassRes = classifyContractAbi(quoterFetch.abi, { staticCallReadSelectors: BASE_SEPOLIA_UNISWAP_QUOTER_V2_STATIC_READ_SELECTORS });
       expect(quoterClassRes.kind).toBe("classified");
       if (quoterClassRes.kind !== "classified") return;
       const quoterClassified = quoterClassRes.classification;
-      expect(quoterClassified.readOperations.length).toBeGreaterThan(0);
+      expect(quoterClassified.readOperations.length).toBeGreaterThanOrEqual(7);
+      expect(quoterClassified.writeCandidates.length).toBe(0);
 
       const quoteAmountIn = "1000000"; // 1 USDC (6 decimals)
       const quoteRes = await executeContractRead({
@@ -178,7 +180,7 @@ suite("PaySwap P8 smart-contract adapter live read-only verification (Base Sepol
           ],
         },
         rpcClient,
-        allowStaticCallNonpayable: true,
+        staticCallReadSelectors: BASE_SEPOLIA_UNISWAP_QUOTER_V2_STATIC_READ_SELECTORS,
       });
 
       let quoteEvidence: Record<string, unknown>;

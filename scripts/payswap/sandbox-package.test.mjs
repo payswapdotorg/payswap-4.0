@@ -86,7 +86,7 @@ for (const factory of [paypalSandboxDefinition, paystackSandboxDefinition, baseS
   });
 }
 
-test("Settings contract-address export is prepared and assembled only with independent signatures and unchanged review files", async (t) => {
+test("Settings contract-address export embeds signed writePolicy in binding and refuses limit tampering", async (t) => {
   const shared = await import("../../packages/shared/dist/payswap/index.js");
   const root = mkdtempSync(join(tmpdir(), "payswap-contract-package-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -104,18 +104,11 @@ test("Settings contract-address export is prepared and assembled only with indep
   const binding = parsed.binding;
   const bindingBytes = shared.canonicalizePayswapAdapterBinding(binding);
   const { createHash } = await import("node:crypto");
-  const tokens = binding.contract.allowlistedTokens;
   const bundle = {
     schemaVersion: 1, unsigned: true, requiresReviewerSignature: true,
     chainId: "eip155:84532", contractAddress: binding.contract.contracts[0].address,
     abiVerified: true, definition, binding,
     bindingDigest: "sha256:" + createHash("sha256").update(bindingBytes).digest("hex"),
-    writePolicy: {
-      unverifiedPolicy: "refuse_all", ownAddress: "0x0000000000000000000000000000000000000000",
-      allowedTokens: tokens,
-      rules: [{ enabled: true, selector: binding.contract.contracts[0].allowedWriteSelectors[0], functionName: "transfer",
-        maxAmountBaseUnits: "50000000", dailyMaxAmountBaseUnits: "200000000", allowedTokens: tokens }],
-    },
   };
   const now = Date.now();
   const file = join(root, "export.json"), opts = join(root, "options.json"), trust = join(root, "anchor.json");
@@ -125,7 +118,8 @@ test("Settings contract-address export is prepared and assembled only with indep
     issuedAt: new Date(now - 60000).toISOString(), expiresAt: new Date(now + 3600000).toISOString(),
     maxAmountMinor: "4000",
   }));
-  writeFileSync(trust, JSON.stringify({ keyId: "offline-check", publicKeyBase64: exportPublicKeyBase64(publishers.reviewer.publicKey) }));
+  const anchor = { keyId: "offline-check", publicKeyBase64: exportPublicKeyBase64(publishers.reviewer.publicKey) };
+  writeFileSync(trust, JSON.stringify(anchor));
   writeFileSync(file, JSON.stringify({ ...bundle, bindingDigest: "sha256:" + "0".repeat(64) }));
   assert.throws(() => prepare(file, opts, folder));
   assert(!existsSync(folder));
@@ -134,11 +128,23 @@ test("Settings contract-address export is prepared and assembled only with indep
   assert.throws(() => assemble(folder, trust, output));
   writeFileSync(join(folder, "publisher.sig"), sign(null, readFileSync(join(folder, "definition.json")), publishers.publisher.privateKey));
   writeFileSync(join(folder, "release.sig"), sign(null, readFileSync(join(folder, "policy.json")), publishers.reviewer.privateKey));
-  const policyPath = join(folder, "write-policy.json");
-  const original = readFileSync(policyPath);
-  writeFileSync(policyPath, "{}");
+  // Tampering with signed writePolicy limits in binding.json after signing must fail assemble
+  const bindingPath = join(folder, "binding.json");
+  const originalBinding = readFileSync(bindingPath);
+  const tamperedObj = JSON.parse(originalBinding.toString("utf8"));
+  tamperedObj.contract.writePolicy.rules[0].maxAmountBaseUnits = "999999999999";
+  writeFileSync(bindingPath, JSON.stringify(tamperedObj));
   assert.throws(() => assemble(folder, trust, output));
-  writeFileSync(policyPath, original);
+  writeFileSync(bindingPath, originalBinding);
   const result = assemble(folder, trust, output);
   assert.equal(result.provider, providerId);
+  // Tampering with limits inside the assembled signed bundle must fail verifyPayswapReleaseBundle
+  const pkg = JSON.parse(readFileSync(output, "utf8"));
+  const decodedBinding = JSON.parse(Buffer.from(pkg.binding, "base64").toString("utf8"));
+  decodedBinding.contract.writePolicy.rules[0].dailyMaxAmountBaseUnits = "999999999999";
+  pkg.binding = Buffer.from(JSON.stringify(decodedBinding)).toString("base64");
+  const tamperedVerify = verifyPayswapReleaseBundle(Buffer.from(JSON.stringify(pkg)), {
+    now, platform: "win32", trustAnchors: [anchor], allowChainRail: true, allowContractAdapter: true,
+  });
+  assert.equal(tamperedVerify.kind, "refused");
 });

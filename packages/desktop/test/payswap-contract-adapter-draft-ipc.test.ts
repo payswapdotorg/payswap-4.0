@@ -239,8 +239,9 @@ describe("PaySwap P8 smart-contract adapter draft IPC", () => {
     const parsed = JSON.parse(exported.draftJson) as Record<string, unknown>;
     expect(parsed.unsigned).toBe(true);
     expect(parsed.requiresReviewerSignature).toBe(true);
-    const policy = parsed.writePolicy as PayswapContractWritePolicy;
-    expect(policy.rules.find((r) => r.enabled)).toEqual({
+    const binding = parsed.binding as { contract: { writePolicy: PayswapContractWritePolicy } };
+    const policy = binding.contract.writePolicy;
+    expect(policy.rules).toEqual([{
       enabled: true,
       selector: "0xa9059cbb",
       functionName: "transfer",
@@ -248,8 +249,7 @@ describe("PaySwap P8 smart-contract adapter draft IPC", () => {
       dailyMaxAmountBaseUnits: "200000000",
       allowedTokens: ["eip155:84532/erc20:0x036CbD53842c5426634e7929541eC2318f3dCF7e"],
       argumentConstraints: [{ paramName: "to", kind: "must_equal_own_address" }],
-    });
-    expect(policy.rules.filter((r) => !r.enabled).map((r) => r.functionName)).toEqual(["approve", "setApprovalForAll"]);
+    }]);
 
     const noDefaultToken = await handler(makeEvent(), {
       kind: "exportDraft",
@@ -288,5 +288,44 @@ describe("PaySwap P8 smart-contract adapter draft IPC", () => {
     });
     expect(mismatched.kind).toBe("refused");
     if (mismatched.kind === "refused") expect(mismatched.code).toBe("unknown_write_function");
+  });
+
+  it("classifies reviewed QuoterV2 nonpayable quotes as static reads, never inferring by name on unreviewed contracts", async () => {
+    const quoterAbi = [
+      { type: "function", name: "factory", stateMutability: "view", inputs: [], outputs: [{ name: "", type: "address" }] },
+      { type: "function", name: "quoteExactInputSingle", stateMutability: "nonpayable", inputs: [{ name: "params", type: "tuple", components: [{ name: "tokenIn", type: "address" }, { name: "tokenOut", type: "address" }, { name: "amountIn", type: "uint256" }, { name: "fee", type: "uint24" }, { name: "sqrtPriceLimitX96", type: "uint160" }] }], outputs: [{ name: "amountOut", type: "uint256" }] },
+    ] as const;
+    const ipcMain = makeFakeIpcMain();
+    installContractAdapterDraftIpc({
+      ipcMain: ipcMain as never,
+      getMainWindowFrameUrl: () => TRUSTED_URL,
+      isEnabled: () => true,
+      createRpcClient: () => ({ async call() { return "0x" + "0".repeat(64); } }),
+      createHttpClient: () => ({ async getJson() { return { status: 200, body: { match: "match", abi: quoterAbi, compilation: { name: "QuoterV2" } } }; } }),
+    });
+    const handler = ipcMain.handlers.get(PAYSWAP_CONTRACT_ADAPTER_DRAFT_CHANNEL)!;
+    // Reviewed Base Sepolia QuoterV2 -> quoteExactInputSingle is a static read
+    const reviewed = await handler(makeEvent(), {
+      kind: "inspect",
+      chainId: "eip155:84532",
+      contractAddress: "0xC5290058841028F1614F3A6F0F5816cAd0df5E27",
+    });
+    expect(reviewed.kind).toBe("inspected");
+    if (reviewed.kind === "inspected") {
+      const q = reviewed.readFunctions.find((r) => r.name === "quoteExactInputSingle");
+      expect(q?.staticCallOnly).toBe(true);
+      expect(reviewed.writeCandidates).toHaveLength(0);
+    }
+    // Unreviewed contract with the exact same ABI -> quoteExactInputSingle remains a write candidate
+    const unreviewed = await handler(makeEvent(), {
+      kind: "inspect",
+      chainId: "eip155:84532",
+      contractAddress: "0x3333333333333333333333333333333333333333",
+    });
+    expect(unreviewed.kind).toBe("inspected");
+    if (unreviewed.kind === "inspected") {
+      expect(unreviewed.readFunctions.some((r) => r.name === "quoteExactInputSingle")).toBe(false);
+      expect(unreviewed.writeCandidates.some((w) => w.name === "quoteExactInputSingle")).toBe(true);
+    }
   });
 });

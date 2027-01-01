@@ -20,36 +20,17 @@ import type { PayswapHostEncodedCall } from "./contract-adapter-abi.js";
 
 export const UNLIMITED_APPROVAL_THRESHOLD = 1n << 255n;
 
-export type PayswapUnverifiedContractPolicy = "read_only" | "refuse_all";
-
-export type PayswapContractArgConstraint =
-  | {
-      readonly paramName: string;
-      readonly kind: "must_equal_own_address";
-    }
-  | {
-      readonly paramName: string;
-      readonly kind: "allowlist";
-      readonly values: readonly string[];
-    };
-
-export interface PayswapContractWriteRule {
-  readonly enabled: boolean;
-  readonly selector: string;
-  readonly functionName: string;
-  readonly maxAmountBaseUnits: string;
-  readonly dailyMaxAmountBaseUnits: string;
-  readonly allowedTokens?: readonly string[];
-  readonly maxSlippageBps?: number;
-  readonly argumentConstraints?: readonly PayswapContractArgConstraint[];
-}
-
-export interface PayswapContractWritePolicy {
-  readonly unverifiedPolicy: PayswapUnverifiedContractPolicy;
-  readonly ownAddress: string;
-  readonly allowedTokens: readonly string[];
-  readonly rules: readonly PayswapContractWriteRule[];
-}
+export type {
+  PayswapUnverifiedContractPolicy,
+  PayswapContractArgConstraint,
+  PayswapContractWriteRule,
+  PayswapContractWritePolicy,
+} from "./contract-adapter-write-policy-types.js";
+import type {
+  PayswapUnverifiedContractPolicy,
+  PayswapContractWriteRule,
+  PayswapContractWritePolicy,
+} from "./contract-adapter-write-policy-types.js";
 
 export type PayswapContractWritePolicyRefusalCode =
   | "unverified_contract_refused"

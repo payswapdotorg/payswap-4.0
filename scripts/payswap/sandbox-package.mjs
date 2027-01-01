@@ -118,34 +118,24 @@ function contractReviewRelease(bundle, terms) {
   const target = contract.contracts[0];
   check(typeof bundle.contractAddress === "string" && bundle.contractAddress.toLowerCase() === target.address.toLowerCase(),
     "Contract address does not match the binding.");
-  const wp = bundle.writePolicy;
-  check(plain(wp) && wp.unverifiedPolicy === "refuse_all" && Array.isArray(wp.rules) &&
-    Array.isArray(wp.allowedTokens), "Invalid contract write policy.");
-  check(JSON.stringify(wp.allowedTokens) === JSON.stringify(contract.allowlistedTokens),
-    "Write policy token allowlist does not match the binding.");
-  check(wp.rules.every(rule => plain(rule) && typeof rule.enabled === "boolean"), "Invalid contract write rule.");
-  const enabled = wp.rules.filter(rule => rule.enabled);
-  const selectors = enabled.map(rule => String(rule.selector).toLowerCase());
-  check(new Set(selectors).size === selectors.length &&
-    JSON.stringify([...selectors].sort()) === JSON.stringify(target.allowedWriteSelectors.map(x => x.toLowerCase()).sort()),
-    "Enabled write rules do not match the binding.");
-  const positive = value => typeof value === "string" && /^[1-9][0-9]{0,77}$/.test(value);
-  for (const rule of enabled) {
-    check(typeof rule.functionName === "string" && positive(rule.maxAmountBaseUnits) &&
-      positive(rule.dailyMaxAmountBaseUnits) &&
-      BigInt(rule.dailyMaxAmountBaseUnits) >= BigInt(rule.maxAmountBaseUnits), "Invalid contract write limits.");
-    const fn = rule.functionName.toLowerCase();
-    check(fn !== "setapprovalforall", "NFT setApprovalForAll cannot be enabled.");
-    if (fn === "approve" || fn === "increaseallowance") {
-      check(BigInt(rule.maxAmountBaseUnits) < (1n << 255n) && BigInt(rule.dailyMaxAmountBaseUnits) < (1n << 255n),
-        "Unlimited token approvals are forbidden.");
-    }
-    check(Array.isArray(rule.allowedTokens) && rule.allowedTokens.every(token => contract.allowlistedTokens.includes(token)),
-      "Write rule contains a token outside the binding allowlist.");
-  }
   const hasWrites = draft.requestedOperations.some(op => op.profile === "contract-call-write-v1");
+  const enabled = contract.writePolicy ? contract.writePolicy.rules.filter(rule => rule.enabled) : [];
+  if (target.allowedWriteSelectors.length > 0 || hasWrites) {
+    check(plain(contract.writePolicy) && contract.writePolicy.unverifiedPolicy === "refuse_all",
+      "Signed binding.contract.writePolicy is mandatory whenever writes are enabled.");
+    check(JSON.stringify(contract.writePolicy.allowedTokens) === JSON.stringify(contract.allowlistedTokens),
+      "Signed writePolicy token allowlist does not match contract.allowlistedTokens.");
+    const selectors = enabled.map(rule => String(rule.selector).toLowerCase());
+    check(new Set(selectors).size === selectors.length &&
+      JSON.stringify([...selectors].sort()) === JSON.stringify(target.allowedWriteSelectors.map(x => x.toLowerCase()).sort()),
+      "Enabled signed writePolicy rules do not match allowedWriteSelectors.");
+    for (const rule of enabled) {
+      check(!rule.allowedTokens || rule.allowedTokens.every(token => contract.allowlistedTokens.includes(token)),
+        "Signed writePolicy rule contains a token outside contract.allowlistedTokens.");
+    }
+  }
   check(draft.requestedOperations.every(op => op.profile === "contract-call-read-v1" || op.profile === "contract-call-write-v1") &&
-    hasWrites === (enabled.length > 0), "Requested operations do not match the contract write rules.");
+    hasWrites === (enabled.length > 0), "Requested operations do not match the signed contract writePolicy.");
   const { revision, issuedAt, expiresAt, publisherKey, maxAmountMinor } = terms;
   check(typeof maxAmountMinor === "string" && /^[1-9][0-9]*$/.test(maxAmountMinor) && Number(maxAmountMinor) <= 5000,
     "Amount limit exceeds this sandbox journey.");
@@ -179,7 +169,6 @@ export function prepareContractDraft(exportPath, termsPath, directory) {
   fresh(join(directory, "definition.json"), definition);
   fresh(join(directory, "binding.json"), binding);
   fresh(join(directory, "policy.json"), policy);
-  fresh(join(directory, "write-policy.json"), JSON.stringify(bundle.writePolicy, null, 2) + "\n");
   fresh(join(directory, "host-catalogue.json"), JSON.stringify(catalogue, null, 2) + "\n");
   fresh(join(directory, "contract-review.json"), input);
   return { definitionDigest: sha(definition), bindingDigest: sha(binding), policyDigest: sha(policy) };
@@ -218,9 +207,7 @@ export function assemble(directory, trustedAnchorPath, output) {
     ? contractReviewRelease(JSON.parse(read(customPath)), { ...parsed.policy, maxAmountMinor: parsed.policy.limits?.maxAmountMinor })
     : releaseFiles(definition, { ...parsed.policy, maxAmountMinor: parsed.policy.limits?.maxAmountMinor });
   if (custom) {
-    const bundle = JSON.parse(read(customPath));
     check(equalBytes(definition, expected.definition) &&
-      equalBytes(read(join(directory, "write-policy.json")), Buffer.from(JSON.stringify(bundle.writePolicy, null, 2) + "\n")) &&
       equalBytes(read(join(directory, "host-catalogue.json")), Buffer.from(JSON.stringify(expected.catalogue, null, 2) + "\n")),
       "The review bytes changed. Prepare and review the exact export again.");
   }

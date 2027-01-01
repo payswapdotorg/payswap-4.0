@@ -377,7 +377,7 @@ export function PayswapContractAdapterCreator({
                 <div className="max-h-32 overflow-auto rounded-md border border-border p-2 text-ui-xs font-mono space-y-0.5">
                   {inspected.readFunctions.map((fn) => (
                     <div key={fn.selector}>
-                      {fn.signature} <span className="text-foreground-subtle">[{fn.selector}]</span>
+                      {fn.signature} <span className="text-foreground-subtle">[{fn.selector}]</span>{fn.staticCallOnly && <span className="ml-1.5 rounded bg-sky-500/15 px-1 py-0.5 text-[10px] text-sky-700">static eth_call</span>}
                     </div>
                   ))}
                 </div>

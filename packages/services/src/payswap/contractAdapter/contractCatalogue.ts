@@ -26,6 +26,26 @@ export const BASE_SEPOLIA_UNISWAP_QUOTER_V2_ADDRESS =
 // Verified Base Sepolia WETH9 address — https://docs.uniswap.org/contracts/v3/reference/deployments/base-deployments
 export const BASE_SEPOLIA_WETH9_ADDRESS = "0x4200000000000000000000000000000000000006" as const;
 
+/** Reviewed Uniswap V3 QuoterV2 nonpayable quote selectors safe for static eth_call only. */
+export const BASE_SEPOLIA_UNISWAP_QUOTER_V2_STATIC_READ_SELECTORS = Object.freeze([
+  "0xc6a5026a", // quoteExactInputSingle
+  "0xcdca1753", // quoteExactInput
+  "0xbd21704a", // quoteExactOutputSingle
+  "0x2f80bb1d", // quoteExactOutput
+] as const);
+
+export const REVIEWED_STATIC_CALL_READ_SELECTORS_BY_CONTRACT: Readonly<Record<string, readonly string[]>> = Object.freeze({
+  [`eip155:84532:${BASE_SEPOLIA_UNISWAP_QUOTER_V2_ADDRESS.toLowerCase()}`]:
+    BASE_SEPOLIA_UNISWAP_QUOTER_V2_STATIC_READ_SELECTORS,
+});
+
+export function getReviewedStaticCallReadSelectors(
+  chainId: string,
+  contractAddress: string,
+): readonly string[] {
+  return REVIEWED_STATIC_CALL_READ_SELECTORS_BY_CONTRACT[`${chainId}:${contractAddress.toLowerCase()}`] ?? [];
+}
+
 export const BASE_SEPOLIA_USDC_ERC20_ABI: Abi = [
   {
     type: "function",
@@ -132,7 +152,7 @@ export const BASE_SEPOLIA_UNISWAP_QUOTER_V2_ABI: Abi = [
   {
     type: "function",
     name: "quoteExactInputSingle",
-    stateMutability: "view",
+    stateMutability: "nonpayable",
     inputs: [
       {
         name: "params",
@@ -167,9 +187,16 @@ function sha256Hex(bytes: Uint8Array | string): string {
   return createHash("sha256").update(bytes).digest("hex");
 }
 
-function extractAbiMeta(abi: Abi) {
+function extractAbiMeta(abi: Abi, staticCallReadSelectors: readonly string[] = []) {
+  const staticSet = new Set(staticCallReadSelectors.map((sel) => sel.toLowerCase()));
   const readSelectors = abi
-    .filter((i): i is AbiFunction => i.type === "function" && (i.stateMutability === "view" || i.stateMutability === "pure"))
+    .filter(
+      (i): i is AbiFunction =>
+        i.type === "function" &&
+        (i.stateMutability === "view" ||
+          i.stateMutability === "pure" ||
+          (i.stateMutability === "nonpayable" && staticSet.has(toFunctionSelector(i).toLowerCase()))),
+    )
     .map((fn) => toFunctionSelector(fn).toLowerCase());
   const eventTopics = abi
     .filter((i): i is AbiEvent => i.type === "event")
@@ -182,7 +209,10 @@ function extractAbiMeta(abi: Abi) {
 }
 
 const usdcMeta = extractAbiMeta(BASE_SEPOLIA_USDC_ERC20_ABI);
-const quoterMeta = extractAbiMeta(BASE_SEPOLIA_UNISWAP_QUOTER_V2_ABI);
+const quoterMeta = extractAbiMeta(
+  BASE_SEPOLIA_UNISWAP_QUOTER_V2_ABI,
+  BASE_SEPOLIA_UNISWAP_QUOTER_V2_STATIC_READ_SELECTORS,
+);
 
 export const PAYSWAP_BASE_SEPOLIA_USDC_CONTRACT_BINDING: PayswapAdapterBindingV2 = Object.freeze({
   schemaVersion: 2,
@@ -244,6 +274,21 @@ export const PAYSWAP_BASE_SEPOLIA_USDC_CONTRACT_BINDING: PayswapAdapterBindingV2
       requireSimulationBeforeCard: true as const,
       maxFeeBaseUnits: "500000000000000",
     }),
+    writePolicy: Object.freeze({
+      unverifiedPolicy: "refuse_all" as const,
+      ownAddress: "0x0000000000000000000000000000000000000000",
+      allowedTokens: Object.freeze([`eip155:84532/erc20:${BASE_SEPOLIA_USDC_ADDRESS}`]),
+      rules: Object.freeze([
+        Object.freeze({
+          enabled: true,
+          selector: "0xa9059cbb",
+          functionName: "transfer",
+          maxAmountBaseUnits: "50000000",
+          dailyMaxAmountBaseUnits: "200000000",
+          allowedTokens: Object.freeze([`eip155:84532/erc20:${BASE_SEPOLIA_USDC_ADDRESS}`]),
+        }),
+      ]),
+    }),
   }),
 });
 
@@ -292,6 +337,7 @@ export const PAYSWAP_BASE_SEPOLIA_UNISWAP_QUOTER_BINDING: PayswapAdapterBindingV
         abiVerified: true,
         abiSource: "sourcify",
         readSelectors: quoterMeta.readSelectors,
+        staticCallReadSelectors: BASE_SEPOLIA_UNISWAP_QUOTER_V2_STATIC_READ_SELECTORS,
         eventTopics: quoterMeta.eventTopics,
         // Read-only quote adapter: zero write selectors enabled.
         allowedWriteSelectors: Object.freeze([]),

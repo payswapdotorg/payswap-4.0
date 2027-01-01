@@ -2,9 +2,12 @@ import type { IpcMain } from "electron";
 import { encodeProviderDraft, inspectProviderDraft } from "@zcode/shared/payswap-provider-draft";
 import { getAddress, isAddress } from "viem";
 import {
+  canonicalizePayswapAdapterBinding,
   derivePayswapTrustedAppOrigins,
   evaluatePayswapApprovalSender,
   mapPayswapDesktopApprovalSender,
+  parsePayswapAdapterBinding,
+  sha256PrefixedHex,
   PAYSWAP_CONTRACT_ADAPTER_CHAINS,
   PAYSWAP_CONTRACT_ADAPTER_DRAFT_CHANNEL,
   PAYSWAP_CONTRACT_ADAPTER_UI_ENV,
@@ -18,6 +21,7 @@ import {
 import {
   PAYSWAP_BASE_SEPOLIA_USDC_BINDING,
   createContractAdapterDraftFromAddress,
+  getReviewedStaticCallReadSelectors,
   createFetchContractHttpClient,
   createJsonRpcContractClient,
   type PayswapContractHttpClient,
@@ -249,6 +253,7 @@ export function installContractAdapterDraftIpc(options: {
             providerId: "draft-preview.contract-inspect" as PayswapExtensionProviderId,
             publisher: "draft-preview",
             verificationPolicy: req.verificationPolicy ?? "require-verified",
+            staticCallReadSelectors: getReviewedStaticCallReadSelectors(chain.id, checksummed),
             enabledWriteFunctions: [],
             httpClient: getHttp(),
             rpcClient: getRpc(chain),
@@ -284,6 +289,7 @@ export function installContractAdapterDraftIpc(options: {
               signature: op.signature,
               selector: op.selector,
               stateMutability: op.stateMutability,
+              ...(op.staticCallOnly ? { staticCallOnly: true as const } : {}),
             })),
             events: draft.classification.events.map((ev) => ({
               name: ev.name,
@@ -399,6 +405,7 @@ export function installContractAdapterDraftIpc(options: {
             ...(req.label ? { label: req.label } : {}),
             ...(req.ownAddress ? { ownAddress: getAddress(req.ownAddress.trim()) } : {}),
             verificationPolicy: "require-verified",
+            staticCallReadSelectors: getReviewedStaticCallReadSelectors(chain.id, checksummed),
             enabledWriteFunctions: enabledWrites.map((w) => w.selector),
             allowlistedTokens: [...allTokens],
             httpClient: getHttp(),
@@ -466,34 +473,54 @@ export function installContractAdapterDraftIpc(options: {
                 : {}),
             });
           }
+          const signedWritePolicy = {
+            unverifiedPolicy: draft.writePolicyTemplate.unverifiedPolicy,
+            ownAddress: req.ownAddress ? getAddress(req.ownAddress.trim()) : draft.writePolicyTemplate.ownAddress,
+            allowedTokens: [...allTokens],
+            rules: [...normalizedRules.values()],
+          };
+          const bindingWithSignedPolicy = {
+            ...draft.binding,
+            contract: draft.binding.contract
+              ? {
+                  ...draft.binding.contract,
+                  ...(enabledWrites.length > 0 ? { writePolicy: signedWritePolicy } : {}),
+                }
+              : undefined,
+          };
+          const finalBindingBytes = canonicalizePayswapAdapterBinding(bindingWithSignedPolicy);
+          const finalBindingCheck = parsePayswapAdapterBinding(finalBindingBytes);
+          if (finalBindingCheck.kind !== "valid" || finalBindingCheck.binding.schemaVersion !== 2) {
+            return {
+              kind: "refused",
+              code: "invalid_binding",
+              message: finalBindingCheck.kind === "invalid"
+                ? finalBindingCheck.issues.map((i) => `${i.path}: ${i.detail}`).join("; ")
+                : "invalid signed binding with writePolicy",
+            };
+          }
+          const finalBindingDigest = sha256PrefixedHex(finalBindingBytes);
+
           const unsignedExport = {
             schemaVersion: 1,
             unsigned: true,
             requiresReviewerSignature: true,
-            note: "Unsigned PaySwap smart-contract adapter draft. Submit for independent publisher & release signing; PaySwap does not auto-sign or auto-install.",
+            note: "Unsigned PaySwap smart-contract adapter draft. Per-function writePolicy is embedded inside binding.contract and covered by bindingDigest + reviewer release.sig. PaySwap does not auto-sign or auto-install.",
             chainId: chain.id,
             contractAddress: checksummed,
             proxyResolution: draft.proxyResolution,
             abiVerified: draft.abiVerified,
             abiSource: draft.abiSource,
             definition: draft.definition,
-            binding: draft.binding,
-            bindingDigest: draft.bindingDigest,
-            writePolicy: {
-              unverifiedPolicy: draft.writePolicyTemplate.unverifiedPolicy,
-              ownAddress: req.ownAddress ? getAddress(req.ownAddress.trim()) : draft.writePolicyTemplate.ownAddress,
-              allowedTokens: [...allTokens],
-              rules: draft.writePolicyTemplate.rules.map(
-                (rule) => normalizedRules.get(rule.selector) ?? { ...rule, enabled: false },
-              ),
-            },
+            binding: finalBindingCheck.binding,
+            bindingDigest: finalBindingDigest,
           };
 
           return {
             kind: "exported",
             filename: `${req.providerId}.contract-draft.review.json`,
             draftJson: JSON.stringify(unsignedExport, null, 2),
-            bindingDigest: draft.bindingDigest,
+            bindingDigest: finalBindingDigest,
             enabledWriteCount: enabledWrites.length,
           };
         }

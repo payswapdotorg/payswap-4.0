@@ -10,6 +10,10 @@
  */
 
 import { getAddress, isAddress, sha256, toBytes } from "viem";
+import {
+  parseContractWritePolicyBlock,
+  type PayswapContractWritePolicy,
+} from "./contract-adapter-write-policy-types.js";
 
 export const PAYSWAP_CONTRACT_ENVIRONMENTS = ["testnet"] as const;
 export type PayswapContractEnvironment = (typeof PAYSWAP_CONTRACT_ENVIRONMENTS)[number];
@@ -47,6 +51,7 @@ export interface PayswapContractTarget {
   readonly abiVerified: boolean;
   readonly abiSource: PayswapContractAbiSource;
   readonly readSelectors: readonly string[];
+  readonly staticCallReadSelectors?: readonly string[];
   readonly eventTopics: readonly string[];
   readonly allowedWriteSelectors: readonly string[];
   readonly erc7730MetadataDigest?: string;
@@ -73,6 +78,8 @@ export interface PayswapContractProfileBlock {
   readonly allowlistedTokens: readonly string[];
   readonly approvalPolicy: PayswapContractApprovalPolicy;
   readonly executionGuards: PayswapContractExecutionGuards;
+  /** Signed per-function write limits & constraints. Mandatory whenever any write selector is enabled. */
+  readonly writePolicy?: PayswapContractWritePolicy;
 }
 
 export interface PayswapContractBindingIssue {
@@ -209,6 +216,7 @@ function parseHexList(
   return Object.freeze(out);
 }
 
+
 export function parsePayswapContractProfileBlock(raw: unknown): PayswapContractProfileParseResult {
   const issues: PayswapContractBindingIssue[] = [];
   if (!isPlainObject(raw)) {
@@ -235,6 +243,7 @@ export function parsePayswapContractProfileBlock(raw: unknown): PayswapContractP
       "allowlistedTokens",
       "approvalPolicy",
       "executionGuards",
+      "writePolicy",
     ],
     "contract",
     issues,
@@ -299,6 +308,7 @@ export function parsePayswapContractProfileBlock(raw: unknown): PayswapContractP
           "abiVerified",
           "abiSource",
           "readSelectors",
+          "staticCallReadSelectors",
           "eventTopics",
           "allowedWriteSelectors",
           "erc7730MetadataDigest",
@@ -389,6 +399,10 @@ export function parsePayswapContractProfileBlock(raw: unknown): PayswapContractP
       }
 
       const readSelectors = parseHexList(entry.readSelectors, SELECTOR_HEX, `${p}.readSelectors`, 128, issues);
+      const staticCallReadSelectors =
+        entry.staticCallReadSelectors !== undefined
+          ? parseHexList(entry.staticCallReadSelectors, SELECTOR_HEX, `${p}.staticCallReadSelectors`, 64, issues)
+          : undefined;
       const eventTopics = parseHexList(entry.eventTopics ?? [], TOPIC_HEX, `${p}.eventTopics`, 128, issues);
       const allowedWriteSelectors = parseHexList(
         entry.allowedWriteSelectors,
@@ -398,6 +412,18 @@ export function parsePayswapContractProfileBlock(raw: unknown): PayswapContractP
         issues,
       );
 
+      if (staticCallReadSelectors && allowedWriteSelectors) {
+        const writeSet = new Set(allowedWriteSelectors);
+        for (const sel of staticCallReadSelectors) {
+          if (writeSet.has(sel)) {
+            issues.push({
+              code: "binding_invalid_field",
+              path: `${p}.staticCallReadSelectors`,
+              message: `selector ${sel} cannot appear in both staticCallReadSelectors and allowedWriteSelectors`,
+            });
+          }
+        }
+      }
       if (abiVerified === false && allowedWriteSelectors && allowedWriteSelectors.length > 0) {
         issues.push({
           code: "binding_invalid_field",
@@ -447,6 +473,7 @@ export function parsePayswapContractProfileBlock(raw: unknown): PayswapContractP
             abiVerified,
             abiSource,
             readSelectors,
+            ...(staticCallReadSelectors ? { staticCallReadSelectors } : {}),
             eventTopics,
             allowedWriteSelectors,
             ...(erc7730MetadataDigest ? { erc7730MetadataDigest } : {}),
@@ -624,6 +651,34 @@ export function parsePayswapContractProfileBlock(raw: unknown): PayswapContractP
     }
   }
 
+  // writePolicy (signed inside binding; mandatory whenever any write selector is enabled)
+  let writePolicyOut: PayswapContractWritePolicy | undefined;
+  const anyWriteSelectors = contractsOut.flatMap((c) => c.allowedWriteSelectors);
+  if (raw.writePolicy !== undefined) {
+    const parsedWp = parseContractWritePolicyBlock(raw.writePolicy, "contract.writePolicy", issues);
+    if (parsedWp) writePolicyOut = parsedWp;
+  } else if (anyWriteSelectors.length > 0) {
+    issues.push({
+      code: "binding_invalid_field",
+      path: "contract.writePolicy",
+      message: "writePolicy is required whenever any allowedWriteSelectors are enabled",
+    });
+  }
+  if (writePolicyOut && anyWriteSelectors.length > 0) {
+    const enabledRuleSelectors = new Set(
+      writePolicyOut.rules.filter((r) => r.enabled).map((r) => r.selector.toLowerCase()),
+    );
+    for (const sel of anyWriteSelectors) {
+      if (!enabledRuleSelectors.has(sel.toLowerCase())) {
+        issues.push({
+          code: "binding_invalid_field",
+          path: "contract.writePolicy.rules",
+          message: `enabled write selector ${sel} has no matching enabled rule in signed writePolicy`,
+        });
+      }
+    }
+  }
+
   if (
     issues.length > 0 ||
     protocol === null ||
@@ -645,6 +700,7 @@ export function parsePayswapContractProfileBlock(raw: unknown): PayswapContractP
       allowlistedTokens: Object.freeze(tokensOut),
       approvalPolicy: approvalPolicyOut,
       executionGuards: executionGuardsOut,
+      ...(writePolicyOut ? { writePolicy: writePolicyOut } : {}),
     }),
   };
 }

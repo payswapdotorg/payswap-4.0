@@ -40,7 +40,7 @@ async function main() {
         '        abiVerified: true,',
         '        abiSource: "sourcify",',
         '        contractName: "FiatTokenV2_2",',
-        '        readFunctions: [{ name: "balanceOf", signature: "balanceOf(address)", selector: "0x70a08231", stateMutability: "view" }],',
+        '        readFunctions: [{ name: "balanceOf", signature: "balanceOf(address)", selector: "0x70a08231", stateMutability: "view" }, { name: "quoteExactInputSingle", signature: "quoteExactInputSingle((address,address,uint256,uint24,uint160))", selector: "0xc6a5026a", stateMutability: "nonpayable", staticCallOnly: true }],',
         '        events: [{ name: "Transfer", signature: "Transfer(address,address,uint256)", topic0: "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef" }],',
         '        writeCandidates: [',
         '          { name: "transfer", signature: "transfer(address,uint256)", selector: "0xa9059cbb", stateMutability: "nonpayable", enabledByDefault: false, riskFlags: [], slippageRelevant: false, recipientParam: "to" },',
@@ -113,6 +113,8 @@ async function main() {
     const proxyTxt = await page.locator('[data-testid="payswap-contract-proxy"]').innerText();
     assert(proxyTxt.includes("zeppelinos"));
     assert(proxyTxt.includes("0xd74cc5d436923b8ba2c179b4bCA2841D8A52C5B5"));
+    const readsTxt = await page.locator('[data-testid="payswap-contract-reads"]').innerText();
+    assert(readsTxt.includes("static eth_call"));
     assert.equal(await page.locator('[data-testid="payswap-contract-write-toggle-transfer"]').isChecked(), false);
     assert.equal(await page.locator('[data-testid="payswap-contract-write-toggle-approve"]').isChecked(), false);
 

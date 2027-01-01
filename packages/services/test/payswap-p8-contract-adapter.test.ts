@@ -26,6 +26,10 @@ import {
 import {
   BASE_SEPOLIA_UNISWAP_QUOTER_V2_ADDRESS,
   BASE_SEPOLIA_UNISWAP_QUOTER_V2_ABI,
+  BASE_SEPOLIA_UNISWAP_QUOTER_V2_STATIC_READ_SELECTORS,
+  PAYSWAP_BASE_SEPOLIA_UNISWAP_QUOTER_BINDING_BYTES,
+  createPayswapContractDailySpendLedger,
+  prepareContractWriteFromSignedBinding,
   BASE_SEPOLIA_USDC_ADDRESS,
   BASE_SEPOLIA_USDC_ERC20_ABI,
   BASE_SEPOLIA_WETH9_ADDRESS,
@@ -549,6 +553,7 @@ describe("PaySwap P8 Smart-Contract Adapter Foundation (offline)", () => {
 
       const quoteRead = await executeContractRead({
         abi: BASE_SEPOLIA_UNISWAP_QUOTER_V2_ABI,
+        staticCallReadSelectors: BASE_SEPOLIA_UNISWAP_QUOTER_V2_STATIC_READ_SELECTORS,
         intent: {
           contractAddress: BASE_SEPOLIA_UNISWAP_QUOTER_V2_ADDRESS,
           functionName: "quoteExactInputSingle",
@@ -894,6 +899,268 @@ describe("PaySwap P8 Smart-Contract Adapter Foundation (offline)", () => {
     });
     expect(payableRes.kind).toBe("refused");
     if (payableRes.kind === "refused") expect(payableRes.code).toBe("read_only_function_required");
+  });
+
+
+  it("requires signed writePolicy in binding v2 whenever allowedWriteSelectors is non-empty", () => {
+    const baseBinding = JSON.parse(
+      new TextDecoder().decode(PAYSWAP_BASE_SEPOLIA_USDC_CONTRACT_BINDING_BYTES),
+    );
+    // Missing writePolicy with enabled write selector -> refused
+    const withoutPolicy = structuredClone(baseBinding);
+    delete withoutPolicy.contract.writePolicy;
+    const res1 = parsePayswapAdapterBinding(new TextEncoder().encode(JSON.stringify(withoutPolicy)));
+    expect(res1.kind).toBe("invalid");
+
+    // Enabled write selector with no matching enabled rule in writePolicy -> refused
+    const missingRule = structuredClone(baseBinding);
+    missingRule.contract.writePolicy.rules = [];
+    const res2 = parsePayswapAdapterBinding(new TextEncoder().encode(JSON.stringify(missingRule)));
+    expect(res2.kind).toBe("invalid");
+  });
+
+  it("enforces signed writePolicy BEFORE simulation/card and persists daily cap across restarts", async () => {
+    const fs = await import("node:fs");
+    const os = await import("node:os");
+    const path = await import("node:path");
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "payswap-daily-spend-"));
+    try {
+      const ledgerPath = path.join(dir, "daily-spend.json");
+      const ownAddr = "0x1111111111111111111111111111111111111111";
+      const otherAddr = "0x2222222222222222222222222222222222222222";
+      const usdcAsset = "eip155:84532/erc20:0x036CbD53842c5426634e7929541eC2318f3dCF7e";
+
+      const bindingObj = JSON.parse(
+        new TextDecoder().decode(PAYSWAP_BASE_SEPOLIA_USDC_CONTRACT_BINDING_BYTES),
+      );
+      bindingObj.contract.writePolicy = {
+        unverifiedPolicy: "refuse_all",
+        ownAddress: ownAddr,
+        allowedTokens: [usdcAsset],
+        rules: [
+          {
+            enabled: true,
+            selector: "0xa9059cbb",
+            functionName: "transfer",
+            maxAmountBaseUnits: "60000000", // 60 USDC per call
+            dailyMaxAmountBaseUnits: "100000000", // 100 USDC per day
+            allowedTokens: [usdcAsset],
+            argumentConstraints: [{ paramName: "to", kind: "must_equal_own_address" }],
+          },
+        ],
+      };
+      const bindingBytes = new TextEncoder().encode(JSON.stringify(bindingObj));
+
+      let simCalls = 0;
+      const simulator = createStubContractSimulator(async () => {
+        simCalls++;
+        return {
+          simulated: true,
+          simulatorKind: "stub",
+          status: "success",
+          gasUsedBaseUnits: "50000",
+          estimatedFeeBaseUnits: "50000000000000",
+          balanceChanges: [],
+        };
+      });
+
+      const ledger1 = createPayswapContractDailySpendLedger({ filePath: ledgerPath });
+
+      // 1. Recipient constraint violation refused BEFORE simulation (simCalls stays 0)
+      const badRecipient = await prepareContractWriteFromSignedBinding({
+        bindingBytes,
+        abi: BASE_SEPOLIA_USDC_ERC20_ABI,
+        intent: {
+          contractAddress: BASE_SEPOLIA_USDC_ADDRESS,
+          functionName: "transfer",
+          args: [otherAddr, "50000000"],
+        },
+        fromAddress: ownAddr,
+        requestedAmountBaseUnits: "50000000",
+        tokenAsset: usdcAsset,
+        nowIso: "2027-01-01T10:00:00.000Z",
+        simulator,
+        dailySpendLedger: ledger1,
+      });
+      expect(badRecipient.kind).toBe("refused");
+      if (badRecipient.kind === "refused") expect(badRecipient.code).toBe("argument_constraint_violated");
+      expect(simCalls).toBe(0);
+
+      // 2. Per-call cap violation refused BEFORE simulation (simCalls stays 0)
+      const overPerCall = await prepareContractWriteFromSignedBinding({
+        bindingBytes,
+        abi: BASE_SEPOLIA_USDC_ERC20_ABI,
+        intent: {
+          contractAddress: BASE_SEPOLIA_USDC_ADDRESS,
+          functionName: "transfer",
+          args: [ownAddr, "70000000"],
+        },
+        fromAddress: ownAddr,
+        requestedAmountBaseUnits: "70000000",
+        tokenAsset: usdcAsset,
+        nowIso: "2027-01-01T10:05:00.000Z",
+        simulator,
+        dailySpendLedger: ledger1,
+      });
+      expect(overPerCall.kind).toBe("refused");
+      if (overPerCall.kind === "refused") expect(overPerCall.code).toBe("exceeds_per_call_limit");
+      expect(simCalls).toBe(0);
+
+      // 3. Valid 60 USDC transfer passes policy, runs simulation, and builds approval card
+      const firstValid = await prepareContractWriteFromSignedBinding({
+        bindingBytes,
+        abi: BASE_SEPOLIA_USDC_ERC20_ABI,
+        intent: {
+          contractAddress: BASE_SEPOLIA_USDC_ADDRESS,
+          functionName: "transfer",
+          args: [ownAddr, "60000000"],
+        },
+        fromAddress: ownAddr,
+        requestedAmountBaseUnits: "60000000",
+        tokenAsset: usdcAsset,
+        nowIso: "2027-01-01T10:10:00.000Z",
+        simulator,
+        dailySpendLedger: ledger1,
+      });
+      expect(firstValid.kind).toBe("ready_for_approval");
+      expect(simCalls).toBe(1);
+
+      // Reserve & commit 60 USDC in durable ledger
+      const reserved = ledger1.reserveSpend({
+        idempotencyKey: "write-001",
+        providerId: bindingObj.providerId,
+        chainId: "eip155:84532",
+        contractAddress: BASE_SEPOLIA_USDC_ADDRESS,
+        selector: "0xa9059cbb",
+        utcDate: "2027-01-01",
+        amountBaseUnits: "60000000",
+        dailyMaxAmountBaseUnits: "100000000",
+        recordedAt: "2027-01-01T10:10:01.000Z",
+      });
+      expect(reserved.kind).toBe("reserved");
+      ledger1.finalizeSpend("write-001", "committed");
+
+      // 4. Simulate process restart by instantiating a brand-new ledger on the same file
+      const ledgerAfterRestart = createPayswapContractDailySpendLedger({ filePath: ledgerPath });
+      expect(
+        ledgerAfterRestart.getDailySpentBaseUnits({
+          providerId: bindingObj.providerId,
+          chainId: "eip155:84532",
+          contractAddress: BASE_SEPOLIA_USDC_ADDRESS,
+          selector: "0xa9059cbb",
+          utcDate: "2027-01-01",
+        }),
+      ).toBe("60000000");
+
+      // Second 50 USDC transfer (60 + 50 = 110 > 100 daily cap) MUST be refused BEFORE simulation!
+      const overDailyAfterRestart = await prepareContractWriteFromSignedBinding({
+        bindingBytes,
+        abi: BASE_SEPOLIA_USDC_ERC20_ABI,
+        intent: {
+          contractAddress: BASE_SEPOLIA_USDC_ADDRESS,
+          functionName: "transfer",
+          args: [ownAddr, "50000000"],
+        },
+        fromAddress: ownAddr,
+        requestedAmountBaseUnits: "50000000",
+        tokenAsset: usdcAsset,
+        nowIso: "2027-01-01T15:00:00.000Z",
+        simulator,
+        dailySpendLedger: ledgerAfterRestart,
+      });
+      expect(overDailyAfterRestart.kind).toBe("refused");
+      if (overDailyAfterRestart.kind === "refused") {
+        expect(overDailyAfterRestart.code).toBe("exceeds_daily_limit");
+      }
+      expect(simCalls).toBe(1);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("classifies nonpayable quote functions as static reads ONLY when explicitly listed in reviewed staticCallReadSelectors (never by name, never payable)", async () => {
+    const abiWithPayableQuote = [
+      ...BASE_SEPOLIA_UNISWAP_QUOTER_V2_ABI,
+      {
+        type: "function",
+        name: "payableQuote",
+        stateMutability: "payable",
+        inputs: [{ name: "amountIn", type: "uint256" }],
+        outputs: [{ name: "amountOut", type: "uint256" }],
+      },
+    ] as const;
+
+    // 1. Without staticCallReadSelectors: quoteExactInputSingle (nonpayable) stays a write candidate (never inferred from name)
+    const unreviewed = classifyContractAbi(abiWithPayableQuote);
+    expect(unreviewed.kind).toBe("classified");
+    if (unreviewed.kind !== "classified") return;
+    expect(unreviewed.classification.writeCandidates.some((w) => w.name === "quoteExactInputSingle")).toBe(true);
+    expect(unreviewed.classification.readOperations.some((r) => r.name === "quoteExactInputSingle")).toBe(false);
+
+    // 2. With reviewed staticCallReadSelectors (even if payable selector is smuggled in):
+    // quoteExactInputSingle becomes staticCallOnly read; payableQuote stays a write candidate!
+    const payableSel = "0x" + "12345678";
+    const reviewed = classifyContractAbi(abiWithPayableQuote, {
+      staticCallReadSelectors: [...BASE_SEPOLIA_UNISWAP_QUOTER_V2_STATIC_READ_SELECTORS, payableSel],
+    });
+    expect(reviewed.kind).toBe("classified");
+    if (reviewed.kind !== "classified") return;
+    const quoteRead = reviewed.classification.readOperations.find((r) => r.name === "quoteExactInputSingle");
+    expect(quoteRead?.staticCallOnly).toBe(true);
+    expect(reviewed.classification.writeCandidates.some((w) => w.name === "quoteExactInputSingle")).toBe(false);
+    expect(reviewed.classification.writeCandidates.some((w) => w.name === "payableQuote")).toBe(true);
+
+    // 3. Executor calls staticCallReadSelectors strictly via eth_call, and refuses sending them as writes
+    const rpcMethods: string[] = [];
+    const readRes = await executeContractRead({
+      abi: BASE_SEPOLIA_UNISWAP_QUOTER_V2_ABI,
+      intent: {
+        contractAddress: BASE_SEPOLIA_UNISWAP_QUOTER_V2_ADDRESS,
+        functionName: "quoteExactInputSingle",
+        args: [{
+          tokenIn: BASE_SEPOLIA_USDC_ADDRESS,
+          tokenOut: "0x4200000000000000000000000000000000000006",
+          amountIn: "1000000",
+          fee: 3000,
+          sqrtPriceLimitX96: "0",
+        }],
+      },
+      staticCallReadSelectors: BASE_SEPOLIA_UNISWAP_QUOTER_V2_STATIC_READ_SELECTORS,
+      rpcClient: {
+        async call(method) {
+          rpcMethods.push(method);
+          return "0x" + "0".repeat(63) + "1" + "0".repeat(64 * 3);
+        },
+      },
+    });
+    expect(readRes.kind).toBe("ok");
+    expect(rpcMethods).toEqual(["eth_call"]);
+
+    // Attempting to send a staticCallReadSelectors function through the write path is refused
+    const sendAttempt = await prepareContractWriteFromSignedBinding({
+      bindingBytes: PAYSWAP_BASE_SEPOLIA_UNISWAP_QUOTER_BINDING_BYTES,
+      abi: BASE_SEPOLIA_UNISWAP_QUOTER_V2_ABI,
+      intent: {
+        contractAddress: BASE_SEPOLIA_UNISWAP_QUOTER_V2_ADDRESS,
+        functionName: "quoteExactInputSingle",
+        args: [{
+          tokenIn: BASE_SEPOLIA_USDC_ADDRESS,
+          tokenOut: "0x4200000000000000000000000000000000000006",
+          amountIn: "1000000",
+          fee: 3000,
+          sqrtPriceLimitX96: "0",
+        }],
+      },
+      fromAddress: "0x1111111111111111111111111111111111111111",
+      simulator: createStubContractSimulator(async () => {
+        throw new Error("simulator must not be called");
+      }),
+      dailySpendLedger: createPayswapContractDailySpendLedger(),
+    });
+    expect(sendAttempt.kind).toBe("refused");
+    if (sendAttempt.kind === "refused") {
+      expect(sendAttempt.code).toBe("static_read_cannot_be_sent");
+    }
   });
 
 });

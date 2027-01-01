@@ -34,7 +34,9 @@ All smart-contract adapter paths are gated behind explicit opt-in (`allowContrac
 | Signed sandbox packages (Base Sepolia USDC + Uniswap QuoterV2) | Green (offline) | `packages/services/src/payswap/contractAdapter/contractCatalogue.ts`, `scripts/payswap/sandbox-package.mjs` |
 | Settings UI "Create from contract address" form | Green (offline, opt-in gated) | Hidden unless `PAYSWAP_ENABLE_CONTRACT_ADAPTER_UI=1`; `PayswapContractAdapterCreator` uses `payswap:contract-adapter-draft` IPC and exports unsigned review drafts only. Covered by IPC tests, UI unit tests and `scripts/payswap/check-contract-adapter-settings.mjs` |
 | Live Base Sepolia testnet reads, Sourcify/RPC calls & `eth_simulateV1` execution | Green (read-only opt-in live test) | Verified at block 79149842 with `PAYSWAP_LIVE_CHAIN_READS=1`; Circle USDC resolved through its ZeppelinOS slot to `0xd74cc5d436923b8ba2c179b4bCA2841D8A52C5B5`; Uniswap quote and unsigned `eth_simulateV1` succeeded |
-| Custodial provider wiring and signed or broadcast contract transactions | Yellow (pending) | Needs a custody provider and runtime enforcement of exported write policies after M2–M5 |
+| Signed writePolicy in binding v2, runtime enforcement & durable daily spend cap | Green (offline) | `binding.contract.writePolicy` covered by `bindingDigest` + `release.sig`; enforced before simulation/card via `prepareContractWriteFromSignedBinding` + `createPayswapContractDailySpendLedger` |
+| Reviewed `staticCallReadSelectors` (QuoterV2 quotes as reads) | Green (offline + live) | Explicitly listed in `binding.contract.contracts[].staticCallReadSelectors` (never inferred by name; `payable` never allowed); executed strictly via `eth_call` |
+| Custodial provider wiring and signed or broadcast contract transactions | Yellow (pending) | Needs a custody provider after M2–M5 |
 | Installed-app New Task model journeys (prompt -> read/quote/simulated write -> approval card) | Yellow (pending) | Blocked on model subscription reset (3 Jan) & M2–M5 completion |
 | On-chain alerts & cloud relay | Out of scope | Planned for a later phase |
 
@@ -54,7 +56,7 @@ The desktop main process enforces the same flag on every request. The user selec
 node scripts/payswap/sandbox-package.mjs prepare $settingsExport $termsFile $newReviewDirectory
 ```
 
-The tool writes `definition.json`, `binding.json` and `policy.json` for the usual independent publisher and release signatures, plus `write-policy.json` and `host-catalogue.json` for review. The binding covers the contract, enabled write selectors and token allowlist. Per-function limits and argument constraints are recorded in the separate `write-policy.json`; the desktop contract runtime still needs to load and enforce this exported policy. Installing a custom adapter also requires the host operator to add its reviewed entry to the opt-in contract adapter catalogue.
+The tool writes `definition.json`, `binding.json` and `policy.json` for the usual independent publisher and release signatures, plus `host-catalogue.json` for review. Per-function write limits (per-call and daily caps, token allowlist, max slippage, argument constraints) and reviewed `staticCallReadSelectors` live inside `binding.json` (`binding.contract.writePolicy` and `binding.contract.contracts[].staticCallReadSelectors`), covered by `bindingDigest` and the reviewer's Ed25519 `release.sig`. At runtime, `prepareContractWriteFromSignedBinding` loads the signed policy and runs `evaluateContractWritePolicy` against a durable daily spend ledger (`createPayswapContractDailySpendLedger`) BEFORE simulation and BEFORE constructing an approval card. Installing a custom adapter also requires the host operator to add its reviewed entry to the opt-in contract adapter catalogue.
 
 Offline browser checks (stubbed network): `node scripts/payswap/check-contract-adapter-settings.mjs`.
 

@@ -48,7 +48,8 @@ export interface PayswapContractUiFunctionSummary {
   readonly name: string;
   readonly signature: string;
   readonly selector: string;
-  readonly stateMutability: "view" | "pure";
+  readonly stateMutability: "view" | "pure" | "nonpayable";
+  readonly staticCallOnly?: true;
 }
 
 export interface PayswapContractUiEventSummary {

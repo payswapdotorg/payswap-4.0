@@ -41,10 +41,12 @@ export interface PayswapClassifiedReadOp {
   readonly name: string;
   readonly signature: string;
   readonly selector: Hex;
-  readonly stateMutability: "view" | "pure";
+  readonly stateMutability: "view" | "pure" | "nonpayable";
   readonly inputs: readonly AbiParameter[];
   readonly outputs: readonly AbiParameter[];
   readonly enabledByDefault: true;
+  /** True only when explicitly listed in a reviewed, signed staticCallReadSelectors set (never inferred by name). */
+  readonly staticCallOnly?: true;
 }
 
 export interface PayswapClassifiedEvent {
@@ -176,11 +178,17 @@ export function computeAbiDigest(abi: Abi): string {
   return sha256PrefixedHex(canonicalizeJson(abi));
 }
 
-export function classifyContractAbi(rawAbi: unknown): PayswapAbiClassificationResult {
+export function classifyContractAbi(
+  rawAbi: unknown,
+  options?: { readonly staticCallReadSelectors?: readonly string[] },
+): PayswapAbiClassificationResult {
   if (!Array.isArray(rawAbi) || rawAbi.length === 0) {
     return { kind: "invalid", reason: "ABI must be a non-empty JSON array" };
   }
 
+  const staticReadSet = new Set(
+    (options?.staticCallReadSelectors ?? []).map((sel) => sel.toLowerCase()),
+  );
   const readOperations: PayswapClassifiedReadOp[] = [];
   const events: PayswapClassifiedEvent[] = [];
   const writeCandidates: PayswapClassifiedWriteCandidate[] = [];
@@ -211,6 +219,19 @@ export function classifyContractAbi(rawAbi: unknown): PayswapAbiClassificationRe
             inputs: Object.freeze([...fn.inputs]),
             outputs: Object.freeze([...(fn.outputs ?? [])]),
             enabledByDefault: true as const,
+          }),
+        );
+      } else if (mut === "nonpayable" && staticReadSet.has(selector)) {
+        readOperations.push(
+          Object.freeze({
+            name: fn.name,
+            signature,
+            selector,
+            stateMutability: "nonpayable" as const,
+            inputs: Object.freeze([...fn.inputs]),
+            outputs: Object.freeze([...(fn.outputs ?? [])]),
+            enabledByDefault: true as const,
+            staticCallOnly: true as const,
           }),
         );
       } else if (mut === "nonpayable" || mut === "payable") {
