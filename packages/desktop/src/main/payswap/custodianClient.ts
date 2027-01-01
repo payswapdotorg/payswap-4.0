@@ -405,7 +405,39 @@ export function provisionDesktopCustodianBridge(
       const reply = parseReply(attempt.stdout);
       return { status: reply.status ?? 0, body: reply.body ?? "" };
     },
-    async tokenGet(tokenUrl: string, userSlot: string, passSlot: string, dataUrl: string): Promise<{ status: number; body: string }> {
+    async privyRequest(input: {
+      readonly method: "GET" | "POST";
+      readonly path: string;
+      readonly appId: string;
+      readonly secretSlot: string;
+      readonly authSlot?: string;
+      readonly idempotencyKey?: string;
+      readonly body?: string;
+      readonly sign?: boolean;
+    }): Promise<{ status: number; body: string }> {
+      const opArgs: string[] = [
+        "--custodian-privy-request",
+        "--method",
+        input.method,
+        "--path",
+        input.path,
+        "--app-id",
+        input.appId,
+        "--secret-slot",
+        input.secretSlot,
+      ];
+      if (input.authSlot) opArgs.push("--auth-slot", input.authSlot);
+      if (input.idempotencyKey) opArgs.push("--idempotency-key", input.idempotencyKey);
+      if (input.body !== undefined) opArgs.push("--body", input.body);
+      if (input.sign) opArgs.push("--sign", "1");
+      const attempt = executeDataOp(helperPath, clientArgs, run, opArgs);
+      if (attempt.exitCode !== 0) {
+        return { status: 0, body: "custodian-unavailable" };
+      }
+      const reply = parseReply(attempt.stdout);
+      return { status: reply.status ?? 0, body: reply.body ?? "" };
+    },
+        async tokenGet(tokenUrl: string, userSlot: string, passSlot: string, dataUrl: string): Promise<{ status: number; body: string }> {
       const attempt = executeDataOp(helperPath, clientArgs, run, [
         "--custodian-token-get",
         "--token-url", tokenUrl,

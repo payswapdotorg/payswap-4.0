@@ -42,136 +42,26 @@ export {
   type PrivyAuthorizationSignInput,
 };
 
-export interface PrivyFetchResponse {
-  readonly status: number;
-  readonly ok: boolean;
-  text(): Promise<string>;
-}
-
-export type PrivyFetchFn = (
-  url: string,
-  init: {
-    readonly method: string;
-    readonly headers: Record<string, string>;
-    readonly body?: string;
-    readonly signal?: AbortSignal;
-  },
-) => Promise<PrivyFetchResponse>;
-
-export interface PrivyWalletRecord {
-  readonly id: string;
-  readonly address: string;
-  readonly chain_type: "ethereum";
-  readonly policy_ids?: readonly string[];
-  readonly owner_id?: string | null;
-}
-
-export interface PrivyTransactionRecord {
-  readonly id: string;
-  readonly wallet_id?: string;
-  readonly status: string;
-  readonly hash?: string;
-  readonly caip2?: string;
-  readonly to?: string;
-  readonly data?: string;
-  readonly idempotency_key?: string;
-}
-
-export type PrivyConnectionCheckResult =
-  | {
-      readonly ok: true;
-      readonly walletCount: number;
-      readonly message: string;
-    }
-  | {
-      readonly ok: false;
-      readonly code: PayswapPrivyErrorCode;
-      readonly status?: number;
-      readonly message: string;
-    };
-
-export type PrivySendTransactionResult =
-  | {
-      readonly ok: true;
-      readonly transactionId: string;
-      readonly hash: string;
-      readonly caip2: typeof PAYSWAP_PRIVY_CHAIN_ID;
-      readonly idempotencyKey: string;
-      readonly alreadySubmitted: boolean;
-      readonly attempts: number;
-    }
-  | {
-      readonly ok: false;
-      readonly code: PayswapPrivyErrorCode;
-      readonly status?: number;
-      readonly message: string;
-      readonly mayHaveSubmitted: boolean;
-      readonly idempotencyKey: string;
-      readonly attempts: number;
-    };
-
-export interface PrivyRestClientOptions {
-  readonly appId: string;
-  readonly appSecret: string;
-  readonly authPrivateKey: string;
-  readonly baseUrl?: string;
-  readonly fetchFn?: PrivyFetchFn;
-  readonly timeoutMs?: number;
-  readonly nowMs?: () => number;
-  readonly generateIdempotencyKey?: () => string;
-  readonly requestExpiryWindowMs?: number;
-}
-
-export interface PrivyRestClient {
-  checkConnection(): Promise<PrivyConnectionCheckResult>;
-  listWallets(limit?: number): Promise<readonly PrivyWalletRecord[]>;
-  getWallet(walletId: string): Promise<PrivyWalletRecord | null>;
-  createAggregation(
-    spec: PayswapPrivyAggregationSpec,
-    idempotencyKey?: string,
-  ): Promise<{ readonly id: string }>;
-  createPolicy(
-    policy: PayswapPrivyPolicyDocument,
-    idempotencyKey?: string,
-  ): Promise<{ readonly id: string }>;
-  createWallet(input: {
-    readonly policyIds: readonly string[];
-    readonly ownerId?: string;
-    readonly displayName?: string;
-    readonly externalId?: string;
-    readonly idempotencyKey?: string;
-  }): Promise<PrivyWalletRecord>;
-  ensureWalletWithPolicy(input: {
-    readonly policyName: string;
-    readonly chainId: string;
-    readonly contractAddress: string;
-    readonly abi: Abi;
-    readonly writePolicy: PayswapContractWritePolicy;
-    readonly abiVerified?: boolean;
-    readonly existingWalletId?: string;
-    readonly ownerId?: string;
-    readonly displayName?: string;
-  }): Promise<{
-    readonly wallet: PrivyWalletRecord;
-    readonly policyId: string;
-    readonly aggregationIds: readonly string[];
-    readonly created: boolean;
-  }>;
-  getTransaction(transactionId: string): Promise<PrivyTransactionRecord | null>;
-  listWalletTransactions(
-    walletId: string,
-    limit?: number,
-  ): Promise<readonly PrivyTransactionRecord[]>;
-  sendEthTransaction(input: {
-    readonly walletId: string;
-    readonly chainId: number;
-    readonly to: string;
-    readonly data: string;
-    readonly value?: string;
-    readonly idempotencyKey?: string;
-    readonly maxRetries?: number;
-  }): Promise<PrivySendTransactionResult>;
-}
+export type {
+  PrivyConnectionCheckResult,
+  PrivyCustodianTransport,
+  PrivyFetchFn,
+  PrivyFetchResponse,
+  PrivyRestClient,
+  PrivyRestClientOptions,
+  PrivySendTransactionResult,
+  PrivyTransactionRecord,
+  PrivyWalletRecord,
+} from "./privyRestTypes.js";
+import type {
+  PrivyConnectionCheckResult,
+  PrivyFetchFn,
+  PrivyRestClient,
+  PrivyRestClientOptions,
+  PrivySendTransactionResult,
+  PrivyTransactionRecord,
+  PrivyWalletRecord,
+} from "./privyRestTypes.js";
 
 const NON_FAILED_TX_STATUSES = new Set([
   "pending",
@@ -205,8 +95,9 @@ function safeJsonParse(raw: string): Record<string, unknown> | null {
 
 export function createPrivyRestClient(options: PrivyRestClientOptions): PrivyRestClient {
   const appId = options.appId.trim();
-  const appSecret = options.appSecret.trim();
-  const rawAuthKey = options.authPrivateKey.trim();
+  const appSecret = (options.appSecret ?? "").trim();
+  const rawAuthKey = (options.authPrivateKey ?? "").trim();
+  const custodian = options.custodianTransport;
   const baseUrl = (options.baseUrl ?? PAYSWAP_PRIVY_API_BASE_URL).replace(/\/+$/, "");
   const timeoutMs = options.timeoutMs ?? 15_000;
   const nowMs = options.nowMs ?? (() => Date.now());
@@ -250,7 +141,28 @@ export function createPrivyRestClient(options: PrivyRestClientOptions): PrivyRes
     readonly rawBody: string;
     readonly json: Record<string, unknown> | null;
   }> {
-    const url = `${baseUrl}${input.path.startsWith("/") ? input.path : "/" + input.path}`;
+    const normPath = input.path.startsWith("/") ? input.path : "/" + input.path;
+    if (custodian && (input.method === "GET" || input.method === "POST")) {
+      const cRes = await custodian.privyRequest({
+        method: input.method,
+        path: normPath.startsWith("/v1/") ? normPath : "/v1" + normPath,
+        appId,
+        secretSlot: custodian.secretSlot,
+        ...(input.signWithAuthKey ? { authSlot: custodian.authKeySlot, sign: true } : {}),
+        ...(input.idempotencyKey ? { idempotencyKey: input.idempotencyKey } : {}),
+        ...(input.body !== undefined ? { body: JSON.stringify(input.body) } : {}),
+      });
+      if (cRes.status === 0) {
+        throw new Error(scrub(`Custodian Privy request failed: ${cRes.body || "unavailable"}`));
+      }
+      return {
+        status: cRes.status,
+        ok: cRes.status >= 200 && cRes.status < 300,
+        rawBody: scrub(cRes.body),
+        json: safeJsonParse(cRes.body),
+      };
+    }
+    const url = `${baseUrl}${normPath}`;
     const headers: Record<string, string> = {
       Authorization: basicAuth,
       "privy-app-id": appId,
@@ -353,14 +265,16 @@ export function createPrivyRestClient(options: PrivyRestClientOptions): PrivyRes
 
   const client: PrivyRestClient = {
     async checkConnection(): Promise<PrivyConnectionCheckResult> {
-      try {
-        getPrivateKey();
-      } catch (err) {
-        return {
-          ok: false,
-          code: "invalid_auth_key",
-          message: scrub(err instanceof Error ? err.message : "Invalid P-256 authorization private key."),
-        };
+      if (!custodian) {
+        try {
+          getPrivateKey();
+        } catch (err) {
+          return {
+            ok: false,
+            code: "invalid_auth_key",
+            message: scrub(err instanceof Error ? err.message : "Invalid P-256 authorization private key."),
+          };
+        }
       }
       try {
         const res = await requestJson({
