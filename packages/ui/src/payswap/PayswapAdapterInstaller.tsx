@@ -10,12 +10,15 @@ import type {
 import { Button } from "@/components/ui/button.js";
 import type { BuilderText } from "./AdapterDefinitionForm.js";
 import { AdapterReviewDetails } from "./AdapterReviewDetails.js";
+import { PayswapAdapterBuilder } from "./PayswapAdapterBuilder.js";
 
 type Review = Extract<PayswapAdapterResponse, { kind: "review" }>;
 type Action = { entry: PayswapInstalledAdapterRow; action: PayswapAdapterAction };
 
 function hint(code: string) {
   switch (code) {
+    case "draft_mismatch":
+      return "mismatch";
     case "review_stale":
       return "stale";
     case "release_expired":
@@ -56,10 +59,12 @@ export function PayswapAdapterInstaller({
   rpc,
   format,
   accounts = [],
+  withBuilder = false,
   onChanged,
   onConnectAccount,
 }: {
   rpc: PayswapAdapterRpc;
+  withBuilder?: boolean;
   format: BuilderText;
   accounts?: readonly PayswapConnectionStatusProjection[];
   onChanged?: () => Promise<void>;
@@ -67,6 +72,7 @@ export function PayswapAdapterInstaller({
 }) {
   const t: BuilderText = (key) => format("payswap.install." + key);
   const picker = useRef<HTMLInputElement>(null);
+  const panel = useRef<HTMLElement>(null);
   const active = useRef<string | null>(null);
   const generation = useRef(0);
   const [busy, setBusy] = useState(false);
@@ -147,13 +153,21 @@ export function PayswapAdapterInstaller({
     }
   }
 
-  function select(file: File) {
+  function select(file: File, expectedDraft?: string) {
+    if (busy || review || confirm) return;
+    if (expectedDraft !== undefined) panel.current?.focus();
     void perform(async () => {
       if (file.size > 512 * 1024) return { kind: "refused", code: "release_limit_exceeded" };
       const owner = generation.current;
       const bytes = new Uint8Array(await file.arrayBuffer());
       if (generation.current !== owner) return { kind: "cancelled" };
-      return rpc({ op: "review", bytes });
+      if (expectedDraft === undefined) return rpc({ op: "review", bytes });
+      const result = await rpc({ op: "review", bytes, expectedDraft });
+      if (result.kind === "review" && !result.matchesDraft) {
+        await rpc({ op: "cancel", reviewId: result.reviewId });
+        return { kind: "refused", code: "draft_mismatch" };
+      }
+      return result;
     });
   }
 
@@ -165,7 +179,16 @@ export function PayswapAdapterInstaller({
   }
 
   return (
+    <>
+    {withBuilder && (
+      <PayswapAdapterBuilder
+        format={format}
+        signedCopy={{ disabled: busy || !!review || !!confirm, compare: select }}
+      />
+    )}
     <section
+      ref={panel}
+      tabIndex={-1}
       className="space-y-3 rounded-xl border border-border p-4 text-ui-base text-foreground"
       data-testid="adapter-installation"
     >
@@ -214,6 +237,11 @@ export function PayswapAdapterInstaller({
       )}
       {review ? (
         <>
+          {review.matchesDraft && (
+            <p data-testid="adapter-draft-match" role="status" className="rounded-lg bg-surface p-3">
+              {t("matched")}
+            </p>
+          )}
           <AdapterReviewDetails
             review={review}
             t={t}
@@ -342,5 +370,6 @@ export function PayswapAdapterInstaller({
         </>
       )}
     </section>
+    </>
   );
 }

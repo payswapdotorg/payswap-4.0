@@ -26,6 +26,12 @@ Show the verified API origin next to the masked test key. Use the signed mapping
 
 The editable Flutterwave v3 preset checks the key with GET /v3/balances. That response contains balances. Verify a payment's data.account_id separately against the dashboard ID or a known payment. Checkout requires a merchant-owned return URL, the payer's authorized email, currency, amount and a host-issued reference. Preview and import must not fetch documentation, contact a provider or include credentials.
 
+## Check a signed copy against the merchant's draft
+
+From the offline preview, let a merchant select the signed package returned by the reviewer. A merchant who left Settings can reopen the exported draft first. The host checks the usual signatures and release constraints, then compares every parsed mapping field against the reviewed release. Whitespace and object key order are immaterial. Changes to the destination, fields, return URL or credential check must stop the review without an install ticket. The draft never supplies a destination or a trust anchor at execution.
+
+A successful comparison is labelled as a mapping match only. Present the publisher, requested permissions, payment limit and expiry for a separate decision. Ordinary signed packages can still be reviewed directly. Comparison, review and installation never authorize a payment or connect an account.
+
 ## Evidence
 
 Prove successful independent read and write, deny, no credentials in the profile, missing contact, altered fields, unknown response, lost reply with no second checkout, merchant substitution, response destination substitution, revoked or replaced mapping, restart and isolation. Keep fixture, customer sandbox and installed New Task evidence separate. Do not claim support for providers outside this pattern.

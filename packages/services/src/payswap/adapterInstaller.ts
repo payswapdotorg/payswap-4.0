@@ -1,6 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import {
+  CUSTOM_PSP_LIMIT,
+  parseCustomPsp,
+  payswapFromMinorUnits,
   PAYSWAP_RELEASE_BUNDLE_LIMITS,
   compilePayswapInstalledRelease,
   customPspSetup,
@@ -17,6 +20,7 @@ const command = z.discriminatedUnion("op", [
   z
     .object({
       op: z.literal("review"),
+      expectedDraft: z.string().max(CUSTOM_PSP_LIMIT).optional(),
       bytes: z
         .instanceof(Uint8Array)
         .refine(
@@ -77,6 +81,10 @@ export function createPayswapAdapterInstaller({
     if (compiled.kind === "refused") return null;
     const { adapter } = compiled;
     const { policy } = release;
+    const currency = adapter.customPsp?.currency;
+    const limit = currency && adapter.maxAmountMinor
+      ? payswapFromMinorUnits(adapter.maxAmountMinor, currency)
+      : null;
     return {
       providerId: adapter.providerId,
       service: adapter.service,
@@ -94,6 +102,7 @@ export function createPayswapAdapterInstaller({
       scopes: adapter.scopes,
       regions: adapter.regions,
       maxAmountMinor: adapter.maxAmountMinor,
+      ...(limit?.ok ? { paymentLimit: currency + " " + limit.value } : {}),
       operations: adapter.operations.map((operation) => ({
         operation: operation.operation,
         profile: operation.profile,
@@ -141,7 +150,7 @@ export function createPayswapAdapterInstaller({
     return { kind: "list", entries };
   }
 
-  function review(owner: number, input: Uint8Array): PayswapAdapterResponse {
+  function review(owner: number, input: Uint8Array, expectedDraft?: string): PayswapAdapterResponse {
     discard(owner);
     const bytes = new Uint8Array(input);
     const checked = releases.inspect(bytes);
@@ -149,6 +158,17 @@ export function createPayswapAdapterInstaller({
     if (checked.kind !== "resolved") return refuse("release_revoked");
     const current = projection(checked.release);
     if (!current) return refuse("unknown_destination");
+    if (expectedDraft !== undefined) {
+      // Only compare against bytes from the verified package. The draft grants no authority.
+      if (!current.customSetup || !checked.release.binding) return refuse("draft_mismatch");
+      try {
+        const signed = new TextDecoder("utf-8", { fatal: true }).decode(checked.release.binding);
+        if (JSON.stringify(parseCustomPsp(signed)) !== JSON.stringify(parseCustomPsp(expectedDraft)))
+          return refuse("draft_mismatch");
+      } catch {
+        return refuse("draft_mismatch");
+      }
+    }
     const { providerId } = current;
     const info = history(providerId);
     const status = releases.state(providerId);
@@ -174,7 +194,10 @@ export function createPayswapAdapterInstaller({
       expires: now() + ttl,
       timer,
     });
-    return { kind: "review", reviewId, current, previous, replacing };
+    return {
+      kind: "review", reviewId, current, previous, replacing,
+      ...(expectedDraft === undefined ? {} : { matchesDraft: true as const }),
+    };
   }
 
   function handle(owner: number, payload: unknown): PayswapAdapterResponse {
@@ -187,7 +210,7 @@ export function createPayswapAdapterInstaller({
         case "list":
           return list();
         case "review":
-          return review(owner, request.bytes);
+          return review(owner, request.bytes, request.expectedDraft);
         case "cancel":
         case "install": {
           const ticket = pending.get(owner);

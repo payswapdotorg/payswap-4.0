@@ -66,7 +66,16 @@ const examples: Partial<Record<Field, string>> = {
 };
 type Hints = ReturnType<typeof importCustomPspOperations>;
 
-export function CustomPspBuilder({ t: builder }: { t: BuilderText }) {
+export type SignedCopyPicker = {
+  disabled: boolean;
+  compare: (file: File, expectedDraft: string) => void;
+};
+
+export function CustomPspBuilder({ t: builder, signedCopy }: {
+  t: BuilderText;
+  signedCopy?: SignedCopyPicker;
+}) {
+  const picker = useRef<HTMLInputElement>(null);
   const t: BuilderText = (key) => builder("custom." + key);
   // Empty optional fields are omitted so older mappings and exports stay byte-identical.
   function mappingText(value: Draft) {
@@ -198,7 +207,7 @@ export function CustomPspBuilder({ t: builder }: { t: BuilderText }) {
     a.download = m.providerId + ".psp.json";
     a.click();
     window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-    setMessage(t("review"));
+    setMessage(t("exported"));
   }
   return (
     <fieldset
@@ -274,6 +283,34 @@ export function CustomPspBuilder({ t: builder }: { t: BuilderText }) {
             {JSON.stringify(preview, null, 2)}
           </pre>
           <p>{t("review")}</p>
+          {signedCopy && (
+            <div className="space-y-2 rounded-lg border border-border p-3">
+              <h4 className="font-medium">{t("returned")}</h4>
+              <p className="text-ui-sm text-foreground-subtle">{t("compareHint")}</p>
+              <Button
+                type="button"
+                variant="outline"
+                data-testid="custom-psp-compare"
+                disabled={signedCopy.disabled}
+                onClick={() => picker.current?.click()}
+              >
+                {t("compare")}
+              </Button>
+              <input
+                hidden
+                type="file"
+                accept=".json,application/json"
+                ref={picker}
+                disabled={signedCopy.disabled}
+                data-testid="custom-psp-signed"
+                onChange={(event) => {
+                  const file = event.target.files?.[0];
+                  event.target.value = "";
+                  if (file && !signedCopy.disabled) signedCopy.compare(file, mappingText(draft));
+                }}
+              />
+            </div>
+          )}
         </section>
       )}
     </fieldset>
