@@ -3990,3 +3990,29 @@ export {
   type PayswapControlSurfaceAssemblyResult,
   type PayswapControlSurfaceAuthorityReaders,
 } from "#src/payswap/index.js";
+
+// PaySwap P8 Smart-Contract Adapter (Phase 3): Privy server wallet REST client &
+// PaySwap-side serialized, daily-capped, approval-gated write coordinator (Base Sepolia only).
+export {
+  canonicalizeJson,
+  createPrivyRestClient,
+  parsePrivyP256PrivateKey,
+  signPrivyRequest,
+  type PrivyAuthorizationSignInput,
+  type PrivyConnectionCheckResult,
+  type PrivyFetchFn,
+  type PrivyFetchResponse,
+  type PrivyRestClient,
+  type PrivyRestClientOptions,
+  type PrivySendTransactionResult,
+  type PrivyTransactionRecord,
+  type PrivyWalletRecord,
+} from "#src/payswap/index.js";
+export {
+  computePrivyWriteCallDigest,
+  createPrivyWriteCoordinator,
+  type ExecuteApprovedPrivyWriteInput,
+  type ExecuteApprovedPrivyWriteResult,
+  type PayswapPrivyApprovalProof,
+  type PrivyWriteCoordinator,
+} from "#src/payswap/index.js";

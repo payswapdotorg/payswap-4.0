@@ -262,6 +262,7 @@
   "packages/services/test/payswap-p8-chain-rail-mvp.test.ts",
   "packages/services/test/payswap-p8-contract-adapter.test.ts",
   "packages/services/test/payswap-p8-contract-alerts.test.ts",
+  "packages/services/test/payswap-p8-privy-wallet.test.ts",
   "packages/services/test/payswap-p8-contract-adapter-live.test.ts",
   "packages/services/test/payswap-p8-release-policy.test.ts",
   "packages/services/test/payswap-p8-refund-accounting.test.ts",
@@ -316,5 +317,6 @@
   "packages/desktop/test/previewCredentialStoreEnv.test.ts",
   "packages/services/test/preview-credential-isolation.test.ts",
   "packages/desktop/test/payswap-contract-adapter-draft-ipc.test.ts",
+  "packages/desktop/test/payswap-contract-adapter-privy-ipc.test.ts",
   "packages/ui/test/payswap-contract-adapter-creator.test.ts"
 ]
