@@ -1,12 +1,12 @@
 import { useEffect, useState, type FormEvent, type ReactElement } from "react";
-import { CheckCircle2, KeyRound, ShieldAlert, Trash2, Wallet } from "lucide-react";
+import { CheckCircle2, KeyRound, Mail, ShieldAlert, Trash2, Wallet } from "lucide-react";
 import type {
   PayswapContractAdapterDraftRpc,
   PayswapPrivyConfigStatus,
 } from "@zcode/shared/payswap";
-import { validatePrivyCredentialsClient } from "./contractAdapterCreatorValidation.js";
 import { Button } from "@/components/ui/button.js";
 import { Input } from "@/components/ui/input.js";
+import { validatePrivyCredentialsClient } from "./contractAdapterCreatorValidation.js";
 
 export interface PayswapPrivyWalletSectionProps {
   readonly rpc: PayswapContractAdapterDraftRpc;
@@ -22,9 +22,17 @@ export function PayswapPrivyWalletSection({
   const t = (key: string) => format(`payswap.contract.${key}`);
 
   const [status, setStatus] = useState<PayswapPrivyConfigStatus | null>(initialStatus ?? null);
+  const [mode, setMode] = useState<"payswap_managed" | "bring_your_own">(
+    initialStatus?.accountModel === "bring_your_own" ? "bring_your_own" : "payswap_managed",
+  );
+  const [email, setEmail] = useState(initialStatus?.managedEmail ?? "");
+  const [challengeId, setChallengeId] = useState<string | null>(null);
+  const [otpCode, setOtpCode] = useState("");
+
   const [appId, setAppId] = useState(initialStatus?.appId ?? "");
   const [appSecret, setAppSecret] = useState("");
   const [authPrivateKey, setAuthPrivateKey] = useState("");
+
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<
     { readonly kind: "ok" | "error"; readonly message: string } | null
@@ -38,6 +46,8 @@ export function PayswapPrivyWalletSection({
       if (res.kind === "privyStatus") {
         setStatus(res.status);
         if (res.status.appId) setAppId(res.status.appId);
+        if (res.status.managedEmail) setEmail(res.status.managedEmail);
+        if (res.status.accountModel === "bring_your_own") setMode("bring_your_own");
       }
     });
     return () => {
@@ -45,18 +55,67 @@ export function PayswapPrivyWalletSection({
     };
   }, [rpc, initialStatus]);
 
-  // Ensure secrets are cleared from renderer memory if the section unmounts.
   useEffect(() => {
     return () => {
       setAppSecret("");
       setAuthPrivateKey("");
+      setOtpCode("");
     };
   }, []);
 
-  async function handleSubmit(e: FormEvent) {
+  async function handleSendOtp(e: FormEvent) {
     e.preventDefault();
     setFeedback(null);
+    setBusy(true);
+    try {
+      const res = await rpc({ kind: "privyManagedSendOtp", email: email.trim() });
+      if (res.kind === "privyManagedOtpSent") {
+        if (res.ok) {
+          setChallengeId(res.challengeId);
+          setFeedback({ kind: "ok", message: res.message });
+        } else {
+          setFeedback({ kind: "error", message: res.message });
+        }
+      } else if (res.kind === "refused") {
+        setFeedback({ kind: "error", message: res.message });
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
 
+  async function handleVerifyOtp(e: FormEvent) {
+    e.preventDefault();
+    if (!challengeId) return;
+    setFeedback(null);
+    const submittedCode = otpCode;
+    setOtpCode("");
+    setBusy(true);
+    try {
+      const res = await rpc({
+        kind: "privyManagedVerifyOtp",
+        challengeId,
+        email: email.trim(),
+        code: submittedCode,
+      });
+      if (res.kind === "privyManagedVerified") {
+        setStatus(res.status);
+        if (res.ok) {
+          setChallengeId(null);
+          setFeedback({ kind: "ok", message: res.message });
+        } else {
+          setFeedback({ kind: "error", message: res.message });
+        }
+      }
+    } finally {
+      setOtpCode("");
+      setBusy(false);
+    }
+  }
+
+  async function handleByoSubmit(e: FormEvent) {
+    e.preventDefault();
+    setFeedback(null);
     const submittedAppId = appId.trim();
     const submittedSecret = appSecret;
     const submittedAuthKey = authPrivateKey;
@@ -71,7 +130,6 @@ export function PayswapPrivyWalletSection({
       return;
     }
 
-    // Clear secrets from renderer state IMMEDIATELY upon submit before awaiting IPC.
     setAppSecret("");
     setAuthPrivateKey("");
     setBusy(true);
@@ -112,6 +170,8 @@ export function PayswapPrivyWalletSection({
         setAppId("");
         setAppSecret("");
         setAuthPrivateKey("");
+        setChallengeId(null);
+        setOtpCode("");
         setFeedback({ kind: "ok", message: t("privyClearedNotice") });
       }
     } finally {
@@ -120,6 +180,7 @@ export function PayswapPrivyWalletSection({
   }
 
   const isConnected = status?.configured === true;
+  const managedConfigured = status?.managedAppConfigured === true;
 
   return (
     <div
@@ -146,16 +207,56 @@ export function PayswapPrivyWalletSection({
         </span>
       </div>
 
+      <div className="flex flex-wrap gap-1.5" role="tablist">
+        <Button
+          type="button"
+          size="sm"
+          variant={mode === "payswap_managed" ? "default" : "outline"}
+          data-testid="payswap-privy-tab-managed"
+          onClick={() => {
+            setMode("payswap_managed");
+            setFeedback(null);
+          }}
+        >
+          <Mail className="mr-1 h-3.5 w-3.5" />
+          {t("privyModeManaged")}
+        </Button>
+        <Button
+          type="button"
+          size="sm"
+          variant={mode === "bring_your_own" ? "default" : "outline"}
+          data-testid="payswap-privy-tab-byo"
+          onClick={() => {
+            setMode("bring_your_own");
+            setFeedback(null);
+          }}
+        >
+          <KeyRound className="mr-1 h-3.5 w-3.5" />
+          {t("privyModeByo")}
+        </Button>
+      </div>
+
       <div className="rounded border border-border/70 bg-background/70 px-2.5 py-2 text-ui-xs text-foreground-subtle space-y-1">
         <div>{t("privySecurityNote")}</div>
         <div>
           {status?.liveWritesEnabled ? t("privyLiveWritesOn") : t("privyLiveWritesOff")}
         </div>
-        {isConnected && status?.appId && (
+        {isConnected && (
           <div className="pt-1 text-foreground">
-            <span className="font-medium">{t("privySavedAppId")}: </span>
-            <span className="font-mono text-[11px]">{status.appId}</span>
-            {status.walletAddress && (
+            {status?.managedEmail && (
+              <>
+                <span className="font-medium">{t("privyManagedEmailLabel")}: </span>
+                <span>{status.managedEmail}</span>
+                {" · "}
+              </>
+            )}
+            {status?.appId && (
+              <>
+                <span className="font-medium">{t("privySavedAppId")}: </span>
+                <span className="font-mono text-[11px]">{status.appId}</span>
+              </>
+            )}
+            {status?.walletAddress && (
               <>
                 {" · "}
                 <span className="font-medium">{t("privyWalletAddress")}: </span>
@@ -166,79 +267,141 @@ export function PayswapPrivyWalletSection({
         )}
       </div>
 
-      <form onSubmit={(e) => void handleSubmit(e)} className="space-y-2.5">
-        <label className="block space-y-1 text-ui-xs">
-          <span className="font-medium text-foreground">{t("privyAppIdLabel")}</span>
-          <Input
-            data-testid="payswap-privy-app-id"
-            type="text"
-            autoComplete="off"
-            disabled={busy}
-            value={appId}
-            onChange={(e) => setAppId(e.target.value)}
-            placeholder={t("privyAppIdPlaceholder")}
-          />
-          <span className="block text-[11px] text-foreground-subtle">{t("privyAppIdHelp")}</span>
-        </label>
-
-        <label className="block space-y-1 text-ui-xs">
-          <span className="font-medium text-foreground">{t("privyAppSecretLabel")}</span>
-          <Input
-            data-testid="payswap-privy-app-secret"
-            type="password"
-            autoComplete="off"
-            disabled={busy}
-            value={appSecret}
-            onChange={(e) => setAppSecret(e.target.value)}
-            placeholder={t("privyAppSecretPlaceholder")}
-          />
-          <span className="block text-[11px] text-foreground-subtle">
-            {t("privyAppSecretHelp")}
-          </span>
-        </label>
-
-        <label className="block space-y-1 text-ui-xs">
-          <span className="font-medium text-foreground">{t("privyAuthKeyLabel")}</span>
-          <Input
-            data-testid="payswap-privy-auth-key"
-            type="password"
-            autoComplete="off"
-            disabled={busy}
-            value={authPrivateKey}
-            onChange={(e) => setAuthPrivateKey(e.target.value)}
-            placeholder={t("privyAuthKeyPlaceholder")}
-          />
-          <span className="block text-[11px] text-foreground-subtle">
-            {t("privyAuthKeyHelp")}
-          </span>
-        </label>
-
-        <div className="flex flex-wrap items-center gap-2 pt-1">
-          <Button
-            type="submit"
-            size="sm"
-            disabled={busy}
-            data-testid="payswap-privy-save-check"
-          >
-            <KeyRound className="mr-1 h-3.5 w-3.5" />
-            {busy ? t("privyChecking") : t("privySaveAndCheck")}
-          </Button>
-
-          {isConnected && (
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              disabled={busy}
-              data-testid="payswap-privy-clear"
-              onClick={() => void handleClear()}
+      {mode === "payswap_managed" ? (
+        <div data-testid="payswap-privy-managed-panel" className="space-y-2.5">
+          <p className="text-ui-xs text-foreground-subtle">{t("privyManagedIntro")}</p>
+          {!managedConfigured ? (
+            <div
+              data-testid="payswap-privy-managed-not-configured"
+              className="rounded-md border border-border bg-background/80 p-2.5 text-ui-xs text-foreground-subtle"
             >
-              <Trash2 className="mr-1 h-3.5 w-3.5" />
-              {t("privyRemoveKeys")}
-            </Button>
+              {t("privyManagedNotConfigured")}
+            </div>
+          ) : !challengeId ? (
+            <form onSubmit={(e) => void handleSendOtp(e)} className="space-y-2">
+              <label className="block space-y-1 text-ui-xs">
+                <span className="font-medium text-foreground">{t("privyManagedEmailLabel")}</span>
+                <Input
+                  data-testid="payswap-privy-managed-email"
+                  type="email"
+                  autoComplete="email"
+                  disabled={busy}
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  placeholder={t("privyManagedEmailPlaceholder")}
+                />
+              </label>
+              <Button
+                type="submit"
+                size="sm"
+                disabled={busy}
+                data-testid="payswap-privy-managed-send-otp"
+              >
+                <Mail className="mr-1 h-3.5 w-3.5" />
+                {t("privyManagedSendCode")}
+              </Button>
+            </form>
+          ) : (
+            <form onSubmit={(e) => void handleVerifyOtp(e)} className="space-y-2">
+              <label className="block space-y-1 text-ui-xs">
+                <span className="font-medium text-foreground">{t("privyManagedCodeLabel")}</span>
+                <Input
+                  data-testid="payswap-privy-managed-otp"
+                  type="text"
+                  inputMode="numeric"
+                  autoComplete="one-time-code"
+                  disabled={busy}
+                  value={otpCode}
+                  onChange={(e) => setOtpCode(e.target.value)}
+                  placeholder={t("privyManagedCodePlaceholder")}
+                />
+              </label>
+              <Button
+                type="submit"
+                size="sm"
+                disabled={busy}
+                data-testid="payswap-privy-managed-verify-otp"
+              >
+                {t("privyManagedVerify")}
+              </Button>
+            </form>
           )}
         </div>
-      </form>
+      ) : (
+        <form onSubmit={(e) => void handleByoSubmit(e)} className="space-y-2.5">
+          <label className="block space-y-1 text-ui-xs">
+            <span className="font-medium text-foreground">{t("privyAppIdLabel")}</span>
+            <Input
+              data-testid="payswap-privy-app-id"
+              type="text"
+              autoComplete="off"
+              disabled={busy}
+              value={appId}
+              onChange={(e) => setAppId(e.target.value)}
+              placeholder={t("privyAppIdPlaceholder")}
+            />
+            <span className="block text-[11px] text-foreground-subtle">{t("privyAppIdHelp")}</span>
+          </label>
+
+          <label className="block space-y-1 text-ui-xs">
+            <span className="font-medium text-foreground">{t("privyAppSecretLabel")}</span>
+            <Input
+              data-testid="payswap-privy-app-secret"
+              type="password"
+              autoComplete="off"
+              disabled={busy}
+              value={appSecret}
+              onChange={(e) => setAppSecret(e.target.value)}
+              placeholder={t("privyAppSecretPlaceholder")}
+            />
+            <span className="block text-[11px] text-foreground-subtle">
+              {t("privyAppSecretHelp")}
+            </span>
+          </label>
+
+          <label className="block space-y-1 text-ui-xs">
+            <span className="font-medium text-foreground">{t("privyAuthKeyLabel")}</span>
+            <Input
+              data-testid="payswap-privy-auth-key"
+              type="password"
+              autoComplete="off"
+              disabled={busy}
+              value={authPrivateKey}
+              onChange={(e) => setAuthPrivateKey(e.target.value)}
+              placeholder={t("privyAuthKeyPlaceholder")}
+            />
+            <span className="block text-[11px] text-foreground-subtle">
+              {t("privyAuthKeyHelp")}
+            </span>
+          </label>
+
+          <div className="flex flex-wrap items-center gap-2 pt-1">
+            <Button
+              type="submit"
+              size="sm"
+              disabled={busy}
+              data-testid="payswap-privy-save-check"
+            >
+              <KeyRound className="mr-1 h-3.5 w-3.5" />
+              {busy ? t("privyChecking") : t("privySaveAndCheck")}
+            </Button>
+
+            {isConnected && (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={busy}
+                data-testid="payswap-privy-clear"
+                onClick={() => void handleClear()}
+              >
+                <Trash2 className="mr-1 h-3.5 w-3.5" />
+                {t("privyRemoveKeys")}
+              </Button>
+            )}
+          </div>
+        </form>
+      )}
 
       {feedback && (
         <div

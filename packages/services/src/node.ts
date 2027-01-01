@@ -4016,3 +4016,11 @@ export {
   type PayswapPrivyApprovalProof,
   type PrivyWriteCoordinator,
 } from "#src/payswap/index.js";
+
+export {
+  createPayswapWalletToolsService,
+  type PayswapPendingTransferProposal,
+  type PayswapWalletConnectionSnapshot,
+  type PayswapWalletToolsDependencies,
+  type PayswapWalletToolsService,
+} from "#src/payswap/index.js";

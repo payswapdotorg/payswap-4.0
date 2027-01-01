@@ -14,6 +14,7 @@ import {
 import { createPrivyRestClient, type PayswapCustodianBridge } from "@zcode/services/node";
 import { installContractAdapterDraftIpc } from "../src/main/payswap/contractAdapterDraftIpc.js";
 import { createPrivyCredentialStore } from "../src/main/payswap/privyCredentialStore.js";
+import { provisionDesktopCustodianBridge } from "../src/main/payswap/custodianClient.js";
 
 function makeTestP256WalletAuth(): string {
   const { privateKey } = generateKeyPairSync("ec", { namedCurve: "prime256v1" });
@@ -231,6 +232,157 @@ describe("PaySwap P8 contract-adapter Privy credential IPC (custodian-backed)", 
         expect(res401.code).toBe("invalid_credentials");
         expect(res401.message).not.toContain(appSecret);
       }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("PaySwap P8 custodian privyRequest transport & post-restart client", () => {
+  it("routes --custodian-privy-request argv with slots only (zero plaintext secrets) and works post-restart", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "payswap-privy-custodian-tx-"));
+    const configPath = join(dir, "privy-wallet-config.json");
+    const fakeEndpoint = join(dir, "endpoint.json");
+    const fakeHelper = join(dir, "helper.exe");
+    const { writeFileSync } = await import("node:fs");
+    writeFileSync(fakeEndpoint, JSON.stringify({ pipe: "test", token: "tok" }), "utf8");
+    writeFileSync(fakeHelper, "", "utf8");
+
+    const calls: { args: string[]; stdin?: string }[] = [];
+    try {
+      const prov = provisionDesktopCustodianBridge({
+        endpointFile: fakeEndpoint,
+        helperPath: fakeHelper,
+        runClient: (_helper, args, opts) => {
+          calls.push({ args, stdin: opts?.stdin });
+          if (args.includes("--custodian-register")) {
+            return { exitCode: 0, stdout: JSON.stringify({ v: 1, ok: true, registered: 1 }), stderr: "" };
+          }
+          if (args.includes("--custodian-privy-request")) {
+            if (args.includes("/v1/wallets/w_1/rpc")) {
+              return {
+                exitCode: 0,
+                stdout: JSON.stringify({
+                  v: 1,
+                  status: 200,
+                  body: JSON.stringify({
+                    method: "eth_sendTransaction",
+                    data: { transaction_id: "tx_cust_1", hash: "0xcusthash", caip2: "eip155:84532" },
+                  }),
+                }),
+                stderr: "",
+              };
+            }
+            return {
+              exitCode: 0,
+              stdout: JSON.stringify({ v: 1, status: 200, body: JSON.stringify({ data: [{ id: "w_1" }] }) }),
+              stderr: "",
+            };
+          }
+          return { exitCode: 0, stdout: JSON.stringify({ v: 1, ok: true }), stderr: "" };
+        },
+      });
+      expect(prov.state).toBe("active");
+      if (prov.state !== "active") return;
+
+      // Simulate post-restart: metadata file has ONLY public appId (no secrets anywhere)
+      writeFileSync(configPath, JSON.stringify({ schemaVersion: 1, appId: "app_restart_1234" }), "utf8");
+      const storeAfterRestart = createPrivyCredentialStore({
+        configPath,
+        getCustodianBridge: () => prov.bridge,
+      });
+
+      const client = storeAfterRestart.createCustodianPrivyClient();
+      expect(client).not.toBeNull();
+      const check = await client!.checkConnection();
+      expect(check.ok).toBe(true);
+
+      const tx = await client!.sendEthTransaction({
+        walletId: "w_1",
+        chainId: 84532,
+        to: "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+        data: "0xa9059cbb",
+        idempotencyKey: "idem-restart-0001",
+      });
+      expect(tx.ok).toBe(true);
+      if (tx.ok) {
+        expect(tx.transactionId).toBe("tx_cust_1");
+        expect(tx.hash).toBe("0xcusthash");
+      }
+
+      const rpcCall = calls.find((c) => c.args.includes("/v1/wallets/w_1/rpc"))!;
+      expect(rpcCall.args).toContain("--custodian-privy-request");
+      expect(rpcCall.args).toContain("--secret-slot");
+      expect(rpcCall.args).toContain(PAYSWAP_PRIVY_APP_SECRET_SLOT);
+      expect(rpcCall.args).toContain("--auth-slot");
+      expect(rpcCall.args).toContain(PAYSWAP_PRIVY_AUTH_KEY_SLOT);
+      expect(rpcCall.args).toContain("--sign");
+      expect(rpcCall.stdin).toBeUndefined();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("PaySwap-run managed email OTP onboarding (default account model)", () => {
+  it("reports not configured by default when PAYSWAP_PRIVY_PUBLIC_APP_ID is empty", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "payswap-privy-managed-off-"));
+    try {
+      const store = createPrivyCredentialStore({
+        configPath: join(dir, "privy-wallet-config.json"),
+        getCustodianBridge: () => null,
+        getManagedPublicAppId: () => "",
+      });
+      const status = await store.getStatus();
+      expect(status.configured).toBe(false);
+      expect(status.managedAppConfigured).toBe(false);
+
+      const otp = await store.sendManagedEmailOtp("merchant@example.com");
+      expect(otp.ok).toBe(false);
+      if (!otp.ok) expect(otp.message).toContain("not configured");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("completes email OTP onboarding with public App ID only (zero secrets on disk)", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "payswap-privy-managed-on-"));
+    const configPath = join(dir, "privy-wallet-config.json");
+    try {
+      const store = createPrivyCredentialStore({
+        configPath,
+        getCustodianBridge: () => null,
+        getManagedPublicAppId: () => "app_public_payswap_demo",
+        managedOnboardingClient: {
+          async sendEmailOtp() {
+            return { ok: true, challengeId: "chal_123" };
+          },
+          async verifyEmailOtp({ code }) {
+            if (code !== "654321") return { ok: false, message: "Wrong code" };
+            return { ok: true, walletAddress: "0x1111111111111111111111111111111111111111", walletId: "w_user_1" };
+          },
+        },
+      });
+
+      const sent = await store.sendManagedEmailOtp("merchant@example.com");
+      expect(sent.ok).toBe(true);
+      if (!sent.ok) return;
+
+      const verified = await store.verifyManagedEmailOtp({
+        challengeId: sent.challengeId,
+        email: "merchant@example.com",
+        code: "654321",
+      });
+      expect(verified.ok).toBe(true);
+      expect(verified.status.configured).toBe(true);
+      expect(verified.status.accountModel).toBe("payswap_managed");
+      expect(verified.status.managedEmail).toBe("merchant@example.com");
+      expect(verified.status.walletAddress).toBe("0x1111111111111111111111111111111111111111");
+
+      const diskText = readFileSync(configPath, "utf8");
+      expect(diskText).toContain("payswap_managed");
+      expect(diskText).not.toContain("appSecret");
+      expect(diskText).not.toContain("authPrivateKey");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

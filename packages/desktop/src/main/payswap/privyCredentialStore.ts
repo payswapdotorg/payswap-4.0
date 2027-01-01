@@ -17,6 +17,7 @@ import {
   PAYSWAP_PRIVY_AUTH_KEY_SLOT,
   PAYSWAP_PRIVY_CHAIN_ID,
   PAYSWAP_PRIVY_LIVE_WRITES_ENV,
+  PAYSWAP_PRIVY_PUBLIC_APP_ID_ENV,
   redactPrivySecrets,
   validatePrivyCredentialsInput,
   type PayswapPrivyConfigStatus,
@@ -36,6 +37,8 @@ interface PrivyWalletMetadataFile {
   readonly walletAddress?: string;
   readonly policyId?: string;
   readonly lastCheckedAt?: string;
+  readonly accountModel?: "payswap_managed" | "bring_your_own";
+  readonly managedEmail?: string;
 }
 
 export type PrivySaveAndCheckResult =
@@ -60,6 +63,19 @@ export interface PrivyCredentialStore {
     readonly authPrivateKey: string;
   }): Promise<PrivySaveAndCheckResult>;
   clearCredentials(): Promise<PayswapPrivyConfigStatus>;
+  createCustodianPrivyClient(): PrivyRestClient | null;
+  sendManagedEmailOtp(email: string): Promise<
+    | { readonly ok: true; readonly challengeId: string; readonly message: string }
+    | { readonly ok: false; readonly code: PayswapPrivyErrorCode; readonly message: string }
+  >;
+  verifyManagedEmailOtp(input: {
+    readonly challengeId: string;
+    readonly email: string;
+    readonly code: string;
+  }): Promise<
+    | { readonly ok: true; readonly status: PayswapPrivyConfigStatus; readonly message: string }
+    | { readonly ok: false; readonly code: PayswapPrivyErrorCode; readonly message: string; readonly status: PayswapPrivyConfigStatus }
+  >;
 }
 
 export interface PrivyCredentialStoreOptions {
@@ -68,6 +84,22 @@ export interface PrivyCredentialStoreOptions {
   readonly createPrivyClient?: (options: PrivyRestClientOptions) => Pick<PrivyRestClient, "checkConnection">;
   readonly isLiveWritesEnabled?: () => boolean;
   readonly nowIso?: () => string;
+  readonly getManagedPublicAppId?: () => string;
+  readonly managedOnboardingClient?: {
+    sendEmailOtp(input: { readonly appId: string; readonly email: string }): Promise<
+      | { readonly ok: true; readonly challengeId: string }
+      | { readonly ok: false; readonly message: string }
+    >;
+    verifyEmailOtp(input: {
+      readonly appId: string;
+      readonly challengeId: string;
+      readonly email: string;
+      readonly code: string;
+    }): Promise<
+      | { readonly ok: true; readonly walletAddress: string; readonly walletId?: string }
+      | { readonly ok: false; readonly message: string }
+    >;
+  };
 }
 
 function readMetadata(configPath: string): PrivyWalletMetadataFile {
@@ -85,6 +117,12 @@ function readMetadata(configPath: string): PrivyWalletMetadataFile {
       ...(typeof raw.policyId === "string" && raw.policyId.length > 0 ? { policyId: raw.policyId } : {}),
       ...(typeof raw.lastCheckedAt === "string" && raw.lastCheckedAt.length > 0
         ? { lastCheckedAt: raw.lastCheckedAt }
+        : {}),
+      ...(raw.accountModel === "payswap_managed" || raw.accountModel === "bring_your_own"
+        ? { accountModel: raw.accountModel }
+        : {}),
+      ...(typeof raw.managedEmail === "string" && raw.managedEmail.length > 0
+        ? { managedEmail: raw.managedEmail }
         : {}),
     };
   } catch {
@@ -108,6 +146,8 @@ export function createPrivyCredentialStore(
     options.isLiveWritesEnabled ??
     (() => process.env[PAYSWAP_PRIVY_LIVE_WRITES_ENV] === "1");
   const nowIso = options.nowIso ?? (() => new Date().toISOString());
+  const getManagedPublicAppId =
+    options.getManagedPublicAppId ?? (() => (process.env[PAYSWAP_PRIVY_PUBLIC_APP_ID_ENV] ?? "").trim());
 
   async function buildStatus(): Promise<PayswapPrivyConfigStatus> {
     const meta = readMetadata(options.configPath);
@@ -125,8 +165,11 @@ export function createPrivyCredentialStore(
       authKeyStored = authDesc.kind === "described";
     }
 
+    const managedAppConfigured = getManagedPublicAppId().length > 0;
+    const isManagedConnected = meta.accountModel === "payswap_managed" && Boolean(meta.walletAddress);
+    const isByoConnected = Boolean(meta.appId && appSecretStored && authKeyStored);
     return Object.freeze({
-      configured: Boolean(meta.appId && appSecretStored && authKeyStored),
+      configured: isManagedConnected || isByoConnected,
       ...(meta.appId ? { appId: meta.appId } : {}),
       appSecretStored,
       authKeyStored,
@@ -136,6 +179,9 @@ export function createPrivyCredentialStore(
       chainId: PAYSWAP_PRIVY_CHAIN_ID,
       liveWritesEnabled: isLiveWritesEnabled(),
       custodianAvailable,
+      managedAppConfigured,
+      ...(meta.accountModel ? { accountModel: meta.accountModel } : isByoConnected ? { accountModel: "bring_your_own" as const } : {}),
+      ...(meta.managedEmail ? { managedEmail: meta.managedEmail } : {}),
       ...(meta.lastCheckedAt ? { lastCheckedAt: meta.lastCheckedAt } : {}),
     });
   }
@@ -207,6 +253,7 @@ export function createPrivyCredentialStore(
       const existing = readMetadata(options.configPath);
       writeMetadata(options.configPath, {
         schemaVersion: 1,
+        accountModel: "bring_your_own",
         appId,
         ...(existing.walletId ? { walletId: existing.walletId } : {}),
         ...(existing.walletAddress ? { walletAddress: existing.walletAddress } : {}),
@@ -232,6 +279,115 @@ export function createPrivyCredentialStore(
         rmSync(options.configPath, { force: true });
       }
       return buildStatus();
+    },
+
+    createCustodianPrivyClient(): PrivyRestClient | null {
+      const meta = readMetadata(options.configPath);
+      const bridge = options.getCustodianBridge();
+      if (!meta.appId || !bridge || typeof bridge.privyRequest !== "function") {
+        return null;
+      }
+      return createPrivyRestClient({
+        appId: meta.appId,
+        custodianTransport: {
+          privyRequest: (req) => bridge.privyRequest!(req),
+          secretSlot: PAYSWAP_PRIVY_APP_SECRET_SLOT,
+          authKeySlot: PAYSWAP_PRIVY_AUTH_KEY_SLOT,
+        },
+      });
+    },
+
+    async sendManagedEmailOtp(rawEmail: string) {
+      const publicAppId = getManagedPublicAppId();
+      if (!publicAppId) {
+        return {
+          ok: false,
+          code: "invalid_input" as const,
+          message:
+            "PaySwap-run Privy App ID is not configured yet. Ask your operator to set PAYSWAP_PRIVY_PUBLIC_APP_ID, or switch to Link my own Privy app.",
+        };
+      }
+      const email = rawEmail.trim();
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+        return {
+          ok: false,
+          code: "invalid_input" as const,
+          message: "Enter a valid email address to receive your one-time sign-in code.",
+        };
+      }
+      if (!options.managedOnboardingClient) {
+        return {
+          ok: false,
+          code: "network_error" as const,
+          message: "Privy email OTP sign-in client is not wired in this build.",
+        };
+      }
+      const res = await options.managedOnboardingClient.sendEmailOtp({ appId: publicAppId, email });
+      if (!res.ok) {
+        return { ok: false, code: "network_error" as const, message: res.message };
+      }
+      return {
+        ok: true,
+        challengeId: res.challengeId,
+        message: "We sent a 6-digit code to " + email + ". Enter it below to create or open your wallet.",
+      };
+    },
+
+    async verifyManagedEmailOtp(input) {
+      const publicAppId = getManagedPublicAppId();
+      if (!publicAppId) {
+        return {
+          ok: false,
+          code: "invalid_input" as const,
+          message: "PaySwap-run Privy App ID is not configured yet.",
+          status: await buildStatus(),
+        };
+      }
+      const code = input.code.trim();
+      if (!/^[0-9]{6}$/.test(code)) {
+        return {
+          ok: false,
+          code: "invalid_input" as const,
+          message: "Enter the 6-digit code from your email.",
+          status: await buildStatus(),
+        };
+      }
+      if (!options.managedOnboardingClient) {
+        return {
+          ok: false,
+          code: "network_error" as const,
+          message: "Privy email OTP sign-in client is not wired in this build.",
+          status: await buildStatus(),
+        };
+      }
+      const res = await options.managedOnboardingClient.verifyEmailOtp({
+        appId: publicAppId,
+        challengeId: input.challengeId.trim(),
+        email: input.email.trim(),
+        code,
+      });
+      if (!res.ok) {
+        return {
+          ok: false,
+          code: "invalid_credentials" as const,
+          message: res.message,
+          status: await buildStatus(),
+        };
+      }
+      writeMetadata(options.configPath, {
+        schemaVersion: 1,
+        accountModel: "payswap_managed",
+        appId: publicAppId,
+        managedEmail: input.email.trim(),
+        walletAddress: res.walletAddress,
+        ...(res.walletId ? { walletId: res.walletId } : {}),
+        lastCheckedAt: nowIso(),
+      });
+      return {
+        ok: true,
+        status: await buildStatus(),
+        message: "Wallet connected on Base Sepolia (" + res.walletAddress + ").",
+      };
     },
   };
 }

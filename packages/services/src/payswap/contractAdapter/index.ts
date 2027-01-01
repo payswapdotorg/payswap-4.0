@@ -9,3 +9,4 @@ export * from "./alertStore.js";
 export * from "./alertPoller.js";
 export * from "./privyRestClient.js";
 export * from "./privyWriteCoordinator.js";
+export * from "./walletToolsService.js";

@@ -111,7 +111,14 @@ export type PayswapContractAdapterDraftRequest =
       readonly appSecret: string;
       readonly authPrivateKey: string;
     }
-  | { readonly kind: "privyClearCredentials" };
+  | { readonly kind: "privyClearCredentials" }
+  | { readonly kind: "privyManagedSendOtp"; readonly email: string }
+  | {
+      readonly kind: "privyManagedVerifyOtp";
+      readonly challengeId: string;
+      readonly email: string;
+      readonly code: string;
+    };
 
 export type PayswapContractAdapterDraftRefusalCode =
   | "disabled"
@@ -174,6 +181,31 @@ export type PayswapContractAdapterDraftResponse =
     }
   | {
       readonly kind: "privyCleared";
+      readonly status: PayswapPrivyConfigStatus;
+    }
+  | {
+      readonly kind: "privyManagedOtpSent";
+      readonly ok: true;
+      readonly challengeId: string;
+      readonly message: string;
+    }
+  | {
+      readonly kind: "privyManagedOtpSent";
+      readonly ok: false;
+      readonly code: PayswapPrivyErrorCode;
+      readonly message: string;
+    }
+  | {
+      readonly kind: "privyManagedVerified";
+      readonly ok: true;
+      readonly status: PayswapPrivyConfigStatus;
+      readonly message: string;
+    }
+  | {
+      readonly kind: "privyManagedVerified";
+      readonly ok: false;
+      readonly code: PayswapPrivyErrorCode;
+      readonly message: string;
       readonly status: PayswapPrivyConfigStatus;
     }
   | {

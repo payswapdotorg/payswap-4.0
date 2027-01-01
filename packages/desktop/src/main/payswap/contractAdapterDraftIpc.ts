@@ -273,7 +273,52 @@ export function installContractAdapterDraftIpc(options: {
               };
         }
 
-        if (req.kind === "privyClearCredentials") {
+        if (req.kind === "privyManagedSendOtp") {
+          if (!options.privyCredentialStore) {
+            return {
+              kind: "privyManagedOtpSent",
+              ok: false,
+              code: "invalid_input",
+              message: "PaySwap-run Privy App ID is not configured in this host.",
+            };
+          }
+          const r = await options.privyCredentialStore.sendManagedEmailOtp(
+            typeof req.email === "string" ? req.email : "",
+          );
+          return r.ok
+            ? { kind: "privyManagedOtpSent", ok: true, challengeId: r.challengeId, message: r.message }
+            : { kind: "privyManagedOtpSent", ok: false, code: r.code, message: r.message };
+        }
+
+        if (req.kind === "privyManagedVerifyOtp") {
+          if (!options.privyCredentialStore) {
+            return {
+              kind: "privyManagedVerified",
+              ok: false,
+              code: "invalid_input",
+              message: "PaySwap-run Privy App ID is not configured in this host.",
+              status: {
+                configured: false,
+                appSecretStored: false,
+                authKeyStored: false,
+                chainId: PAYSWAP_PRIVY_CHAIN_ID,
+                liveWritesEnabled: process.env[PAYSWAP_PRIVY_LIVE_WRITES_ENV] === "1",
+                custodianAvailable: false,
+                managedAppConfigured: false,
+              },
+            };
+          }
+          const r = await options.privyCredentialStore.verifyManagedEmailOtp({
+            challengeId: typeof req.challengeId === "string" ? req.challengeId : "",
+            email: typeof req.email === "string" ? req.email : "",
+            code: typeof req.code === "string" ? req.code : "",
+          });
+          return r.ok
+            ? { kind: "privyManagedVerified", ok: true, status: r.status, message: r.message }
+            : { kind: "privyManagedVerified", ok: false, code: r.code, message: r.message, status: r.status };
+        }
+
+                if (req.kind === "privyClearCredentials") {
           if (!options.privyCredentialStore) {
             return {
               kind: "privyCleared",

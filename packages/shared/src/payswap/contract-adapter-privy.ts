@@ -64,6 +64,9 @@ export interface PayswapPrivyConfigStatus {
   readonly chainId: typeof PAYSWAP_PRIVY_CHAIN_ID;
   readonly liveWritesEnabled: boolean;
   readonly custodianAvailable: boolean;
+  readonly accountModel?: "payswap_managed" | "bring_your_own";
+  readonly managedAppConfigured?: boolean;
+  readonly managedEmail?: string;
   readonly lastCheckedAt?: string;
 }
 
