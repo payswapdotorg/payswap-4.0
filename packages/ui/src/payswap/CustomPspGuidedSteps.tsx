@@ -1,6 +1,7 @@
 import { useMemo, useState } from "react";
 import {
-  customPspExportText,
+  customPspReviewExportText,
+  type CustomPsp,
   customPspReviewFacts,
   customPspTemplate,
   searchCustomPspTemplates,
@@ -166,9 +167,9 @@ export function CustomPspGuidedSteps({
   );
 }
 
-export function downloadCustomPsp(mapping: Parameters<typeof customPspExportText>[0]) {
+export function downloadCustomPsp(mapping: CustomPsp, requestedLimit: string) {
   const a = document.createElement("a");
-  const url = URL.createObjectURL(new Blob([customPspExportText(mapping)], { type: "application/json" }));
+  const url = URL.createObjectURL(new Blob([customPspReviewExportText(mapping, requestedLimit)], { type: "application/json" }));
   a.href = url;
   a.download = mapping.providerId + ".psp.json";
   a.click();

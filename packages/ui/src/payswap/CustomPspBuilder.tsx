@@ -9,6 +9,9 @@ import {
   previewCustomPsp,
   customPspMappingText,
   customPspTemplate,
+  customPspReviewExportText,
+  parseCustomPspReviewExport,
+  customPspRequestedLimitText,
   type CustomPsp,
   type CustomPspTemplateId,
 } from "@zcode/shared/payswap-provider-draft";
@@ -59,6 +62,7 @@ const plainErrors: Record<string, string> = {
   credentialCheckPath: "plainKeyCheck",
   accountIdPath: "plainAccountId",
   mapping: "mapping",
+  requestedLimits: "plainRequestedLimit",
   paid: "plainStatus",
 };
 
@@ -162,9 +166,12 @@ export function CustomPspBuilder({ t: builder }: { t: BuilderText }) {
         }));
         setMessage(t("imported") + " GET " + operations.reads.length + " · POST " + operations.writes.length);
       } else {
-        const restored = parseCustomPsp(text);
+        const restored = parseCustomPspReviewExport(text);
         setHints(undefined);
-        setDraft({ credentialCheckPath: "", accountIdPath: "", ...restored });
+        setDraft({ credentialCheckPath: "", accountIdPath: "", ...restored.mapping });
+        setRequestedLimit(restored.requestedLimits
+          ? customPspRequestedLimitText(restored.requestedLimits)
+          : "");
         setMessage(t("restored"));
       }
       setUnlisted(true);
@@ -179,6 +186,7 @@ export function CustomPspBuilder({ t: builder }: { t: BuilderText }) {
     try {
       const mapping = parseCustomPsp(customPspMappingText(draft));
       if (inspectProviderDraft(encodeProviderDraft(customPspDefinition(mapping))).kind !== "ready") throw new Error("providerId");
+      customPspReviewExportText(mapping, requestedLimit);
       setPreview(previewCustomPsp(mapping));
       return true;
     } catch (e) {
@@ -190,7 +198,7 @@ export function CustomPspBuilder({ t: builder }: { t: BuilderText }) {
   }
   function save() {
     if (!preview) return;
-    downloadCustomPsp(parseCustomPsp(customPspMappingText(draft)));
+    downloadCustomPsp(parseCustomPsp(customPspMappingText(draft)), requestedLimit);
     setMessage(t("review"));
   }
   function go(next: 1 | 2 | 3) {
@@ -253,7 +261,10 @@ export function CustomPspBuilder({ t: builder }: { t: BuilderText }) {
           setProviderName("");
         }}
         onBasics={(next) => update(next)}
-        onLimit={setRequestedLimit}
+        onLimit={(value) => {
+          reset();
+          setRequestedLimit(value);
+        }}
       />
       {step === 1 && unlisted && sourceTools}
       {step === 1 && unlisted && (
@@ -284,7 +295,7 @@ export function CustomPspBuilder({ t: builder }: { t: BuilderText }) {
                   <h4 className="font-medium">{t("simulated")}</h4>
                   <pre className="whitespace-pre-wrap break-all rounded-md bg-muted p-3 text-ui-sm">{JSON.stringify(preview, null, 2)}</pre>
                   <pre className="whitespace-pre-wrap break-all rounded-md bg-muted p-3 text-ui-sm" data-testid="custom-psp-raw-mapping">
-                    {customPspMappingText(draft)}
+                    {customPspReviewExportText(parseCustomPsp(customPspMappingText(draft)), requestedLimit)}
                   </pre>
                 </section>
               )}

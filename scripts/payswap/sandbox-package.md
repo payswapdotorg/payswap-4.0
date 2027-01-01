@@ -19,6 +19,10 @@ The reviewer provides a public terms JSON object with exactly five properties.
 | `issuedAt` and `expiresAt` | Explicit UTC timestamps in ISO 8601 with milliseconds, valid at install and use |
 | `maxAmountMinor` | Positive decimal string capped for this exercise at `"4000"` for PayPal and `"50000"` for Paystack |
 
+A custom HTTPS JSON export may also contain `requestedLimits: { "maxAmountMinor": "10000", "currency": "GHS" }`. This is an unsigned request from the merchant. `prepare` prints it and saves it as `requested-limits.json` in the review directory. Omit `maxAmountMinor` from the terms, or set it to `null`, to prefill the proposed policy limit from the request. To lower or change the limit, set `maxAmountMinor` in the terms and prepare again in a new directory. `prepare` warns if the proposed limit is higher than the requested one. Older custom exports without `requestedLimits` still require `maxAmountMinor` in the terms.
+
+The requested limit is removed before preparing the files for signing, so `definition.json` and `binding.json` are identical to those for the same mapping without a request. It is not included in the signed package. Only the signed `policy.json` limit is enforced at runtime.
+
 The caps cover the USD 40 and GHS 500 journeys. These are preparation limits for this utility. The reviewed product policies and provider limits still apply. The regions used here are the US PayPal and Ghana Paystack test scenarios. A policy region supplies no evidence about a merchant.
 
 Use paths on the operator's machine for these PowerShell variables. Run from the repository root.

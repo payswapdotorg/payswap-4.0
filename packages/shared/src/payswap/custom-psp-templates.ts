@@ -1,6 +1,6 @@
 import { customPspSeed } from "./custom-psp-draft.js";
 import type { CustomPsp } from "./custom-psp.js";
-import { payswapMinorUnitExponent } from "./money-units.js";
+import { customPspRequestedLimits } from "./custom-psp-review-export.js";
 
 export type CustomPspTemplateId = "flutterwave" | "paystack";
 
@@ -94,7 +94,7 @@ export interface CustomPspReviewFacts {
   readonly checksKeyWithoutPayment: boolean;
 }
 
-/** Plain facts for the review step. The payment limit is not part of the exported mapping. */
+/** Plain facts for the review step. The requested limit is unsigned export metadata. */
 export function customPspReviewFacts(
   mapping: CustomPsp,
   requestedLimit: string,
@@ -103,9 +103,10 @@ export function customPspReviewFacts(
   const limit = requestedLimit.trim();
   let limitText: string | null = null;
   if (limit) {
-    const exponent = payswapMinorUnitExponent(mapping.currency);
-    if (exponent !== null && new RegExp("^\\d{1,12}(?:\\.\\d{1," + exponent + "})?$").test(limit) && Number(limit) > 0) {
-      limitText = mapping.currency + " " + limit;
+    try {
+      if (customPspRequestedLimits(mapping, limit)) limitText = mapping.currency + " " + limit;
+    } catch {
+      // Invalid values are reported when moving to the review step.
     }
   }
   return {

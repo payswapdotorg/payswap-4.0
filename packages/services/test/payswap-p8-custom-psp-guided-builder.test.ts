@@ -4,6 +4,10 @@ import {
   customPspDefinition,
   customPspMappingText,
   customPspReviewFacts,
+  customPspExportText,
+  customPspReviewExportText,
+  customPspRequestedLimitText,
+  parseCustomPspReviewExport,
   customPspSeed,
   customPspTemplate,
   encodeProviderDraft,
@@ -62,19 +66,47 @@ describe("Guided custom PSP templates", () => {
     expect(searchCustomPspTemplates("river")).toEqual([]);
   });
 
-  it("exports the same bytes the previous builder exported for the same inputs", () => {
+  it("exports the same mapping and definition as the previous builder, plus only the requested limit", () => {
     for (const id of ["flutterwave", "paystack"] as const) {
       const mapping = customPspTemplate(id)!.mapping;
       const draft = { credentialCheckPath: "", accountIdPath: "", ...mapping, ...(id === "flutterwave" ? { writeRedirect: "redirect_url", redirectUrl: "https://merchant.example/thanks" } : {}) };
       const serialized = customPspMappingText(draft);
       expect(serialized).toBe(legacyMappingText(draft));
-      if (id === "paystack") expect(new TextDecoder().decode(encodeProviderDraft(customPspDefinition(parseCustomPsp(serialized))))).toBe(
-        new TextDecoder().decode(encodeProviderDraft(customPspDefinition(parseCustomPsp(customPspMappingText(draft))))),
+      const previousMapping = parseCustomPsp(legacyMappingText(draft));
+      const previousExport = JSON.stringify(previousMapping, null, 2) + "\n";
+      expect(customPspReviewExportText(parseCustomPsp(serialized))).toBe(previousExport);
+      expect(customPspReviewExportText(parseCustomPsp(serialized), "   ")).toBe(previousExport);
+
+      const exported = customPspReviewExportText(parseCustomPsp(serialized), "100");
+      const { requestedLimits, ...remaining } = JSON.parse(exported);
+      expect(requestedLimits).toEqual({ maxAmountMinor: "10000", currency: previousMapping.currency });
+      expect(JSON.stringify(remaining, null, 2) + "\n").toBe(previousExport);
+      const restored = parseCustomPspReviewExport(exported);
+      expect(restored.mapping).toEqual(previousMapping);
+      expect(encodeProviderDraft(customPspDefinition(restored.mapping))).toEqual(
+        encodeProviderDraft(customPspDefinition(previousMapping)),
       );
     }
   });
 
-  it("describes the review in plain language facts without putting the limit in the draft", () => {
+  it("includes the requested limit in minor units in the export", () => {
+    const mapping = parseCustomPsp(JSON.stringify(customPspTemplate("paystack")!.mapping));
+    expect(JSON.parse(customPspReviewExportText(mapping, "100")).requestedLimits).toEqual({ maxAmountMinor: "10000", currency: "GHS" });
+    expect(JSON.parse(customPspReviewExportText(mapping, "12.34")).requestedLimits).toEqual({ maxAmountMinor: "1234", currency: "GHS" });
+    expect(JSON.parse(customPspReviewExportText({ ...mapping, currency: "JPY" }, "100")).requestedLimits).toEqual({ maxAmountMinor: "100", currency: "JPY" });
+    const restored = parseCustomPspReviewExport(customPspReviewExportText(mapping, "12.50"));
+    expect(customPspRequestedLimitText(restored.requestedLimits!)).toBe("12.5");
+    for (const invalid of ["0", "-5", "nope", "1.234", "1e3"]) {
+      expect(() => customPspReviewExportText(mapping, invalid)).toThrow("requestedLimits");
+    }
+  });
+
+  it("restores old exports that have no requested limit", () => {
+    const mapping = parseCustomPsp(JSON.stringify(provenPaystack));
+    expect(parseCustomPspReviewExport(customPspExportText(mapping))).toEqual({ mapping });
+  });
+
+  it("describes the review in plain language while keeping the limit out of the mapping", () => {
     const mapping = customPspTemplate("paystack")!.mapping;
     expect(customPspReviewFacts(mapping, "100", "Paystack")).toEqual({
       providerName: "Paystack",
@@ -99,6 +131,9 @@ describe("Guided custom PSP templates", () => {
     expect(en).toContain("Pick your payment provider, or add a new one. You'll only need its test (sandbox) account. Never paste a key here; you add it later when you connect your account.");
     expect(en).toContain("Supported providers use a sandbox account with bearer authentication, a JSON hosted checkout, and payment lookup by reference.");
     expect(en).not.toContain("Start with your provider’s API documentation.");
+    expect(en).toContain("Your requested limit is sent to the reviewer, who sets the final limit when signing.");
+    expect(zh).toContain("您请求的限额会发送给审核人，由审核人在签名时设定最终限额。");
+    expect(en).not.toContain("The payment limit is not saved in the draft.");
     expect(en).toContain("create hosted checkout links up to");
     expect(en).toContain("refund or transfer money.");
   });
