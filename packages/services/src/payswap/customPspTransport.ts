@@ -6,6 +6,7 @@ import {
   customPspCheckout,
   customPspLink,
   customPspLookupPath,
+  customPspSetup,
   customPspPayment,
   customPspAccountId,
   CUSTOM_PSP_FINGERPRINT,
@@ -94,12 +95,7 @@ export function createCustomPspTransport(
   // Paystack's data.domain is a mode, not an account ID. Its scoped test endpoint
   // is usable only with the independently pinned key and a literal test domain.
   function scopedTestDomain(m: CustomPsp) {
-    return (
-      m.apiOrigin === "https://api.paystack.co" &&
-      m.readMerchant === "data.domain" &&
-      m.lookupPath === "/transaction/verify/{reference}" &&
-      m.credentialCheckPath === "/balance"
-    );
+    return customPspSetup(m).scoped;
   }
 
   function checkProof(m: CustomPsp, reply: Reply, owner?: string): AccountProof {
@@ -227,6 +223,8 @@ export function createCustomPspTransport(
       }
       try {
         const requestedOwner = credentials.merchant?.trim() || undefined;
+        if (customPspSetup(m).evidence === "merchantOrReference" && !requestedOwner && !knownReference)
+          return {ok:false,code:"validation_failed",message:"Enter the merchant ID from your dashboard or a known test reference."};
         const input: CustomPspProvisionInput = {
           policyDigest: adapter.policyDigest,
           bindingDigest: adapter.bindingDigest,

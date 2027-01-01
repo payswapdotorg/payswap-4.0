@@ -3,6 +3,7 @@ import { z } from "zod";
 import {
   PAYSWAP_RELEASE_BUNDLE_LIMITS,
   compilePayswapInstalledRelease,
+  customPspSetup,
   type PayswapAdapterDestination,
   type PayswapAdapterResponse,
   type PayswapAdapterReview,
@@ -79,6 +80,7 @@ export function createPayswapAdapterInstaller({
     return {
       providerId: adapter.providerId,
       service: adapter.service,
+      ...(adapter.customPsp ? {customSetup: customPspSetup(adapter.customPsp)} : {}),
       domains: adapter.domains,
       destinations: adapter.destinations,
       simulated: adapter.simulated,
@@ -133,6 +135,7 @@ export function createPayswapAdapterInstaller({
         state: state.kind === "active" && !details ? "unavailable" : state.kind,
         // The same projection the review showed: the account permission is chosen from what can run.
         operations: details?.operations ?? [],
+        ...(details?.customSetup ? {customSetup:details.customSetup} : {}),
       });
     }
     return { kind: "list", entries };

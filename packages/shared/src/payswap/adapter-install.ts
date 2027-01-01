@@ -21,7 +21,10 @@ export interface PayswapAdapterOperationProjection {
   outputs: readonly string[];
 }
 
+type CustomSetup = { readonly origin: string; readonly evidence: "key" | "reference" | "merchantOrReference" };
+
 export interface PayswapAdapterReview extends PayswapAdapterDestination {
+  readonly customSetup?: CustomSetup;
   publisher: string;
   version: string;
   revision: number;
@@ -35,6 +38,7 @@ export interface PayswapAdapterReview extends PayswapAdapterDestination {
 }
 
 export interface PayswapInstalledAdapterRow {
+  readonly customSetup?: CustomSetup;
   providerId: string;
   version: string;
   revision: number;

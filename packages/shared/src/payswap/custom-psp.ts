@@ -207,6 +207,15 @@ const schema = z
   .strict();
 export type CustomPsp = z.infer<typeof schema>;
 
+/** One signed description drives both Settings and the host's account evidence gate. */
+export function customPspSetup(m: CustomPsp) {
+  const scoped = m.apiOrigin === "https://api.paystack.co" && m.readMerchant === "data.domain" &&
+    m.lookupPath === "/transaction/verify/{reference}" && m.credentialCheckPath === "/balance" && !m.accountIdPath;
+  const evidence = !m.credentialCheckPath ? "reference" as const :
+    m.accountIdPath || scoped ? "key" as const : "merchantOrReference" as const;
+  return {origin:m.apiOrigin,evidence,scoped};
+}
+
 function check(ok: unknown, label: string): asserts ok {
   if (!ok) throw new Error(label);
 }

@@ -279,7 +279,8 @@ describe("custom PSP in-app provisioning end-to-end & restart persistence", () =
     createdDirs.push(storeDir);
     const signer = createPayswapReleaseFixture();
     const mapping = {
-      ...customPspSeed("https://developer.flutterwave.com/docs/collections-inflow/flutterwave-standard"),
+      ...customPspSeed("https://paystack.com/docs/api/transaction/"),
+      writeEmail:"email",
       providerId: "paybridge.paystack-custom",
       version: "1.0.0",
       apiOrigin: "https://api.paystack.co",
