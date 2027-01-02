@@ -9,7 +9,11 @@ import {
   PAYSWAP_BROKER_SOCKET_ENV_KEY,
   PAYSWAP_BROKER_TOKEN_ENV_KEY,
   PAYSWAP_BROKER_VERIFY_KEY_ENV_KEY,
+  capturePayswapChainToolsBridgeCredentialsFromEnv,
+  readCapturedPayswapChainToolsBridgeCredentials,
+  readCapturedPayswapChainToolsBridgeEnv,
   readPayswapBrokerCredentialTupleFromEnv,
+  resetCapturedPayswapChainToolsBridgeCredentialsForTest,
   type PayswapBrokerCredentialTuple,
 } from "./payswap/broker-env.js";
 
@@ -334,6 +338,12 @@ export function resetCapturedPayswapBrokerHelperSupplyForTest(): void {
   capturedPayswapBrokerHelperSupply = undefined;
 }
 
+export {
+  readCapturedPayswapChainToolsBridgeCredentials,
+  readCapturedPayswapChainToolsBridgeEnv,
+  resetCapturedPayswapChainToolsBridgeCredentialsForTest,
+};
+
 export function resetCapturedZCodeAgentTelemetryEnvForTest(): void {
   for (const key of Object.keys(capturedZCodeAgentTelemetryEnv)) {
     delete capturedZCodeAgentTelemetryEnv[key];
@@ -347,6 +357,7 @@ export function sanitizeZCodeRuntimeEnv<T extends Record<string, string | undefi
   captureZCodeAgentTelemetryEnv(env);
   capturePayswapBrokerCredentials(env);
   capturePayswapBrokerHelperSupply(env);
+  capturePayswapChainToolsBridgeCredentialsFromEnv(env);
   const sanitized: Record<string, string> = {};
   for (const [key, value] of Object.entries(env)) {
     if (value === undefined || shouldSanitizeZCodeRuntimeEnvKey(key)) {
@@ -403,6 +414,7 @@ export function sanitizeZCodeRuntimeEnvInPlace(env: Record<string, string | unde
   captureZCodeAgentTelemetryEnv(env);
   capturePayswapBrokerCredentials(env);
   capturePayswapBrokerHelperSupply(env);
+  capturePayswapChainToolsBridgeCredentialsFromEnv(env);
   for (const key of Object.keys(env)) {
     if (shouldSanitizeZCodeRuntimeEnvKey(key)) {
       delete env[key];

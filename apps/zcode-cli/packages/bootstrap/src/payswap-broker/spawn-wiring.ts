@@ -42,6 +42,7 @@ import {
   PAYSWAP_CHAIN_TOOLS_BRIDGE_URL_ENV_KEY,
   PAYSWAP_OFFICIAL_PLUGIN_ID,
   readPayswapBrokerCredentialTupleFromEnv,
+  readCapturedPayswapChainToolsBridgeCredentials,
   readPayswapChainToolsBridgeCredentialsFromEnv,
   type PayswapChainToolsBridgeCredentials,
   readPayswapFinancialModeFromConfig,
@@ -272,6 +273,7 @@ export function createPayswapBrokerCoordinator(
   // Capture chain-tools bridge credentials once and delete from process.env immediately
   // so no non-PaySwap child process (Bash, tools, sibling MCP servers) can inherit them.
   const capturedChainToolsBridge: PayswapChainToolsBridgeCredentials | null =
+    readCapturedPayswapChainToolsBridgeCredentials() ??
     readPayswapChainToolsBridgeCredentialsFromEnv(process.env);
   delete process.env[PAYSWAP_CHAIN_TOOLS_BRIDGE_URL_ENV_KEY];
   delete process.env[PAYSWAP_CHAIN_TOOLS_BRIDGE_TOKEN_ENV_KEY];

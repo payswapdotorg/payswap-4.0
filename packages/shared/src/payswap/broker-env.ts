@@ -184,13 +184,44 @@ export function isValidPayswapChainToolsBridgeCredentials(
   if (typeof candidate.url !== "string" || typeof candidate.token !== "string") return false;
   const url = candidate.url.trim();
   const token = candidate.token.trim();
-  if (!token || token.length < 32 || /s/.test(token)) return false;
+  if (!token || token.length < 32 || /\s/.test(token)) return false;
   try {
     const parsed = new URL(url);
     return parsed.protocol === "http:" && parsed.hostname === "127.0.0.1";
   } catch {
     return false;
   }
+}
+
+let capturedPayswapChainToolsBridgeCredentials: PayswapChainToolsBridgeCredentials | undefined;
+
+export function capturePayswapChainToolsBridgeCredentialsFromEnv(
+  env: Record<string, string | undefined>,
+): void {
+  const url = env[PAYSWAP_CHAIN_TOOLS_BRIDGE_URL_ENV_KEY]?.trim();
+  const token = env[PAYSWAP_CHAIN_TOOLS_BRIDGE_TOKEN_ENV_KEY]?.trim();
+  if (!url && !token) return;
+  const creds = readPayswapChainToolsBridgeCredentialsFromEnv(env);
+  capturedPayswapChainToolsBridgeCredentials = creds ? Object.freeze({ ...creds }) : undefined;
+}
+
+export function readCapturedPayswapChainToolsBridgeCredentials(): PayswapChainToolsBridgeCredentials | null {
+  return capturedPayswapChainToolsBridgeCredentials
+    ? { ...capturedPayswapChainToolsBridgeCredentials }
+    : null;
+}
+
+export function readCapturedPayswapChainToolsBridgeEnv(): Record<string, string> | null {
+  return capturedPayswapChainToolsBridgeCredentials
+    ? {
+        [PAYSWAP_CHAIN_TOOLS_BRIDGE_URL_ENV_KEY]: capturedPayswapChainToolsBridgeCredentials.url,
+        [PAYSWAP_CHAIN_TOOLS_BRIDGE_TOKEN_ENV_KEY]: capturedPayswapChainToolsBridgeCredentials.token,
+      }
+    : null;
+}
+
+export function resetCapturedPayswapChainToolsBridgeCredentialsForTest(): void {
+  capturedPayswapChainToolsBridgeCredentials = undefined;
 }
 
 export function readPayswapChainToolsBridgeCredentialsFromEnv(

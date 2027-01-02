@@ -20,8 +20,14 @@ import {
 import {
   PAYSWAP_BROKER_HELPER_PATH_ENV_KEY,
   PAYSWAP_BROKER_HELPER_SHA256_ENV_KEY,
+  PAYSWAP_CHAIN_TOOLS_BRIDGE_TOKEN_ENV_KEY,
+  PAYSWAP_CHAIN_TOOLS_BRIDGE_URL_ENV_KEY,
+  readPayswapChainToolsBridgeCredentialsFromEnv,
 } from "@zcode/shared/payswap";
-import { readCapturedPayswapBrokerHelperSupply } from "@zcode/shared/runtime-env";
+import {
+  readCapturedPayswapBrokerHelperSupply,
+  readCapturedPayswapChainToolsBridgeEnv,
+} from "@zcode/shared/runtime-env";
 import {
   ZCODE_AGENT_RUNTIME,
   ZCODE_AGENT_PROVIDER,
@@ -68,6 +74,24 @@ export function resolvePayswapBrokerHelperForwardEnv(
     ? {
         [PAYSWAP_BROKER_HELPER_PATH_ENV_KEY]: helperPath,
         [PAYSWAP_BROKER_HELPER_SHA256_ENV_KEY]: helperSha256,
+      }
+    : {};
+}
+
+/**
+ * Forward PaySwap P8 chain-tools loopback bridge credentials ONLY to the trusted agent child
+ * spawn env, preferring the capture-before-sanitization snapshot taken by host init.
+ */
+export function resolvePayswapChainToolsBridgeForwardEnv(
+  processEnv: NodeJS.ProcessEnv,
+): Record<string, string> {
+  const captured = readCapturedPayswapChainToolsBridgeEnv();
+  if (captured !== null) return captured;
+  const direct = readPayswapChainToolsBridgeCredentialsFromEnv(processEnv);
+  return direct
+    ? {
+        [PAYSWAP_CHAIN_TOOLS_BRIDGE_URL_ENV_KEY]: direct.url,
+        [PAYSWAP_CHAIN_TOOLS_BRIDGE_TOKEN_ENV_KEY]: direct.token,
       }
     : {};
 }
@@ -1249,6 +1273,7 @@ export class ZCodeAgentProcessManager {
         // 回退 —— 键面恰好终止于 boot 消费进程，绝不进孙进程 env。键不在场（remote
         // 形态等）→ 空透传，行为不变。
         ...resolvePayswapBrokerHelperForwardEnv(process.env),
+          ...resolvePayswapChainToolsBridgeForwardEnv(process.env),
         // 生成文件根目录由执行端 Host 唯一决定，保证 Agent 写入与 Host 读取授权一致。
         [GEN_UI_OUTPUT_ROOT_ENV]: join(getAppConfigDir(), GEN_UI_OUTPUT_DIRECTORY),
         // 身份/隔离语义使用 workspaceIdentity；cwd 继续使用 workspacePath。
