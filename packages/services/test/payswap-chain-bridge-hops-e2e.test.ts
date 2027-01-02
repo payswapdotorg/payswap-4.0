@@ -14,6 +14,15 @@ import {
 } from "@zcode/shared/runtime-env";
 import { resolvePayswapChainToolsBridgeForwardEnv } from "#src/zcode-agent/zcodeAgentProcessManager.js";
 
+// Temporarily make the test's process.env the environment of the simulated host or agent.
+function sanitizeProcessCopy(env: Record<string, string | undefined>): void {
+  for (const key of [PAYSWAP_CHAIN_TOOLS_BRIDGE_URL_ENV_KEY, PAYSWAP_CHAIN_TOOLS_BRIDGE_TOKEN_ENV_KEY]) {
+    if (env[key] !== undefined) process.env[key] = env[key];
+  }
+  sanitizeZCodeRuntimeEnvInPlace(process.env);
+  sanitizeZCodeRuntimeEnvInPlace(env);
+}
+
 describe("PaySwap P8 N1 + N6 — bridge token validation & multi-hop credential forwarding", () => {
   afterEach(() => {
     resetCapturedPayswapChainToolsBridgeCredentialsForTest();
@@ -53,7 +62,7 @@ describe("PaySwap P8 N1 + N6 — bridge token validation & multi-hop credential 
       [PAYSWAP_CHAIN_TOOLS_BRIDGE_URL_ENV_KEY]: url,
       [PAYSWAP_CHAIN_TOOLS_BRIDGE_TOKEN_ENV_KEY]: token,
     };
-    sanitizeZCodeRuntimeEnvInPlace(hostEnv);
+    sanitizeProcessCopy(hostEnv);
     expect(hostEnv[PAYSWAP_CHAIN_TOOLS_BRIDGE_URL_ENV_KEY]).toBeUndefined();
     expect(hostEnv[PAYSWAP_CHAIN_TOOLS_BRIDGE_TOKEN_ENV_KEY]).toBeUndefined();
     expect(readCapturedPayswapChainToolsBridgeCredentials()).toEqual({ url, token });
@@ -76,7 +85,7 @@ describe("PaySwap P8 N1 + N6 — bridge token validation & multi-hop credential 
 
     // Hop 3: Simulate fresh agent CLI process receiving agentSpawnEnv and running sanitizeZCodeRuntimeEnvInPlace
     resetCapturedPayswapChainToolsBridgeCredentialsForTest();
-    sanitizeZCodeRuntimeEnvInPlace(agentSpawnEnv);
+    sanitizeProcessCopy(agentSpawnEnv);
     // Stripped from agent process.env so Bash/tool children spawned by agent cannot see them
     expect(agentSpawnEnv[PAYSWAP_CHAIN_TOOLS_BRIDGE_URL_ENV_KEY]).toBeUndefined();
     expect(agentSpawnEnv[PAYSWAP_CHAIN_TOOLS_BRIDGE_TOKEN_ENV_KEY]).toBeUndefined();

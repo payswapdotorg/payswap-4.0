@@ -43,7 +43,7 @@ import {
   PAYSWAP_OFFICIAL_PLUGIN_ID,
   readPayswapBrokerCredentialTupleFromEnv,
   readCapturedPayswapChainToolsBridgeCredentials,
-  readPayswapChainToolsBridgeCredentialsFromEnv,
+  capturePayswapChainToolsBridgeCredentialsAtStartup,
   type PayswapChainToolsBridgeCredentials,
   readPayswapFinancialModeFromConfig,
   type PayswapBrokerBootState,
@@ -272,9 +272,9 @@ export function createPayswapBrokerCoordinator(
   let bootState: PayswapBrokerBootState | null = null;
   // Capture chain-tools bridge credentials once and delete from process.env immediately
   // so no non-PaySwap child process (Bash, tools, sibling MCP servers) can inherit them.
-  const capturedChainToolsBridge: PayswapChainToolsBridgeCredentials | null =
-    readCapturedPayswapChainToolsBridgeCredentials() ??
-    readPayswapChainToolsBridgeCredentialsFromEnv(process.env);
+  capturePayswapChainToolsBridgeCredentialsAtStartup();
+  let capturedChainToolsBridge: PayswapChainToolsBridgeCredentials | null =
+    readCapturedPayswapChainToolsBridgeCredentials();
   delete process.env[PAYSWAP_CHAIN_TOOLS_BRIDGE_URL_ENV_KEY];
   delete process.env[PAYSWAP_CHAIN_TOOLS_BRIDGE_TOKEN_ENV_KEY];
   let handle: PayswapBrokerHandle | null = null;
@@ -459,7 +459,7 @@ export function createPayswapBrokerCoordinator(
           injected,
           tuple,
           new Set([name]),
-          capturedChainToolsBridge,
+          readCapturedPayswapChainToolsBridgeCredentials() ? capturedChainToolsBridge : null,
         );
       }
       return injected;
@@ -473,6 +473,7 @@ export function createPayswapBrokerCoordinator(
     },
     async close() {
       closed = true;
+      capturedChainToolsBridge = null;
       minted.clear();
       mintByScope.clear();
       if (handle !== null) {

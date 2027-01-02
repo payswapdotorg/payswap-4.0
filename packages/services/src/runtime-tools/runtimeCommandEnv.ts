@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs";
 import { delimiter } from "node:path";
-import { buildZCodeToolEnvPassthroughEnv, sanitizeZCodeRuntimeEnvInPlace } from "@zcode/shared";
+import { buildZCodeToolEnvPassthroughEnv, capturePayswapChainToolsBridgeCredentialsAtStartup, sanitizeZCodeRuntimeEnvInPlace } from "@zcode/shared";
 import { appendPathEntries, buildRuntimeToolEnvPatch } from "./runtimeToolResolver.js";
 import {
   buildShellBootstrapPath,
@@ -244,6 +244,7 @@ export function initializeRuntimeProcessEnv(
     return;
   }
   hasInitializedRuntimeCommandEnv = true;
+  capturePayswapChainToolsBridgeCredentialsAtStartup();
 
   const normalizedProcessEnv = normalizeRuntimeProcessEnv(process.env);
   if (process.platform === "win32") {

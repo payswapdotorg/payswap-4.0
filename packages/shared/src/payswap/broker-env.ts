@@ -193,16 +193,62 @@ export function isValidPayswapChainToolsBridgeCredentials(
   }
 }
 
-let capturedPayswapChainToolsBridgeCredentials: PayswapChainToolsBridgeCredentials | undefined;
+let capturedPayswapChainToolsBridgeCredentials: { url: string; token: string } | undefined;
+let payswapChainToolsBridgeCaptureState: "initial" | "captured" | "cleared" = "initial";
+let warnedIgnoredPayswapChainToolsBridgeCredentials = false;
 
+function bridgeLifecycleProcess() {
+  return typeof process !== "undefined" && process && process.env ? process : null;
+}
+
+/** Capture the bridge credentials exactly once, from this process's environment at startup. */
+export function capturePayswapChainToolsBridgeCredentialsAtStartup(): void {
+  if (payswapChainToolsBridgeCaptureState !== "initial") return;
+  payswapChainToolsBridgeCaptureState = "captured";
+  const proc = bridgeLifecycleProcess();
+  if (!proc) return;
+  const creds = readPayswapChainToolsBridgeCredentialsFromEnv(proc.env);
+  if (!creds) return;
+  capturedPayswapChainToolsBridgeCredentials = { url: creds.url, token: creds.token };
+  proc.once("exit", clearCapturedPayswapChainToolsBridgeCredentials);
+  proc.once("beforeExit", clearCapturedPayswapChainToolsBridgeCredentials);
+}
+
+/** Sanitizers may capture only from process.env, and only before the first capture. */
 export function capturePayswapChainToolsBridgeCredentialsFromEnv(
   env: Record<string, string | undefined>,
 ): void {
+  if (payswapChainToolsBridgeCaptureState === "initial" && env === bridgeLifecycleProcess()?.env) {
+    capturePayswapChainToolsBridgeCredentialsAtStartup();
+    return;
+  }
   const url = env[PAYSWAP_CHAIN_TOOLS_BRIDGE_URL_ENV_KEY]?.trim();
   const token = env[PAYSWAP_CHAIN_TOOLS_BRIDGE_TOKEN_ENV_KEY]?.trim();
   if (!url && !token) return;
-  const creds = readPayswapChainToolsBridgeCredentialsFromEnv(env);
-  capturedPayswapChainToolsBridgeCredentials = creds ? Object.freeze({ ...creds }) : undefined;
+  const current = capturedPayswapChainToolsBridgeCredentials;
+  if (current && current.url === url && current.token === token) return;
+  if (!warnedIgnoredPayswapChainToolsBridgeCredentials) {
+    warnedIgnoredPayswapChainToolsBridgeCredentials = true;
+    console.warn("[payswap] Ignored bridge credentials that were not captured from process.env at startup.");
+  }
+}
+
+/** True once startup captured (or sealed the absence of) bridge credentials, and after shutdown. */
+export function isPayswapChainToolsBridgeCaptureSealed(): boolean {
+  return payswapChainToolsBridgeCaptureState !== "initial";
+}
+
+/** Clear captured credentials on shutdown. Cleared credentials are never recaptured in this process. */
+export function clearCapturedPayswapChainToolsBridgeCredentials(): void {
+  if (capturedPayswapChainToolsBridgeCredentials) {
+    capturedPayswapChainToolsBridgeCredentials.url = "";
+    capturedPayswapChainToolsBridgeCredentials.token = "";
+  }
+  capturedPayswapChainToolsBridgeCredentials = undefined;
+  payswapChainToolsBridgeCaptureState = "cleared";
+  const proc = bridgeLifecycleProcess();
+  proc?.removeListener("exit", clearCapturedPayswapChainToolsBridgeCredentials);
+  proc?.removeListener("beforeExit", clearCapturedPayswapChainToolsBridgeCredentials);
 }
 
 export function readCapturedPayswapChainToolsBridgeCredentials(): PayswapChainToolsBridgeCredentials | null {
@@ -221,7 +267,9 @@ export function readCapturedPayswapChainToolsBridgeEnv(): Record<string, string>
 }
 
 export function resetCapturedPayswapChainToolsBridgeCredentialsForTest(): void {
-  capturedPayswapChainToolsBridgeCredentials = undefined;
+  clearCapturedPayswapChainToolsBridgeCredentials();
+  payswapChainToolsBridgeCaptureState = "initial";
+  warnedIgnoredPayswapChainToolsBridgeCredentials = false;
 }
 
 export function readPayswapChainToolsBridgeCredentialsFromEnv(

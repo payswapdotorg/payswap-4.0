@@ -10,6 +10,9 @@ import {
   PAYSWAP_BROKER_TOKEN_ENV_KEY,
   PAYSWAP_BROKER_VERIFY_KEY_ENV_KEY,
   capturePayswapChainToolsBridgeCredentialsFromEnv,
+  capturePayswapChainToolsBridgeCredentialsAtStartup,
+  clearCapturedPayswapChainToolsBridgeCredentials,
+  isPayswapChainToolsBridgeCaptureSealed,
   readCapturedPayswapChainToolsBridgeCredentials,
   readCapturedPayswapChainToolsBridgeEnv,
   readPayswapBrokerCredentialTupleFromEnv,
@@ -339,6 +342,9 @@ export function resetCapturedPayswapBrokerHelperSupplyForTest(): void {
 }
 
 export {
+  capturePayswapChainToolsBridgeCredentialsAtStartup,
+  clearCapturedPayswapChainToolsBridgeCredentials,
+  isPayswapChainToolsBridgeCaptureSealed,
   readCapturedPayswapChainToolsBridgeCredentials,
   readCapturedPayswapChainToolsBridgeEnv,
   resetCapturedPayswapChainToolsBridgeCredentialsForTest,

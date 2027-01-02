@@ -25,6 +25,7 @@ import {
   readPayswapChainToolsBridgeCredentialsFromEnv,
 } from "@zcode/shared/payswap";
 import {
+  isPayswapChainToolsBridgeCaptureSealed,
   readCapturedPayswapBrokerHelperSupply,
   readCapturedPayswapChainToolsBridgeEnv,
 } from "@zcode/shared/runtime-env";
@@ -87,6 +88,7 @@ export function resolvePayswapChainToolsBridgeForwardEnv(
 ): Record<string, string> {
   const captured = readCapturedPayswapChainToolsBridgeEnv();
   if (captured !== null) return captured;
+  if (isPayswapChainToolsBridgeCaptureSealed()) return {};
   const direct = readPayswapChainToolsBridgeCredentialsFromEnv(processEnv);
   return direct
     ? {

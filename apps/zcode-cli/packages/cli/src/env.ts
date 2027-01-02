@@ -5,6 +5,7 @@ import { config as loadDotenv } from "dotenv";
 import {
   ZCODE_RUNTIME_ENV_KEY,
   buildZCodeToolEnvPassthroughEnv,
+  capturePayswapChainToolsBridgeCredentialsAtStartup,
   normalizeZCodeRuntimeEnv,
   sanitizeZCodeRuntimeEnv,
   sanitizeZCodeRuntimeEnvInPlace,
@@ -41,6 +42,7 @@ export function applyCliRuntimeEnvSanitization(
   env: CliEnv,
   argv: readonly string[] = process.argv,
 ): void {
+  if (env === process.env) capturePayswapChainToolsBridgeCredentialsAtStartup();
   const toolEnvPassthrough = buildZCodeToolEnvPassthroughEnv(env);
   sanitizeZCodeRuntimeEnvInPlace(env);
   Object.assign(env, toolEnvPassthrough);
