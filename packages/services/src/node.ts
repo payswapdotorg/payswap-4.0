@@ -4024,3 +4024,8 @@ export {
   type PayswapWalletToolsDependencies,
   type PayswapWalletToolsService,
 } from "#src/payswap/index.js";
+
+export {
+  type PayswapContractDailySpendLedger,
+  type PayswapContractSimulator,
+} from "#src/payswap/index.js";

@@ -29,6 +29,7 @@ import {
   traceFromRequestMeta,
 } from "./bridge.ts";
 import { renderPanelHtml } from "./panels.ts";
+import { registerPayswapChainTools, type PayswapChainTaskToolHandler } from "./chainTools.ts";
 
 /**
  * PaySwap MCP server（Wave 2 Step 7：五键组在 env → 经认证 broker 桥的 thin proxy）。
@@ -57,6 +58,8 @@ const REFUSAL_NOTE =
 
 export interface PayswapServerOptions {
   env?: NodeJS.ProcessEnv;
+  /** Optional host handler for flag-gated chain/wallet/contract New Task tools. */
+  chainToolHandler?: PayswapChainTaskToolHandler;
   /**
    * P8 wave A3：workspace 表面的构建页面路径（dist/ui/workspace.html —— 构建期内联的
    * 数据页面）。缺省按本模块位置解析插件根目录；文件缺席 → 该资源 fail-closed 抛错
@@ -357,6 +360,11 @@ export function createPayswapServer(options: PayswapServerOptions = {}): McpServ
     },
     toolHandler(TOOL_NAMES[7]) as never,
   );
+
+  registerPayswapChainTools(server, {
+    env,
+    ...(options.chainToolHandler ? { handler: options.chainToolHandler } : {}),
+  });
 
   for (const surface of SURFACES) {
     server.registerResource(

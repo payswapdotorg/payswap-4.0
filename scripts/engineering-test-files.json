@@ -326,5 +326,6 @@
   "packages/desktop/test/payswap-custom-psp-connect-gaps.test.ts",
   "packages/desktop/test/payswap-contract-adapter-draft-ipc.test.ts",
   "packages/desktop/test/payswap-contract-adapter-privy-ipc.test.ts",
+  "packages/desktop/test/payswap-chain-runtime-wiring.test.ts",
   "packages/ui/test/payswap-contract-adapter-creator.test.ts"
 ]

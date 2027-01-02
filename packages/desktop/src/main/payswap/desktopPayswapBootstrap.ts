@@ -36,6 +36,7 @@ import { createPayswapAdapterInstaller, getAppConfigDir } from "@zcode/services/
 import { installAdapterIpc } from "./adapterInstallIpc.js";
 import { installContractAdapterDraftIpc } from "./contractAdapterDraftIpc.js";
 import { createPrivyCredentialStore } from "./privyCredentialStore.js";
+import { createPayswapDesktopChainRuntime, type PayswapDesktopChainRuntime } from "./chainRuntimeWiring.js";
 import { provisionDesktopCustodianBridge } from "./custodianClient.js";
 import type { PayswapAdapterDestination, PayswapCardSettlement, PayswapReleaseTrustAnchor } from "@zcode/shared/payswap";
 import { shouldEnableE2ETestBridge } from "@zcode/shared";
@@ -264,6 +265,8 @@ export interface PayswapDesktopConnectionsInstallation {
   runtime: PayswapDesktopAccountRuntime;
   /** 连接 IPC 注册（host + unregister）。 */
   registration: PayswapDesktopConnectionIpcRegistration;
+  /** P8 chain/wallet/contract runtime & alerts poller (flag-gated, off by default). */
+  chainRuntime: PayswapDesktopChainRuntime;
   /**
    * P2.2 slice 9（ADR-P2-2 Addendum B）：为窗口 host spawn 铸造 reader 桥端口（每窗口
    * host 一个通道 —— port1 serve、port2 转移；见 accountReaderBridgeEntry.ts）。铸造
@@ -387,6 +390,11 @@ export function installDesktopPayswapConnections(
       return cachedPrivyCustodian.state === "active" ? cachedPrivyCustodian.bridge : null;
     },
   });
+  const chainRuntime = createPayswapDesktopChainRuntime({
+    dataDir: join(getAppConfigDir(), "payswap"),
+    privyCredentialStore,
+  });
+  chainRuntime.startAlertPoller();
   const removeContractAdapterDraftIpc = installContractAdapterDraftIpc({
     ipcMain: options.ipcMain ?? ipcMain,
     getMainWindowFrameUrl: options.getMainWindowFrameUrl,
@@ -413,11 +421,13 @@ export function installDesktopPayswapConnections(
     registration: {
       host: registration.host,
       unregister() {
+        chainRuntime.dispose();
         removeContractAdapterDraftIpc();
         removeAdapterIpc();
         registration.unregister();
       },
     },
+    chainRuntime,
     mintReaderBridgePortForUtilityProcess: createPayswapReaderBridgePortMinter(runtime),
   };
 }

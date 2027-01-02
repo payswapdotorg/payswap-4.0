@@ -145,3 +145,4 @@ export * from "./contract-adapter-approval.js";
 export * from "./contract-adapter-privy.js";
 export * from "./contract-adapter-wallet-tools.js";
 export * from "./contract-adapter-ipc.js";
+export * from "./contract-adapter-chain-tools.js";
