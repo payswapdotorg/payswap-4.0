@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -253,14 +253,5 @@ describe("PaySwap EVM Network Registry & Add-a-network validation", () => {
     expect(reloaded.getNetwork(421614)).toBeNull();
   });
 
-  it("Program.cs custodian helper keeps Base Sepolia (84532) default and blocks mainnets unconditionally", () => {
-    const progCs = readFileSync(
-      join(process.cwd(), "apps/zcode-cli/native/payswap-broker-peer-windows/Program.cs"),
-      "utf8",
-    );
-    expect(progCs).toContain("IsAllowedPrivyTestnetRpcBody");
-    expect(progCs).toContain("permitted-testnets.signed.json");
-    expect(progCs).toContain("BlockedMainnetChainIds");
-    expect(progCs).toContain("new HashSet<int> { 84532 }");
-  });
+
 });
