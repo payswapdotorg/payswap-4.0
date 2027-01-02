@@ -6,9 +6,7 @@
  * Live writes remain off by default behind PAYSWAP_ENABLE_PRIVY_LIVE_WRITES=1.
  */
 
-import type { Abi } from "viem";
 import type { PayswapContractTypedIntent } from "./contract-adapter-abi.js";
-import type { PayswapUnverifiedContractPolicy } from "./contract-adapter-write-policy-types.js";
 import type { PayswapErc7730DisplayMetadata } from "./contract-adapter-approval.js";
 import type { PayswapWalletToolRequest, PayswapWalletToolResponse } from "./contract-adapter-wallet-tools.js";
 
@@ -27,25 +25,16 @@ export type PayswapChainTaskToolName = (typeof PAYSWAP_CHAIN_TASK_TOOL_NAMES)[nu
 
 export interface PayswapContractReadToolRequest {
   readonly tool: "contract_read";
+  readonly providerId: string;
   readonly chainId?: string;
-  readonly rpcUrl?: string;
-  readonly abi: Abi;
   readonly intent: PayswapContractTypedIntent;
   readonly blockTag?: string;
-  readonly abiVerified?: boolean;
-  readonly unverifiedPolicy?: PayswapUnverifiedContractPolicy;
-  readonly staticCallReadSelectors?: readonly string[];
-  readonly allowStaticCallNonpayable?: boolean;
 }
 
 export interface PayswapContractProposeWriteToolRequest {
   readonly tool: "contract_propose_write";
   readonly providerId: string;
   readonly chainId?: string;
-  readonly rpcUrl?: string;
-  /** UTF-8 JSON sent over the tool protocol, or the canonical bytes used in-process. */
-  readonly bindingBytes: string | Uint8Array;
-  readonly abi: Abi;
   readonly intent: PayswapContractTypedIntent;
   readonly fromAddress: string;
   readonly tokenAddress?: string;
@@ -66,7 +55,6 @@ export interface PayswapNetworkProposeAddToolRequest {
   readonly rpcUrls?: readonly string[];
   readonly blockExplorerUrls?: readonly string[];
   readonly iconUrls?: readonly string[];
-  readonly testnetConfirmed?: boolean;
 }
 
 export type PayswapChainTaskToolRequest =

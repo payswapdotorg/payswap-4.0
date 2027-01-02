@@ -27,6 +27,19 @@ describe("PaySwap-run Privy email-OTP client seam", () => {
     expect(mock?.capabilities.mode).toBe("mock_dev");
     expect(mock?.capabilities.usesPrivyJsCoreSdk).toBe(false);
     expect(mock?.capabilities.testnetOnly).toBe(true);
+
+    // Packaged builds and production NODE_ENV MUST refuse the mock client even when PAYSWAP_PRIVY_MANAGED_MOCK=1
+    expect(
+      resolveManagedPrivyOnboardingClient({
+        env: { [PAYSWAP_PRIVY_MANAGED_MOCK_ENV]: "1" },
+        isPackaged: true,
+      }),
+    ).toBeUndefined();
+    expect(
+      resolveManagedPrivyOnboardingClient({
+        env: { [PAYSWAP_PRIVY_MANAGED_MOCK_ENV]: "1", NODE_ENV: "production" },
+      }),
+    ).toBeUndefined();
   });
 
   it("fails closed on sendManagedEmailOtp when no client is wired", async () => {

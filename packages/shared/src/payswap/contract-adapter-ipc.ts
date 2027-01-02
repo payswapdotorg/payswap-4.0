@@ -11,6 +11,7 @@ import type {
   PayswapContractVerificationPolicy,
 } from "./contract-adapter-binding.js";
 import type { PayswapContractWriteRiskFlag } from "./contract-adapter-abi.js";
+import type { PayswapContractAlertRule } from "./contract-adapter-alerts.js";
 import type {
   PayswapPrivyConfigStatus,
   PayswapPrivyErrorCode,
@@ -126,6 +127,21 @@ export type PayswapContractAdapterDraftRequest =
       readonly email: string;
       readonly code: string;
     }
+  | { readonly kind: "alertList" }
+  | {
+      readonly kind: "alertCreate";
+      readonly rule: {
+        readonly alertId?: string;
+        readonly providerId: string;
+        readonly chainId: string;
+        readonly contractAddress: string;
+        readonly eventName: string;
+        readonly topic0: string;
+        readonly enabled?: boolean;
+      };
+    }
+  | { readonly kind: "alertRemove"; readonly alertId: string }
+  | { readonly kind: "alertPollNow" }
   | { readonly kind: "networkList" }
   | {
       readonly kind: "networkValidate";
@@ -286,6 +302,29 @@ export type PayswapContractAdapterDraftResponse =
       readonly code: PayswapPrivyErrorCode;
       readonly message: string;
       readonly status: PayswapPrivyConfigStatus;
+    }
+  | {
+      readonly kind: "alertListResult";
+      readonly rules: readonly PayswapContractAlertRule[];
+      readonly pollerRunning: boolean;
+    }
+  | {
+      readonly kind: "alertMutateResult";
+      readonly ok: true;
+      readonly rule?: PayswapContractAlertRule;
+      readonly removed?: boolean;
+      readonly pollerRunning: boolean;
+    }
+  | {
+      readonly kind: "alertMutateResult";
+      readonly ok: false;
+      readonly code: string;
+      readonly message: string;
+    }
+  | {
+      readonly kind: "alertPollResult";
+      readonly ok: boolean;
+      readonly summary: unknown | null;
     }
   | {
       readonly kind: "networkListResult";

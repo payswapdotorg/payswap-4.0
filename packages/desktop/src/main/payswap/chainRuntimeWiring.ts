@@ -72,6 +72,14 @@ export interface PayswapDesktopChainRuntimeOptions {
   readonly rpcClientFactory?: (rpcUrl: string, allowlistedHosts: readonly string[]) => PayswapContractRpcClient;
   readonly simulatorFactory?: (rpcClient: PayswapContractRpcClient) => PayswapContractSimulator;
   readonly writePolicy?: PayswapContractWritePolicy;
+  readonly resolveInstalledContractBundle?: (providerId: string) => {
+    readonly bindingBytes: Uint8Array;
+    readonly resolveAbiByDigest: (input: {
+      readonly abiDigest: string;
+      readonly contractAddress: string;
+      readonly chainId: string;
+    }) => Promise<Abi | null> | Abi | null;
+  } | null;
   readonly resolveBindingForAlert?: (providerId: string) => PayswapAdapterBindingV2 | null;
   readonly resolveAbiForAlert?: (providerId: string) => Abi | null;
   readonly alertHttpClient?: PayswapContractHttpClient;
@@ -492,19 +500,64 @@ export function createPayswapDesktopChainRuntime(
           message: `Chain "${chainId}" is not an approved testnet in the network registry.`,
         };
       }
+      const installedBundle = options.resolveInstalledContractBundle?.(request.providerId);
+      if (!installedBundle) {
+        return {
+          ok: false,
+          tool: "contract_read",
+          code: "contract_bundle_not_installed",
+          message: `No installed signed contract binding found for provider "${request.providerId}".`,
+        };
+      }
+      const parsedBinding = parsePayswapAdapterBinding(installedBundle.bindingBytes);
+      if (
+        parsedBinding.kind !== "valid" ||
+        parsedBinding.binding.schemaVersion !== 2 ||
+        !parsedBinding.binding.contract ||
+        parsedBinding.binding.providerId !== request.providerId ||
+        parsedBinding.binding.rail.chainId !== chainId
+      ) {
+        return {
+          ok: false,
+          tool: "contract_read",
+          code: "invalid_binding",
+          message: "The installed signed binding is invalid or does not match the requested provider and network.",
+        };
+      }
+      const target = parsedBinding.binding.contract.contracts.find(
+        (c) => c.address.toLowerCase() === request.intent.contractAddress.toLowerCase(),
+      );
+      if (!target) {
+        return {
+          ok: false,
+          tool: "contract_read",
+          code: "contract_not_in_binding",
+          message: `Contract ${request.intent.contractAddress} is not listed in the installed signed binding.`,
+        };
+      }
+      const resolvedAbi = await installedBundle.resolveAbiByDigest({
+        abiDigest: target.abiDigest,
+        contractAddress: target.address,
+        chainId,
+      });
+      if (!resolvedAbi || computeAbiDigest(resolvedAbi) !== target.abiDigest) {
+        return {
+          ok: false,
+          tool: "contract_read",
+          code: "abi_digest_mismatch",
+          message: `Verified ABI matching signed abiDigest ${target.abiDigest} could not be loaded.`,
+        };
+      }
       const rpcClient = makeRpcClient(rpcTarget.rpcUrl, rpcTarget.allowedHosts);
       const res = await executeContractRead({
-        abi: request.abi,
+        abi: resolvedAbi,
         intent: request.intent,
         rpcClient,
         ...(request.blockTag !== undefined ? { blockTag: request.blockTag } : {}),
-        ...(request.abiVerified !== undefined ? { abiVerified: request.abiVerified } : {}),
-        ...(request.unverifiedPolicy !== undefined ? { unverifiedPolicy: request.unverifiedPolicy } : {}),
-        ...(request.staticCallReadSelectors !== undefined
-          ? { staticCallReadSelectors: request.staticCallReadSelectors }
-          : {}),
-        ...(request.allowStaticCallNonpayable !== undefined
-          ? { allowStaticCallNonpayable: request.allowStaticCallNonpayable }
+        abiVerified: target.abiVerified,
+        unverifiedPolicy: parsedBinding.binding.contract.writePolicy?.unverifiedPolicy ?? "read_only",
+        ...(target.staticCallReadSelectors
+          ? { staticCallReadSelectors: target.staticCallReadSelectors }
           : {}),
       });
       if (res.kind === "refused") {
@@ -536,17 +589,21 @@ export function createPayswapDesktopChainRuntime(
           message: `Chain "${chainId}" is not an approved testnet in the network registry.`,
         };
       }
-      const rpcClient = makeRpcClient(rpcTarget.rpcUrl, rpcTarget.allowedHosts);
-      const simulator = options.simulatorFactory
-        ? options.simulatorFactory(rpcClient)
-        : createEthSimulateV1Simulator(rpcClient);
-      const writeBindingBytes = typeof request.bindingBytes === "string"
-        ? new TextEncoder().encode(request.bindingBytes)
-        : request.bindingBytes;
+      const installedBundle = options.resolveInstalledContractBundle?.(request.providerId);
+      if (!installedBundle) {
+        return {
+          ok: false,
+          tool: "contract_propose_write",
+          code: "contract_bundle_not_installed",
+          message: `No installed signed contract binding found for provider "${request.providerId}".`,
+        };
+      }
+      const writeBindingBytes = installedBundle.bindingBytes;
       const writeBinding = parsePayswapAdapterBinding(writeBindingBytes);
       if (
         writeBinding.kind !== "valid" ||
         writeBinding.binding.schemaVersion !== 2 ||
+        !writeBinding.binding.contract ||
         writeBinding.binding.providerId !== request.providerId ||
         writeBinding.binding.rail.chainId !== chainId
       ) {
@@ -554,9 +611,37 @@ export function createPayswapDesktopChainRuntime(
           ok: false,
           tool: "contract_propose_write",
           code: "invalid_binding",
-          message: "The signed binding is invalid or does not match the requested provider and network.",
+          message: "The installed signed binding is invalid or does not match the requested provider and network.",
         };
       }
+      const target = writeBinding.binding.contract.contracts.find(
+        (c) => c.address.toLowerCase() === request.intent.contractAddress.toLowerCase(),
+      );
+      if (!target) {
+        return {
+          ok: false,
+          tool: "contract_propose_write",
+          code: "contract_not_in_binding",
+          message: `Contract ${request.intent.contractAddress} is not listed in the installed signed binding.`,
+        };
+      }
+      const resolvedAbi = await installedBundle.resolveAbiByDigest({
+        abiDigest: target.abiDigest,
+        contractAddress: target.address,
+        chainId,
+      });
+      if (!resolvedAbi || computeAbiDigest(resolvedAbi) !== target.abiDigest) {
+        return {
+          ok: false,
+          tool: "contract_propose_write",
+          code: "abi_digest_mismatch",
+          message: `Verified ABI matching signed abiDigest ${target.abiDigest} could not be loaded.`,
+        };
+      }
+      const rpcClient = makeRpcClient(rpcTarget.rpcUrl, rpcTarget.allowedHosts);
+      const simulator = options.simulatorFactory
+        ? options.simulatorFactory(rpcClient)
+        : createEthSimulateV1Simulator(rpcClient);
       if (request.amountBaseUnits !== undefined && !/^[0-9]{1,78}$/.test(request.amountBaseUnits)) {
         return {
           ok: false,
@@ -582,7 +667,7 @@ export function createPayswapDesktopChainRuntime(
       }
       const prepared = await prepareContractWriteFromSignedBinding({
         bindingBytes: writeBindingBytes,
-        abi: request.abi,
+        abi: resolvedAbi,
         intent: request.intent,
         fromAddress: request.fromAddress,
         simulator,

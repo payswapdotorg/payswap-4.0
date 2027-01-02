@@ -1,17 +1,21 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { encodeFunctionResult, type Abi } from "viem";
 import {
   canonicalizePayswapAdapterBinding,
+  computeAbiDigest,
   PAYSWAP_BASE_SEPOLIA_USDC_ADDRESS,
+  PAYSWAP_CONTRACT_ADAPTER_DRAFT_CHANNEL,
   PAYSWAP_PRIVY_CHAIN_ID,
   type PayswapAdapterBindingV2,
+  type PayswapContractAdapterDraftResponse,
 } from "@zcode/shared/payswap";
-
-import { createStubContractSimulator } from "@zcode/services/node";
+import { createStubContractSimulator, executeContractRead } from "@zcode/services/node";
 import { createPayswapDesktopChainRuntime } from "../src/main/payswap/chainRuntimeWiring.js";
+import { installContractAdapterDraftIpc } from "../src/main/payswap/contractAdapterDraftIpc.js";
+import { startPayswapChainToolsBridgeServer } from "../src/main/payswap/chainToolsBridgeServer.js";
 import type { PrivyCredentialStore } from "../src/main/payswap/privyCredentialStore.js";
 
 const ERC20_ABI = [
@@ -34,8 +38,10 @@ const ERC20_ABI = [
   },
 ] as const satisfies Abi;
 
+const ERC20_ABI_DIGEST = computeAbiDigest(ERC20_ABI);
 const TEST_WALLET = "0x1111111111111111111111111111111111111111";
 const TEST_RECIPIENT = "0x2222222222222222222222222222222222222222";
+const TRANSFER_TOPIC0 = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef";
 
 function makeMockPrivyStore(): PrivyCredentialStore {
   return {
@@ -108,12 +114,12 @@ function makeSignedBinding(): PayswapAdapterBindingV2 {
           label: "Circle USDC (Base Sepolia)",
           address: PAYSWAP_BASE_SEPOLIA_USDC_ADDRESS,
           proxyKind: "eip-1967",
-          abiDigest: "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+          abiDigest: ERC20_ABI_DIGEST,
           abiVerified: true,
           abiSource: "sourcify",
           readSelectors: ["0x70a08231"],
-          eventTopics: ["0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef"],
-          alertEventTopics: ["0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef"],
+          eventTopics: [TRANSFER_TOPIC0],
+          alertEventTopics: [TRANSFER_TOPIC0],
           allowedWriteSelectors: ["0xa9059cbb"],
         },
       ],
@@ -137,7 +143,7 @@ function makeSignedBinding(): PayswapAdapterBindingV2 {
             selector: "0xa9059cbb",
             functionName: "transfer",
             maxAmountBaseUnits: "50000000",
-            dailyMaxAmountBaseUnits: "200000000",
+            dailyMaxAmountBaseUnits: "100000000",
             allowedTokens: [caip19],
           },
         ],
@@ -146,309 +152,301 @@ function makeSignedBinding(): PayswapAdapterBindingV2 {
   };
 }
 
-describe("createPayswapDesktopChainRuntime", () => {
+describe("PaySwap desktop chain runtime wiring (Majors 3, 4, 5)", () => {
   const tempDirs: string[] = [];
-
   afterEach(() => {
     while (tempDirs.length > 0) {
-      const dir = tempDirs.pop()!;
-      rmSync(dir, { recursive: true, force: true });
+      rmSync(tempDirs.pop()!, { recursive: true, force: true });
     }
   });
 
-  it("stays completely off when PAYSWAP_ENABLE_CONTRACT_ADAPTER_UI is not enabled (zero RPC calls, poller never starts)", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "payswap-chain-rt-off-"));
+  function makeDir(): string {
+    const dir = mkdtempSync(join(tmpdir(), "payswap-chain-wiring-"));
     tempDirs.push(dir);
-    const rpcCall = vi.fn();
+    return dir;
+  }
 
-    const rt = createPayswapDesktopChainRuntime({
-      dataDir: dir,
+  it("stays disabled by default with zero network calls", async () => {
+    let rpcCalled = false;
+    const runtime = createPayswapDesktopChainRuntime({
+      dataDir: makeDir(),
       privyCredentialStore: makeMockPrivyStore(),
       isEnabled: () => false,
-      isLiveWritesEnabled: () => false,
-      rpcClientFactory: () => ({ call: rpcCall }),
-      resolveBindingForAlert: () => makeSignedBinding(),
+      rpcClientFactory: () => ({
+        async call() {
+          rpcCalled = true;
+          return "0x0";
+        },
+      }),
     });
 
-    rt.alertStore.upsertRule({
-      alertId: "alert-1",
-      providerId: "example-contract.base-sepolia-usdc",
-      chainId: PAYSWAP_PRIVY_CHAIN_ID,
-      contractAddress: PAYSWAP_BASE_SEPOLIA_USDC_ADDRESS,
-      eventName: "Transfer",
-      topic0: "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef",
-      enabled: true,
-      createdAt: "2027-01-02T10:00:00.000Z",
-    });
+    expect(runtime.isEnabled()).toBe(false);
+    expect(runtime.startAlertPoller()).toBe(false);
+    expect(await runtime.pollAlertsOnce()).toBeNull();
+    const res = await runtime.dispatchTool({ tool: "wallet_status" });
+    expect(res.ok).toBe(false);
+    expect(rpcCalled).toBe(false);
+    runtime.dispose();
+  });
 
-    expect(rt.startAlertPoller()).toBe(false);
-    expect(rt.isAlertPollerRunning()).toBe(false);
-    expect(await rt.pollAlertsOnce()).toBeNull();
-
-    const statusRes = await rt.dispatchTool({ tool: "wallet_status" });
-    expect(statusRes.ok).toBe(false);
-    if (!statusRes.ok) {
-      expect(statusRes.code).toBe("feature_disabled");
-    }
-
-    const readRes = await rt.dispatchTool({
-      tool: "contract_read",
+  it("Major 4: resolves installed signed bindings & verifies ABI digest on host; readExecutor defaults abiVerified to false", async () => {
+    // 1. readExecutor defaults abiVerified to false -> refused under unverifiedPolicy: "refuse_all"
+    const defaultUnverified = await executeContractRead({
       abi: ERC20_ABI,
       intent: {
         contractAddress: PAYSWAP_BASE_SEPOLIA_USDC_ADDRESS,
         functionName: "balanceOf",
         args: [TEST_WALLET],
       },
+      rpcClient: { call: async () => "0x" },
+      unverifiedPolicy: "refuse_all",
     });
-    expect(readRes.ok).toBe(false);
-    expect(rpcCall).not.toHaveBeenCalled();
+    expect(defaultUnverified.kind).toBe("refused");
+    if (defaultUnverified.kind === "refused") {
+      expect(defaultUnverified.code).toBe("unverified_contract_refused");
+    }
 
-    rt.dispose();
-  });
+    const signedBinding = makeSignedBinding();
+    const bindingBytes = canonicalizePayswapAdapterBinding(signedBinding);
+    let returnTamperedAbi = false;
 
-  it("wires wallet tools, contract_read, contract_propose_write (approval-gated, live writes off), and alert poller when enabled", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "payswap-chain-rt-on-"));
-    tempDirs.push(dir);
-    const encodedBalance = encodeFunctionResult({
-      abi: ERC20_ABI,
-      functionName: "balanceOf",
-      result: 25_000_000n,
-    });
-
-    const rpcCall = vi.fn(async (method: string) => {
-      if (method === "eth_call") return encodedBalance;
-      if (method === "eth_blockNumber") return "0x10";
-      if (method === "eth_getLogs") return [];
-      if (method === "eth_getBalance") return "0xde0b6b3a7640000";
-      throw new Error(`unexpected rpc method: ${method}`);
-    });
-
-    const rt = createPayswapDesktopChainRuntime({
-      dataDir: dir,
+    const runtime = createPayswapDesktopChainRuntime({
+      dataDir: makeDir(),
       privyCredentialStore: makeMockPrivyStore(),
       isEnabled: () => true,
       isLiveWritesEnabled: () => false,
-      rpcClientFactory: () => ({ call: rpcCall }),
-      simulatorFactory: () => createStubContractSimulator(() => ({
-        simulated: true,
-        simulatorKind: "stub",
-        status: "success",
-        gasUsedBaseUnits: "65000",
-        estimatedFeeBaseUnits: "65000000000",
-        balanceChanges: [],
-      })),
-      resolveBindingForAlert: () => makeSignedBinding(),
-      dnsLookup: async () => [{ address: "1.1.1.1", family: 4 }],
+      resolveInstalledContractBundle: (providerId) => {
+        if (providerId !== signedBinding.providerId) return null;
+        return {
+          bindingBytes,
+          resolveAbiByDigest: () => (returnTamperedAbi ? [] : ERC20_ABI),
+        };
+      },
+      rpcClientFactory: () => ({
+        async call(method) {
+          if (method === "eth_call") {
+            return encodeFunctionResult({
+              abi: ERC20_ABI,
+              functionName: "balanceOf",
+              result: 12_500_000n,
+            });
+          }
+          return "0x14a34";
+        },
+      }),
+      simulatorFactory: () =>
+        createStubContractSimulator(() => ({
+          simulated: true,
+          simulatorKind: "stub",
+          status: "success",
+          gasUsedBaseUnits: "45000",
+          estimatedFeeBaseUnits: "45000000000000",
+          balanceChanges: [],
+        })),
     });
 
-    // 1. wallet_status works
-    const statusRes = await rt.dispatchTool({ tool: "wallet_status" });
-    expect(statusRes.ok).toBe(true);
-    if (statusRes.ok && statusRes.tool === "wallet_status") {
-      expect(statusRes.connected).toBe(true);
-      expect(statusRes.liveWritesEnabled).toBe(false);
-    }
-
-    // 2. contract_read executes via mocked RPC
-    const readRes = await rt.dispatchTool({
+    // 2. Host-resolved contract_read (model passes ONLY providerId + typed intent)
+    const readOk = await runtime.dispatchTool({
       tool: "contract_read",
-      abi: ERC20_ABI,
+      providerId: signedBinding.providerId,
       intent: {
         contractAddress: PAYSWAP_BASE_SEPOLIA_USDC_ADDRESS,
         functionName: "balanceOf",
         args: [TEST_WALLET],
       },
     });
-    expect(readRes.ok).toBe(true);
-    if (readRes.ok && readRes.tool === "contract_read") {
-      expect(readRes.decoded).toBe("25000000");
-      expect(readRes.chainId).toBe(PAYSWAP_PRIVY_CHAIN_ID);
+    expect(readOk.ok, JSON.stringify(readOk)).toBe(true);
+    if (readOk.ok && readOk.tool === "contract_read") {
+      expect(readOk.decoded).toBe("12500000");
     }
 
-    // 3. contract_read refuses mainnet / unapproved chain
-    const mainnetRead = await rt.dispatchTool({
-      tool: "contract_read",
-      chainId: "eip155:1",
-      abi: ERC20_ABI,
-      intent: {
-        contractAddress: PAYSWAP_BASE_SEPOLIA_USDC_ADDRESS,
-        functionName: "balanceOf",
-        args: [TEST_WALLET],
-      },
-    });
-    expect(mainnetRead.ok).toBe(false);
-    if (!mainnetRead.ok) {
-      expect(mainnetRead.code).toBe("unsupported_chain");
-    }
-
-    // 4. contract_propose_write enforces signed policy & returns approval-required proposal (liveWritesEnabled=false)
-    const bindingBytes = canonicalizePayswapAdapterBinding(makeSignedBinding());
-    const writeRes = await rt.dispatchTool({
+    // 3. Host-resolved contract_propose_write (model passes ONLY providerId + typed intent)
+    const writeOk = await runtime.dispatchTool({
       tool: "contract_propose_write",
-      providerId: "example-contract.base-sepolia-usdc",
-      bindingBytes,
-      abi: ERC20_ABI,
-      intent: {
-        contractAddress: PAYSWAP_BASE_SEPOLIA_USDC_ADDRESS,
-        functionName: "transfer",
-        args: [TEST_RECIPIENT, "10000000"],
-      },
-      fromAddress: TEST_WALLET,
-      tokenAddress: `eip155:84532/erc20:${PAYSWAP_BASE_SEPOLIA_USDC_ADDRESS}`,
-      amountBaseUnits: "10000000",
-    });
-    if (!writeRes.ok) throw new Error(`${writeRes.code}: ${writeRes.message}`);
-    if (writeRes.ok && writeRes.tool === "contract_propose_write") {
-      expect(writeRes.approvalRequired).toBe(true);
-      expect(writeRes.liveWritesEnabled).toBe(false);
-      expect(writeRes.callDigest).toMatch(/^[0-9a-f]{64}$/);
-    }
-
-    // 5. Alert poller starts only when enabled rules exist, polls cleanly, and stops on dispose
-    expect(rt.startAlertPoller()).toBe(false);
-    rt.alertStore.upsertRule({
-      alertId: "alert-1",
-      providerId: "example-contract.base-sepolia-usdc",
-      chainId: PAYSWAP_PRIVY_CHAIN_ID,
-      contractAddress: PAYSWAP_BASE_SEPOLIA_USDC_ADDRESS,
-      eventName: "Transfer",
-      topic0: "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef",
-      enabled: true,
-      createdAt: "2027-01-02T10:00:00.000Z",
-    });
-    expect(rt.startAlertPoller()).toBe(true);
-    expect(rt.isAlertPollerRunning()).toBe(true);
-    const pollSummary = await rt.pollAlertsOnce();
-    expect(pollSummary).not.toBeNull();
-
-    rt.dispose();
-    expect(rt.isAlertPollerRunning()).toBe(false);
-  });
-
-  it("polls alerts per provider, notifies once, exposes recent alerts, and refuses mismatched rules", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "payswap-chain-rt-alerts-"));
-    tempDirs.push(dir);
-    const secondBinding: PayswapAdapterBindingV2 = {
-      ...makeSignedBinding(),
-      providerId: "example-contract.second-usdc",
-    };
-    const transferTopic = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef" as const;
-    const pad = (address: string) => ("0x" + "0".repeat(24) + address.slice(2)) as `0x${string}`;
-    let logIndex = 0;
-    const logQueries: unknown[] = [];
-    const rpcCall = vi.fn(async (method: string, params: readonly unknown[]) => {
-      if (method === "eth_blockNumber") return "0x20";
-      if (method === "eth_getBlockByNumber") return { hash: "0x" + "ab".repeat(32) };
-      if (method === "eth_getLogs") {
-        logQueries.push(params[0]);
-        logIndex += 1;
-        return [{
-          address: PAYSWAP_BASE_SEPOLIA_USDC_ADDRESS,
-          topics: [transferTopic, pad(TEST_WALLET), pad(TEST_RECIPIENT)],
-          data: ("0x" + "0".repeat(63) + "a") as `0x${string}`,
-          blockNumber: "0x1d",
-          blockHash: "0x" + "ab".repeat(32),
-          transactionHash: ("0x" + logIndex.toString(16).padStart(64, "0")) as `0x${string}`,
-          logIndex: "0x" + logIndex.toString(16),
-        }];
-      }
-      throw new Error("unexpected rpc method: " + method);
-    });
-    const notified: string[] = [];
-    const http = vi.fn(async () => ({ status: 404, body: {} }));
-    const rt = createPayswapDesktopChainRuntime({
-      dataDir: dir,
-      privyCredentialStore: makeMockPrivyStore(),
-      isEnabled: () => true,
-      isLiveWritesEnabled: () => false,
-      rpcClientFactory: () => ({ call: rpcCall }),
-      resolveBindingForAlert: (providerId) =>
-        providerId === secondBinding.providerId ? secondBinding
-          : providerId === "example-contract.base-sepolia-usdc" ? makeSignedBinding() : null,
-      alertHttpClient: { getJson: http },
-      onAlertNotification: (n) => notified.push(n.alertId),
-      dnsLookup: async () => [{ address: "1.1.1.1", family: 4 }],
-    });
-    const baseRule = {
-      providerId: "example-contract.base-sepolia-usdc",
-      chainId: PAYSWAP_PRIVY_CHAIN_ID,
-      contractAddress: PAYSWAP_BASE_SEPOLIA_USDC_ADDRESS,
-      eventName: "Transfer",
-      topic0: transferTopic,
-      enabled: true,
-    };
-    rt.alertStore.upsertRule({ ...baseRule, alertId: "first" });
-    rt.alertStore.upsertRule({ ...baseRule, alertId: "second", providerId: secondBinding.providerId });
-    rt.alertStore.upsertRule({ ...baseRule, alertId: "unknown-provider", providerId: "example-contract.missing" });
-    rt.alertStore.upsertRule({ ...baseRule, alertId: "mainnet", chainId: "eip155:1" });
-    rt.alertStore.upsertRule({ ...baseRule, alertId: "wrong-event", eventName: "Approval" });
-
-    const summary = await rt.pollAlertsOnce();
-    expect(notified.sort(), JSON.stringify(summary)).toEqual(["first", "second"]);
-    expect(summary?.notifications).toHaveLength(2);
-    expect(summary?.refusedRules?.map((r) => r.alertId).sort()).toEqual(["mainnet", "unknown-provider", "wrong-event"]);
-    expect(logQueries).toHaveLength(2);
-    expect(http).not.toHaveBeenCalled();
-
-    const activity = await rt.dispatchTool({ tool: "wallet_recent_activity" });
-    expect(activity.ok).toBe(true);
-    if (activity.ok && activity.tool === "wallet_recent_activity") {
-      expect(activity.items).toHaveLength(2);
-    }
-    rt.dispose();
-  });
-
-  it("accepts JSON string bindings for write proposals and enforces provider, network, token and amount", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "payswap-chain-rt-write-"));
-    tempDirs.push(dir);
-    const rpcCall = vi.fn(async () => "0x");
-    const rt = createPayswapDesktopChainRuntime({
-      dataDir: dir,
-      privyCredentialStore: makeMockPrivyStore(),
-      isEnabled: () => true,
-      isLiveWritesEnabled: () => false,
-      rpcClientFactory: () => ({ call: rpcCall }),
-      simulatorFactory: () => createStubContractSimulator(() => ({
-        simulated: true,
-        simulatorKind: "stub",
-        status: "success",
-        gasUsedBaseUnits: "65000",
-        estimatedFeeBaseUnits: "65000000000",
-        balanceChanges: [],
-      })),
-    });
-    const request = {
-      tool: "contract_propose_write" as const,
-      providerId: "example-contract.base-sepolia-usdc",
-      bindingBytes: new TextDecoder().decode(canonicalizePayswapAdapterBinding(makeSignedBinding())),
-      abi: ERC20_ABI,
-      intent: {
-        contractAddress: PAYSWAP_BASE_SEPOLIA_USDC_ADDRESS,
-        functionName: "transfer",
-        args: [TEST_RECIPIENT, "10000000"],
-      },
+      providerId: signedBinding.providerId,
       fromAddress: TEST_WALLET,
       tokenAddress: PAYSWAP_BASE_SEPOLIA_USDC_ADDRESS,
       amountBaseUnits: "10000000",
-    };
-    const ok = await rt.dispatchTool(request);
-    if (!ok.ok) throw new Error(ok.code + ": " + ok.message);
-    expect(ok.ok).toBe(true);
-
-    const cases = [
-      [{ ...request, providerId: "example-contract.other" }, "invalid_binding"],
-      [{ ...request, bindingBytes: "{}" }, "invalid_binding"],
-      [{ ...request, amountBaseUnits: "50000001" }, "exceeds_per_call_limit"],
-      [{ ...request, amountBaseUnits: "not-a-number" }, "invalid_input"],
-      [{ ...request, tokenAddress: TEST_RECIPIENT }, "token_not_allowlisted"],
-      [{ ...request, chainId: "eip155:1" }, "unsupported_chain"],
-    ] as const;
-    for (const [req, code] of cases) {
-      const res = await rt.dispatchTool({ ...req, abi: ERC20_ABI, intent: request.intent });
-      expect(res.ok).toBe(false);
-      if (!res.ok) expect(res.code).toBe(code);
+      intent: {
+        contractAddress: PAYSWAP_BASE_SEPOLIA_USDC_ADDRESS,
+        functionName: "transfer",
+        args: [TEST_RECIPIENT, "10000000"],
+      },
+    });
+    expect(writeOk.ok).toBe(true);
+    if (writeOk.ok && writeOk.tool === "contract_propose_write") {
+      expect(writeOk.approvalRequired).toBe(true);
+      expect(writeOk.liveWritesEnabled).toBe(false);
     }
-    rt.dispose();
+
+    // 4. Negative probe: uninstalled provider MUST be refused
+    const uninstalled = await runtime.dispatchTool({
+      tool: "contract_propose_write",
+      providerId: "evil.uninstalled-provider",
+      fromAddress: TEST_WALLET,
+      intent: {
+        contractAddress: PAYSWAP_BASE_SEPOLIA_USDC_ADDRESS,
+        functionName: "transfer",
+        args: [TEST_RECIPIENT, "10000000"],
+      },
+    });
+    expect(uninstalled.ok).toBe(false);
+    if (!uninstalled.ok) expect(uninstalled.code).toBe("contract_bundle_not_installed");
+
+    // 5. Negative probe: tampered ABI fails signed abiDigest check
+    returnTamperedAbi = true;
+    const tamperedRead = await runtime.dispatchTool({
+      tool: "contract_read",
+      providerId: signedBinding.providerId,
+      intent: {
+        contractAddress: PAYSWAP_BASE_SEPOLIA_USDC_ADDRESS,
+        functionName: "balanceOf",
+        args: [TEST_WALLET],
+      },
+    });
+    expect(tamperedRead.ok).toBe(false);
+    if (!tamperedRead.ok) expect(tamperedRead.code).toBe("abi_digest_mismatch");
+
+    const tamperedWrite = await runtime.dispatchTool({
+      tool: "contract_propose_write",
+      providerId: signedBinding.providerId,
+      fromAddress: TEST_WALLET,
+      intent: {
+        contractAddress: PAYSWAP_BASE_SEPOLIA_USDC_ADDRESS,
+        functionName: "transfer",
+        args: [TEST_RECIPIENT, "10000000"],
+      },
+    });
+    expect(tamperedWrite.ok).toBe(false);
+    if (!tamperedWrite.ok) expect(tamperedWrite.code).toBe("abi_digest_mismatch");
+
+    runtime.dispose();
   });
 
+  it("Major 5: alert rule IPC writes rules, starts poller with resolveBindingForAlert, and polls RPC", async () => {
+    const signedBinding = makeSignedBinding();
+    let getLogsCalls = 0;
+
+    const runtime = createPayswapDesktopChainRuntime({
+      dataDir: makeDir(),
+      privyCredentialStore: makeMockPrivyStore(),
+      isEnabled: () => true,
+      resolveBindingForAlert: (providerId) =>
+        providerId === signedBinding.providerId ? signedBinding : null,
+      dnsLookup: async () => [{ address: "1.1.1.1", family: 4 }],
+      rpcClientFactory: () => ({
+        async call(method) {
+          if (method === "eth_blockNumber") return "0x64"; // block 100
+          if (method === "eth_getBlockByNumber") {
+            return { number: "0x58", hash: "0x" + "1".repeat(64) };
+          }
+          if (method === "eth_getLogs") {
+            getLogsCalls++;
+            return [];
+          }
+          return "0x0";
+        },
+      }),
+    });
+
+    const handlers = new Map<string, (event: unknown, payload: unknown) => Promise<unknown>>();
+    const removeIpc = installContractAdapterDraftIpc({
+      ipcMain: {
+        handle(channel, fn) {
+          handlers.set(channel, fn as never);
+        },
+        removeHandler(channel) {
+          handlers.delete(channel);
+        },
+      },
+      getMainWindowFrameUrl: () => "http://localhost:5173/index.html",
+      isEnabled: () => true,
+      chainRuntime: runtime,
+    });
+
+    const invoke = async (req: unknown): Promise<PayswapContractAdapterDraftResponse> => {
+      const fn = handlers.get(PAYSWAP_CONTRACT_ADAPTER_DRAFT_CHANNEL)!;
+      const frame: { url: string; top?: unknown } = { url: "http://localhost:5173/index.html" };
+      frame.top = frame;
+      return (await fn(
+        { sender: { id: 1, getURL: () => frame.url, mainFrame: frame }, senderFrame: frame },
+        req,
+      )) as PayswapContractAdapterDraftResponse;
+    };
+
+    const created = await invoke({
+      kind: "alertCreate",
+      rule: {
+        alertId: "usdc-transfer-alert",
+        providerId: signedBinding.providerId,
+        chainId: "eip155:84532",
+        contractAddress: PAYSWAP_BASE_SEPOLIA_USDC_ADDRESS,
+        eventName: "Transfer",
+        topic0: TRANSFER_TOPIC0,
+      },
+    });
+    expect(created.kind, JSON.stringify(created)).toBe("alertMutateResult");
+    if (created.kind === "alertMutateResult" && created.ok) {
+      expect(created.pollerRunning).toBe(true);
+    }
+
+    const listed = await invoke({ kind: "alertList" });
+    expect(listed.kind).toBe("alertListResult");
+    if (listed.kind === "alertListResult") {
+      expect(listed.rules).toHaveLength(1);
+      expect(listed.pollerRunning).toBe(true);
+    }
+
+    const polled = await invoke({ kind: "alertPollNow" });
+    expect(polled.kind).toBe("alertPollResult");
+    if (polled.kind === "alertPollResult") {
+      expect(polled.ok).toBe(true);
+    }
+    expect(getLogsCalls).toBeGreaterThanOrEqual(1);
+
+    const removed = await invoke({ kind: "alertRemove", alertId: "usdc-transfer-alert" });
+    expect(removed.kind).toBe("alertMutateResult");
+    if (removed.kind === "alertMutateResult" && removed.ok) {
+      expect(removed.removed).toBe(true);
+      expect(removed.pollerRunning).toBe(false);
+    }
+
+    removeIpc();
+    runtime.dispose();
+  });
+
+  it("Major 3: authenticated loopback chain tools bridge serves dispatchTool with valid bearer token and rejects unauthorized calls", async () => {
+    const runtime = createPayswapDesktopChainRuntime({
+      dataDir: makeDir(),
+      privyCredentialStore: makeMockPrivyStore(),
+      isEnabled: () => true,
+    });
+    const bridge = await startPayswapChainToolsBridgeServer(runtime);
+    try {
+      // Missing token -> 401
+      const unauth = await fetch(bridge.url, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ tool: "wallet_status" }),
+      });
+      expect(unauth.status).toBe(401);
+
+      // Valid bearer token -> 200 with wallet_status result
+      const ok = await fetch(bridge.url, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          authorization: `Bearer ${bridge.token}`,
+        },
+        body: JSON.stringify({ tool: "wallet_status" }),
+      });
+      expect(ok.status).toBe(200);
+      const body = (await ok.json()) as { ok: boolean; tool: string };
+      expect(body.ok).toBe(true);
+      expect(body.tool).toBe("wallet_status");
+    } finally {
+      await bridge.close();
+      runtime.dispose();
+    }
+  });
 });

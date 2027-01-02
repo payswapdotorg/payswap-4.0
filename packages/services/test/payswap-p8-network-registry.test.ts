@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -6,6 +6,7 @@ import {
   normalizeAndPrecheckEvmNetwork,
   PAYSWAP_CURATED_EVM_TESTNETS,
 } from "@zcode/shared/payswap";
+import { createJsonRpcContractClient } from "../src/payswap/contractAdapter/abiFetcher.js";
 import { createPayswapEvmNetworkRegistry } from "../src/payswap/contractAdapter/networkRegistry.js";
 
 const PUBLIC_DNS = async () => [{ address: "1.1.1.1", family: 4 }];
@@ -27,7 +28,7 @@ describe("PaySwap EVM Network Registry & Add-a-network validation", () => {
   }
 
   it("blocks known EVM mainnets (Ethereum, Base, Arbitrum, Optimism, Polygon) with a clear message", () => {
-    for (const mainnetId of [1, 8453, 42161, 10, 137, "0x1", "eip155:8453"]) {
+    for (const mainnetId of [1, 130, 480, 8453, 42161, 10, 137, 80094, 7777777, "0x1", "eip155:8453"]) {
       const res = normalizeAndPrecheckEvmNetwork({
         chainId: mainnetId,
         chainName: "Mainnet Test",
@@ -63,9 +64,21 @@ describe("PaySwap EVM Network Registry & Add-a-network validation", () => {
     if (!res2.ok) expect(res2.code).toBe("secret_in_rpc_url");
   });
 
-  it("requires explicit testnet confirmation for unknown (non-curated) EVM chain IDs", () => {
+  it("requires BOTH verifiable testnet evidence and explicit confirmation for unknown EVM chain IDs", () => {
+    // Unlisted chain WITHOUT testnet evidence MUST fail even when testnetConfirmed is ticked
+    const noEvidence = normalizeAndPrecheckEvmNetwork({
+      chainId: 999888777,
+      chainName: "My Custom Mainnet",
+      nativeCurrency: { name: "Coin", symbol: "COIN", decimals: 18 },
+      rpcUrls: ["https://rpc.example.org"],
+      testnetConfirmed: true,
+    });
+    expect(noEvidence.ok).toBe(false);
+    if (!noEvidence.ok) expect(noEvidence.code).toBe("testnet_confirmation_required");
+
+    // Unlisted chain WITH testnet evidence still requires explicit confirmation
     const unconfirmed = normalizeAndPrecheckEvmNetwork({
-      chainId: 7777777,
+      chainId: 999888777,
       chainName: "Custom EVM Devnet",
       nativeCurrency: { name: "Test", symbol: "TST", decimals: 18 },
       rpcUrls: ["https://rpc.custom-devnet.example.org"],
@@ -74,7 +87,7 @@ describe("PaySwap EVM Network Registry & Add-a-network validation", () => {
     if (!unconfirmed.ok) expect(unconfirmed.code).toBe("testnet_confirmation_required");
 
     const confirmed = normalizeAndPrecheckEvmNetwork({
-      chainId: 7777777,
+      chainId: 999888777,
       chainName: "Custom EVM Devnet",
       nativeCurrency: { name: "Test", symbol: "TST", decimals: 18 },
       rpcUrls: ["https://rpc.custom-devnet.example.org"],
@@ -86,6 +99,74 @@ describe("PaySwap EVM Network Registry & Add-a-network validation", () => {
       expect(confirmed.candidate.feeModel).toBe("unknown");
       expect(confirmed.candidate.custodianWriteSupported).toBe(false);
     }
+  });
+
+  it("re-validates evm-networks.json on load and strips tampered/unsigned approvalDigest permissions", async () => {
+    const dir = makeDir();
+    const filePath = join(dir, "evm-networks.json");
+    const reg = createPayswapEvmNetworkRegistry({
+      filePath,
+      dnsLookup: PUBLIC_DNS,
+      rpcClientFactory: () => ({
+        async call(method) {
+          if (method === "eth_chainId") return "0xaa36a7"; // Ethereum Sepolia 11155111
+          if (method === "eth_blockNumber") return "0x10";
+          return "0x0";
+        },
+      }),
+    });
+    const saved = await reg.saveValidatedNetwork({
+      chainId: 11155111,
+      chainName: "Ethereum Sepolia",
+      nativeCurrency: { name: "Sepolia Ether", symbol: "ETH", decimals: 18 },
+      rpcUrls: ["https://rpc.sepolia.org"],
+    });
+    expect(saved.ok).toBe(true);
+
+    // Tamper on disk: inject Ethereum Mainnet (1) AND forge allowReads=true with an unsigned digest on Sepolia
+    const raw = JSON.parse(readFileSync(filePath, "utf8")) as {
+      schemaVersion: 1;
+      networks: Array<Record<string, unknown>>;
+    };
+    for (const n of raw.networks) {
+      if (n.chainIdNum === 11155111) {
+        n.permissions = {
+          rpcApproved: true,
+          allowReads: true,
+          allowContractWrites: false,
+          allowWalletWrites: false,
+          approvalDigest: "0".repeat(64),
+        };
+      }
+    }
+    raw.networks.push({
+      ...raw.networks[0],
+      chainIdNum: 1,
+      caip2: "eip155:1",
+      chainName: "Ethereum Mainnet",
+      builtIn: false,
+    });
+    writeFileSync(filePath, JSON.stringify(raw, null, 2), "utf8");
+
+    const reloaded = createPayswapEvmNetworkRegistry({ filePath, dnsLookup: PUBLIC_DNS });
+    expect(reloaded.getNetworkByCaip2("eip155:1")).toBeNull();
+    const sepolia = reloaded.getNetworkByCaip2("eip155:11155111");
+    expect(sepolia).not.toBeNull();
+    expect(sepolia!.permissions.allowReads).toBe(false);
+    expect(sepolia!.permissions.rpcApproved).toBe(false);
+  });
+
+  it("createJsonRpcContractClient rechecks DNS egress at use time and blocks loopback/private IPs", async () => {
+    let fetchCalled = false;
+    const client = createJsonRpcContractClient("https://rpc.sepolia.example.org", {
+      dnsLookup: PRIVATE_DNS,
+      fetchImpl: (async () => {
+        fetchCalled = true;
+        throw new Error("should not reach fetch");
+      }) as typeof fetch,
+    });
+    await expect(client.call("eth_chainId", [])).rejects.toThrow(/non-public IP/i);
+    expect(fetchCalled).toBe(false);
   });
 
   it("rejects chainId mismatch when eth_chainId returns a different chain ID", async () => {

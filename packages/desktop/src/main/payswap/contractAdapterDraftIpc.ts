@@ -2,6 +2,8 @@ import type { IpcMain } from "electron";
 import { PAYSWAP_PRIVY_CHAIN_ID, PAYSWAP_PRIVY_LIVE_WRITES_ENV } from "@zcode/shared/payswap";
 import type { PayswapEvmNetworkRegistry } from "@zcode/services/node";
 import type { PrivyCredentialStore } from "./privyCredentialStore.js";
+import type { PayswapDesktopChainRuntime } from "./chainRuntimeWiring.js";
+import { handleAlertIpcRequest, isAlertIpcRequest } from "./contractAlertIpc.js";
 import { handleNetworkIpcRequest, isNetworkIpcRequest, resolveRegistryChainOptions } from "./networkRegistryIpc.js";
 import { handleProtocolBundleIpc } from "./protocolBundleDraftIpc.js";
 import { encodeProviderDraft, inspectProviderDraft } from "@zcode/shared/payswap-provider-draft";
@@ -182,6 +184,7 @@ export function installContractAdapterDraftIpc(options: {
   explorerBaseUrl?: string;
   privyCredentialStore?: PrivyCredentialStore;
   networkRegistry?: PayswapEvmNetworkRegistry;
+  chainRuntime?: PayswapDesktopChainRuntime;
 }) {
   const isEnabled =
     options.isEnabled ?? (() => process.env[PAYSWAP_CONTRACT_ADAPTER_UI_ENV] === "1");
@@ -369,6 +372,10 @@ export function installContractAdapterDraftIpc(options: {
             code: "disabled",
             message: `Smart-contract adapter authoring is disabled. Set ${PAYSWAP_CONTRACT_ADAPTER_UI_ENV}=1 to enable.`,
           };
+        }
+
+        if (isAlertIpcRequest(req)) {
+          return handleAlertIpcRequest(req, options.chainRuntime);
         }
 
         if (req.kind === "inspect") {

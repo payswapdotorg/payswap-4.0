@@ -192,22 +192,41 @@ export interface PayswapNetworkApprovalProposal {
 export const PAYSWAP_BLOCKED_MAINNET_CHAIN_IDS: Readonly<Record<number, string>> = Object.freeze({
   1: "Ethereum Mainnet",
   10: "OP Mainnet",
+  14: "Flare Mainnet",
   25: "Cronos Mainnet",
+  30: "Rootstock Mainnet",
   56: "BNB Smart Chain Mainnet",
   100: "Gnosis",
+  130: "Unichain Mainnet",
   137: "Polygon PoS Mainnet",
   146: "Sonic Mainnet",
+  169: "Manta Pacific Mainnet",
   250: "Fantom Opera",
+  252: "Fraxtal Mainnet",
   324: "zkSync Era Mainnet",
+  480: "World Chain Mainnet",
+  999: "HyperEVM Mainnet",
+  1088: "Metis Andromeda Mainnet",
   1101: "Polygon zkEVM",
+  1284: "Moonbeam Mainnet",
+  1329: "Sei Mainnet",
+  1868: "Soneium Mainnet",
+  2020: "Ronin Mainnet",
+  2222: "Kava Mainnet",
+  2741: "Abstract Mainnet",
   5000: "Mantle",
   8453: "Base Mainnet",
+  34443: "Mode Mainnet",
   42161: "Arbitrum One",
   42220: "Celo Mainnet",
   43114: "Avalanche C-Chain",
+  57073: "Ink Mainnet",
   59144: "Linea Mainnet",
+  80094: "Berachain Mainnet",
   81457: "Blast Mainnet",
+  167000: "Taiko Mainnet",
   534352: "Scroll Mainnet",
+  7777777: "Zora Mainnet",
 });
 
 /** Known scam / impersonator chain IDs and RPC host substrings blocked unconditionally. */
@@ -582,17 +601,27 @@ export function normalizeAndPrecheckEvmNetwork(
     checks.push({ name: "duplicate_and_conflict", status: "pass", detail: "No duplicate chain ID found." });
   }
 
+  const TESTNET_EVIDENCE_RE = /(sepolia|testnet|amoy|fuji|holesky|hoodi|devnet|sandbox|alfajores|bartio|bepolia|curtis|chiado|baklava|mumbai|goerli)/i;
+  const hasTestnetEvidence =
+    TESTNET_EVIDENCE_RE.test(chainName) ||
+    normalizedRpcs.some((u) => TESTNET_EVIDENCE_RE.test(u)) ||
+    blockExplorerUrls.some((u) => TESTNET_EVIDENCE_RE.test(u));
+
   const classification: "testnet" | "unknown" = curated ? "testnet" : "unknown";
-  if (classification === "unknown" && input.testnetConfirmed !== true) {
+  if (classification === "unknown" && (input.testnetConfirmed !== true || !hasTestnetEvidence)) {
     checks.push({
       name: "mainnet_and_scam_check",
       status: "fail",
-      detail: `Chain ID ${chainIdNum} is not in PaySwap's curated testnet list; explicit testnet confirmation is required.`,
+      detail: !hasTestnetEvidence
+        ? `Chain ID ${chainIdNum} is not in PaySwap's curated testnet list and has no verifiable testnet evidence (name/RPC/explorer); a bare confirmation tick cannot admit an unlisted chain.`
+        : `Chain ID ${chainIdNum} is not in PaySwap's curated testnet list; explicit testnet confirmation is required.`,
     });
     return {
       ok: false,
       code: "testnet_confirmation_required",
-      message: `Chain ID ${chainIdNum} is not a curated testnet. Confirm explicitly that it is a testnet before proceeding (reads only until classified).`,
+      message: !hasTestnetEvidence
+        ? `Chain ID ${chainIdNum} is not a curated testnet and lacks verifiable testnet evidence. Only curated or verifiable EVM testnets are permitted.`
+        : `Chain ID ${chainIdNum} is not a curated testnet. Confirm explicitly that it is a testnet before proceeding (reads only until classified).`,
       checks,
     };
   }

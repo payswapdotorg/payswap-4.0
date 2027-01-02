@@ -163,25 +163,24 @@ export function registerPayswapChainTools(
     {
       description:
         "Execute a read-only smart-contract function call (view/pure or signed static-call selector) " +
-        "via structured typed arguments encoded on the host. Never accepts raw calldata.",
+        "via structured typed arguments encoded on the host. Host resolves the installed signed binding " +
+        "and verifies the ABI digest; never accepts raw calldata or model-supplied ABIs.",
       inputSchema: z
         .object({
+          providerId: z.string().min(1).max(128),
           chainId: z.string().min(1).max(64).optional(),
-          abi: z.array(z.record(z.string(), z.unknown())).min(1),
           intent: z.record(z.string(), z.unknown()),
           blockTag: z.string().max(32).optional(),
-          abiVerified: z.boolean().optional(),
         })
         .strict(),
     },
     async (args) =>
       dispatch({
         tool: "contract_read",
+        providerId: args.providerId,
         ...(args.chainId !== undefined ? { chainId: args.chainId } : {}),
-        abi: args.abi as never,
         intent: args.intent as never,
         ...(args.blockTag !== undefined ? { blockTag: args.blockTag } : {}),
-        ...(args.abiVerified !== undefined ? { abiVerified: args.abiVerified } : {}),
       }),
   );
 
@@ -189,14 +188,13 @@ export function registerPayswapChainTools(
     "payswap_contract_propose_write",
     {
       description:
-        "Validate a smart-contract write intent against the signed writePolicy and daily spend ledger, " +
-        "simulate it on the host, and return an approval card proposal. Never sends directly.",
+        "Validate a smart-contract write intent against the host-resolved installed signed binding, " +
+        "writePolicy, and daily spend ledger, simulate it on the host, and return an approval card " +
+        "proposal. Never sends directly and never accepts model-supplied bindings or ABIs.",
       inputSchema: z
         .object({
           providerId: z.string().min(1).max(128),
           chainId: z.string().min(1).max(64).optional(),
-          bindingBytes: z.string().min(2),
-          abi: z.array(z.record(z.string(), z.unknown())).min(1),
           intent: z.record(z.string(), z.unknown()),
           fromAddress: z.string().min(42).max(42),
           tokenAddress: z.string().min(42).max(42).optional(),
@@ -210,8 +208,6 @@ export function registerPayswapChainTools(
         tool: "contract_propose_write",
         providerId: args.providerId,
         ...(args.chainId !== undefined ? { chainId: args.chainId } : {}),
-        bindingBytes: args.bindingBytes,
-        abi: args.abi as never,
         intent: args.intent as never,
         fromAddress: args.fromAddress,
         ...(args.tokenAddress !== undefined ? { tokenAddress: args.tokenAddress } : {}),
@@ -242,7 +238,6 @@ export function registerPayswapChainTools(
           rpcUrls: z.array(z.string().min(8).max(512)).min(1).max(4).optional(),
           blockExplorerUrls: z.array(z.string().min(8).max(512)).max(4).optional(),
           iconUrls: z.array(z.string().min(8).max(512)).max(4).optional(),
-          testnetConfirmed: z.boolean().optional(),
         })
         .strict(),
     },
@@ -255,7 +250,6 @@ export function registerPayswapChainTools(
         ...(args.rpcUrls !== undefined ? { rpcUrls: args.rpcUrls } : {}),
         ...(args.blockExplorerUrls !== undefined ? { blockExplorerUrls: args.blockExplorerUrls } : {}),
         ...(args.iconUrls !== undefined ? { iconUrls: args.iconUrls } : {}),
-        ...(args.testnetConfirmed !== undefined ? { testnetConfirmed: args.testnetConfirmed } : {}),
       }),
   );
 

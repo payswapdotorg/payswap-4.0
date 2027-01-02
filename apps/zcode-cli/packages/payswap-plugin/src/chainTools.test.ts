@@ -3,6 +3,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { describe, expect, it, vi } from "vitest";
 import { PAYSWAP_CHAIN_TASK_TOOL_NAMES, type PayswapChainTaskToolRequest, type PayswapChainTaskToolResponse } from "@zcode/shared/payswap";
 import { TOOL_NAMES } from "./contract.ts";
+import { createChainToolHandlerFromEnv } from "./chainToolsBridge.ts";
 import { createPayswapServer } from "./server.ts";
 
 async function connectTestServer(options: Parameters<typeof createPayswapServer>[0]) {
@@ -135,5 +136,85 @@ describe("payswap-plugin flag-gated chain/wallet/contract New Task tools", () =>
     } finally {
       await close();
     }
+  });
+
+  it("Major 4 + Minor: rejects model-supplied trust inputs (abi, abiVerified, bindingBytes, testnetConfirmed)", async () => {
+    const handler = vi.fn(async () => ({ ok: true as const, tool: "wallet_status" as const, configured: true, liveWritesEnabled: false, chainId: "eip155:84532" }));
+    const { client, close } = await connectTestServer({
+      env: { PAYSWAP_ENABLE_CONTRACT_ADAPTER_UI: "1" },
+      chainToolHandler: handler as never,
+    });
+    try {
+      // contract_read rejects abi & abiVerified
+      const badRead = await client.callTool({
+        name: "payswap_contract_read",
+        arguments: {
+          providerId: "example.usdc",
+          intent: { contractAddress: "0x036CbD53842c5426634e7929541eC2318f3dCF7e", functionName: "balanceOf", args: [] },
+          abi: [{ type: "function", name: "balanceOf" }],
+          abiVerified: true,
+        },
+      });
+      expect(badRead.isError).toBe(true);
+
+      // contract_propose_write rejects bindingBytes & abi
+      const badWrite = await client.callTool({
+        name: "payswap_contract_propose_write",
+        arguments: {
+          providerId: "example.usdc",
+          intent: { contractAddress: "0x036CbD53842c5426634e7929541eC2318f3dCF7e", functionName: "transfer", args: [] },
+          fromAddress: "0x1111111111111111111111111111111111111111",
+          bindingBytes: "{}",
+          abi: [{ type: "function", name: "transfer" }],
+        },
+      });
+      expect(badWrite.isError).toBe(true);
+
+      // network_propose_add rejects model-supplied testnetConfirmed
+      const badNet = await client.callTool({
+        name: "payswap_network_propose_add",
+        arguments: {
+          chainId: 11155111,
+          testnetConfirmed: true,
+        },
+      });
+      expect(badNet.isError).toBe(true);
+      expect(handler).not.toHaveBeenCalled();
+    } finally {
+      await close();
+    }
+  });
+
+  it("Major 3: createChainToolHandlerFromEnv stays off by default and connects to loopback bridge when flag + env are set", async () => {
+    expect(createChainToolHandlerFromEnv({})).toBeUndefined();
+    expect(
+      createChainToolHandlerFromEnv({
+        PAYSWAP_ENABLE_CONTRACT_ADAPTER_UI: "1",
+        PAYSWAP_CHAIN_TOOLS_BRIDGE_URL: "https://evil.example.com/v1/chain-tool",
+        PAYSWAP_CHAIN_TOOLS_BRIDGE_TOKEN: "a".repeat(32),
+      }),
+    ).toBeUndefined();
+
+    const mockFetch = vi.fn(async (_url: unknown, init?: RequestInit) => ({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        ok: true,
+        tool: "wallet_status",
+        authHeader: (init?.headers as Record<string, string>)?.authorization,
+      }),
+    }));
+    const handler = createChainToolHandlerFromEnv(
+      {
+        PAYSWAP_ENABLE_CONTRACT_ADAPTER_UI: "1",
+        PAYSWAP_CHAIN_TOOLS_BRIDGE_URL: "http://127.0.0.1:45555/v1/chain-tool",
+        PAYSWAP_CHAIN_TOOLS_BRIDGE_TOKEN: "b".repeat(32),
+      },
+      mockFetch as unknown as typeof fetch,
+    );
+    expect(handler).toBeDefined();
+    const res = await handler!({ tool: "wallet_status" });
+    expect(res.ok).toBe(true);
+    expect(mockFetch).toHaveBeenCalledTimes(1);
   });
 });

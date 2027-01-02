@@ -131,12 +131,27 @@ export function createMockManagedPrivyClient(options?: {
  * Returns undefined by default (fail-closed) unless a custom client is injected
  * or PAYSWAP_PRIVY_MANAGED_MOCK=1 is explicitly set for offline dev/testing.
  */
+function isPackagedBuildRuntime(
+  env: Record<string, string | undefined>,
+  explicitIsPackaged?: boolean,
+): boolean {
+  if (explicitIsPackaged === true) return true;
+  const proc = process as NodeJS.Process & { defaultApp?: boolean };
+  if (Boolean(proc.versions?.electron) && !proc.defaultApp) return true;
+  if (env.NODE_ENV === "production" && explicitIsPackaged !== false) return true;
+  return false;
+}
+
 export function resolveManagedPrivyOnboardingClient(options?: {
   readonly env?: Record<string, string | undefined>;
   readonly customClient?: PayswapManagedPrivyClient;
+  readonly isPackaged?: boolean;
 }): PayswapManagedPrivyClient | undefined {
   if (options?.customClient) return options.customClient;
   const env = options?.env ?? process.env;
+  if (isPackagedBuildRuntime(env, options?.isPackaged)) {
+    return undefined;
+  }
   if (env[PAYSWAP_PRIVY_MANAGED_MOCK_ENV] === "1") {
     return createMockManagedPrivyClient();
   }

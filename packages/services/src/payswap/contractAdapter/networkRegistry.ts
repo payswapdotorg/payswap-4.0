@@ -8,7 +8,7 @@
  * - Desktop chain runtime (approved read/write RPC resolution)
  */
 
-import { createHash } from "node:crypto";
+import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import {
@@ -35,6 +35,8 @@ interface NetworkRegistryFileV1 {
 
 export interface PayswapEvmNetworkRegistryOptions {
   readonly filePath: string;
+  /** Optional host-bound HMAC key for approvalDigest integrity (auto-persisted beside filePath when omitted). */
+  readonly approvalKey?: Buffer | string;
   readonly dnsLookup?: RpcDnsLookupFn;
   readonly rpcClientFactory?: (rpcUrl: string, allowedHosts: readonly string[]) => PayswapContractRpcClient;
   readonly nowIso?: () => string;
@@ -120,16 +122,49 @@ function buildDefaultBaseSepolia(now: string): PayswapSavedEvmNetwork {
   });
 }
 
-function computeApprovalDigest(network: PayswapSavedEvmNetwork, permissions: PayswapNetworkPermissions): string {
+function loadOrCreateApprovalKey(filePath: string, provided?: Buffer | string): Buffer {
+  if (provided !== undefined) {
+    return typeof provided === "string" ? Buffer.from(provided, "utf8") : provided;
+  }
+  const keyPath = `${filePath}.key`;
+  if (existsSync(keyPath)) {
+    const raw = readFileSync(keyPath, "utf8").trim();
+    if (/^[0-9a-f]{64}$/i.test(raw)) return Buffer.from(raw, "hex");
+  }
+  mkdirSync(dirname(keyPath), { recursive: true });
+  const key = randomBytes(32);
+  writeFileSync(keyPath, key.toString("hex") + "\n", { encoding: "utf8", mode: 0o600 });
+  return key;
+}
+
+function computeApprovalDigest(
+  network: PayswapSavedEvmNetwork,
+  permissions: PayswapNetworkPermissions,
+  approvalKey: Buffer,
+): string {
   const payload = JSON.stringify({
     caip2: network.caip2,
+    chainIdNum: network.chainIdNum,
     rpcUrls: network.rpcUrls,
     allowReads: permissions.allowReads,
     allowContractWrites: permissions.allowContractWrites,
     allowWalletWrites: permissions.allowWalletWrites,
     dailySpendCapBaseUnits: permissions.dailySpendCapBaseUnits ?? null,
   });
-  return createHash("sha256").update(payload).digest("hex");
+  return createHmac("sha256", approvalKey).update(payload).digest("hex");
+}
+
+function verifyApprovalDigest(
+  network: PayswapSavedEvmNetwork,
+  permissions: PayswapNetworkPermissions,
+  approvalKey: Buffer,
+): boolean {
+  const digest = permissions.approvalDigest;
+  if (typeof digest !== "string" || !/^[0-9a-f]{64}$/i.test(digest)) return false;
+  const expected = computeApprovalDigest(network, permissions, approvalKey);
+  const a = Buffer.from(digest, "hex");
+  const b = Buffer.from(expected, "hex");
+  return a.length === b.length && timingSafeEqual(a, b);
 }
 
 function parseRpcHexInt(raw: unknown): number | null {
@@ -142,8 +177,46 @@ export function createPayswapEvmNetworkRegistry(
   options: PayswapEvmNetworkRegistryOptions,
 ): PayswapEvmNetworkRegistry {
   const nowIso = options.nowIso ?? (() => new Date().toISOString());
+  const approvalKey = loadOrCreateApprovalKey(options.filePath, options.approvalKey);
 
   let networks: PayswapSavedEvmNetwork[] = [];
+
+  function revalidateLoadedNetwork(entry: PayswapSavedEvmNetwork): PayswapSavedEvmNetwork | null {
+    if (!entry || typeof entry !== "object") return null;
+    if (!Number.isInteger(entry.chainIdNum) || entry.chainIdNum <= 0) return null;
+    const pre = normalizeAndPrecheckEvmNetwork({
+      chainId: entry.chainIdNum,
+      chainName: entry.chainName,
+      nativeCurrency: entry.nativeCurrency,
+      rpcUrls: entry.rpcUrls,
+      ...(entry.blockExplorerUrls ? { blockExplorerUrls: entry.blockExplorerUrls } : {}),
+      ...(entry.iconUrls ? { iconUrls: entry.iconUrls } : {}),
+      testnetConfirmed: entry.testnetConfirmed,
+    });
+    if (!pre.ok) return null;
+
+    if (entry.builtIn && entry.chainIdNum === 84532) {
+      return entry;
+    }
+
+    const perms = entry.permissions;
+    const hasAnyGrant = Boolean(
+      perms?.rpcApproved || perms?.allowReads || perms?.allowContractWrites || perms?.allowWalletWrites,
+    );
+    if (hasAnyGrant && !verifyApprovalDigest(entry, perms, approvalKey)) {
+      // Tampered or unsigned approvalDigest on disk: fail closed by stripping permissions.
+      return Object.freeze({
+        ...entry,
+        permissions: Object.freeze({
+          rpcApproved: false,
+          allowReads: false,
+          allowContractWrites: false,
+          allowWalletWrites: false,
+        }),
+      });
+    }
+    return entry;
+  }
 
   function load(): void {
     const now = nowIso();
@@ -154,7 +227,16 @@ export function createPayswapEvmNetworkRegistry(
     try {
       const parsed = JSON.parse(readFileSync(options.filePath, "utf8")) as Partial<NetworkRegistryFileV1>;
       if (parsed.schemaVersion === 1 && Array.isArray(parsed.networks)) {
-        networks = parsed.networks;
+        const validated: PayswapSavedEvmNetwork[] = [];
+        const seen = new Set<number>();
+        for (const item of parsed.networks) {
+          const clean = revalidateLoadedNetwork(item);
+          if (clean && !seen.has(clean.chainIdNum)) {
+            seen.add(clean.chainIdNum);
+            validated.push(clean);
+          }
+        }
+        networks = validated;
       } else {
         networks = [];
       }
@@ -444,7 +526,7 @@ export function createPayswapEvmNetworkRegistry(
       ...(input.dailySpendCapBaseUnits ? { dailySpendCapBaseUnits: input.dailySpendCapBaseUnits } : {}),
       approvedAt: now,
     };
-    const digest = computeApprovalDigest(existing, nextPermissionsBase);
+    const digest = computeApprovalDigest(existing, nextPermissionsBase, approvalKey);
     const updated: PayswapSavedEvmNetwork = Object.freeze({
       ...existing,
       permissions: Object.freeze({

@@ -14,6 +14,7 @@ import { dirname } from "node:path";
 import { getAddress, isAddress, type Abi, type AbiFunction } from "viem";
 import {
   buildContractCallApprovalCard,
+  computeAbiDigest,
   evaluateContractWritePolicy,
   parsePayswapAdapterBinding,
   validateAndEncodeTypedIntent,
@@ -215,6 +216,7 @@ export function createPayswapContractDailySpendLedger(options?: {
 export type PayswapContractWritePrepareRefusalCode =
   | "invalid_binding"
   | "contract_not_in_binding"
+  | "abi_digest_mismatch"
   | "missing_signed_write_policy"
   | "static_read_cannot_be_sent"
   | "raw_calldata_forbidden"
@@ -295,6 +297,15 @@ export async function prepareContractWriteFromSignedBinding(input: {
       kind: "refused",
       code: "contract_not_in_binding",
       message: `Contract ${encoded.contractAddress} is not listed in the signed binding`,
+    };
+  }
+
+  const actualAbiDigest = computeAbiDigest(input.abi);
+  if (actualAbiDigest !== target.abiDigest) {
+    return {
+      kind: "refused",
+      code: "abi_digest_mismatch",
+      message: `ABI digest ${actualAbiDigest} does not match signed target abiDigest ${target.abiDigest}`,
     };
   }
 
