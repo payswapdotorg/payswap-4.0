@@ -15,7 +15,7 @@ import {
   type PayswapContractWritePolicy,
 } from "./contract-adapter-write-policy-types.js";
 import { parsePayswapProtocolManifest } from "./protocol-adapter-manifest-parse.js";
-import type { PayswapProtocolManifestV1 } from "./protocol-adapter-manifest.js";
+import type { PayswapProtocolManifestV1 } from "./protocol-adapter-manifest-types.js";
 
 export const PAYSWAP_CONTRACT_ENVIRONMENTS = ["testnet"] as const;
 export type PayswapContractEnvironment = (typeof PAYSWAP_CONTRACT_ENVIRONMENTS)[number];

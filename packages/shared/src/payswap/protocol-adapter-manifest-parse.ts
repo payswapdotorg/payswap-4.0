@@ -18,7 +18,7 @@ import type {
   PayswapProtocolContractRole,
   PayswapProtocolManifestV1,
   PayswapProtocolWriteRule,
-} from "./protocol-adapter-manifest.js";
+} from "./protocol-adapter-manifest-types.js";
 import { isBlockedMainnetChainId, parseEvmChainId } from "./evm-network-registry.js";
 
 export interface PayswapProtocolManifestIssue {
