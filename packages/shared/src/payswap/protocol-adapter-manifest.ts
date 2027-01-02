@@ -19,9 +19,15 @@
  *    durable ledger stays the strict spend limit).
  */
 
-import { getAddress, isAddress } from "viem";
+import { getAddress, isAddress, type Abi, type AbiFunction } from "viem";
 import type { PayswapAdapterBindingV2 } from "./chain-rail-binding.js";
+import { computeAbiDigest } from "./contract-adapter-abi.js";
+import {
+  isBlockedMainnetChainId,
+  PAYSWAP_CURATED_EVM_TESTNETS,
+} from "./evm-network-registry.js";
 import type {
+  PayswapPrivyPolicyCondition,
   PayswapPrivyPolicyDocument,
   PayswapPrivyPolicyRule,
 } from "./contract-adapter-privy.js";
@@ -63,7 +69,11 @@ import type {
 export function readBindingAsProtocolManifest(
   binding: PayswapAdapterBindingV2,
 ): PayswapProtocolManifestV1 | null {
-  if (!binding.contract || binding.contract.contracts.length === 0) return null;
+  if (!binding.contract) return null;
+  if (binding.contract.protocolManifest) {
+    return binding.contract.protocolManifest;
+  }
+  if (binding.contract.contracts.length === 0) return null;
   const chainId = binding.rail.chainId;
   const addressBook: Record<string, PayswapProtocolAddressBookEntry> = {};
   const contracts: PayswapProtocolContractEntry[] = [];
@@ -165,6 +175,193 @@ export const PAYSWAP_UNISWAP_V3_BASE_SEPOLIA_ADDRESSES = Object.freeze({
 export const UNISWAP_V3_POOL_INIT_CODE_HASH =
   "0xe34f199b19b2b4f47f68442619d555527d244f78a3297ea89325f843f87b8b54" as const;
 
+/**
+ * Verified runtime bytecode keccak256 of the deployed Base Sepolia USDC/WETH 0.05%
+ * UniswapV3Pool (0x94bfc0574FF48E92cE43d495376C477B1d0EEeC0).
+ */
+export const UNISWAP_V3_BASE_SEPOLIA_USDC_WETH_500_POOL_CODE_HASH =
+  "0x9355520b8c27706336ff49823a7385426f38897fcdff443810ca2263974e11e0" as const;
+
+export const PAYSWAP_UNISWAP_V3_BASE_SEPOLIA_ABIS: Readonly<Record<string, Abi>> = Object.freeze({
+  factory: [
+    {
+      type: "function",
+      name: "getPool",
+      stateMutability: "view",
+      inputs: [
+        { name: "tokenA", type: "address" },
+        { name: "tokenB", type: "address" },
+        { name: "fee", type: "uint24" },
+      ],
+      outputs: [{ name: "pool", type: "address" }],
+    },
+  ] as const,
+  quoterV2: [
+    {
+      type: "function",
+      name: "quoteExactInputSingle",
+      stateMutability: "nonpayable",
+      inputs: [
+        {
+          name: "params",
+          type: "tuple",
+          components: [
+            { name: "tokenIn", type: "address" },
+            { name: "tokenOut", type: "address" },
+            { name: "amountIn", type: "uint256" },
+            { name: "fee", type: "uint24" },
+            { name: "sqrtPriceLimitX96", type: "uint160" },
+          ],
+        },
+      ],
+      outputs: [
+        { name: "amountOut", type: "uint256" },
+        { name: "sqrtPriceX96After", type: "uint160" },
+        { name: "initializedTicksCrossed", type: "uint32" },
+        { name: "gasEstimate", type: "uint256" },
+      ],
+    },
+  ] as const,
+  swapRouter02: [
+    {
+      type: "function",
+      name: "exactInputSingle",
+      stateMutability: "payable",
+      inputs: [
+        {
+          name: "params",
+          type: "tuple",
+          components: [
+            { name: "tokenIn", type: "address" },
+            { name: "tokenOut", type: "address" },
+            { name: "fee", type: "uint24" },
+            { name: "recipient", type: "address" },
+            { name: "amountIn", type: "uint256" },
+            { name: "amountOutMinimum", type: "uint256" },
+            { name: "sqrtPriceLimitX96", type: "uint160" },
+          ],
+        },
+      ],
+      outputs: [{ name: "amountOut", type: "uint256" }],
+    },
+  ] as const,
+  universalRouter: [
+    {
+      type: "function",
+      name: "execute",
+      stateMutability: "payable",
+      inputs: [
+        { name: "commands", type: "bytes" },
+        { name: "inputs", type: "bytes[]" },
+      ],
+      outputs: [],
+    },
+  ] as const,
+  permit2: [
+    {
+      type: "function",
+      name: "allowance",
+      stateMutability: "view",
+      inputs: [
+        { name: "user", type: "address" },
+        { name: "token", type: "address" },
+        { name: "spender", type: "address" },
+      ],
+      outputs: [
+        { name: "amount", type: "uint160" },
+        { name: "expiration", type: "uint48" },
+        { name: "nonce", type: "uint48" },
+      ],
+    },
+  ] as const,
+  usdc: [
+    {
+      type: "function",
+      name: "balanceOf",
+      stateMutability: "view",
+      inputs: [{ name: "account", type: "address" }],
+      outputs: [{ name: "balance", type: "uint256" }],
+    },
+    {
+      type: "function",
+      name: "allowance",
+      stateMutability: "view",
+      inputs: [
+        { name: "owner", type: "address" },
+        { name: "spender", type: "address" },
+      ],
+      outputs: [{ name: "remaining", type: "uint256" }],
+    },
+    {
+      type: "function",
+      name: "approve",
+      stateMutability: "nonpayable",
+      inputs: [
+        { name: "spender", type: "address" },
+        { name: "amount", type: "uint256" },
+      ],
+      outputs: [{ name: "ok", type: "bool" }],
+    },
+  ] as const,
+  weth9: [
+    {
+      type: "function",
+      name: "balanceOf",
+      stateMutability: "view",
+      inputs: [{ name: "account", type: "address" }],
+      outputs: [{ name: "balance", type: "uint256" }],
+    },
+  ] as const,
+  pool: [
+    {
+      type: "function",
+      name: "slot0",
+      stateMutability: "view",
+      inputs: [],
+      outputs: [
+        { name: "sqrtPriceX96", type: "uint160" },
+        { name: "tick", type: "int24" },
+        { name: "observationIndex", type: "uint16" },
+        { name: "observationCardinality", type: "uint16" },
+        { name: "observationCardinalityNext", type: "uint16" },
+        { name: "feeProtocol", type: "uint8" },
+        { name: "unlocked", type: "bool" },
+      ],
+    },
+  ] as const,
+  positionManager: [
+    {
+      type: "function",
+      name: "positions",
+      stateMutability: "view",
+      inputs: [{ name: "tokenId", type: "uint256" }],
+      outputs: [
+        { name: "nonce", type: "uint96" },
+        { name: "operator", type: "address" },
+        { name: "token0", type: "address" },
+        { name: "token1", type: "address" },
+        { name: "fee", type: "uint24" },
+        { name: "tickLower", type: "int24" },
+        { name: "tickUpper", type: "int24" },
+        { name: "liquidity", type: "uint128" },
+        { name: "feeGrowthInside0LastX128", type: "uint256" },
+        { name: "feeGrowthInside1LastX128", type: "uint256" },
+        { name: "tokensOwed0", type: "uint128" },
+        { name: "tokensOwed1", type: "uint128" },
+      ],
+    },
+  ] as const,
+  multicall: [
+    {
+      type: "function",
+      name: "getCurrentBlockTimestamp",
+      stateMutability: "view",
+      inputs: [],
+      outputs: [{ name: "timestamp", type: "uint256" }],
+    },
+  ] as const,
+});
+
 export const PAYSWAP_UNISWAP_V3_BASE_SEPOLIA_MANIFEST: PayswapProtocolManifestV1 = Object.freeze({
   schemaVersion: 1,
   protocolId: "protocol.uniswap-v3",
@@ -178,9 +375,9 @@ export const PAYSWAP_UNISWAP_V3_BASE_SEPOLIA_MANIFEST: PayswapProtocolManifestV1
       label: "UniswapV3Factory",
       role: "factory",
       discoveryMode: "fixed",
-      abiDigest: "sha256:uniswap-v3-factory-v1",
+      abiDigest: computeAbiDigest(PAYSWAP_UNISWAP_V3_BASE_SEPOLIA_ABIS.factory!),
       abiVerified: true,
-      allowedReadSelectors: Object.freeze(["0x1698ee82"]), // getPool(address,address,uint24)
+      allowedReadSelectors: Object.freeze(["0x1698ee82"]),
       allowedWriteSelectors: Object.freeze([]),
     }),
     Object.freeze({
@@ -188,9 +385,9 @@ export const PAYSWAP_UNISWAP_V3_BASE_SEPOLIA_MANIFEST: PayswapProtocolManifestV1
       label: "QuoterV2",
       role: "quoter",
       discoveryMode: "fixed",
-      abiDigest: "sha256:uniswap-v3-quoterv2-v1",
+      abiDigest: computeAbiDigest(PAYSWAP_UNISWAP_V3_BASE_SEPOLIA_ABIS.quoterV2!),
       abiVerified: true,
-      allowedReadSelectors: Object.freeze(["0xc6a5026a"]), // quoteExactInputSingle
+      allowedReadSelectors: Object.freeze(["0xc6a5026a"]),
       allowedWriteSelectors: Object.freeze([]),
     }),
     Object.freeze({
@@ -198,29 +395,29 @@ export const PAYSWAP_UNISWAP_V3_BASE_SEPOLIA_MANIFEST: PayswapProtocolManifestV1
       label: "SwapRouter02",
       role: "router",
       discoveryMode: "fixed",
-      abiDigest: "sha256:uniswap-v3-swaprouter02-v1",
+      abiDigest: computeAbiDigest(PAYSWAP_UNISWAP_V3_BASE_SEPOLIA_ABIS.swapRouter02!),
       abiVerified: true,
       allowedReadSelectors: Object.freeze([]),
-      allowedWriteSelectors: Object.freeze(["0x04e45aaf"]), // exactInputSingle
+      allowedWriteSelectors: Object.freeze(["0x04e45aaf"]),
     }),
     Object.freeze({
       contractId: "universalRouter",
       label: "UniversalRouter",
       role: "router",
       discoveryMode: "fixed",
-      abiDigest: "sha256:uniswap-universal-router-v1",
+      abiDigest: computeAbiDigest(PAYSWAP_UNISWAP_V3_BASE_SEPOLIA_ABIS.universalRouter!),
       abiVerified: true,
       allowedReadSelectors: Object.freeze([]),
-      allowedWriteSelectors: Object.freeze([]), // command encoding requires separate review
+      allowedWriteSelectors: Object.freeze([]),
     }),
     Object.freeze({
       contractId: "permit2",
       label: "Permit2",
       role: "approval_manager",
       discoveryMode: "fixed",
-      abiDigest: "sha256:uniswap-permit2-v1",
+      abiDigest: computeAbiDigest(PAYSWAP_UNISWAP_V3_BASE_SEPOLIA_ABIS.permit2!),
       abiVerified: true,
-      allowedReadSelectors: Object.freeze(["0x927da105"]), // allowance
+      allowedReadSelectors: Object.freeze(["0x927da105"]),
       allowedWriteSelectors: Object.freeze([]),
     }),
     Object.freeze({
@@ -228,17 +425,17 @@ export const PAYSWAP_UNISWAP_V3_BASE_SEPOLIA_MANIFEST: PayswapProtocolManifestV1
       label: "USDC (Base Sepolia)",
       role: "token",
       discoveryMode: "fixed",
-      abiDigest: "sha256:base-sepolia-usdc-v1",
+      abiDigest: computeAbiDigest(PAYSWAP_UNISWAP_V3_BASE_SEPOLIA_ABIS.usdc!),
       abiVerified: true,
       allowedReadSelectors: Object.freeze(["0x70a08231", "0xdd62ed3e"]),
-      allowedWriteSelectors: Object.freeze(["0x095ea7b3"]), // exact-amount approve
+      allowedWriteSelectors: Object.freeze(["0x095ea7b3"]),
     }),
     Object.freeze({
       contractId: "weth9",
       label: "WETH9 (Base Sepolia)",
       role: "token",
       discoveryMode: "fixed",
-      abiDigest: "sha256:base-sepolia-weth9-v1",
+      abiDigest: computeAbiDigest(PAYSWAP_UNISWAP_V3_BASE_SEPOLIA_ABIS.weth9!),
       abiVerified: true,
       allowedReadSelectors: Object.freeze(["0x70a08231"]),
       allowedWriteSelectors: Object.freeze([]),
@@ -248,9 +445,9 @@ export const PAYSWAP_UNISWAP_V3_BASE_SEPOLIA_MANIFEST: PayswapProtocolManifestV1
       label: "UniswapV3Pool (discovered)",
       role: "child_pool",
       discoveryMode: "discovered",
-      abiDigest: "sha256:uniswap-v3-pool-v1",
+      abiDigest: computeAbiDigest(PAYSWAP_UNISWAP_V3_BASE_SEPOLIA_ABIS.pool!),
       abiVerified: true,
-      allowedReadSelectors: Object.freeze(["0x3850c7bd"]), // slot0()
+      allowedReadSelectors: Object.freeze(["0x3850c7bd"]),
       allowedWriteSelectors: Object.freeze([]),
     }),
     Object.freeze({
@@ -258,17 +455,17 @@ export const PAYSWAP_UNISWAP_V3_BASE_SEPOLIA_MANIFEST: PayswapProtocolManifestV1
       label: "NonfungiblePositionManager",
       role: "position_manager" as const,
       discoveryMode: "fixed" as const,
-      abiDigest: "sha256:uniswap-v3-position-manager-v1",
+      abiDigest: computeAbiDigest(PAYSWAP_UNISWAP_V3_BASE_SEPOLIA_ABIS.positionManager!),
       abiVerified: true,
-      allowedReadSelectors: Object.freeze(["0x99fbab88"]), // positions(uint256)
-      allowedWriteSelectors: Object.freeze([]), // liquidity management writes remain disabled
+      allowedReadSelectors: Object.freeze(["0x99fbab88"]),
+      allowedWriteSelectors: Object.freeze([]),
     }),
     Object.freeze({
       contractId: "multicall",
       label: "Multicall",
       role: "multicall" as const,
       discoveryMode: "fixed" as const,
-      abiDigest: "sha256:uniswap-v3-multicall-v1",
+      abiDigest: computeAbiDigest(PAYSWAP_UNISWAP_V3_BASE_SEPOLIA_ABIS.multicall!),
       abiVerified: true,
       allowedReadSelectors: Object.freeze([]),
       allowedWriteSelectors: Object.freeze([]),
@@ -293,7 +490,7 @@ export const PAYSWAP_UNISWAP_V3_BASE_SEPOLIA_MANIFEST: PayswapProtocolManifestV1
       factoryContractId: "factory",
       lookupFunction: "getPool",
       initCodeHash: UNISWAP_V3_POOL_INIT_CODE_HASH,
-      expectedCodeHash: "0x0000000000000000000000000000000000000000000000000000000000000000",
+      expectedCodeHash: UNISWAP_V3_BASE_SEPOLIA_USDC_WETH_500_POOL_CODE_HASH,
       allowedChildSelectors: Object.freeze(["0x3850c7bd"]),
       allowDirectWrite: false,
     }),
@@ -362,10 +559,15 @@ export const PAYSWAP_CURATED_PROTOCOL_MANIFESTS: readonly PayswapProtocolManifes
  * and relies on PaySwap's own durable ledger as the strict spend cap (Privy caps
  * shared apps at 10 stateful aggregations).
  */
+const ALLOWED_PRIVY_TESTNET_CHAIN_IDS = new Set<number>(
+  PAYSWAP_CURATED_EVM_TESTNETS.map((n) => n.chainIdNum),
+);
+
 export function translateProtocolsToSinglePrivyPolicy(input: {
   readonly policyName: string;
   readonly chainIdNum: number;
   readonly manifests: readonly PayswapProtocolManifestV1[];
+  readonly abisByContract?: Readonly<Record<string, Abi>>;
 }): {
   readonly ok: true;
   readonly policy: PayswapPrivyPolicyDocument;
@@ -373,11 +575,53 @@ export function translateProtocolsToSinglePrivyPolicy(input: {
   readonly permit2TypedDataDenied: true;
 } | {
   readonly ok: false;
-  readonly code: "no_enabled_rules" | "invalid_contract_address";
+  readonly code:
+    | "no_enabled_rules"
+    | "invalid_contract_address"
+    | "mainnet_chain_refused"
+    | "forbidden_function_refused";
   readonly message: string;
 } {
+  if (
+    !Number.isInteger(input.chainIdNum) ||
+    input.chainIdNum <= 0 ||
+    isBlockedMainnetChainId(input.chainIdNum) ||
+    !ALLOWED_PRIVY_TESTNET_CHAIN_IDS.has(input.chainIdNum)
+  ) {
+    return {
+      ok: false,
+      code: "mainnet_chain_refused",
+      message: `Privy protocol policies are restricted to curated testnets; chainId ${input.chainIdNum} is refused.`,
+    };
+  }
+
   const caip2 = `eip155:${input.chainIdNum}`;
-  const rules: PayswapPrivyPolicyRule[] = [];
+  const rules: PayswapPrivyPolicyRule[] = [
+    Object.freeze({
+      name: "Deny private key export",
+      method: "exportPrivateKey",
+      action: "DENY",
+      conditions: Object.freeze([]),
+    }),
+    Object.freeze({
+      name: "Deny raw eth_sign",
+      method: "eth_sign",
+      action: "DENY",
+      conditions: Object.freeze([]),
+    }),
+    Object.freeze({
+      name: "Deny unsigned raw eth_signTransaction",
+      method: "eth_signTransaction",
+      action: "DENY",
+      conditions: Object.freeze([]),
+    }),
+    Object.freeze({
+      name: "deny:permit2_and_typed_data_by_default",
+      method: "eth_signTypedData_v4",
+      action: "DENY",
+      conditions: Object.freeze([]),
+    }),
+  ];
   const seenAddresses = new Set<string>();
 
   for (const manifest of input.manifests) {
@@ -386,7 +630,16 @@ export function translateProtocolsToSinglePrivyPolicy(input: {
 
     for (const writeRule of manifest.writeRules) {
       if (!writeRule.enabled) continue;
-      const cid = writeRule.contractId ?? (manifest.contracts.length === 1 ? manifest.contracts[0]!.contractId : undefined);
+      if (writeRule.functionName.trim().toLowerCase() === "setapprovalforall") {
+        return {
+          ok: false,
+          code: "forbidden_function_refused",
+          message: "setApprovalForAll is unconditionally forbidden in Privy wallet policies.",
+        };
+      }
+      const cid =
+        writeRule.contractId ??
+        (manifest.contracts.length === 1 ? manifest.contracts[0]!.contractId : undefined);
       if (!cid) continue;
       const addrEntry = netBook[cid];
       if (!addrEntry) continue;
@@ -399,25 +652,45 @@ export function translateProtocolsToSinglePrivyPolicy(input: {
       }
       const checksummed = getAddress(addrEntry.address);
       seenAddresses.add(checksummed.toLowerCase());
+      const contractAbi =
+        input.abisByContract?.[`${manifest.protocolId}:${cid}`] ??
+        input.abisByContract?.[cid] ??
+        (manifest.protocolId === "protocol.uniswap-v3"
+          ? PAYSWAP_UNISWAP_V3_BASE_SEPOLIA_ABIS[cid]
+          : undefined);
+      const abiFn = contractAbi?.find(
+        (item): item is AbiFunction =>
+          item.type === "function" && item.name === writeRule.functionName,
+      );
+      const conditions: PayswapPrivyPolicyCondition[] = [
+        Object.freeze({
+          field_source: "ethereum_transaction",
+          field: "chain_id",
+          operator: "eq",
+          value: String(input.chainIdNum),
+        }),
+        Object.freeze({
+          field_source: "ethereum_transaction",
+          field: "to",
+          operator: "eq",
+          value: checksummed,
+        }),
+        Object.freeze({
+          field_source: "ethereum_calldata",
+          field: "function_name",
+          operator: "eq",
+          value: writeRule.functionName,
+          ...(abiFn ? { abi: Object.freeze([abiFn]) } : {}),
+        }),
+      ];
       rules.push({
         name: `allow:${manifest.protocolId}:${cid}:${writeRule.functionName}`,
         method: "eth_sendTransaction",
         action: "ALLOW",
-        conditions: [
-          { field_source: "ethereum_transaction", field: "chain_id", operator: "eq", value: String(input.chainIdNum) },
-          { field_source: "ethereum_transaction", field: "to", operator: "eq", value: checksummed },
-        ],
+        conditions: Object.freeze(conditions),
       });
     }
   }
-
-  // Always explicitly deny eth_signTypedData_v4 (Permit2 typed data stays denied by default).
-  rules.push({
-    name: "deny:permit2_and_typed_data_by_default",
-    method: "eth_signTypedData_v4",
-    action: "DENY",
-    conditions: [],
-  });
 
   if (seenAddresses.size === 0) {
     return {

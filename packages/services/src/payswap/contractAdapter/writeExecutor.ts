@@ -51,6 +51,11 @@ export interface PayswapContractDailySpendLedger {
     readonly selector: string;
     readonly utcDate: string;
   }): string;
+  getProtocolDailySpentBaseUnits?(query: {
+    readonly providerId: string;
+    readonly chainId: string;
+    readonly utcDate: string;
+  }): string;
   reserveSpend(entry: {
     readonly idempotencyKey: string;
     readonly providerId: string;
@@ -131,6 +136,22 @@ export function createPayswapContractDailySpendLedger(options?: {
   return {
     getDailySpentBaseUnits(query) {
       return sumSpent(query).toString();
+    },
+
+    getProtocolDailySpentBaseUnits(query) {
+      let total = 0n;
+      for (const r of snapshot.records) {
+        if (
+          r.state !== "failed" &&
+          r.providerId === query.providerId &&
+          r.chainId === query.chainId &&
+          r.utcDate === query.utcDate &&
+          /^[0-9]{1,78}$/.test(r.amountBaseUnits)
+        ) {
+          total += BigInt(r.amountBaseUnits);
+        }
+      }
+      return total.toString();
     },
 
     reserveSpend(entry) {
@@ -324,12 +345,30 @@ export async function prepareContractWriteFromSignedBinding(input: {
     utcDate,
   });
 
+  // Resolve signed contractId for contract-keyed write policy matching (Major 8).
+  let resolvedContractId: string | undefined;
+  const manifestNetBook = contractBlock.protocolManifest?.addressesByNetwork[binding.rail.chainId];
+  if (manifestNetBook) {
+    for (const [cid, entry] of Object.entries(manifestNetBook)) {
+      if (entry.address.toLowerCase() === encoded.contractAddress.toLowerCase()) {
+        resolvedContractId = cid;
+        break;
+      }
+    }
+  } else if (
+    contractBlock.contracts.length === 1 &&
+    contractBlock.writePolicy.rules.some((r) => r.contractId === "target")
+  ) {
+    resolvedContractId = "target";
+  }
+
   // Enforce signed writePolicy BEFORE simulation and BEFORE approval card.
   const decision = evaluateContractWritePolicy({
     encodedCall: encoded,
     abiFunction,
     abiVerified: target.abiVerified,
     policy: contractBlock.writePolicy,
+    ...(resolvedContractId !== undefined ? { contractId: resolvedContractId } : {}),
     ...(input.requestedAmountBaseUnits !== undefined
       ? { requestedAmountBaseUnits: input.requestedAmountBaseUnits }
       : {}),

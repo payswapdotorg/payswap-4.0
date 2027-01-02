@@ -53,7 +53,9 @@ const SELECTOR_RE = /^0x[0-9a-fA-F]{8}$/;
 const HASH32_RE = /^0x[0-9a-fA-F]{64}$/;
 const POSITIVE_UINT_RE = /^[1-9][0-9]{0,77}$/;
 const FUNCTION_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
-const SHA256_DIGEST_RE = /^sha256:[A-Za-z0-9._-]{1,80}$/;
+const SHA256_DIGEST_RE = /^sha256:[0-9a-f]{64}$/;
+const ZERO_HASH32 = "0x" + "0".repeat(64);
+const ZERO_SHA256_DIGEST = "sha256:" + "0".repeat(64);
 const SECRET_KEY_RE = /(secret|private|mnemonic|password|apikey|api_key|token_key)/i;
 
 function isPlain(v: unknown): v is Record<string, unknown> {
@@ -121,7 +123,9 @@ function parseContract(ctx: Ctx, raw: unknown, path: string): PayswapProtocolCon
   if (!role) ctx.fail(`${path}.role`, `role must be one of ${PAYSWAP_PROTOCOL_CONTRACT_ROLES.join(", ")}`);
   const discoveryMode = raw.discoveryMode === "fixed" || raw.discoveryMode === "discovered" ? raw.discoveryMode : null;
   if (!discoveryMode) ctx.fail(`${path}.discoveryMode`, "discoveryMode must be fixed or discovered");
-  const abiDigest = ctx.str(raw.abiDigest, SHA256_DIGEST_RE, `${path}.abiDigest`, "abiDigest", 80);
+  const rawAbiDigest = ctx.str(raw.abiDigest, SHA256_DIGEST_RE, `${path}.abiDigest`, "abiDigest", 80);
+  const abiDigest = rawAbiDigest && rawAbiDigest !== ZERO_SHA256_DIGEST ? rawAbiDigest : null;
+  if (rawAbiDigest === ZERO_SHA256_DIGEST) ctx.fail(`${path}.abiDigest`, "abiDigest must not be all-zero");
   if (typeof raw.abiVerified !== "boolean") ctx.fail(`${path}.abiVerified`, "abiVerified must be boolean");
   let proxyKind: PayswapProtocolContractEntry["proxyKind"];
   if (raw.proxyKind !== undefined) {
@@ -288,10 +292,20 @@ export function parsePayswapProtocolManifest(raw: unknown): PayswapProtocolManif
       if (!child || child.discoveryMode !== "discovered") ctx.fail(`${p}.childContractId`, "childContractId must name a discovered contract");
       if (!factory || factory.discoveryMode !== "fixed" || factory.role !== "factory") ctx.fail(`${p}.factoryContractId`, "factoryContractId must name a fixed contract with role factory");
       const lookupFunction = ctx.str(r.lookupFunction, FUNCTION_NAME_RE, `${p}.lookupFunction`, "lookupFunction", 128);
-      const initCodeHash = typeof r.initCodeHash === "string" && HASH32_RE.test(r.initCodeHash) ? r.initCodeHash.toLowerCase() : null;
-      if (!initCodeHash) ctx.fail(`${p}.initCodeHash`, "initCodeHash must be 0x + 64 hex");
-      const expectedCodeHash = typeof r.expectedCodeHash === "string" && HASH32_RE.test(r.expectedCodeHash) ? r.expectedCodeHash.toLowerCase() : null;
-      if (!expectedCodeHash) ctx.fail(`${p}.expectedCodeHash`, "expectedCodeHash must be 0x + 64 hex");
+      const initCodeHash =
+        typeof r.initCodeHash === "string" &&
+        HASH32_RE.test(r.initCodeHash) &&
+        r.initCodeHash.toLowerCase() !== ZERO_HASH32
+          ? r.initCodeHash.toLowerCase()
+          : null;
+      if (!initCodeHash) ctx.fail(`${p}.initCodeHash`, "initCodeHash must be a non-zero 0x + 64 hex hash");
+      const expectedCodeHash =
+        typeof r.expectedCodeHash === "string" &&
+        HASH32_RE.test(r.expectedCodeHash) &&
+        r.expectedCodeHash.toLowerCase() !== ZERO_HASH32
+          ? r.expectedCodeHash.toLowerCase()
+          : null;
+      if (!expectedCodeHash) ctx.fail(`${p}.expectedCodeHash`, "expectedCodeHash must be a non-zero 0x + 64 hex hash");
       const sels = ctx.selectors(r.allowedChildSelectors, `${p}.allowedChildSelectors`, 32);
       if (r.allowDirectWrite !== false) ctx.fail(`${p}.allowDirectWrite`, "allowDirectWrite must be false; children are reached through the router");
       if (child && childRules.some((x) => x.childContractId === child.contractId)) ctx.fail(`${p}.childContractId`, "duplicate child rule");

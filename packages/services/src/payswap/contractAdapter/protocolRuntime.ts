@@ -1,183 +1,141 @@
 /**
  * PaySwap P8 — Protocol Adapter runtime:
- * - Factory + CREATE2 + code-hash child contract verification (never trusts model-supplied addresses)
- * - Composite action bundle planning, ordered simulation, per-action & per-protocol daily limits,
- *   single bundle approval digest, and conditional EIP-5792 batching
+ * - Factory + CREATE2 + code-hash child contract verification (never trusts model-supplied addresses,
+ *   never skips on zero hash, uses signed lookupFunction)
+ * - Host-side composite action bundle planning from signed action templates, signed address book,
+ *   verified ABIs (by signed abiDigest), calldata-derived amounts (no approve+swap double counting),
+ *   durable daily spend ledger reads, shared-state sequence simulation, single approval card, and
+ *   durable bundle + step status tracking
  * - Curated protocol tools service (protocol_describe, protocol_read, protocol_plan_action,
  *   protocol_action_status; low-level protocol_call OFF by default)
  */
 
 import { createHash } from "node:crypto";
-import { encodeAbiParameters, getAddress, getCreate2Address, isAddress, keccak256, type Hex } from "viem";
+import { getAddress, isAddress, type Abi, type AbiFunction } from "viem";
 import {
+  computeAbiDigest,
   findProtocolWriteRule,
+  UNLIMITED_APPROVAL_THRESHOLD,
+  validateAndEncodeTypedIntent,
   type PayswapContractSimulationResult,
   type PayswapHostEncodedCall,
   type PayswapProtocolManifestV1,
 } from "@zcode/shared/payswap";
-import type { PayswapContractRpcClient } from "./abiFetcher.js";
 import type { PayswapContractSimulator } from "./simulator.js";
+import type { PayswapContractDailySpendLedger } from "./writeExecutor.js";
+import type { PayswapProtocolActionStatusStore } from "./protocolActionStore.js";
 
-export interface VerifyChildPoolInput {
-  readonly manifest: PayswapProtocolManifestV1;
-  readonly chainId: string;
-  readonly childContractId: string;
-  readonly tokenA: string;
-  readonly tokenB: string;
-  readonly fee: number;
-  readonly rpcClient: PayswapContractRpcClient;
-  /** Optional custom factory lookup override (defaults to eth_call getPool on the signed factory). */
-  readonly lookupFactoryPool?: (factoryAddress: string, token0: string, token1: string, fee: number) => Promise<string>;
+const UINT_RE = /^[0-9]{1,78}$/;
+
+export {
+  resolveAndVerifyChildPool,
+  type VerifyChildPoolInput,
+  type VerifyChildPoolResult,
+} from "./protocolChildPool.js";
+
+export interface ProtocolActionStepIntent {
+  readonly stepId: string;
+  readonly args: readonly unknown[];
+  readonly valueBaseUnits?: string;
+  readonly tokenCaip19?: string;
 }
 
-export type VerifyChildPoolResult =
-  | {
-      readonly ok: true;
-      readonly poolAddress: string;
-      readonly factoryAddress: string;
-      readonly codeHash: Hex;
-      readonly allowedSelectors: readonly string[];
-    }
-  | {
-      readonly ok: false;
-      readonly code:
-        | "child_rule_not_found"
-        | "factory_not_in_address_book"
-        | "invalid_token_address"
-        | "pool_not_deployed"
-        | "create2_mismatch"
-        | "code_hash_mismatch";
-      readonly message: string;
-    };
-
-/**
- * Migration Step 3 / P.2: Resolve and verify a child pool contract ONLY through the
- * signed factory, verifying CREATE2 derivation and runtime code hash.
- */
-export async function resolveAndVerifyChildPool(
-  input: VerifyChildPoolInput,
-): Promise<VerifyChildPoolResult> {
-  const rule = input.manifest.childRules.find((r) => r.childContractId === input.childContractId);
-  if (!rule) {
-    return {
-      ok: false,
-      code: "child_rule_not_found",
-      message: `No signed child contract rule found for "${input.childContractId}".`,
-    };
-  }
-  const factoryEntry = input.manifest.addressesByNetwork[input.chainId]?.[rule.factoryContractId];
-  if (!factoryEntry || !isAddress(factoryEntry.address)) {
-    return {
-      ok: false,
-      code: "factory_not_in_address_book",
-      message: `Signed factory "${rule.factoryContractId}" is not configured for ${input.chainId}.`,
-    };
-  }
-  if (!isAddress(input.tokenA) || !isAddress(input.tokenB)) {
-    return {
-      ok: false,
-      code: "invalid_token_address",
-      message: "Token addresses must be valid EVM addresses.",
-    };
-  }
-
-  const factoryAddress = getAddress(factoryEntry.address);
-  const addrA = getAddress(input.tokenA);
-  const addrB = getAddress(input.tokenB);
-  const [token0, token1] = addrA.toLowerCase() < addrB.toLowerCase() ? [addrA, addrB] : [addrB, addrA];
-
-  // 1. Derive deterministic CREATE2 address from signed factory + sorted tokens + fee + signed initCodeHash
-  const salt = keccak256(
-    encodeAbiParameters(
-      [{ type: "address" }, { type: "address" }, { type: "uint24" }],
-      [token0, token1, input.fee],
-    ),
-  );
-  const derivedAddress = getAddress(
-    getCreate2Address({
-      from: factoryAddress,
-      salt,
-      bytecodeHash: rule.initCodeHash as Hex,
-    }),
-  );
-
-  // 2. Resolve from the signed factory
-  let factoryReportedAddress: string;
-  if (input.lookupFactoryPool) {
-    factoryReportedAddress = await input.lookupFactoryPool(factoryAddress, token0, token1, input.fee);
-  } else {
-    const raw = await input.rpcClient.call("eth_call", [
-      {
-        to: factoryAddress,
-        data: `0x1698ee82${encodeAbiParameters(
-          [{ type: "address" }, { type: "address" }, { type: "uint24" }],
-          [token0, token1, input.fee],
-        ).slice(2)}`,
-      },
-      "latest",
-    ]);
-    if (typeof raw !== "string" || raw.length < 66) {
-      return { ok: false, code: "pool_not_deployed", message: "Factory returned empty pool address." };
-    }
-    factoryReportedAddress = `0x${raw.slice(-40)}`;
-  }
-
-  if (
-    !isAddress(factoryReportedAddress) ||
-    factoryReportedAddress.toLowerCase() === "0x0000000000000000000000000000000000000000"
-  ) {
-    return {
-      ok: false,
-      code: "pool_not_deployed",
-      message: "Pool does not exist on the signed factory.",
-    };
-  }
-
-  const normalizedFactoryPool = getAddress(factoryReportedAddress);
-  if (normalizedFactoryPool.toLowerCase() !== derivedAddress.toLowerCase()) {
-    return {
-      ok: false,
-      code: "create2_mismatch",
-      message: `Factory pool address ${normalizedFactoryPool} does not match deterministic CREATE2 address ${derivedAddress}.`,
-    };
-  }
-
-  // 3. Check deployed runtime bytecode & code hash
-  const code = await input.rpcClient.call("eth_getCode", [normalizedFactoryPool, "latest"]);
-  if (typeof code !== "string" || code === "0x" || code.length <= 2) {
-    return {
-      ok: false,
-      code: "pool_not_deployed",
-      message: `No bytecode deployed at pool address ${normalizedFactoryPool}.`,
-    };
-  }
-  const actualCodeHash = keccak256(code as Hex);
-  if (
-    rule.expectedCodeHash !== "0x0000000000000000000000000000000000000000000000000000000000000000" &&
-    actualCodeHash.toLowerCase() !== rule.expectedCodeHash.toLowerCase()
-  ) {
-    return {
-      ok: false,
-      code: "code_hash_mismatch",
-      message: `Pool runtime code hash ${actualCodeHash} does not match signed expected code hash ${rule.expectedCodeHash}.`,
-    };
-  }
-
-  return {
-    ok: true,
-    poolAddress: normalizedFactoryPool,
-    factoryAddress,
-    codeHash: actualCodeHash,
-    allowedSelectors: rule.allowedChildSelectors,
-  };
-}
-
-export interface PlannedProtocolStep {
+export interface ProtocolActionStepPlan {
   readonly stepId: string;
   readonly contractId: string;
+  readonly description: string;
   readonly encodedCall: PayswapHostEncodedCall;
-  readonly amountBaseUnits: string;
+  readonly derivedAmountBaseUnits: string;
+  readonly isApprovalStep: boolean;
   readonly tokenCaip19?: string;
+  readonly simulation: PayswapContractSimulationResult;
+}
+
+export interface ProtocolBundleApprovalCard {
+  readonly kind: "protocol_action_bundle";
+  readonly protocolId: string;
+  readonly protocolName: string;
+  readonly actionId: string;
+  readonly actionLabel: string;
+  readonly chainId: string;
+  readonly fromAddress: string;
+  readonly bundleDigest: string;
+  readonly executionMode: "eip5792_atomic_batch" | "sequential_confirmed";
+  readonly totalAmountBaseUnits: string;
+  readonly totalEstimatedFeeBaseUnits: string;
+  readonly createdAtIso: string;
+  readonly steps: readonly {
+    readonly stepId: string;
+    readonly contractId: string;
+    readonly contractAddress: string;
+    readonly functionName: string;
+    readonly selector: string;
+    readonly derivedAmountBaseUnits: string;
+    readonly description: string;
+  }[];
+}
+
+function isApprovalFunctionName(name: string): boolean {
+  const lower = name.trim().toLowerCase();
+  return lower === "approve" || lower === "increaseallowance";
+}
+
+function tryExtractUint(value: unknown): bigint | null {
+  if (typeof value === "bigint") return value >= 0n ? value : null;
+  if (typeof value === "number" && Number.isInteger(value) && value >= 0) return BigInt(value);
+  if (typeof value === "string" && UINT_RE.test(value)) return BigInt(value);
+  return null;
+}
+
+/**
+ * Derives the base-unit amount directly from host-encoded ABI arguments so the model
+ * can never under-report a step's spend amount.
+ */
+function deriveAmountFromEncodedCall(
+  abiFn: AbiFunction,
+  encodedCall: PayswapHostEncodedCall,
+): bigint | null {
+  const fnLower = abiFn.name.trim().toLowerCase();
+  const args = encodedCall.normalizedArgs;
+
+  // Standard ERC-20 approve(spender, amount) / increaseAllowance(spender, addedValue) / transfer(to, amount)
+  if (
+    (fnLower === "approve" || fnLower === "increaseallowance" || fnLower === "transfer") &&
+    args.length >= 2
+  ) {
+    return tryExtractUint(args[1]);
+  }
+  if (fnLower === "transferfrom" && args.length >= 3) {
+    return tryExtractUint(args[2]);
+  }
+
+  // Named amount parameter (top-level or inside a tuple/struct such as SwapRouter02 exactInputSingle(params))
+  const AMOUNT_NAMES = new Set(["amountin", "amount", "value", "addedvalue", "assets", "shares"]);
+  for (let i = 0; i < abiFn.inputs.length; i++) {
+    const param = abiFn.inputs[i]!;
+    const arg = args[i];
+    const pName = (param.name ?? "").toLowerCase();
+    if (AMOUNT_NAMES.has(pName)) {
+      const n = tryExtractUint(arg);
+      if (n !== null) return n;
+    }
+    if (typeof arg === "object" && arg !== null && !Array.isArray(arg)) {
+      const rec = arg as Record<string, unknown>;
+      for (const [k, v] of Object.entries(rec)) {
+        if (AMOUNT_NAMES.has(k.toLowerCase())) {
+          const n = tryExtractUint(v);
+          if (n !== null) return n;
+        }
+      }
+    }
+  }
+
+  // Native value fallback for payable calls with no explicit uint amount arg
+  if (UINT_RE.test(encodedCall.valueBaseUnits) && BigInt(encodedCall.valueBaseUnits) > 0n) {
+    return BigInt(encodedCall.valueBaseUnits);
+  }
+
+  return null;
 }
 
 export interface PlanProtocolBundleInput {
@@ -185,10 +143,13 @@ export interface PlanProtocolBundleInput {
   readonly actionId: string;
   readonly chainId: string;
   readonly fromAddress: string;
-  readonly steps: readonly PlannedProtocolStep[];
+  readonly stepIntents: readonly ProtocolActionStepIntent[];
+  readonly abisByContractId: Readonly<Record<string, Abi>>;
   readonly simulator: PayswapContractSimulator;
-  readonly protocolSpentTodayBaseUnits: string;
+  readonly dailySpendLedger: PayswapContractDailySpendLedger;
+  readonly statusStore?: PayswapProtocolActionStatusStore;
   readonly walletSupportsEip5792AtomicBatch: boolean;
+  readonly nowIso?: string;
 }
 
 export type PlanProtocolBundleResult =
@@ -199,28 +160,40 @@ export type PlanProtocolBundleResult =
       readonly executionMode: "eip5792_atomic_batch" | "sequential_confirmed";
       readonly totalAmountBaseUnits: string;
       readonly totalEstimatedFeeBaseUnits: string;
-      readonly stepSimulations: readonly {
-        readonly stepId: string;
-        readonly contractId: string;
-        readonly simulation: PayswapContractSimulationResult;
-      }[];
+      readonly approvalCard: ProtocolBundleApprovalCard;
+      readonly stepPlans: readonly ProtocolActionStepPlan[];
     }
   | {
       readonly ok: false;
       readonly code:
         | "unknown_action"
+        | "off_template_step"
+        | "missing_required_step"
+        | "contract_not_in_manifest"
+        | "contract_not_in_address_book"
+        | "abi_missing_or_digest_mismatch"
+        | "unverified_contract_write_refused"
+        | "invalid_step_intent"
+        | "selector_mismatch"
+        | "unlimited_approval_refused"
         | "write_rule_not_found"
+        | "token_not_allowlisted"
+        | "amount_derivation_failed"
         | "exceeds_step_limit"
         | "exceeds_action_limit"
         | "exceeds_protocol_daily_limit"
+        | "invalid_ledger_spend"
+        | "sequence_simulation_unavailable"
         | "step_simulation_reverted";
       readonly message: string;
     };
 
 /**
- * Migration Step 4 / P.3: Check per-contract rules, per-action & per-protocol daily
- * limits, simulate every step in order, compute one bundle approval digest, and select
- * EIP-5792 atomic batching ONLY when the wallet explicitly reports support.
+ * Migration Step 4 / P.3: Host-side composite action planner.
+ * Builds every step from the signed action template + signed address book + verified ABI,
+ * derives amounts from encoded calldata (never double-counting approve + swap), checks
+ * durable daily spend, simulates the entire sequence on shared state, produces one
+ * approval card, and records durable bundle + step status.
  */
 export async function planProtocolActionBundle(
   input: PlanProtocolBundleInput,
@@ -234,26 +207,238 @@ export async function planProtocolActionBundle(
     };
   }
 
-  let totalActionAmount = 0n;
-  for (const step of input.steps) {
-    const rule = findProtocolWriteRule(input.manifest, step.contractId, step.encodedCall.selector);
+  if (!isAddress(input.fromAddress)) {
+    return {
+      ok: false,
+      code: "invalid_step_intent",
+      message: "fromAddress must be a valid EVM address.",
+    };
+  }
+  const normalizedFrom = getAddress(input.fromAddress);
+
+  const netBook = input.manifest.addressesByNetwork[input.chainId];
+  if (!netBook) {
+    return {
+      ok: false,
+      code: "contract_not_in_address_book",
+      message: `Protocol "${input.manifest.protocolId}" has no signed address book for ${input.chainId}.`,
+    };
+  }
+
+  // 1. Validate stepIntents strictly against the signed action template (order, required steps, no extras)
+  const templateById = new Map(action.steps.map((s, idx) => [s.stepId, { spec: s, idx }]));
+  const seenStepIds = new Set<string>();
+  let lastIdx = -1;
+  for (const intent of input.stepIntents) {
+    const entry = templateById.get(intent.stepId);
+    if (!entry) {
+      return {
+        ok: false,
+        code: "off_template_step",
+        message: `Step "${intent.stepId}" is not in the signed template for action "${action.actionId}".`,
+      };
+    }
+    if (seenStepIds.has(intent.stepId)) {
+      return {
+        ok: false,
+        code: "off_template_step",
+        message: `Duplicate step "${intent.stepId}" is not allowed in action "${action.actionId}".`,
+      };
+    }
+    if (entry.idx < lastIdx) {
+      return {
+        ok: false,
+        code: "off_template_step",
+        message: `Step "${intent.stepId}" is out of signed template order for action "${action.actionId}".`,
+      };
+    }
+    lastIdx = entry.idx;
+    seenStepIds.add(intent.stepId);
+  }
+  for (const spec of action.steps) {
+    if (!spec.optional && !seenStepIds.has(spec.stepId)) {
+      return {
+        ok: false,
+        code: "missing_required_step",
+        message: `Required step "${spec.stepId}" is missing from action "${action.actionId}".`,
+      };
+    }
+  }
+  if (input.stepIntents.length === 0) {
+    return {
+      ok: false,
+      code: "missing_required_step",
+      message: `Action "${action.actionId}" requires at least one step.`,
+    };
+  }
+
+  // 2. Host-build, verify ABI digests, encode calldata, derive amounts, and enforce write rules
+  const builtSteps: Array<{
+    readonly stepId: string;
+    readonly contractId: string;
+    readonly description: string;
+    readonly encodedCall: PayswapHostEncodedCall;
+    readonly derivedAmount: bigint;
+    readonly isApprovalStep: boolean;
+    readonly tokenCaip19?: string;
+  }> = [];
+
+  let approvalAmountTotal = 0n;
+  let nonApprovalAmountTotal = 0n;
+
+  for (const intent of input.stepIntents) {
+    const spec = templateById.get(intent.stepId)!.spec;
+    const contractEntry = input.manifest.contracts.find((c) => c.contractId === spec.contractId);
+    if (!contractEntry) {
+      return {
+        ok: false,
+        code: "contract_not_in_manifest",
+        message: `Contract "${spec.contractId}" is not declared in manifest "${input.manifest.protocolId}".`,
+      };
+    }
+    if (!contractEntry.abiVerified) {
+      return {
+        ok: false,
+        code: "unverified_contract_write_refused",
+        message: `Contract "${spec.contractId}" does not have a verified ABI; write refused.`,
+      };
+    }
+    const addrEntry = netBook[spec.contractId];
+    if (!addrEntry || !isAddress(addrEntry.address)) {
+      return {
+        ok: false,
+        code: "contract_not_in_address_book",
+        message: `Signed address for "${spec.contractId}" is missing on ${input.chainId}.`,
+      };
+    }
+    const signedAddress = getAddress(addrEntry.address);
+
+    const abi = input.abisByContractId[spec.contractId];
+    if (!abi || computeAbiDigest(abi) !== contractEntry.abiDigest) {
+      return {
+        ok: false,
+        code: "abi_missing_or_digest_mismatch",
+        message: `ABI for "${spec.contractId}" is missing or does not match signed abiDigest ${contractEntry.abiDigest}.`,
+      };
+    }
+
+    const encodedRes = validateAndEncodeTypedIntent({
+      abi,
+      intent: {
+        contractAddress: signedAddress,
+        functionName: spec.functionName,
+        args: intent.args,
+        ...(intent.valueBaseUnits !== undefined ? { valueBaseUnits: intent.valueBaseUnits } : {}),
+      },
+    });
+    if (encodedRes.kind === "refused") {
+      return {
+        ok: false,
+        code: "invalid_step_intent",
+        message: `Step "${spec.stepId}" intent refused: ${encodedRes.message}`,
+      };
+    }
+    const encoded = encodedRes.encoded;
+    if (encoded.selector.toLowerCase() !== spec.selector.toLowerCase()) {
+      return {
+        ok: false,
+        code: "selector_mismatch",
+        message: `Step "${spec.stepId}" encoded selector ${encoded.selector} does not match signed template selector ${spec.selector}.`,
+      };
+    }
+
+    // Unconditionally refuse unlimited ERC-20 approvals and setApprovalForAll(..., true)
+    const fnLower = encoded.functionName.toLowerCase();
+    if (fnLower === "setapprovalforall" && encoded.normalizedArgs[1] === true) {
+      return {
+        ok: false,
+        code: "unlimited_approval_refused",
+        message: "setApprovalForAll(..., true) is unconditionally refused.",
+      };
+    }
+    if (isApprovalFunctionName(encoded.functionName) && encoded.normalizedArgs.length >= 2) {
+      const rawApproval = tryExtractUint(encoded.normalizedArgs[1]);
+      if (rawApproval !== null && rawApproval >= UNLIMITED_APPROVAL_THRESHOLD) {
+        return {
+          ok: false,
+          code: "unlimited_approval_refused",
+          message: "Unlimited ERC-20 approvals are unconditionally refused.",
+        };
+      }
+    }
+
+    const rule = findProtocolWriteRule(input.manifest, spec.contractId, encoded.selector);
     if (!rule) {
       return {
         ok: false,
         code: "write_rule_not_found",
-        message: `No signed write rule for contract "${step.contractId}" selector ${step.encodedCall.selector}.`,
+        message: `No signed write rule for contract "${spec.contractId}" selector ${encoded.selector}.`,
       };
     }
-    const amt = BigInt(step.amountBaseUnits);
-    if (amt > BigInt(rule.maxAmountBaseUnits)) {
+
+    if (intent.tokenCaip19 !== undefined && rule.allowedTokens.length > 0) {
+      if (!rule.allowedTokens.includes(intent.tokenCaip19)) {
+        return {
+          ok: false,
+          code: "token_not_allowlisted",
+          message: `Token "${intent.tokenCaip19}" is not allowlisted for step "${spec.stepId}".`,
+        };
+      }
+    }
+
+    const abiFn = abi.find(
+      (item): item is AbiFunction => item.type === "function" && item.name === spec.functionName,
+    );
+    if (!abiFn) {
+      return {
+        ok: false,
+        code: "invalid_step_intent",
+        message: `ABI function "${spec.functionName}" not found on "${spec.contractId}".`,
+      };
+    }
+
+    const derivedAmount = deriveAmountFromEncodedCall(abiFn, encoded);
+    if (derivedAmount === null) {
+      return {
+        ok: false,
+        code: "amount_derivation_failed",
+        message: `Could not derive base-unit amount from calldata for step "${spec.stepId}".`,
+      };
+    }
+
+    if (derivedAmount > BigInt(rule.maxAmountBaseUnits)) {
       return {
         ok: false,
         code: "exceeds_step_limit",
-        message: `Step "${step.stepId}" amount ${amt.toString()} exceeds per-call limit ${rule.maxAmountBaseUnits}.`,
+        message: `Step "${spec.stepId}" amount ${derivedAmount.toString()} exceeds per-call limit ${rule.maxAmountBaseUnits}.`,
       };
     }
-    totalActionAmount += amt;
+
+    const isApprovalStep = isApprovalFunctionName(encoded.functionName);
+    if (isApprovalStep) {
+      approvalAmountTotal += derivedAmount;
+    } else {
+      nonApprovalAmountTotal += derivedAmount;
+    }
+
+    builtSteps.push({
+      stepId: spec.stepId,
+      contractId: spec.contractId,
+      description: spec.description,
+      encodedCall: encoded,
+      derivedAmount,
+      isApprovalStep,
+      ...(intent.tokenCaip19 !== undefined ? { tokenCaip19: intent.tokenCaip19 } : {}),
+    });
   }
+
+  // 3. Per-action total: avoid double counting approve + swap in one composite action
+  const totalActionAmount =
+    approvalAmountTotal > 0n && nonApprovalAmountTotal > 0n
+      ? approvalAmountTotal > nonApprovalAmountTotal
+        ? approvalAmountTotal
+        : nonApprovalAmountTotal
+      : approvalAmountTotal + nonApprovalAmountTotal;
 
   if (action.maxActionAmountBaseUnits && totalActionAmount > BigInt(action.maxActionAmountBaseUnits)) {
     return {
@@ -263,8 +448,26 @@ export async function planProtocolActionBundle(
     };
   }
 
+  // 4. Read cumulative protocol daily spend from the durable ledger (never trust caller-supplied spend)
+  const nowIso = input.nowIso ?? new Date().toISOString();
+  const utcDate = nowIso.slice(0, 10);
+  const rawSpentToday = input.dailySpendLedger.getProtocolDailySpentBaseUnits
+    ? input.dailySpendLedger.getProtocolDailySpentBaseUnits({
+        providerId: input.manifest.protocolId,
+        chainId: input.chainId,
+        utcDate,
+      })
+    : "0";
+  if (!UINT_RE.test(rawSpentToday)) {
+    return {
+      ok: false,
+      code: "invalid_ledger_spend",
+      message: `Durable spend ledger returned non-unsigned value "${rawSpentToday}".`,
+    };
+  }
+
   if (input.manifest.protocolDailyMaxAmountBaseUnits) {
-    const nextDaily = BigInt(input.protocolSpentTodayBaseUnits) + totalActionAmount;
+    const nextDaily = BigInt(rawSpentToday) + totalActionAmount;
     if (nextDaily > BigInt(input.manifest.protocolDailyMaxAmountBaseUnits)) {
       return {
         ok: false,
@@ -274,29 +477,57 @@ export async function planProtocolActionBundle(
     }
   }
 
-  const stepSimulations: Array<{
-    readonly stepId: string;
-    readonly contractId: string;
-    readonly simulation: PayswapContractSimulationResult;
-  }> = [];
-  let totalFee = 0n;
+  // 5. Simulate the ENTIRE sequence on shared state (step N sees step N-1's state)
+  if (!input.simulator.simulateSequence) {
+    return {
+      ok: false,
+      code: "sequence_simulation_unavailable",
+      message: "Simulator does not support shared-state sequence simulation.",
+    };
+  }
+  const sequenceResults = await input.simulator.simulateSequence({
+    chainId: input.chainId,
+    fromAddress: normalizedFrom,
+    encodedCalls: builtSteps.map((s) => s.encodedCall),
+  });
+  if (sequenceResults.length !== builtSteps.length) {
+    return {
+      ok: false,
+      code: "step_simulation_reverted",
+      message: `Expected ${builtSteps.length} sequence simulation results, received ${sequenceResults.length}.`,
+    };
+  }
 
-  for (const step of input.steps) {
-    const sim = await input.simulator.simulateCall({
-      chainId: input.chainId,
-      fromAddress: input.fromAddress,
-      encodedCall: step.encodedCall,
-    });
+  const stepPlans: ProtocolActionStepPlan[] = [];
+  let totalFee = 0n;
+  for (let i = 0; i < builtSteps.length; i++) {
+    const step = builtSteps[i]!;
+    const sim = sequenceResults[i]!;
     if (sim.status !== "success") {
       return {
         ok: false,
         code: "step_simulation_reverted",
-        message: `Bundle step "${step.stepId}" reverted during simulation: ${sim.revertReason ?? "unknown revert"}. Approval card refused.`,
+        message: `Bundle step "${step.stepId}" reverted during shared-state simulation: ${sim.revertReason ?? "unknown revert"}. Approval card refused.`,
       };
     }
     totalFee += BigInt(sim.estimatedFeeBaseUnits);
-    stepSimulations.push({ stepId: step.stepId, contractId: step.contractId, simulation: sim });
+    stepPlans.push(
+      Object.freeze({
+        stepId: step.stepId,
+        contractId: step.contractId,
+        description: step.description,
+        encodedCall: step.encodedCall,
+        derivedAmountBaseUnits: step.derivedAmount.toString(),
+        isApprovalStep: step.isApprovalStep,
+        ...(step.tokenCaip19 !== undefined ? { tokenCaip19: step.tokenCaip19 } : {}),
+        simulation: sim,
+      }),
+    );
   }
+
+  const executionMode = input.walletSupportsEip5792AtomicBatch
+    ? ("eip5792_atomic_batch" as const)
+    : ("sequential_confirmed" as const);
 
   const bundleDigest = createHash("sha256")
     .update(
@@ -304,7 +535,8 @@ export async function planProtocolActionBundle(
         protocolId: input.manifest.protocolId,
         actionId: input.actionId,
         chainId: input.chainId,
-        steps: input.steps.map((s) => ({
+        fromAddress: normalizedFrom.toLowerCase(),
+        steps: stepPlans.map((s) => ({
           stepId: s.stepId,
           contractId: s.contractId,
           to: s.encodedCall.contractAddress.toLowerCase(),
@@ -316,51 +548,81 @@ export async function planProtocolActionBundle(
     )
     .digest("hex");
 
+  const approvalCard: ProtocolBundleApprovalCard = Object.freeze({
+    kind: "protocol_action_bundle",
+    protocolId: input.manifest.protocolId,
+    protocolName: input.manifest.protocolName,
+    actionId: action.actionId,
+    actionLabel: action.label,
+    chainId: input.chainId,
+    fromAddress: normalizedFrom,
+    bundleDigest,
+    executionMode,
+    totalAmountBaseUnits: totalActionAmount.toString(),
+    totalEstimatedFeeBaseUnits: totalFee.toString(),
+    createdAtIso: nowIso,
+    steps: Object.freeze(
+      stepPlans.map((s) =>
+        Object.freeze({
+          stepId: s.stepId,
+          contractId: s.contractId,
+          contractAddress: s.encodedCall.contractAddress,
+          functionName: s.encodedCall.functionName,
+          selector: s.encodedCall.selector,
+          derivedAmountBaseUnits: s.derivedAmountBaseUnits,
+          description: s.description,
+        }),
+      ),
+    ),
+  });
+
+  if (input.statusStore) {
+    input.statusStore.saveBundle(
+      Object.freeze({
+        bundleDigest,
+        protocolId: input.manifest.protocolId,
+        actionId: action.actionId,
+        chainId: input.chainId,
+        fromAddress: normalizedFrom,
+        executionMode,
+        totalAmountBaseUnits: totalActionAmount.toString(),
+        totalEstimatedFeeBaseUnits: totalFee.toString(),
+        status: "pending_approval",
+        createdAtIso: nowIso,
+        updatedAtIso: nowIso,
+        steps: Object.freeze(
+          stepPlans.map((s) =>
+            Object.freeze({
+              stepId: s.stepId,
+              contractId: s.contractId,
+              contractAddress: s.encodedCall.contractAddress,
+              functionName: s.encodedCall.functionName,
+              selector: s.encodedCall.selector,
+              derivedAmountBaseUnits: s.derivedAmountBaseUnits,
+              status: "pending_approval" as const,
+              updatedAtIso: nowIso,
+            }),
+          ),
+        ),
+      }),
+    );
+  }
+
   return {
     ok: true,
     approvalRequired: true,
     bundleDigest,
-    executionMode: input.walletSupportsEip5792AtomicBatch ? "eip5792_atomic_batch" : "sequential_confirmed",
+    executionMode,
     totalAmountBaseUnits: totalActionAmount.toString(),
     totalEstimatedFeeBaseUnits: totalFee.toString(),
-    stepSimulations,
+    approvalCard,
+    stepPlans: Object.freeze(stepPlans),
   };
 }
 
-export function createPayswapProtocolToolsService(options: {
-  readonly manifests: readonly PayswapProtocolManifestV1[];
-  readonly allowLowLevelProtocolCall?: boolean;
-}) {
-  const allowLowLevel = options.allowLowLevelProtocolCall === true;
-  return {
-    describe() {
-      return {
-        ok: true as const,
-        tool: "protocol_describe" as const,
-        lowLevelProtocolCallEnabled: allowLowLevel,
-        protocols: options.manifests.map((m) => ({
-          protocolId: m.protocolId,
-          protocolName: m.protocolName,
-          manifestVersion: m.manifestVersion,
-          contractCount: m.contracts.length,
-          actions: m.actions.map((a) => ({
-            actionId: a.actionId,
-            label: a.label,
-            description: a.description,
-          })),
-        })),
-      };
-    },
-    callLowLevel() {
-      if (!allowLowLevel) {
-        return {
-          ok: false as const,
-          tool: "protocol_call" as const,
-          code: "low_level_protocol_call_disabled",
-          message: "Low-level protocol_call is disabled by default. Use curated protocol_plan_action instead.",
-        };
-      }
-      return { ok: true as const, tool: "protocol_call" as const };
-    },
-  };
-}
+export type {
+  PayswapProtocolActionStatusStore,
+  ProtocolActionBundleRecord,
+  ProtocolActionStepRecord,
+  ProtocolStepExecutionStatus,
+} from "./protocolActionStore.js";
