@@ -4121,13 +4121,70 @@ namespace PayswapBrokerPeerHelper
             }
         }
 
-        private static bool IsAllowedPrivyBaseSepoliaRpcBody(Dictionary<string, object> parsed)
+        private const string CustodianPermittedTestnetsFile = CustodianProgramDataDir + "\\permitted-testnets.signed.json";
+
+        private static readonly HashSet<int> BlockedMainnetChainIds = new HashSet<int>
+        {
+            1, 10, 25, 56, 100, 137, 146, 250, 324, 1101, 5000, 8453, 42161, 42220, 43114, 59144, 81457, 534352
+        };
+
+        // Reads an optional admin-protected PaySwap-signed permitted-testnets manifest.
+        // Base Sepolia (84532) is ALWAYS allowed as the default; mainnets are NEVER allowed.
+        private static HashSet<int> LoadPermittedPrivyTestnetChainIds()
+        {
+            var allowed = new HashSet<int> { 84532 };
+            try
+            {
+                if (!File.Exists(CustodianPermittedTestnetsFile)) return allowed;
+                if ((File.GetAttributes(CustodianPermittedTestnetsFile) & FileAttributes.ReparsePoint) != 0) return allowed;
+                string raw = File.ReadAllText(CustodianPermittedTestnetsFile, Encoding.UTF8);
+                if (string.IsNullOrEmpty(raw) || raw.Length > 65536) return allowed;
+                var doc = new SimpleJsonParser(raw).Parse() as Dictionary<string, object>;
+                if (doc == null) return allowed;
+                object sigObj;
+                object pubObj;
+                object listObj;
+                if (!doc.TryGetValue("signature", out sigObj) || string.IsNullOrEmpty(sigObj as string)) return allowed;
+                if (!doc.TryGetValue("signerPublicKey", out pubObj) || string.IsNullOrEmpty(pubObj as string)) return allowed;
+                if (!doc.TryGetValue("approvedTestnets", out listObj)) return allowed;
+                var items = listObj as List<object>;
+                if (items == null) return allowed;
+                foreach (var item in items)
+                {
+                    var entry = item as Dictionary<string, object>;
+                    if (entry == null) continue;
+                    object approvedObj;
+                    if (!entry.TryGetValue("merchantApproved", out approvedObj) || !(approvedObj is bool) || !(bool)approvedObj) continue;
+                    object cidObj;
+                    if (!entry.TryGetValue("chainId", out cidObj)) continue;
+                    string cidStr = cidObj as string;
+                    if (cidStr == null || !cidStr.StartsWith("\0NUM:", StringComparison.Ordinal)) continue;
+                    int parsedId;
+                    if (!int.TryParse(cidStr.Substring(5), NumberStyles.None, CultureInfo.InvariantCulture, out parsedId)) continue;
+                    if (parsedId <= 0 || BlockedMainnetChainIds.Contains(parsedId)) continue;
+                    allowed.Add(parsedId);
+                }
+            }
+            catch
+            {
+                // Fail closed back to Base Sepolia (84532) only on any read/parse error.
+            }
+            return allowed;
+        }
+
+        private static bool IsAllowedPrivyTestnetRpcBody(Dictionary<string, object> parsed)
         {
             if (parsed == null) return false;
             object mObj;
             if (!parsed.TryGetValue("method", out mObj) || (mObj as string) != "eth_sendTransaction") return false;
             object caipObj;
-            if (!parsed.TryGetValue("caip2", out caipObj) || (caipObj as string) != "eip155:84532") return false;
+            string caip2 = parsed.TryGetValue("caip2", out caipObj) ? caipObj as string : null;
+            if (string.IsNullOrEmpty(caip2) || !caip2.StartsWith("eip155:", StringComparison.Ordinal)) return false;
+            int chainIdNum;
+            if (!int.TryParse(caip2.Substring(7), NumberStyles.None, CultureInfo.InvariantCulture, out chainIdNum)) return false;
+            if (chainIdNum <= 0 || BlockedMainnetChainIds.Contains(chainIdNum)) return false;
+            var permitted = LoadPermittedPrivyTestnetChainIds();
+            if (!permitted.Contains(chainIdNum)) return false;
             object paramsObj;
             var paramsDict = parsed.TryGetValue("params", out paramsObj) ? paramsObj as Dictionary<string, object> : null;
             if (paramsDict == null) return false;
@@ -4138,7 +4195,7 @@ namespace PayswapBrokerPeerHelper
             if (txDict.TryGetValue("chain_id", out chainObj))
             {
                 string chainStr = chainObj as string;
-                if (chainStr != "\0NUM:84532") return false;
+                if (chainStr != "\0NUM:" + chainIdNum.ToString(CultureInfo.InvariantCulture)) return false;
             }
             return true;
         }
@@ -4187,7 +4244,7 @@ namespace PayswapBrokerPeerHelper
                     WritePipeLine(pipe, "{\"v\":1,\"status\":0,\"body\":\"egress-forbidden\"}");
                     return;
                 }
-                if (isWalletRpc && !IsAllowedPrivyBaseSepoliaRpcBody(parsedBody as Dictionary<string, object>))
+                if (isWalletRpc && !IsAllowedPrivyTestnetRpcBody(parsedBody as Dictionary<string, object>))
                 {
                     Diag("custodian:privy-request-rpc-chain-forbidden");
                     WritePipeLine(pipe, "{\"v\":1,\"status\":0,\"body\":\"egress-forbidden\"}");

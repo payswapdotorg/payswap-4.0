@@ -15,6 +15,13 @@ import type {
   PayswapPrivyConfigStatus,
   PayswapPrivyErrorCode,
 } from "./contract-adapter-privy.js";
+import type {
+  PayswapCuratedEvmNetwork,
+  PayswapEip3085NetworkInput,
+  PayswapNetworkValidationCheck,
+  PayswapNetworkValidationResult,
+  PayswapSavedEvmNetwork,
+} from "./evm-network-registry.js";
 
 export const PAYSWAP_CONTRACT_ADAPTER_DRAFT_CHANNEL =
   "payswap:contract-adapter-draft" as const;
@@ -118,6 +125,38 @@ export type PayswapContractAdapterDraftRequest =
       readonly challengeId: string;
       readonly email: string;
       readonly code: string;
+    }
+  | { readonly kind: "networkList" }
+  | {
+      readonly kind: "networkValidate";
+      readonly input: PayswapEip3085NetworkInput;
+    }
+  | {
+      readonly kind: "networkSave";
+      readonly input: PayswapEip3085NetworkInput;
+    }
+  | {
+      readonly kind: "networkApprovePolicy";
+      readonly chainIdNum: number;
+      readonly allowReads: boolean;
+      readonly allowContractWrites?: boolean;
+      readonly allowWalletWrites?: boolean;
+      readonly dailySpendCapBaseUnits?: string;
+      readonly explicitApprovalConfirmed: boolean;
+    }
+  | {
+      readonly kind: "networkUpdateRpc";
+      readonly chainIdNum: number;
+      readonly rpcUrls: readonly string[];
+    }
+  | {
+      readonly kind: "networkSetEnabled";
+      readonly chainIdNum: number;
+      readonly enabled: boolean;
+    }
+  | {
+      readonly kind: "networkRemove";
+      readonly chainIdNum: number;
     };
 
 export type PayswapContractAdapterDraftRefusalCode =
@@ -207,6 +246,64 @@ export type PayswapContractAdapterDraftResponse =
       readonly code: PayswapPrivyErrorCode;
       readonly message: string;
       readonly status: PayswapPrivyConfigStatus;
+    }
+  | {
+      readonly kind: "networkListResult";
+      readonly saved: readonly PayswapSavedEvmNetwork[];
+      readonly curated: readonly PayswapCuratedEvmNetwork[];
+    }
+  | {
+      readonly kind: "networkValidateResult";
+      readonly result: PayswapNetworkValidationResult;
+    }
+  | {
+      readonly kind: "networkSaveResult";
+      readonly ok: true;
+      readonly network: PayswapSavedEvmNetwork;
+      readonly checks: readonly PayswapNetworkValidationCheck[];
+    }
+  | {
+      readonly kind: "networkSaveResult";
+      readonly ok: false;
+      readonly code: string;
+      readonly message: string;
+      readonly checks: readonly PayswapNetworkValidationCheck[];
+    }
+  | {
+      readonly kind: "networkApproveResult";
+      readonly ok: true;
+      readonly network: PayswapSavedEvmNetwork;
+      readonly notice?: string;
+    }
+  | {
+      readonly kind: "networkApproveResult";
+      readonly ok: false;
+      readonly code: string;
+      readonly message: string;
+    }
+  | {
+      readonly kind: "networkUpdateRpcResult";
+      readonly ok: true;
+      readonly network: PayswapSavedEvmNetwork;
+      readonly reapprovalRequired: true;
+    }
+  | {
+      readonly kind: "networkUpdateRpcResult";
+      readonly ok: false;
+      readonly code: string;
+      readonly message: string;
+      readonly checks?: readonly PayswapNetworkValidationCheck[];
+    }
+  | {
+      readonly kind: "networkMutateResult";
+      readonly ok: true;
+      readonly network?: PayswapSavedEvmNetwork;
+    }
+  | {
+      readonly kind: "networkMutateResult";
+      readonly ok: false;
+      readonly code: string;
+      readonly message: string;
     }
   | {
       readonly kind: "refused";

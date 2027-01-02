@@ -32,7 +32,7 @@ import {
   type PayswapDesktopApprovalHost,
   PAYSWAP_DESKTOP_CARD_CHANNEL,
 } from "@zcode/shared/payswap";
-import { createPayswapAdapterInstaller, getAppConfigDir } from "@zcode/services/node";
+import { createPayswapAdapterInstaller, createPayswapEvmNetworkRegistry, getAppConfigDir } from "@zcode/services/node";
 import { installAdapterIpc } from "./adapterInstallIpc.js";
 import { installContractAdapterDraftIpc } from "./contractAdapterDraftIpc.js";
 import { createPrivyCredentialStore } from "./privyCredentialStore.js";
@@ -390,15 +390,57 @@ export function installDesktopPayswapConnections(
       return cachedPrivyCustodian.state === "active" ? cachedPrivyCustodian.bridge : null;
     },
   });
+  const payswapDataDir = join(getAppConfigDir(), "payswap");
+  const networkRegistry = createPayswapEvmNetworkRegistry({
+    filePath: join(payswapDataDir, "evm-networks.json"),
+  });
   const chainRuntime = createPayswapDesktopChainRuntime({
-    dataDir: join(getAppConfigDir(), "payswap"),
+    dataDir: payswapDataDir,
     privyCredentialStore,
+    resolveAllowedRpcUrl: (chainId) => {
+      const net = networkRegistry.getNetworkByCaip2(chainId);
+      if (!net || !net.enabled || !net.permissions.rpcApproved || !net.permissions.allowReads || net.rpcUrls.length === 0) {
+        return null;
+      }
+      const rpcUrl = net.rpcUrls[0]!;
+      try {
+        return { rpcUrl, allowedHosts: [new URL(rpcUrl).hostname.toLowerCase()] };
+      } catch {
+        return null;
+      }
+    },
+    proposeNetworkAddition: async (req) => {
+      const curated = networkRegistry.listNetworks();
+      void curated;
+      const res = await networkRegistry.proposeNetworkForApproval({
+        chainId: req.chainId,
+        chainName: req.chainName ?? "",
+        nativeCurrency: req.nativeCurrency ?? { name: "Ether", symbol: "ETH", decimals: 18 },
+        rpcUrls: req.rpcUrls ?? [],
+        ...(req.blockExplorerUrls ? { blockExplorerUrls: req.blockExplorerUrls } : {}),
+        ...(req.iconUrls ? { iconUrls: req.iconUrls } : {}),
+        ...(req.testnetConfirmed !== undefined ? { testnetConfirmed: req.testnetConfirmed } : {}),
+      });
+      if (!res.ok) {
+        return { ok: false, tool: "network_propose_add", code: res.code, message: res.message };
+      }
+      return {
+        ok: true,
+        tool: "network_propose_add",
+        approvalRequired: true,
+        saved: false,
+        policyExtended: false,
+        proposal: res.proposal,
+        userMessage: `Network ${res.proposal.candidate.chainName} (${res.proposal.candidate.caip2}) passed validation. Merchant approval is required before saving or extending policy.`,
+      };
+    },
   });
   chainRuntime.startAlertPoller();
   const removeContractAdapterDraftIpc = installContractAdapterDraftIpc({
     ipcMain: options.ipcMain ?? ipcMain,
     getMainWindowFrameUrl: options.getMainWindowFrameUrl,
     privyCredentialStore,
+    networkRegistry,
   });
   const removeAdapterIpc = installAdapterIpc({
     ipcMain: options.ipcMain ?? ipcMain,

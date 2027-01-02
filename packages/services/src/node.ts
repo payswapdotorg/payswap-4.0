@@ -4028,4 +4028,9 @@ export {
 export {
   type PayswapContractDailySpendLedger,
   type PayswapContractSimulator,
+  createPayswapEvmNetworkRegistry,
+  type ApproveNetworkPolicyInput,
+  type ApproveNetworkPolicyResult,
+  type PayswapEvmNetworkRegistry,
+  type PayswapEvmNetworkRegistryOptions,
 } from "#src/payswap/index.js";

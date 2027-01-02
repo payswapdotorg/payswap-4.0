@@ -10,3 +10,4 @@ export * from "./alertPoller.js";
 export * from "./privyRestClient.js";
 export * from "./privyWriteCoordinator.js";
 export * from "./walletToolsService.js";
+export * from "./networkRegistry.js";

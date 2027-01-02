@@ -1,6 +1,8 @@
 import type { IpcMain } from "electron";
 import { PAYSWAP_PRIVY_CHAIN_ID, PAYSWAP_PRIVY_LIVE_WRITES_ENV } from "@zcode/shared/payswap";
+import type { PayswapEvmNetworkRegistry } from "@zcode/services/node";
 import type { PrivyCredentialStore } from "./privyCredentialStore.js";
+import { handleNetworkIpcRequest, isNetworkIpcRequest, resolveRegistryChainOptions } from "./networkRegistryIpc.js";
 import { encodeProviderDraft, inspectProviderDraft } from "@zcode/shared/payswap-provider-draft";
 import { getAddress, isAddress } from "viem";
 import {
@@ -178,10 +180,12 @@ export function installContractAdapterDraftIpc(options: {
   sourcifyBaseUrl?: string;
   explorerBaseUrl?: string;
   privyCredentialStore?: PrivyCredentialStore;
+  networkRegistry?: PayswapEvmNetworkRegistry;
 }) {
   const isEnabled =
     options.isEnabled ?? (() => process.env[PAYSWAP_CONTRACT_ADAPTER_UI_ENV] === "1");
-  const chains = options.chains ?? REVIEWED_CHAINS;
+  const fallbackChains = options.chains ?? REVIEWED_CHAINS;
+  const getChains = () => resolveRegistryChainOptions(options.networkRegistry, fallbackChains);
   const getHttp = options.createHttpClient ?? (() => createFetchContractHttpClient());
   const getRpc = options.createRpcClient ?? ((chain) => createJsonRpcContractClient(chain.rpcUrl));
 
@@ -216,6 +220,18 @@ export function installContractAdapterDraftIpc(options: {
 
         const req = payload as unknown as PayswapContractAdapterDraftRequest;
         const enabled = isEnabled();
+        const chains = getChains();
+
+        if (isNetworkIpcRequest(req)) {
+          if (!enabled) {
+            return {
+              kind: "refused",
+              code: "disabled",
+              message: `Smart-contract adapter UI is disabled. Set ${PAYSWAP_CONTRACT_ADAPTER_UI_ENV}=1 to enable.`,
+            };
+          }
+          return handleNetworkIpcRequest(req, options.networkRegistry);
+        }
 
         if (req.kind === "privyStatus") {
           if (!options.privyCredentialStore) {
