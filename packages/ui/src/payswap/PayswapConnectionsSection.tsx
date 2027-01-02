@@ -35,6 +35,7 @@ import type {
 import { PayswapCustomerActionHost } from "./PayswapCustomerActionHost.js";
 import { PayswapAdapterAccountForm } from "./PayswapAdapterAccountForm.js";
 import { PayswapAdapterBuilder } from "./PayswapAdapterBuilder.js";
+import { PayswapContractAdapterCreator } from "./PayswapContractAdapterCreator.js";
 import { PayswapAdapterInstaller } from "./PayswapAdapterInstaller.js";
 import { Button } from "@/components/ui/button.js";
 import { Input } from "@/components/ui/input.js";
@@ -273,6 +274,12 @@ export function PayswapConnectionsSection(): React.ReactNode {
       )}
 
       {!platform?.payswapAdapterRpc && <PayswapAdapterBuilder format={(id) => intl.formatMessage({ id })} />}
+      {platform?.payswapContractAdapterRpc && (
+        <PayswapContractAdapterCreator
+          rpc={platform.payswapContractAdapterRpc}
+          format={(id) => intl.formatMessage({ id })}
+        />
+      )}
       {platform?.payswapAdapterRpc && (
         <PayswapAdapterInstaller
           withBuilder

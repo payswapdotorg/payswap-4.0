@@ -48,6 +48,7 @@
   },
   "dependencies": {
     "@zcode/model-option-map": "workspace:*",
+    "viem": "^2.58.18",
     "zod": "4.6.5"
   },
   "devDependencies": {

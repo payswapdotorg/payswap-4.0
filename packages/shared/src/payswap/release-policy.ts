@@ -31,10 +31,18 @@ import {
   type PayswapExtensionProviderId,
   type PayswapExtensionReleaseRef,
 } from "./provider-identity.js";
+import { parsePayswapAdapterBinding } from "./chain-rail-binding.js";
 import {
-  PAYSWAP_PROVIDER_PROFILE_CATALOGUE_VERSION,
-  checkPayswapDefinitionProfiles,
-} from "./provider-profiles.js";
+  PAYSWAP_CHAIN_RAIL_CATALOGUE_VERSION,
+  checkPayswapDefinitionProfilesWithChainRail,
+  isPayswapChainRailProfileId,
+} from "./chain-rail-profiles.js";
+import {
+  PAYSWAP_CONTRACT_ADAPTER_CATALOGUE_VERSION,
+  checkPayswapDefinitionProfilesWithContract,
+  isPayswapContractAdapterProfileId,
+} from "./contract-adapter-profiles.js";
+import { PAYSWAP_PROVIDER_PROFILE_CATALOGUE_VERSION } from "./provider-profiles.js";
 import {
   PAYSWAP_RELEASE_POLICY_LIMITS,
   PAYSWAP_RELEASE_PLATFORM_PATTERN,
@@ -392,6 +400,9 @@ export interface PayswapReleaseVerificationOptions {
   readonly currentFor?: (
     providerId: PayswapExtensionProviderId,
   ) => PayswapReleasePolicySummary | null | undefined;
+  /** Opt-in gate for blockchain rail adapters (catalogue v2 + binding v2). Default false. */
+  readonly allowChainRail?: boolean;
+  readonly allowContractAdapter?: boolean;
 }
 
 /**
@@ -493,12 +504,34 @@ export function verifyPayswapReleaseBundle(
       `the release was reviewed against another contract; this host runs ${PAYSWAP_OPERATION_CONTRACT_VERSION}`,
     );
   }
-  if (policy.catalogueVersion !== PAYSWAP_PROVIDER_PROFILE_CATALOGUE_VERSION) {
+  const allowContractAdapter = options.allowContractAdapter === true;
+  const allowChainRail = options.allowChainRail === true || allowContractAdapter;
+  const usesContractAdapter =
+    definition.kind === "valid" &&
+    definition.definition.requestedOperations.some((item) => isPayswapContractAdapterProfileId(item.profile));
+  const usesChainRail =
+    definition.kind === "valid" &&
+    definition.definition.requestedOperations.some((item) => isPayswapChainRailProfileId(item.profile));
+  const catalogueOk = allowContractAdapter && usesContractAdapter
+    ? policy.catalogueVersion === PAYSWAP_CONTRACT_ADAPTER_CATALOGUE_VERSION
+    : allowChainRail
+      ? usesChainRail
+        ? policy.catalogueVersion === PAYSWAP_CHAIN_RAIL_CATALOGUE_VERSION
+        : policy.catalogueVersion === PAYSWAP_PROVIDER_PROFILE_CATALOGUE_VERSION ||
+          policy.catalogueVersion === PAYSWAP_CHAIN_RAIL_CATALOGUE_VERSION ||
+          (allowContractAdapter && policy.catalogueVersion === PAYSWAP_CONTRACT_ADAPTER_CATALOGUE_VERSION)
+      : policy.catalogueVersion === PAYSWAP_PROVIDER_PROFILE_CATALOGUE_VERSION;
+  if (!catalogueOk) {
+    const expectedVersion = allowContractAdapter && usesContractAdapter
+      ? PAYSWAP_CONTRACT_ADAPTER_CATALOGUE_VERSION
+      : allowChainRail && usesChainRail
+        ? PAYSWAP_CHAIN_RAIL_CATALOGUE_VERSION
+        : PAYSWAP_PROVIDER_PROFILE_CATALOGUE_VERSION;
     addReleaseIssue(
       issues,
       "release_catalogue_unsupported",
       "catalogueVersion",
-      `the release was reviewed against another catalogue; this host runs version ${PAYSWAP_PROVIDER_PROFILE_CATALOGUE_VERSION}`,
+      `the release was reviewed against another catalogue; this host runs version ${expectedVersion}`,
     );
   }
   if (!policy.platforms.includes(platform)) {
@@ -523,7 +556,14 @@ export function verifyPayswapReleaseBundle(
         );
       }
     });
-    const compatibility = checkPayswapDefinitionProfiles(definition.definition);
+    const compatibility = allowContractAdapter
+      ? checkPayswapDefinitionProfilesWithContract(definition.definition, {
+          includeChainRail: allowChainRail,
+          includeContractAdapter: allowContractAdapter,
+        })
+      : checkPayswapDefinitionProfilesWithChainRail(definition.definition, {
+          includeChainRail: allowChainRail,
+        });
     if (compatibility.kind === "incompatible") {
       addReleaseIssue(
         issues,
@@ -531,6 +571,31 @@ export function verifyPayswapReleaseBundle(
         "",
         `the definition does not fit the profile catalogue: ${compatibility.issues.map((issue) => issue.code).join(", ")}`,
       );
+    }
+    if ((allowChainRail && usesChainRail) || (allowContractAdapter && usesContractAdapter)) {
+      const parsedBinding = parsePayswapAdapterBinding(bundle.binding);
+      if (parsedBinding.kind !== "valid" || parsedBinding.binding.schemaVersion !== 2) {
+        addReleaseIssue(
+          issues,
+          "release_invalid_field",
+          "binding",
+          "chain rail and contract adapters require a valid schemaVersion 2 binding",
+        );
+      } else if (parsedBinding.binding.providerId !== policy.providerId) {
+        addReleaseIssue(
+          issues,
+          "release_identity_mismatch",
+          "binding.providerId",
+          "the binding names another provider",
+        );
+      } else if (usesContractAdapter && !parsedBinding.binding.contract) {
+        addReleaseIssue(
+          issues,
+          "release_invalid_field",
+          "binding.contract",
+          "smart-contract adapters require a reviewed contract profile block in binding v2",
+        );
+      }
     }
   }
   if (!signatureValid(policy.publisherKey, bundle.definition, bundle.publisherSignature)) {

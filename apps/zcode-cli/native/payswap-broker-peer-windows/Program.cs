@@ -94,6 +94,7 @@ namespace PayswapBrokerPeerHelper
             if (HasArgument(args, "--custodian-custom-psp-provision")) return CustodianClient(args, "custom-psp-provision");
             if (HasArgument(args, "--custodian-paystack-post")) return CustodianClient(args, "paystack-post");
                 if (HasArgument(args, "--custodian-paypal-sandbox-post")) return CustodianClient(args, "paypal-sandbox-post");
+                if (HasArgument(args, "--custodian-privy-request")) return CustodianClient(args, "privy-request");
                 if (HasArgument(args, "--custodian-token-get")) return CustodianClient(args, "token-get");
                 if (HasArgument(args, "--custodian-describe")) return CustodianClient(args, "describe");
                 return RunRelay(args);
@@ -2636,6 +2637,7 @@ namespace PayswapBrokerPeerHelper
             if (op == "custom-psp-provision") { ServeCustodianCustomPspProvision(pipe, opLine, false); return; }
             if (op == "paystack-post") { ServeCustodianPaystackPost(pipe, opLine); return; }
             if (op == "paypal-sandbox-post") { ServeCustodianPaypalSandboxPost(pipe, opLine); return; }
+            if (op == "privy-request") { ServeCustodianPrivyRequest(pipe, opLine); return; }
             if (op == "describe") { ServeCustodianDescribe(pipe, opLine); return; }
             Diag("custodian:op-unknown");
         }
@@ -3338,6 +3340,90 @@ namespace PayswapBrokerPeerHelper
             return false;
         }
 
+        private static bool IsSafePrivyAppId(string value)
+        {
+            if (string.IsNullOrEmpty(value) || value.Length < 4 || value.Length > 128) return false;
+            foreach (char c in value)
+            {
+                bool ok = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
+                    || c == '_' || c == '-';
+                if (!ok) return false;
+            }
+            return true;
+        }
+
+        private static bool IsSafePrivyQueryString(string query)
+        {
+            if (string.IsNullOrEmpty(query)) return true;
+            if (query.Length > 200) return false;
+            foreach (char c in query)
+            {
+                bool ok = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
+                    || c == '_' || c == '-' || c == '=' || c == '&' || c == ',';
+                if (!ok) return false;
+            }
+            return true;
+        }
+
+        private static bool PrivyRequestPathAllowed(string method, string path, out bool isWalletRpc)
+        {
+            isWalletRpc = false;
+            if (string.IsNullOrEmpty(path) || !path.StartsWith("/v1/", StringComparison.Ordinal)) return false;
+            if (path.Contains("..") || path.Contains("@") || path.Contains("\\") || path.Contains("#")) return false;
+            foreach (char c in path) { if (c <= 32 || c >= 127) return false; }
+
+            int qIdx = path.IndexOf('?');
+            string basePath = qIdx >= 0 ? path.Substring(0, qIdx) : path;
+            string query = qIdx >= 0 ? path.Substring(qIdx + 1) : "";
+            if (!IsSafePrivyQueryString(query)) return false;
+
+            if (method == "GET")
+            {
+                if (basePath == "/v1/wallets") return true;
+                if (basePath.StartsWith("/v1/wallets/", StringComparison.Ordinal))
+                {
+                    string rest = basePath.Substring("/v1/wallets/".Length);
+                    if (IsSafeObjectIdSegment(rest)) return true;
+                    if (rest.EndsWith("/balance", StringComparison.Ordinal))
+                    {
+                        string id = rest.Substring(0, rest.Length - "/balance".Length);
+                        return IsSafeObjectIdSegment(id);
+                    }
+                    if (rest.EndsWith("/transactions", StringComparison.Ordinal))
+                    {
+                        string id = rest.Substring(0, rest.Length - "/transactions".Length);
+                        return IsSafeObjectIdSegment(id);
+                    }
+                }
+                if (basePath.StartsWith("/v1/policies/", StringComparison.Ordinal))
+                {
+                    return IsSafeObjectIdSegment(basePath.Substring("/v1/policies/".Length));
+                }
+                if (basePath.StartsWith("/v1/transactions/", StringComparison.Ordinal))
+                {
+                    return IsSafeObjectIdSegment(basePath.Substring("/v1/transactions/".Length));
+                }
+                return false;
+            }
+
+            if (method == "POST")
+            {
+                if (qIdx >= 0) return false;
+                if (basePath == "/v1/wallets" || basePath == "/v1/policies" || basePath == "/v1/aggregations") return true;
+                if (basePath.StartsWith("/v1/wallets/", StringComparison.Ordinal) && basePath.EndsWith("/rpc", StringComparison.Ordinal))
+                {
+                    string id = basePath.Substring("/v1/wallets/".Length, basePath.Length - "/v1/wallets/".Length - "/rpc".Length);
+                    if (IsSafeObjectIdSegment(id))
+                    {
+                        isWalletRpc = true;
+                        return true;
+                    }
+                }
+                return false;
+            }
+            return false;
+        }
+
         private static void PspPut(Dictionary<string,object> root, string field, string value, bool number)
         {
             if (!PspMatches(field, @"[A-Za-z_][A-Za-z0-9_-]{0,47}(\.[A-Za-z_][A-Za-z0-9_-]{0,47}){0,4}"))
@@ -3830,6 +3916,392 @@ namespace PayswapBrokerPeerHelper
             try { reply = ProvisionCustomPsp(ExtractJsonString(opLine, "\"data\":\""), inspectOnly); }
             catch { reply = "{\"v\":1,\"ok\":false,\"code\":\"invalid_profile\"}"; }
             WritePipeLine(pipe, reply);
+        }
+
+        private sealed class SimpleJsonParser
+        {
+            private readonly string s;
+            private int pos;
+            public SimpleJsonParser(string input) { s = input; pos = 0; }
+            private void SkipWs() { while (pos < s.Length && char.IsWhiteSpace(s[pos])) pos++; }
+            public object Parse()
+            {
+                SkipWs();
+                object val = ParseValue();
+                SkipWs();
+                if (pos != s.Length) throw new FormatException("Trailing JSON content");
+                return val;
+            }
+            private object ParseValue()
+            {
+                SkipWs();
+                if (pos >= s.Length) throw new FormatException("Unexpected EOF");
+                char c = s[pos];
+                if (c == '{') return ParseObject();
+                if (c == '[') return ParseArray();
+                if (c == '"') return ParseString();
+                if (c == 't' && s.Substring(pos).StartsWith("true", StringComparison.Ordinal)) { pos += 4; return true; }
+                if (c == 'f' && s.Substring(pos).StartsWith("false", StringComparison.Ordinal)) { pos += 5; return false; }
+                if (c == 'n' && s.Substring(pos).StartsWith("null", StringComparison.Ordinal)) { pos += 4; return null; }
+                return ParseNumber();
+            }
+            private Dictionary<string, object> ParseObject()
+            {
+                pos++;
+                var dict = new Dictionary<string, object>(StringComparer.Ordinal);
+                SkipWs();
+                if (pos < s.Length && s[pos] == '}') { pos++; return dict; }
+                while (true)
+                {
+                    SkipWs();
+                    string key = ParseString();
+                    SkipWs();
+                    if (pos >= s.Length || s[pos] != ':') throw new FormatException("Expected ':'");
+                    pos++;
+                    object val = ParseValue();
+                    dict[key] = val;
+                    SkipWs();
+                    if (pos < s.Length && s[pos] == ',') { pos++; continue; }
+                    if (pos < s.Length && s[pos] == '}') { pos++; break; }
+                    throw new FormatException("Expected ',' or '}'");
+                }
+                return dict;
+            }
+            private List<object> ParseArray()
+            {
+                pos++;
+                var list = new List<object>();
+                SkipWs();
+                if (pos < s.Length && s[pos] == ']') { pos++; return list; }
+                while (true)
+                {
+                    list.Add(ParseValue());
+                    SkipWs();
+                    if (pos < s.Length && s[pos] == ',') { pos++; continue; }
+                    if (pos < s.Length && s[pos] == ']') { pos++; break; }
+                    throw new FormatException("Expected ',' or ']'");
+                }
+                return list;
+            }
+            private string ParseString()
+            {
+                if (pos >= s.Length || s[pos] != '"') throw new FormatException("Expected quote");
+                pos++;
+                var sb = new StringBuilder();
+                while (pos < s.Length)
+                {
+                    char c = s[pos++];
+                    if (c == '"') return sb.ToString();
+                    if (c == '\\')
+                    {
+                        if (pos >= s.Length) throw new FormatException("Invalid escape");
+                        char esc = s[pos++];
+                        if (esc == '"' || esc == '\\' || esc == '/') sb.Append(esc);
+                        else if (esc == 'b') sb.Append('\b');
+                        else if (esc == 'f') sb.Append('\f');
+                        else if (esc == 'n') sb.Append('\n');
+                        else if (esc == 'r') sb.Append('\r');
+                        else if (esc == 't') sb.Append('\t');
+                        else if (esc == 'u' && pos + 4 <= s.Length)
+                        {
+                            sb.Append((char)Convert.ToInt32(s.Substring(pos, 4), 16));
+                            pos += 4;
+                        }
+                        else throw new FormatException("Unsupported escape");
+                    }
+                    else sb.Append(c);
+                }
+                throw new FormatException("Unterminated string");
+            }
+            private string ParseNumber()
+            {
+                int start = pos;
+                if (pos < s.Length && s[pos] == '-') pos++;
+                while (pos < s.Length && char.IsDigit(s[pos])) pos++;
+                if (pos < s.Length && s[pos] == '.') { pos++; while (pos < s.Length && char.IsDigit(s[pos])) pos++; }
+                if (pos < s.Length && (s[pos] == 'e' || s[pos] == 'E'))
+                {
+                    pos++;
+                    if (pos < s.Length && (s[pos] == '+' || s[pos] == '-')) pos++;
+                    while (pos < s.Length && char.IsDigit(s[pos])) pos++;
+                }
+                if (pos == start) throw new FormatException("Invalid number");
+                return "\0NUM:" + s.Substring(start, pos - start);
+            }
+        }
+
+        private static string CanonicalizeJsonValue(object val)
+        {
+            if (val == null) return "null";
+            if (val is bool) return ((bool)val) ? "true" : "false";
+            if (val is int || val is long) return Convert.ToString(val, System.Globalization.CultureInfo.InvariantCulture);
+            var str = val as string;
+            if (str != null)
+            {
+                if (str.StartsWith("\0NUM:", StringComparison.Ordinal)) return str.Substring(5);
+                return "\"" + EscapeJson(str) + "\"";
+            }
+            var list = val as List<object>;
+            if (list != null)
+            {
+                var sb = new StringBuilder("[");
+                for (int i = 0; i < list.Count; i++)
+                {
+                    if (i > 0) sb.Append(',');
+                    sb.Append(CanonicalizeJsonValue(list[i]));
+                }
+                sb.Append(']');
+                return sb.ToString();
+            }
+            var dict = val as Dictionary<string, object>;
+            if (dict != null)
+            {
+                var keys = new List<string>(dict.Keys);
+                keys.Sort(StringComparer.Ordinal);
+                var sb = new StringBuilder("{");
+                for (int i = 0; i < keys.Count; i++)
+                {
+                    if (i > 0) sb.Append(',');
+                    sb.Append('"').Append(EscapeJson(keys[i])).Append("\":").Append(CanonicalizeJsonValue(dict[keys[i]]));
+                }
+                sb.Append('}');
+                return sb.ToString();
+            }
+            throw new InvalidOperationException("Unsupported JSON type");
+        }
+
+        private static byte[] DerEncodeInteger(byte[] raw, int offset, int length)
+        {
+            int start = offset;
+            int end = offset + length;
+            while (start < end - 1 && raw[start] == 0) start++;
+            bool needZero = (raw[start] & 0x80) != 0;
+            int contentLen = (end - start) + (needZero ? 1 : 0);
+            byte[] res = new byte[2 + contentLen];
+            res[0] = 0x02;
+            res[1] = (byte)contentLen;
+            int dst = 2;
+            if (needZero) res[dst++] = 0x00;
+            Buffer.BlockCopy(raw, start, res, dst, end - start);
+            return res;
+        }
+
+        private static byte[] IeeeP1363ToDer(byte[] p1363)
+        {
+            if (p1363 == null || p1363.Length != 64) throw new InvalidOperationException("Expected 64-byte P-256 signature");
+            byte[] rDer = DerEncodeInteger(p1363, 0, 32);
+            byte[] sDer = DerEncodeInteger(p1363, 32, 32);
+            int seqLen = rDer.Length + sDer.Length;
+            byte[] der = new byte[2 + seqLen];
+            der[0] = 0x30;
+            der[1] = (byte)seqLen;
+            Buffer.BlockCopy(rDer, 0, der, 2, rDer.Length);
+            Buffer.BlockCopy(sDer, 0, der, 2 + rDer.Length, sDer.Length);
+            return der;
+        }
+
+        private static string SignPrivyCanonicalPayloadP256(string rawAuthKey, string canonicalPayload)
+        {
+            string trimmed = rawAuthKey.Trim();
+            if (trimmed.StartsWith("wallet-auth:", StringComparison.Ordinal))
+            {
+                trimmed = trimmed.Substring("wallet-auth:".Length).Trim();
+            }
+            trimmed = trimmed.Replace("-----BEGIN PRIVATE KEY-----", "")
+                .Replace("-----END PRIVATE KEY-----", "")
+                .Replace("\r", "").Replace("\n", "").Replace(" ", "").Replace("\t", "");
+            byte[] pkcs8 = Convert.FromBase64String(trimmed);
+            using (var cngKey = System.Security.Cryptography.CngKey.Import(pkcs8, System.Security.Cryptography.CngKeyBlobFormat.Pkcs8PrivateBlob))
+            using (var ecdsa = new System.Security.Cryptography.ECDsaCng(cngKey))
+            {
+                ecdsa.HashAlgorithm = System.Security.Cryptography.CngAlgorithm.Sha256;
+                byte[] p1363 = ecdsa.SignData(System.Text.Encoding.UTF8.GetBytes(canonicalPayload));
+                byte[] der = IeeeP1363ToDer(p1363);
+                return Convert.ToBase64String(der);
+            }
+        }
+
+        private static bool IsAllowedPrivyBaseSepoliaRpcBody(Dictionary<string, object> parsed)
+        {
+            if (parsed == null) return false;
+            object mObj;
+            if (!parsed.TryGetValue("method", out mObj) || (mObj as string) != "eth_sendTransaction") return false;
+            object caipObj;
+            if (!parsed.TryGetValue("caip2", out caipObj) || (caipObj as string) != "eip155:84532") return false;
+            object paramsObj;
+            var paramsDict = parsed.TryGetValue("params", out paramsObj) ? paramsObj as Dictionary<string, object> : null;
+            if (paramsDict == null) return false;
+            object txObj;
+            var txDict = paramsDict.TryGetValue("transaction", out txObj) ? txObj as Dictionary<string, object> : null;
+            if (txDict == null) return false;
+            object chainObj;
+            if (txDict.TryGetValue("chain_id", out chainObj))
+            {
+                string chainStr = chainObj as string;
+                if (chainStr != "\0NUM:84532") return false;
+            }
+            return true;
+        }
+
+        private static void ServeCustodianPrivyRequest(NamedPipeServerStream pipe, string opLine)
+        {
+            string method = ExtractJsonString(opLine, "\"method\":\"");
+            string path = ExtractJsonString(opLine, "\"path\":\"");
+            string appId = ExtractJsonString(opLine, "\"appId\":\"");
+            string secretSlot = ExtractJsonString(opLine, "\"secretSlot\":\"");
+            string authSlot = ExtractJsonString(opLine, "\"authSlot\":\"");
+            string idem = ExtractJsonString(opLine, "\"idempotencyKey\":\"");
+            string body = ExtractJsonString(opLine, "\"body\":\"");
+            bool signReq = opLine.IndexOf("\"sign\":true", StringComparison.Ordinal) >= 0;
+
+            bool isWalletRpc;
+            if ((method != "GET" && method != "POST") ||
+                !PrivyRequestPathAllowed(method, path, out isWalletRpc) ||
+                !IsSafePrivyAppId(appId))
+            {
+                Diag("custodian:privy-request-egress-forbidden");
+                WritePipeLine(pipe, "{\"v\":1,\"status\":0,\"body\":\"egress-forbidden\"}");
+                return;
+            }
+            if (!string.IsNullOrEmpty(idem) && !IsSafeIdempotencyKeyHeader(idem))
+            {
+                Diag("custodian:privy-request-idempotency-invalid");
+                WritePipeLine(pipe, "{\"v\":1,\"status\":0,\"body\":\"egress-forbidden\"}");
+                return;
+            }
+            if (method == "POST" && (string.IsNullOrEmpty(body) || body.Length > 32768))
+            {
+                Diag("custodian:privy-request-body-invalid");
+                WritePipeLine(pipe, "{\"v\":1,\"status\":0,\"body\":\"egress-forbidden\"}");
+                return;
+            }
+            if (isWalletRpc) signReq = true;
+
+            object parsedBody = null;
+            if (method == "POST")
+            {
+                try { parsedBody = new SimpleJsonParser(body).Parse(); }
+                catch
+                {
+                    Diag("custodian:privy-request-body-unparsable");
+                    WritePipeLine(pipe, "{\"v\":1,\"status\":0,\"body\":\"egress-forbidden\"}");
+                    return;
+                }
+                if (isWalletRpc && !IsAllowedPrivyBaseSepoliaRpcBody(parsedBody as Dictionary<string, object>))
+                {
+                    Diag("custodian:privy-request-rpc-chain-forbidden");
+                    WritePipeLine(pipe, "{\"v\":1,\"status\":0,\"body\":\"egress-forbidden\"}");
+                    return;
+                }
+            }
+
+            string appSecret;
+            string authKey = null;
+            lock (CustodianStateLock)
+            {
+                if (string.IsNullOrEmpty(secretSlot) || !IsValidCustodianSlot(secretSlot))
+                {
+                    Diag("custodian:privy-request-secret-slot-invalid");
+                    WritePipeLine(pipe, "{\"v\":1,\"status\":0,\"body\":\"no-key\"}");
+                    return;
+                }
+                CustodianKeySlots.TryGetValue(secretSlot, out appSecret);
+                if (signReq)
+                {
+                    if (string.IsNullOrEmpty(authSlot) || !IsValidCustodianSlot(authSlot))
+                    {
+                        Diag("custodian:privy-request-auth-slot-invalid");
+                        WritePipeLine(pipe, "{\"v\":1,\"status\":0,\"body\":\"no-key\"}");
+                        return;
+                    }
+                    CustodianKeySlots.TryGetValue(authSlot, out authKey);
+                }
+            }
+            if (string.IsNullOrEmpty(appSecret) || (signReq && string.IsNullOrEmpty(authKey)))
+            {
+                Diag("custodian:privy-request-no-key");
+                WritePipeLine(pipe, "{\"v\":1,\"status\":0,\"body\":\"no-key\"}");
+                return;
+            }
+
+            string fullUrl = "https://api.privy.io" + path;
+            string authSig = null;
+            string expiryMs = null;
+            if (signReq && method == "POST")
+            {
+                try
+                {
+                    long unixMs = (long)(DateTime.UtcNow - new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalMilliseconds + 60000L;
+                    expiryMs = unixMs.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                    var sigHeaders = new Dictionary<string, object>(StringComparer.Ordinal);
+                    sigHeaders["privy-app-id"] = appId;
+                    if (!string.IsNullOrEmpty(idem)) sigHeaders["privy-idempotency-key"] = idem;
+                    sigHeaders["privy-request-expiry"] = expiryMs;
+
+                    var sigPayload = new Dictionary<string, object>(StringComparer.Ordinal);
+                    sigPayload["version"] = 1;
+                    sigPayload["method"] = method;
+                    sigPayload["url"] = fullUrl.TrimEnd('/');
+                    sigPayload["body"] = parsedBody;
+                    sigPayload["headers"] = sigHeaders;
+                    string canonical = CanonicalizeJsonValue(sigPayload);
+                    authSig = SignPrivyCanonicalPayloadP256(authKey, canonical);
+                }
+                catch
+                {
+                    Diag("custodian:privy-request-sign-failed");
+                    WritePipeLine(pipe, "{\"v\":1,\"status\":0,\"body\":\"sign-failed\"}");
+                    return;
+                }
+            }
+
+            try
+            {
+                System.Net.ServicePointManager.SecurityProtocol |= System.Net.SecurityProtocolType.Tls12;
+                var request = (System.Net.HttpWebRequest)System.Net.WebRequest.Create(fullUrl);
+                request.Method = method;
+                string basic = Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(appId + ":" + appSecret));
+                request.Headers.Add("Authorization", "Basic " + basic);
+                request.Headers.Add("privy-app-id", appId);
+                request.Accept = "application/json";
+                if (!string.IsNullOrEmpty(idem)) request.Headers.Add("privy-idempotency-key", idem);
+                if (!string.IsNullOrEmpty(authSig)) request.Headers.Add("privy-authorization-signature", authSig);
+                if (!string.IsNullOrEmpty(expiryMs)) request.Headers.Add("privy-request-expiry", expiryMs);
+                request.Timeout = 30000;
+                request.ReadWriteTimeout = 30000;
+                request.Proxy = null;
+                request.KeepAlive = false;
+                request.UserAgent = "payswap-custodian";
+                if (method == "POST")
+                {
+                    request.ContentType = "application/json";
+                    byte[] bodyBytes = System.Text.Encoding.UTF8.GetBytes(body);
+                    request.ContentLength = bodyBytes.Length;
+                    using (var stream = request.GetRequestStream())
+                    {
+                        stream.Write(bodyBytes, 0, bodyBytes.Length);
+                    }
+                }
+                var response = (System.Net.HttpWebResponse)request.GetResponse();
+                string responseBody = new StreamReader(response.GetResponseStream(), System.Text.Encoding.UTF8).ReadToEnd();
+                Diag("custodian:privy-request-status=" + (int)response.StatusCode + " bodyLen=" + responseBody.Length);
+                WritePipeLine(pipe, "{\"v\":1,\"status\":" + (int)response.StatusCode + ",\"body\":\"" + EscapeJson(responseBody) + "\"}");
+            }
+            catch (System.Net.WebException e)
+            {
+                var response = e.Response as System.Net.HttpWebResponse;
+                if (response != null)
+                {
+                    string errBody = "";
+                    try { errBody = new StreamReader(response.GetResponseStream(), System.Text.Encoding.UTF8).ReadToEnd(); }
+                    catch { }
+                    Diag("custodian:privy-request-status=" + (int)response.StatusCode);
+                    WritePipeLine(pipe, "{\"v\":1,\"status\":" + (int)response.StatusCode + ",\"body\":\"" + EscapeJson(errBody) + "\"}");
+                    return;
+                }
+                Diag("custodian:privy-request-network-error status=" + e.Status);
+                WritePipeLine(pipe, "{\"v\":1,\"status\":0,\"body\":\"network-error\"}");
+            }
         }
 
         private static void ServeCustodianPaystackPost(NamedPipeServerStream pipe, string opLine)
@@ -4426,6 +4898,26 @@ namespace PayswapBrokerPeerHelper
                     string body = RequireArgument(parsed, "--body");
                     Func<string, string> escPP = (v) => v.Replace("\\", "\\\\").Replace("\"", "\\\"");
                     opLine = "{\"op\":\"paypal-sandbox-post\",\"tokenUrl\":\"" + escPP(tokenUrl) + "\",\"userSlot\":\"" + escPP(userSlot) + "\",\"passSlot\":\"" + escPP(passSlot) + "\",\"path\":\"" + escPP(path) + "\",\"idempotencyKey\":\"" + escPP(idem) + "\",\"body\":\"" + escPP(body) + "\"}";
+                }
+                else if (op == "privy-request")
+                {
+                    string method = RequireArgument(parsed, "--method");
+                    string path = RequireArgument(parsed, "--path");
+                    string appId = RequireArgument(parsed, "--app-id");
+                    string secretSlot = RequireArgument(parsed, "--secret-slot");
+                    string authSlot = parsed.ContainsKey("--auth-slot") ? parsed["--auth-slot"] : "";
+                    string idem = parsed.ContainsKey("--idempotency-key") ? parsed["--idempotency-key"] : "";
+                    string body = parsed.ContainsKey("--body") ? parsed["--body"] : "";
+                    bool signFlag = parsed.ContainsKey("--sign") && parsed["--sign"] == "1";
+                    Func<string, string> escPrivy = (v) => (v ?? "").Replace("\\", "\\\\").Replace("\"", "\\\"");
+                    opLine = "{\"op\":\"privy-request\",\"method\":\"" + escPrivy(method) +
+                        "\",\"path\":\"" + escPrivy(path) +
+                        "\",\"appId\":\"" + escPrivy(appId) +
+                        "\",\"secretSlot\":\"" + escPrivy(secretSlot) +
+                        "\",\"authSlot\":\"" + escPrivy(authSlot) +
+                        "\",\"idempotencyKey\":\"" + escPrivy(idem) +
+                        "\",\"body\":\"" + escPrivy(body) +
+                        "\",\"sign\":" + (signFlag ? "true" : "false") + "}";
                 }
                 else if (op == "stripe-post")
                 {

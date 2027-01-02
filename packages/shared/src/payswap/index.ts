@@ -128,3 +128,20 @@ export * from "./adapter-consent.js";
 // P8.3（用户适配器工作流）：一个读经已安装 adapter 执行的 wire 法则 —— 拒绝码闭集与每码一句话、
 // 只带 release 所请求的字段、按引用查支付的 profile 由目录固定；行为不在此（reader 住 services）。
 export * from "./adapter-read.js";
+// P8 Blockchain rail MVP (gated): binding v2, chain rail profiles (catalogue v2),
+// exact token/USD money units, finality evaluation, address-ownership challenges, and approval card.
+export * from "./chain-rail-binding.js";
+export * from "./chain-rail-profiles.js";
+export * from "./chain-rail-money.js";
+export * from "./chain-rail-finality.js";
+export * from "./chain-rail-identity.js";
+export * from "./chain-rail-approval.js";
+export * from "./contract-adapter-binding.js";
+export * from "./contract-adapter-profiles.js";
+export * from "./contract-adapter-abi.js";
+export * from "./contract-adapter-alerts.js";
+export * from "./contract-adapter-policy.js";
+export * from "./contract-adapter-approval.js";
+export * from "./contract-adapter-privy.js";
+export * from "./contract-adapter-wallet-tools.js";
+export * from "./contract-adapter-ipc.js";

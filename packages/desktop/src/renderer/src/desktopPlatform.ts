@@ -63,6 +63,9 @@ export function createDesktopPlatform(options: {
     payswapAdapterRpc: (request) =>
       window.zcode.payswapAdapterRpc?.(request) ??
       Promise.reject(new Error("unavailable")),
+    payswapContractAdapterRpc: (request) =>
+      window.zcode.payswapContractAdapterRpc?.(request) ??
+      Promise.reject(new Error("unavailable")),
     payswapConnectionRpc: (request) =>
       window.zcode.payswapConnectionRpc?.(request) ??
       Promise.reject(new Error("unavailable")),

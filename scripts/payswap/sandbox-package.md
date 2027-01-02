@@ -2,6 +2,10 @@
 
 This tool is for the two reviewed Settings samples in [P8.4](../../docs/payswap/p0/10-roadmap.md#completing-the-cohort-after-the-first-release). It uses the ordinary installer, compiler and approved destinations. It has no network operations or private key input. It cannot grant a machine trust in a release.
 
+## Choosing a review path
+
+A single export selects one review path. Keep the provider catalogue, HTTPS PSP mapping and unsigned contract draft separate. A document tagged as both a custom PSP and a contract draft must be refused before writing review files. During assembly, re-derive the exact expected binding and policy for the reviewed path. A PSP mapping cannot enable chain or contract profiles. Each contract draft requires its own verified binding and matching host catalogue.
+
 ## Before release review
 
 1. Build shared and services from this checkout with `pnpm exec tsc -b packages/shared packages/services`. Run `node --test scripts/payswap/sandbox-package.test.mjs`.
@@ -33,6 +37,10 @@ if ($LASTEXITCODE) { throw 'Preparation failed' }
 ```
 
 Check the output digests independently. The publisher signs the unchanged bytes of `definition.json` and provides the raw 64-byte detached signature as `publisher.sig`. The independent release reviewer inspects the exact definition, binding, publisher key, operations, scopes, limits, revision and expiry. Only after approving those terms does the reviewer sign the unchanged bytes of `policy.json` and return the raw signature as `release.sig`. Place both signatures beside the corresponding files. Preserve whitespace and line endings. Never send a private key to the desktop.
+
+## Contract drafts exported from Settings
+
+The optional **Create from contract address** form (`PAYSWAP_ENABLE_CONTRACT_ADAPTER_UI=1`) exports an unsigned bundle containing a definition, a Base Sepolia binding and write limits. The same `prepare` command accepts this bundle. Per-function write limits and argument constraints are embedded directly inside `binding.json` (`contract.writePolicy`) and covered by `policy.json.bindingDigest` and `release.sig`. Any tampering with limits after signing fails both `assemble` and `verifyPayswapReleaseBundle`. The package does not add the custom adapter to the desktop host catalogue; the host operator must separately approve that catalogue entry.
 
 ## Assemble and install
 
