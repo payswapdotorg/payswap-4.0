@@ -28,13 +28,16 @@ import { BrowserWindow, ipcMain, safeStorage, webContents, type IpcMain, type Me
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
-  canonicalizePayswapAdapterBinding,
   computeAbiDigest,
   createPayswapDesktopApprovalHost,
   isPayswapExtensionProviderId,
+  parsePayswapAdapterBinding,
+  PAYSWAP_CHAIN_TOOLS_BRIDGE_TOKEN_ENV_KEY,
+  PAYSWAP_CHAIN_TOOLS_BRIDGE_URL_ENV_KEY,
   PAYSWAP_DESKTOP_CARD_CHANNEL,
   PAYSWAP_UNISWAP_V3_BASE_SEPOLIA_ABIS,
   type PayswapAdapterBindingV2,
+  type PayswapChainToolsBridgeCredentials,
   type PayswapDesktopApprovalHost,
 } from "@zcode/shared/payswap";
 import {
@@ -52,6 +55,10 @@ import { installContractAdapterDraftIpc } from "./contractAdapterDraftIpc.js";
 import { createPrivyCredentialStore } from "./privyCredentialStore.js";
 import { createPayswapDesktopChainRuntime, type PayswapDesktopChainRuntime } from "./chainRuntimeWiring.js";
 import { startPayswapChainToolsBridgeServer, type PayswapChainToolsBridgeHandle } from "./chainToolsBridgeServer.js";
+import {
+  createPayswapNetworkRegistryKeyProvider,
+  PAYSWAP_NETWORK_REGISTRY_KEY_FILE_NAME,
+} from "./networkRegistryKeyStore.js";
 import { provisionDesktopCustodianBridge } from "./custodianClient.js";
 import type { PayswapAdapterDestination, PayswapCardSettlement, PayswapReleaseTrustAnchor } from "@zcode/shared/payswap";
 import { shouldEnableE2ETestBridge } from "@zcode/shared";
@@ -283,6 +290,10 @@ export interface PayswapDesktopConnectionsInstallation {
   registration: PayswapDesktopConnectionIpcRegistration;
   /** P8 chain/wallet/contract runtime & alerts poller (flag-gated, off by default). */
   chainRuntime: PayswapDesktopChainRuntime;
+  /** Awaits loopback chain-tools bridge startup before the host/agent starts (returns null when disabled). */
+  waitForChainToolsBridgeReady(): Promise<PayswapChainToolsBridgeCredentials | null>;
+  /** Returns targeted env entries for ONLY the host utility process (never written to desktop process.env). */
+  getChainToolsBridgeEnv(): Record<string, string>;
   /**
    * P2.2 slice 9（ADR-P2-2 Addendum B）：为窗口 host spawn 铸造 reader 桥端口（每窗口
    * host 一个通道 —— port1 serve、port2 转移；见 accountReaderBridgeEntry.ts）。铸造
@@ -409,35 +420,42 @@ export function installDesktopPayswapConnections(
     ...(managedOnboardingClient ? { managedOnboardingClient } : {}),
   });
   const payswapDataDir = join(getAppConfigDir(), "payswap");
+  const networkRegistryKeyProvider = createPayswapNetworkRegistryKeyProvider({
+    safeStorage: options.safeStorage ?? safeStorage,
+    platform: process.platform,
+    resolveKeyStorePath: () => join(payswapDataDir, PAYSWAP_NETWORK_REGISTRY_KEY_FILE_NAME),
+  });
   const networkRegistry = createPayswapEvmNetworkRegistry({
     filePath: join(payswapDataDir, "evm-networks.json"),
+    approvalKeyProvider: networkRegistryKeyProvider,
   });
   const knownAbisByDigest = new Map<string, Abi>();
   for (const abi of Object.values(PAYSWAP_UNISWAP_V3_BASE_SEPOLIA_ABIS)) {
     knownAbisByDigest.set(computeAbiDigest(abi), abi);
   }
 
-  function resolveInstalledSignedBinding(providerId: string): PayswapAdapterBindingV2 | null {
+  function resolveInstalledSignedBinding(
+    providerId: string,
+  ): { readonly binding: PayswapAdapterBindingV2; readonly bindingBytes: Uint8Array } | null {
     if (!isPayswapExtensionProviderId(providerId)) return null;
     const current = runtime.durableState.installedReleases.resolve(providerId);
     if (current.kind !== "active") return null;
-    const match = (options.adapterCatalogue?.contractBindings ?? []).find(
-      (candidate) => candidate.bindingDigest === current.release.bindingDigest,
-    );
-    if (!match || match.binding.schemaVersion !== 2 || !match.binding.contract) return null;
-    return match.binding;
+    const parsed = parsePayswapAdapterBinding(current.release.binding);
+    if (parsed.kind !== "valid" || parsed.binding.schemaVersion !== 2 || !parsed.binding.contract) {
+      return null;
+    }
+    return { binding: parsed.binding, bindingBytes: current.release.binding };
   }
 
   const chainRuntime = createPayswapDesktopChainRuntime({
     dataDir: payswapDataDir,
     privyCredentialStore,
-    resolveBindingForAlert: (providerId) => resolveInstalledSignedBinding(providerId),
+    resolveBindingForAlert: (providerId) => resolveInstalledSignedBinding(providerId)?.binding ?? null,
     resolveInstalledContractBundle: (providerId) => {
-      const binding = resolveInstalledSignedBinding(providerId);
-      if (!binding) return null;
-      const bindingBytes = canonicalizePayswapAdapterBinding(binding);
+      const resolved = resolveInstalledSignedBinding(providerId);
+      if (!resolved) return null;
       return {
-        bindingBytes,
+        bindingBytes: resolved.bindingBytes,
         resolveAbiByDigest: async ({ abiDigest, contractAddress, chainId }) => {
           const cached = knownAbisByDigest.get(abiDigest);
           if (cached) return cached;
@@ -502,17 +520,15 @@ export function installDesktopPayswapConnections(
   });
   chainRuntime.startAlertPoller();
   let chainToolsBridge: PayswapChainToolsBridgeHandle | null = null;
-  if (chainRuntime.isEnabled()) {
-    void startPayswapChainToolsBridgeServer(chainRuntime)
-      .then((handle) => {
-        chainToolsBridge = handle;
-        process.env.PAYSWAP_CHAIN_TOOLS_BRIDGE_URL = handle.url;
-        process.env.PAYSWAP_CHAIN_TOOLS_BRIDGE_TOKEN = handle.token;
-      })
-      .catch(() => {
-        // Non-fatal: bridge stays absent and plugin fails closed if bind fails.
-      });
-  }
+  const chainToolsBridgeReadyPromise: Promise<PayswapChainToolsBridgeCredentials | null> =
+    chainRuntime.isEnabled()
+      ? startPayswapChainToolsBridgeServer(chainRuntime)
+          .then((handle) => {
+            chainToolsBridge = handle;
+            return { url: handle.url, token: handle.token };
+          })
+          .catch(() => null)
+      : Promise.resolve(null);
   const removeContractAdapterDraftIpc = installContractAdapterDraftIpc({
     ipcMain: options.ipcMain ?? ipcMain,
     getMainWindowFrameUrl: options.getMainWindowFrameUrl,
@@ -544,8 +560,6 @@ export function installDesktopPayswapConnections(
         if (chainToolsBridge) {
           void chainToolsBridge.close();
           chainToolsBridge = null;
-          delete process.env.PAYSWAP_CHAIN_TOOLS_BRIDGE_URL;
-          delete process.env.PAYSWAP_CHAIN_TOOLS_BRIDGE_TOKEN;
         }
         chainRuntime.dispose();
         removeContractAdapterDraftIpc();
@@ -554,6 +568,14 @@ export function installDesktopPayswapConnections(
       },
     },
     chainRuntime,
+    waitForChainToolsBridgeReady: () => chainToolsBridgeReadyPromise,
+    getChainToolsBridgeEnv: (): Record<string, string> => {
+      if (!chainToolsBridge) return {};
+      return {
+        [PAYSWAP_CHAIN_TOOLS_BRIDGE_URL_ENV_KEY]: chainToolsBridge.url,
+        [PAYSWAP_CHAIN_TOOLS_BRIDGE_TOKEN_ENV_KEY]: chainToolsBridge.token,
+      };
+    },
     mintReaderBridgePortForUtilityProcess: createPayswapReaderBridgePortMinter(runtime),
   };
 }

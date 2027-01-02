@@ -12,6 +12,7 @@ import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import {
+  isBlockedMainnetChainId,
   normalizeAndPrecheckEvmNetwork,
   PAYSWAP_CURATED_EVM_TESTNETS,
   type PayswapEip3085NetworkInput,
@@ -35,8 +36,10 @@ interface NetworkRegistryFileV1 {
 
 export interface PayswapEvmNetworkRegistryOptions {
   readonly filePath: string;
-  /** Optional host-bound HMAC key for approvalDigest integrity (auto-persisted beside filePath when omitted). */
+  /** Optional host-bound HMAC key for approvalDigest integrity (never written in plaintext beside filePath). */
   readonly approvalKey?: Buffer | string;
+  /** Optional OS-secure-store-backed HMAC key provider (e.g. Electron safeStorage). Returns null when unavailable (fail-closed). */
+  readonly approvalKeyProvider?: () => Buffer | null;
   readonly dnsLookup?: RpcDnsLookupFn;
   readonly rpcClientFactory?: (rpcUrl: string, allowedHosts: readonly string[]) => PayswapContractRpcClient;
   readonly nowIso?: () => string;
@@ -87,9 +90,9 @@ export interface PayswapEvmNetworkRegistry {
   removeNetwork(chainIdNum: number): { readonly ok: true } | { readonly ok: false; readonly code: string; readonly message: string };
 }
 
-function buildDefaultBaseSepolia(now: string): PayswapSavedEvmNetwork {
+function buildDefaultBaseSepolia(now: string, approvalKey: Buffer | null): PayswapSavedEvmNetwork {
   const base = PAYSWAP_CURATED_EVM_TESTNETS[0]!;
-  return Object.freeze({
+  const baseEntry: PayswapSavedEvmNetwork = Object.freeze({
     family: "evm",
     chainIdNum: base.chainIdNum,
     caip2: base.caip2,
@@ -120,21 +123,34 @@ function buildDefaultBaseSepolia(now: string): PayswapSavedEvmNetwork {
     addedAt: now,
     updatedAt: now,
   });
+  if (!approvalKey) {
+    return baseEntry;
+  }
+  const signedPermissions: PayswapNetworkPermissions = Object.freeze({
+    ...baseEntry.permissions,
+    approvalDigest: computeApprovalDigest(baseEntry, baseEntry.permissions, approvalKey),
+  });
+  return Object.freeze({
+    ...baseEntry,
+    permissions: signedPermissions,
+  });
 }
 
-function loadOrCreateApprovalKey(filePath: string, provided?: Buffer | string): Buffer {
-  if (provided !== undefined) {
-    return typeof provided === "string" ? Buffer.from(provided, "utf8") : provided;
+function createApprovalKeyResolver(options: PayswapEvmNetworkRegistryOptions): () => Buffer | null {
+  if (options.approvalKeyProvider) {
+    return options.approvalKeyProvider;
   }
-  const keyPath = `${filePath}.key`;
-  if (existsSync(keyPath)) {
-    const raw = readFileSync(keyPath, "utf8").trim();
-    if (/^[0-9a-f]{64}$/i.test(raw)) return Buffer.from(raw, "hex");
+  if (options.approvalKey !== undefined) {
+    const buf =
+      typeof options.approvalKey === "string"
+        ? Buffer.from(options.approvalKey, "utf8")
+        : options.approvalKey;
+    return () => buf;
   }
-  mkdirSync(dirname(keyPath), { recursive: true });
-  const key = randomBytes(32);
-  writeFileSync(keyPath, key.toString("hex") + "\n", { encoding: "utf8", mode: 0o600 });
-  return key;
+  // Never persist a plaintext .key file next to evm-networks.json.
+  // Standalone/test callers without safeStorage or explicit approvalKey use an ephemeral in-memory key.
+  const ephemeral = randomBytes(32);
+  return () => ephemeral;
 }
 
 function computeApprovalDigest(
@@ -177,7 +193,7 @@ export function createPayswapEvmNetworkRegistry(
   options: PayswapEvmNetworkRegistryOptions,
 ): PayswapEvmNetworkRegistry {
   const nowIso = options.nowIso ?? (() => new Date().toISOString());
-  const approvalKey = loadOrCreateApprovalKey(options.filePath, options.approvalKey);
+  const resolveApprovalKey = createApprovalKeyResolver(options);
 
   let networks: PayswapSavedEvmNetwork[] = [];
 
@@ -195,15 +211,12 @@ export function createPayswapEvmNetworkRegistry(
     });
     if (!pre.ok) return null;
 
-    if (entry.builtIn && entry.chainIdNum === 84532) {
-      return entry;
-    }
-
     const perms = entry.permissions;
     const hasAnyGrant = Boolean(
       perms?.rpcApproved || perms?.allowReads || perms?.allowContractWrites || perms?.allowWalletWrites,
     );
-    if (hasAnyGrant && !verifyApprovalDigest(entry, perms, approvalKey)) {
+    const approvalKey = resolveApprovalKey();
+    if (hasAnyGrant && (!approvalKey || !verifyApprovalDigest(entry, perms, approvalKey))) {
       // Tampered or unsigned approvalDigest on disk: fail closed by stripping permissions.
       return Object.freeze({
         ...entry,
@@ -221,7 +234,7 @@ export function createPayswapEvmNetworkRegistry(
   function load(): void {
     const now = nowIso();
     if (!existsSync(options.filePath)) {
-      networks = [buildDefaultBaseSepolia(now)];
+      networks = [buildDefaultBaseSepolia(now, resolveApprovalKey())];
       return;
     }
     try {
@@ -244,7 +257,7 @@ export function createPayswapEvmNetworkRegistry(
       networks = [];
     }
     if (!networks.some((n) => n.chainIdNum === 84532)) {
-      networks = [buildDefaultBaseSepolia(now), ...networks];
+      networks = [buildDefaultBaseSepolia(now, resolveApprovalKey()), ...networks];
     }
   }
 
@@ -332,6 +345,19 @@ export function createPayswapEvmNetworkRegistry(
       }
 
       const returnedChainId = parseRpcHexInt(rawChainId);
+      if (returnedChainId !== null && isBlockedMainnetChainId(returnedChainId)) {
+        checks.push({
+          name: "rpc_chain_id",
+          status: "fail",
+          detail: `RPC ${host} returned blocked mainnet chainId ${returnedChainId}.`,
+        });
+        return {
+          ok: false,
+          code: "mainnet_blocked",
+          message: `RPC ${rpcUrl} returned mainnet chain ID ${returnedChainId}, which is blocked.`,
+          checks,
+        };
+      }
       if (returnedChainId === null || returnedChainId !== pre.candidate.chainIdNum) {
         checks.push({
           name: "rpc_chain_id",
@@ -526,6 +552,14 @@ export function createPayswapEvmNetworkRegistry(
       ...(input.dailySpendCapBaseUnits ? { dailySpendCapBaseUnits: input.dailySpendCapBaseUnits } : {}),
       approvedAt: now,
     };
+    const approvalKey = resolveApprovalKey();
+    if (!approvalKey) {
+      return {
+        ok: false,
+        code: "secure_storage_unavailable",
+        message: "OS secure storage is unavailable; cannot sign network approval policy.",
+      };
+    }
     const digest = computeApprovalDigest(existing, nextPermissionsBase, approvalKey);
     const updated: PayswapSavedEvmNetwork = Object.freeze({
       ...existing,

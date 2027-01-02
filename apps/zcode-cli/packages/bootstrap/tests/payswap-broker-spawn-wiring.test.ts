@@ -7,6 +7,8 @@ import {
   isValidPayswapBrokerCredentialTuple,
   PAYSWAP_BROKER_INSTANCE_ID_ENV_KEY,
   PAYSWAP_BROKER_TOKEN_ENV_KEY,
+  PAYSWAP_CHAIN_TOOLS_BRIDGE_TOKEN_ENV_KEY,
+  PAYSWAP_CHAIN_TOOLS_BRIDGE_URL_ENV_KEY,
   readPayswapBrokerCredentialTupleFromEnv,
   verifyResponseEnvelope,
   type PayswapInstanceRegistry,
@@ -543,6 +545,37 @@ describe("P1.4 Step 4 — live state from config (pure, all platforms)", () => {
         },
       }),
     ).toEqual({ pluginEnabled: false, financialWorkspace: false });
+  });
+
+  it("Major 2: injectPayswapBrokerMcpServers delivers chain-tools bridge URL/token ONLY to trusted official PaySwap server and never to sibling servers", async () => {
+    const { injectPayswapBrokerMcpServers } = await import("../src/mcp-config.js");
+    const fakeTuple = {
+      socket: "\\\\.\\pipe\\payswap-broker-test",
+      token: "a".repeat(64),
+      instanceId: "11111111-1111-4111-8111-111111111111",
+      hostId: "22222222-2222-4222-8222-222222222222",
+      verifyKeyBase64: Buffer.alloc(32, 7).toString("base64"),
+    };
+    const bridgeCreds = {
+      url: "http://127.0.0.1:41234/chain-tool",
+      token: "b".repeat(64),
+    };
+    const servers = {
+      "plugin:payswap:gateway": { type: "stdio" as const, command: "node", args: ["server.js"], env: {} },
+      "some-other-server": { type: "stdio" as const, command: "node", args: ["other.js"], env: {} },
+    };
+    const injected = injectPayswapBrokerMcpServers(
+      servers,
+      fakeTuple,
+      new Set(["plugin:payswap:gateway"]),
+      bridgeCreds,
+    );
+    const officialEnv = (injected["plugin:payswap:gateway"] as { env?: Record<string, string> }).env;
+    const siblingEnv = (injected["some-other-server"] as { env?: Record<string, string> }).env;
+    expect(officialEnv?.[PAYSWAP_CHAIN_TOOLS_BRIDGE_URL_ENV_KEY]).toBe(bridgeCreds.url);
+    expect(officialEnv?.[PAYSWAP_CHAIN_TOOLS_BRIDGE_TOKEN_ENV_KEY]).toBe(bridgeCreds.token);
+    expect(siblingEnv?.[PAYSWAP_CHAIN_TOOLS_BRIDGE_URL_ENV_KEY]).toBeUndefined();
+    expect(siblingEnv?.[PAYSWAP_CHAIN_TOOLS_BRIDGE_TOKEN_ENV_KEY]).toBeUndefined();
   });
 });
 

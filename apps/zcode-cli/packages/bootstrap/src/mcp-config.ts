@@ -21,6 +21,10 @@ import {
   PAYSWAP_BROKER_SOCKET_ENV_KEY,
   PAYSWAP_BROKER_TOKEN_ENV_KEY,
   PAYSWAP_BROKER_VERIFY_KEY_ENV_KEY,
+  PAYSWAP_CHAIN_TOOLS_BRIDGE_TOKEN_ENV_KEY,
+  PAYSWAP_CHAIN_TOOLS_BRIDGE_URL_ENV_KEY,
+  isValidPayswapChainToolsBridgeCredentials,
+  type PayswapChainToolsBridgeCredentials,
   PAYSWAP_OFFICIAL_PLUGIN_ID,
   type PayswapBrokerCredentialTuple,
 } from "@zcode/shared/payswap";
@@ -214,10 +218,14 @@ export function injectPayswapBrokerMcpServers(
   servers: Record<string, McpServerConfig>,
   credentials: PayswapBrokerCredentialTuple | null | undefined,
   trustedOfficialPayswapServerNames: ReadonlySet<string> = new Set(),
+  chainToolsBridge?: PayswapChainToolsBridgeCredentials | null,
 ): Record<string, McpServerConfig> {
   if (!credentials || !isValidPayswapBrokerCredentialTuple(credentials)) {
     return servers;
   }
+  const validChainBridge = isValidPayswapChainToolsBridgeCredentials(chainToolsBridge)
+    ? chainToolsBridge
+    : null;
 
   let changed = false;
   const next: Record<string, McpServerConfig> = {};
@@ -235,6 +243,12 @@ export function injectPayswapBrokerMcpServers(
         [PAYSWAP_BROKER_INSTANCE_ID_ENV_KEY]: credentials.instanceId,
         [PAYSWAP_BROKER_HOST_ID_ENV_KEY]: credentials.hostId,
         [PAYSWAP_BROKER_VERIFY_KEY_ENV_KEY]: credentials.verifyKeyBase64,
+        ...(validChainBridge
+          ? {
+              [PAYSWAP_CHAIN_TOOLS_BRIDGE_URL_ENV_KEY]: validChainBridge.url,
+              [PAYSWAP_CHAIN_TOOLS_BRIDGE_TOKEN_ENV_KEY]: validChainBridge.token,
+            }
+          : {}),
       },
     };
     changed = true;

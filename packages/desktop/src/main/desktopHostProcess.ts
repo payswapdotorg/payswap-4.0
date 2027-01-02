@@ -175,6 +175,8 @@ export function spawnHostProcess(
     hostProcessLocalEnv: Record<string, string>;
     /** Main 进程已完成服务端灰度裁决；Host 只消费这个快照，不自行请求或分桶。 */
     desktopContextPromptEnabled?: () => boolean;
+    /** Targeted env hand-off for the PaySwap chain-tools loopback bridge (never in desktop process.env). */
+    getPayswapChainToolsBridgeEnv?: () => Record<string, string>;
     logger: {
       info: (...args: unknown[]) => void;
       warn: (...args: unknown[]) => void;
@@ -288,6 +290,9 @@ export function spawnHostProcess(
               ? "1"
               : "0",
           }
+        : {}),
+      ...(dependencies.getPayswapChainToolsBridgeEnv
+        ? dependencies.getPayswapChainToolsBridgeEnv()
         : {}),
     },
   });

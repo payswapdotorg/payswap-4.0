@@ -39,6 +39,8 @@ export type PayswapBrokerEnvKey = (typeof PAYSWAP_BROKER_ENV_KEYS)[number];
  */
 export const PAYSWAP_BROKER_HELPER_PATH_ENV_KEY = "PAYSWAP_BROKER_HELPER_PATH";
 export const PAYSWAP_BROKER_HELPER_SHA256_ENV_KEY = "PAYSWAP_BROKER_HELPER_SHA256";
+export const PAYSWAP_CHAIN_TOOLS_BRIDGE_URL_ENV_KEY = "PAYSWAP_CHAIN_TOOLS_BRIDGE_URL";
+export const PAYSWAP_CHAIN_TOOLS_BRIDGE_TOKEN_ENV_KEY = "PAYSWAP_CHAIN_TOOLS_BRIDGE_TOKEN";
 
 /**
  * 官方 PaySwap 插件的注册身份（`payswap@zcode-plugins-official`）。
@@ -167,4 +169,36 @@ export function hasAnyPayswapBrokerEnvKey(env: Record<string, string | undefined
     const value = env[key];
     return value !== undefined && value.trim() !== "";
   });
+}
+
+export interface PayswapChainToolsBridgeCredentials {
+  readonly url: string;
+  readonly token: string;
+}
+
+export function isValidPayswapChainToolsBridgeCredentials(
+  creds: object | null | undefined,
+): creds is PayswapChainToolsBridgeCredentials {
+  if (!creds || typeof creds !== "object") return false;
+  const candidate = creds as Partial<PayswapChainToolsBridgeCredentials>;
+  if (typeof candidate.url !== "string" || typeof candidate.token !== "string") return false;
+  const url = candidate.url.trim();
+  const token = candidate.token.trim();
+  if (!token || token.length < 32 || /s/.test(token)) return false;
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === "http:" && parsed.hostname === "127.0.0.1";
+  } catch {
+    return false;
+  }
+}
+
+export function readPayswapChainToolsBridgeCredentialsFromEnv(
+  env: Record<string, string | undefined>,
+): PayswapChainToolsBridgeCredentials | null {
+  const url = env[PAYSWAP_CHAIN_TOOLS_BRIDGE_URL_ENV_KEY]?.trim();
+  const token = env[PAYSWAP_CHAIN_TOOLS_BRIDGE_TOKEN_ENV_KEY]?.trim();
+  if (!url || !token) return null;
+  const creds: PayswapChainToolsBridgeCredentials = { url, token };
+  return isValidPayswapChainToolsBridgeCredentials(creds) ? creds : null;
 }

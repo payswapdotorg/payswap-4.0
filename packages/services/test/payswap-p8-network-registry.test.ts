@@ -148,12 +148,50 @@ describe("PaySwap EVM Network Registry & Add-a-network validation", () => {
     });
     writeFileSync(filePath, JSON.stringify(raw, null, 2), "utf8");
 
+    // Never write a plaintext .key file beside evm-networks.json
+    expect(() => readFileSync(`${filePath}.key`, "utf8")).toThrow();
+
+    // Tamper built-in Base Sepolia (84532) permissions on disk too — Base Sepolia must NOT skip HMAC verification
+    const tamperedBase = JSON.parse(readFileSync(filePath, "utf8")) as {
+      schemaVersion: 1;
+      networks: Array<Record<string, unknown>>;
+    };
+    for (const n of tamperedBase.networks) {
+      if (n.chainIdNum === 84532) {
+        n.permissions = {
+          rpcApproved: true,
+          allowReads: true,
+          allowContractWrites: true,
+          allowWalletWrites: true,
+          approvalDigest: "f".repeat(64),
+        };
+      }
+    }
+    writeFileSync(filePath, JSON.stringify(tamperedBase, null, 2), "utf8");
+
     const reloaded = createPayswapEvmNetworkRegistry({ filePath, dnsLookup: PUBLIC_DNS });
     expect(reloaded.getNetworkByCaip2("eip155:1")).toBeNull();
     const sepolia = reloaded.getNetworkByCaip2("eip155:11155111");
     expect(sepolia).not.toBeNull();
     expect(sepolia!.permissions.allowReads).toBe(false);
     expect(sepolia!.permissions.rpcApproved).toBe(false);
+    const baseSepolia = reloaded.getNetworkByCaip2("eip155:84532");
+    expect(baseSepolia!.permissions.allowContractWrites).toBe(false);
+    expect(baseSepolia!.permissions.allowReads).toBe(false);
+
+    // When OS secure storage key provider returns null, approveNetworkPolicy fails closed
+    const noKeyReg = createPayswapEvmNetworkRegistry({
+      filePath,
+      approvalKeyProvider: () => null,
+      dnsLookup: PUBLIC_DNS,
+    });
+    const denied = noKeyReg.approveNetworkPolicy({
+      chainIdNum: 11155111,
+      allowReads: true,
+      explicitApprovalConfirmed: true,
+    });
+    expect(denied.ok).toBe(false);
+    if (!denied.ok) expect(denied.code).toBe("secure_storage_unavailable");
   });
 
   it("createJsonRpcContractClient rechecks DNS egress at use time and blocks loopback/private IPs", async () => {
@@ -241,8 +279,10 @@ describe("PaySwap EVM Network Registry & Add-a-network validation", () => {
       },
     });
 
+    const testKey = Buffer.alloc(32, 0x42);
     const reg = createPayswapEvmNetworkRegistry({
       filePath,
+      approvalKey: testKey,
       dnsLookup: PUBLIC_DNS,
       rpcClientFactory: mockRpc,
     });
@@ -312,8 +352,8 @@ describe("PaySwap EVM Network Registry & Add-a-network validation", () => {
       expect(readApproved.notice).toContain("eip155:84532");
     }
 
-    // Survives restart
-    const reloaded = createPayswapEvmNetworkRegistry({ filePath, dnsLookup: PUBLIC_DNS, rpcClientFactory: mockRpc });
+    // Survives restart (with same host-bound key)
+    const reloaded = createPayswapEvmNetworkRegistry({ filePath, approvalKey: testKey, dnsLookup: PUBLIC_DNS, rpcClientFactory: mockRpc });
     expect(reloaded.getNetwork(421614)?.permissions.allowReads).toBe(true);
 
     // Changing RPC resets approval and requires re-approval

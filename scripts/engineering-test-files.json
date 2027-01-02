@@ -331,6 +331,7 @@
   "packages/desktop/test/payswap-protocol-bundle-ipc.test.ts",
   "packages/desktop/test/payswap-contract-adapter-privy-ipc.test.ts",
   "packages/desktop/test/payswap-chain-runtime-wiring.test.ts",
+  "packages/desktop/test/payswap-p8-bootstrap-and-bridge-security.test.ts",
   "packages/desktop/test/payswap-managed-privy-seam.test.ts",
   "packages/ui/test/payswap-contract-adapter-creator.test.ts"
 ]

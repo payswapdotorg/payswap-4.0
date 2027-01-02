@@ -1996,6 +1996,7 @@ function openUpdateStatusWindow() {
 // PaySwap P2.2 slice 9（ADR-P2-2 Addendum B）：窗口 host spawn 时的 reader 桥端口铸造器。
 // 模块级可空持有 —— spawn 接线（createWindowInstance 内）先于 whenReady 的连接装配
 // 定义，但只在窗口 spawn 时调用（装配完成后），可空判据 = 装配缺席时零行为变化。
+let getPayswapChainToolsBridgeEnvForHost: () => Record<string, string> = () => ({});
 let mintPayswapReaderBridgePortForHost: ((win: BrowserWindow) => Electron.MessagePortMain | null) | null = null;
 
 function createWindowInstance(startupBootstrap: StartupWindowBootstrap = {}) {
@@ -2044,6 +2045,7 @@ function createWindowInstance(startupBootstrap: StartupWindowBootstrap = {}) {
         {
           hostProcessLocalEnv,
           desktopContextPromptEnabled: resolveDesktopContextPromptEnabledForHost,
+          getPayswapChainToolsBridgeEnv: () => getPayswapChainToolsBridgeEnvForHost(),
           logger,
           broadcastHub,
           taskRealtimeBus,
@@ -2737,6 +2739,11 @@ app.whenReady().then(async () => {
   } catch {
     // 读取失败不影响启动，使用默认 homedir
   }
+
+  // Await PaySwap chain-tools loopback bridge startup (no-op when flag is off) before host/agent spawns.
+  await payswapConnectionsInstallation.waitForChainToolsBridgeReady();
+  getPayswapChainToolsBridgeEnvForHost = () =>
+    payswapConnectionsInstallation.getChainToolsBridgeEnv();
 
   // PaySwap P2.2 app-ready 预热（ADR-P2-2 Decision 2；accountWarmup 法则 1/2）：
   // 现读键 store 组装 ZCODE_PAYSWAP_PSP_KEY 的进程内 env 视图，结果不缓存。

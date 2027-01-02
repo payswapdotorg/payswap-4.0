@@ -38,8 +38,12 @@ import {
   createPayswapInstanceRegistry,
   exportPublicKeyBase64,
   mintBrokerBootState,
+  PAYSWAP_CHAIN_TOOLS_BRIDGE_TOKEN_ENV_KEY,
+  PAYSWAP_CHAIN_TOOLS_BRIDGE_URL_ENV_KEY,
   PAYSWAP_OFFICIAL_PLUGIN_ID,
   readPayswapBrokerCredentialTupleFromEnv,
+  readPayswapChainToolsBridgeCredentialsFromEnv,
+  type PayswapChainToolsBridgeCredentials,
   readPayswapFinancialModeFromConfig,
   type PayswapBrokerBootState,
   type PayswapBrokerCredentialTuple,
@@ -265,6 +269,12 @@ export function createPayswapBrokerCoordinator(
     sessionScope.resolver === null ? null : sessionScope.resolver(hint);
 
   let bootState: PayswapBrokerBootState | null = null;
+  // Capture chain-tools bridge credentials once and delete from process.env immediately
+  // so no non-PaySwap child process (Bash, tools, sibling MCP servers) can inherit them.
+  const capturedChainToolsBridge: PayswapChainToolsBridgeCredentials | null =
+    readPayswapChainToolsBridgeCredentialsFromEnv(process.env);
+  delete process.env[PAYSWAP_CHAIN_TOOLS_BRIDGE_URL_ENV_KEY];
+  delete process.env[PAYSWAP_CHAIN_TOOLS_BRIDGE_TOKEN_ENV_KEY];
   let handle: PayswapBrokerHandle | null = null;
   let bootPromise: Promise<PayswapBrokerHandle> | null = null;
   let closed = false;
@@ -443,7 +453,12 @@ export function createPayswapBrokerCoordinator(
       for (const name of trustedNames) {
         const tuple = tupleFor(name, scope.workspaceKey);
         if (tuple === null) continue;
-        injected = injectPayswapBrokerMcpServers(injected, tuple, new Set([name]));
+        injected = injectPayswapBrokerMcpServers(
+          injected,
+          tuple,
+          new Set([name]),
+          capturedChainToolsBridge,
+        );
       }
       return injected;
     },

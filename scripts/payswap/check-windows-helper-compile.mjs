@@ -32,7 +32,11 @@ if (process.platform !== "win32") {
     console.error("[check-windows-helper-compile] PAYSWAP_REQUIRE_CSC=1 set on non-Windows host.");
     process.exit(1);
   }
-  console.log("[check-windows-helper-compile] skipped (non-Windows host; csc.exe not available).");
+  console.warn(
+    "WARNING: [check-windows-helper-compile] SKIPPED on non-Windows host (" +
+      process.platform +
+      "); Program.cs was NOT compiled here. Windows CI enforces PAYSWAP_REQUIRE_CSC=1.",
+  );
   process.exit(0);
 }
 
@@ -42,7 +46,9 @@ if (!cscPath) {
     console.error("[check-windows-helper-compile] csc.exe not found (set ZCODE_CSC_PATH).");
     process.exit(1);
   }
-  console.log("[check-windows-helper-compile] skipped (csc.exe not found on this host).");
+  console.warn(
+    "WARNING: [check-windows-helper-compile] SKIPPED because csc.exe was not found on this host; Program.cs was NOT compiled. Set PAYSWAP_REQUIRE_CSC=1 / ZCODE_CSC_PATH to enforce.",
+  );
   process.exit(0);
 }
 
