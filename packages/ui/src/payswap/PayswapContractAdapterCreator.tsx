@@ -20,6 +20,7 @@ import {
 } from "./PayswapContractAlertsSection.js";
 import { PayswapPrivyWalletSection } from "./PayswapPrivyWalletSection.js";
 import { PayswapNetworkManagerSection } from "./PayswapNetworkManagerSection.js";
+import { PayswapProtocolBundleCreator } from "./PayswapProtocolBundleCreator.js";
 
 type InspectedState = Extract<PayswapContractAdapterDraftResponse, { kind: "inspected" }>;
 
@@ -281,6 +282,8 @@ export function PayswapContractAdapterCreator({
           <p className="text-ui-xs text-foreground-subtle">{t("unsignedNote")}</p>
 
           <PayswapPrivyWalletSection rpc={rpc} format={format} />
+
+          <PayswapProtocolBundleCreator rpc={rpc} chains={chains} />
 
           <PayswapNetworkManagerSection
             rpc={rpc}

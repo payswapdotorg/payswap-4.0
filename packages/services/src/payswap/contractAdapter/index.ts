@@ -13,3 +13,4 @@ export * from "./walletToolsService.js";
 export * from "./networkRegistry.js";
 export * from "./managedPrivyClient.js";
 export * from "./protocolRuntime.js";
+export * from "./protocolDraft.js";

@@ -14,6 +14,8 @@ import {
   parseContractWritePolicyBlock,
   type PayswapContractWritePolicy,
 } from "./contract-adapter-write-policy-types.js";
+import { parsePayswapProtocolManifest } from "./protocol-adapter-manifest-parse.js";
+import type { PayswapProtocolManifestV1 } from "./protocol-adapter-manifest.js";
 
 export const PAYSWAP_CONTRACT_ENVIRONMENTS = ["testnet"] as const;
 export type PayswapContractEnvironment = (typeof PAYSWAP_CONTRACT_ENVIRONMENTS)[number];
@@ -81,6 +83,8 @@ export interface PayswapContractProfileBlock {
   readonly executionGuards: PayswapContractExecutionGuards;
   /** Signed per-function write limits & constraints. Mandatory whenever any write selector is enabled. */
   readonly writePolicy?: PayswapContractWritePolicy;
+  /** Protocol adapters (step 6): signed multi-contract manifest covered by bindingDigest + release.sig. */
+  readonly protocolManifest?: PayswapProtocolManifestV1;
 }
 
 export interface PayswapContractBindingIssue {
@@ -245,10 +249,27 @@ export function parsePayswapContractProfileBlock(raw: unknown): PayswapContractP
       "approvalPolicy",
       "executionGuards",
       "writePolicy",
+      "protocolManifest",
     ],
     "contract",
     issues,
   );
+
+  let protocolManifestOut: PayswapProtocolManifestV1 | undefined;
+  if (raw.protocolManifest !== undefined) {
+    const pm = parsePayswapProtocolManifest(raw.protocolManifest);
+    if (pm.kind === "invalid") {
+      for (const issue of pm.issues) {
+        issues.push({
+          code: "binding_invalid_field",
+          path: issue.path ? "contract.protocolManifest." + issue.path : "contract.protocolManifest",
+          message: issue.message,
+        });
+      }
+    } else {
+      protocolManifestOut = pm.manifest;
+    }
+  }
 
   const protocol =
     typeof raw.protocol === "string" && PROTOCOL_ID.test(raw.protocol) ? raw.protocol : null;
@@ -683,7 +704,39 @@ export function parsePayswapContractProfileBlock(raw: unknown): PayswapContractP
       message: "writePolicy is required whenever any allowedWriteSelectors are enabled",
     });
   }
-  if (writePolicyOut && anyWriteSelectors.length > 0) {
+  if (protocolManifestOut) {
+    const fixed = protocolManifestOut.contracts.filter((c) => c.discoveryMode === "fixed");
+    if (fixed.length !== contractsOut.length) {
+      issues.push({
+        code: "binding_invalid_field",
+        path: "contract.protocolManifest.contracts",
+        message: "binding contracts must match the manifest's fixed contracts one-to-one",
+      });
+    }
+  }
+  if (writePolicyOut && anyWriteSelectors.length > 0 && protocolManifestOut) {
+    const rules = writePolicyOut.rules.filter((r) => r.enabled);
+    for (const c of protocolManifestOut.contracts) {
+      for (const sel of c.allowedWriteSelectors) {
+        if (!rules.some((r) => r.contractId === c.contractId && r.selector.toLowerCase() === sel.toLowerCase())) {
+          issues.push({
+            code: "binding_invalid_field",
+            path: "contract.writePolicy.rules",
+            message: "enabled write selector " + sel + " on " + c.contractId + " has no matching enabled contract-keyed rule",
+          });
+        }
+      }
+    }
+    for (const r of rules) {
+      if (!r.contractId) {
+        issues.push({
+          code: "binding_invalid_field",
+          path: "contract.writePolicy.rules",
+          message: "protocol bundle write rules must be keyed by contractId",
+        });
+      }
+    }
+  } else if (writePolicyOut && anyWriteSelectors.length > 0) {
     const enabledRuleSelectors = new Set(
       writePolicyOut.rules.filter((r) => r.enabled).map((r) => r.selector.toLowerCase()),
     );
@@ -720,6 +773,7 @@ export function parsePayswapContractProfileBlock(raw: unknown): PayswapContractP
       approvalPolicy: approvalPolicyOut,
       executionGuards: executionGuardsOut,
       ...(writePolicyOut ? { writePolicy: writePolicyOut } : {}),
+      ...(protocolManifestOut ? { protocolManifest: protocolManifestOut } : {}),
     }),
   };
 }

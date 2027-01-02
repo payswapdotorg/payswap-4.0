@@ -155,6 +155,43 @@ export type PayswapContractAdapterDraftRequest =
       readonly enabled: boolean;
     }
   | {
+      readonly kind: "protocolInspectContract";
+      readonly chainId: string;
+      readonly contractAddress: string;
+    }
+  | {
+      readonly kind: "protocolExportDraft";
+      readonly chainId: string;
+      readonly providerId: string;
+      readonly publisher: string;
+      readonly version: string;
+      readonly protocolId: string;
+      readonly protocolName: string;
+      readonly protocolVersionLabel: string;
+      readonly ownAddress?: string;
+      readonly contracts: readonly {
+        readonly contractId: string;
+        readonly label?: string;
+        readonly role: string;
+        readonly discoveryMode?: "fixed" | "discovered";
+        readonly address?: string;
+        readonly addressesByNetwork?: Readonly<Record<string, string>>;
+        readonly deployerAddress?: string;
+      }[];
+      readonly childRules?: readonly Record<string, unknown>[];
+      readonly actions?: readonly Record<string, unknown>[];
+      readonly writeRules: readonly {
+        readonly contractId: string;
+        readonly selector: string;
+        readonly functionName: string;
+        readonly maxAmountBaseUnits: string;
+        readonly dailyMaxAmountBaseUnits: string;
+        readonly allowedTokens: readonly string[];
+        readonly maxSlippageBps?: number;
+        readonly maxDeadlineSeconds?: number;
+      }[];
+      readonly protocolDailyMaxAmountBaseUnits?: string;
+    }  | {
       readonly kind: "networkRemove";
       readonly chainIdNum: number;
     };
@@ -172,7 +209,8 @@ export type PayswapContractAdapterDraftRefusalCode =
   | "unknown_write_function"
   | "invalid_abi"
   | "invalid_binding"
-  | "unavailable";
+  | "unavailable"
+  | "invalid_protocol_manifest";
 
 export type PayswapContractAdapterDraftResponse =
   | {
@@ -199,6 +237,8 @@ export type PayswapContractAdapterDraftResponse =
       readonly draftJson: string;
       readonly bindingDigest: string;
       readonly enabledWriteCount: number;
+      readonly manifestDigest?: string;
+      readonly contractCount?: number;
     }
   | {
       readonly kind: "privyStatus";

@@ -195,7 +195,8 @@ export interface PayswapPrivyPolicyRule {
     | "eth_sendTransaction"
     | "exportPrivateKey"
     | "eth_sign"
-    | "eth_signTransaction";
+    | "eth_signTransaction"
+    | "eth_signTypedData_v4";
   readonly conditions: readonly PayswapPrivyPolicyCondition[];
   readonly action: "ALLOW" | "DENY";
 }

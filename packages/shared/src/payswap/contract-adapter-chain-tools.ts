@@ -7,7 +7,8 @@
  */
 
 import type { Abi } from "viem";
-import type { PayswapContractTypedIntent, PayswapUnverifiedContractPolicy } from "./contract-adapter-abi.js";
+import type { PayswapContractTypedIntent } from "./contract-adapter-abi.js";
+import type { PayswapUnverifiedContractPolicy } from "./contract-adapter-write-policy-types.js";
 import type { PayswapErc7730DisplayMetadata } from "./contract-adapter-approval.js";
 import type { PayswapWalletToolRequest, PayswapWalletToolResponse } from "./contract-adapter-wallet-tools.js";
 

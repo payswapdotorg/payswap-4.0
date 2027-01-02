@@ -3758,6 +3758,8 @@ export {
   PAYSWAP_CONTRACT_ADAPTER_CATALOGUE_BINDINGS,
   BASE_SEPOLIA_UNISWAP_QUOTER_V2_STATIC_READ_SELECTORS,
   createContractAdapterDraftFromAddress,
+  createProtocolAdapterDraft,
+  inspectProtocolContract,
   createPayswapContractDailySpendLedger,
   getReviewedStaticCallReadSelectors,
   prepareContractWriteFromSignedBinding,

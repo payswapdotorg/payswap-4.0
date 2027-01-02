@@ -20,7 +20,7 @@
  */
 
 import { getAddress, isAddress } from "viem";
-import type { PayswapAdapterBindingV2 } from "./contract-adapter-binding.js";
+import type { PayswapAdapterBindingV2 } from "./chain-rail-binding.js";
 import type {
   PayswapPrivyPolicyDocument,
   PayswapPrivyPolicyRule,
@@ -53,7 +53,7 @@ export interface PayswapProtocolContractEntry {
   readonly discoveryMode: "fixed" | "discovered";
   readonly abiDigest: string;
   readonly abiVerified: boolean;
-  readonly proxyKind?: "none" | "eip-1967" | "uups" | "beacon" | "diamond";
+  readonly proxyKind?: "none" | "eip-1967" | "eip-1822" | "eip-1967-beacon" | "eip-897" | "zeppelinos";
   readonly implementationAddress?: string;
   readonly implementationCodeHash?: string;
   readonly upgradeAdmin?: string;
@@ -165,7 +165,7 @@ export function readBindingAsProtocolManifest(
     enabled: r.enabled,
     maxAmountBaseUnits: r.maxAmountBaseUnits,
     dailyMaxAmountBaseUnits: r.dailyMaxAmountBaseUnits,
-    allowedTokens: r.allowedTokens,
+    allowedTokens: r.allowedTokens ?? [],
     ...(r.maxSlippageBps !== undefined ? { maxSlippageBps: r.maxSlippageBps } : {}),
   }));
 

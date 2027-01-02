@@ -148,3 +148,4 @@ export * from "./contract-adapter-ipc.js";
 export * from "./contract-adapter-chain-tools.js";
 export * from "./evm-network-registry.js";
 export * from "./protocol-adapter-manifest.js";
+export * from "./protocol-adapter-manifest-parse.js";
