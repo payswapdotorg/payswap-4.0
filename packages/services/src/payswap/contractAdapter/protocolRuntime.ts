@@ -704,10 +704,8 @@ export async function planProtocolActionBundle(
     )
     .digest("hex");
 
-  const expiresAtIso =
-    minMaxDeadlineSeconds !== undefined
-      ? new Date((Number(nowSec) + minMaxDeadlineSeconds) * 1000).toISOString()
-      : undefined;
+  // Every bundle expires; bundles without a signed maxDeadlineSeconds use a 600-second host limit.
+  const expiresAtIso = new Date((Number(nowSec) + (minMaxDeadlineSeconds ?? 600)) * 1000).toISOString();
 
   const approvalCard: ProtocolBundleApprovalCard = Object.freeze({
     kind: "protocol_action_bundle",

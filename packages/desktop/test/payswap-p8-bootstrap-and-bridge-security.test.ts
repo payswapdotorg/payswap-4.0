@@ -216,6 +216,24 @@ describe("PaySwap P8 — Real Desktop Bootstrap Wiring, Bridge Token Isolation &
       const installRes = installation.runtime.durableState.installedReleases.install(signedBundle);
       expect(installRes.kind, JSON.stringify(installRes)).toBe("installed");
 
+      // Installed release also powers protocol tools through the real desktop bootstrap.
+      const protocolRead = {
+        tool: "protocol_read" as const,
+        protocolId: providerId,
+        contractId: "target",
+        functionName: "balanceOf",
+        args: ["0x1111111111111111111111111111111111111111"],
+      };
+      const installedProtocolRead = await installation.chainRuntime.dispatchTool(protocolRead);
+      expect(installedProtocolRead.ok, JSON.stringify(installedProtocolRead)).toBe(true);
+      if (installedProtocolRead.ok && installedProtocolRead.tool === "protocol_read") {
+        expect(installedProtocolRead.decodedResult).toBe("42000000");
+      }
+      expect((await installation.chainRuntime.dispatchTool({ tool: "protocol_describe", protocolId: providerId })).ok).toBe(true);
+      expect(installation.runtime.durableState.installedReleases.pause(providerId).kind).toBe("changed");
+      expect(await installation.chainRuntime.dispatchTool(protocolRead)).toMatchObject({ ok: false, code: "protocol_not_enabled" });
+      expect(installation.runtime.durableState.installedReleases.resume(providerId).kind).toBe("changed");
+
       // Other (a): Positive end-to-end contract_read (balanceOf) through real installDesktopPayswapConnections + mocked RPC
       const posRes = await installation.chainRuntime.dispatchTool({
         tool: "contract_read",
@@ -252,6 +270,12 @@ describe("PaySwap P8 — Real Desktop Bootstrap Wiring, Bridge Token Isolation &
       // Negative probe: revoking the release causes binding lookup to fail closed again
       const revoked = installation.runtime.durableState.installedReleases.revoke(providerId);
       expect(revoked.kind).toBe("changed");
+      expect(await installation.chainRuntime.dispatchTool(protocolRead)).toMatchObject({ ok: false, code: "protocol_revoked" });
+      expect(await installation.chainRuntime.dispatchTool({ tool: "protocol_describe", protocolId: providerId })).toMatchObject({
+        ok: false,
+        code: "protocol_revoked",
+      });
+      expect(await installation.chainRuntime.dispatchTool({ tool: "protocol_describe" })).toMatchObject({ ok: true, protocols: [] });
       const afterRevoke = await installation.chainRuntime.dispatchTool({
         tool: "contract_read",
         providerId,

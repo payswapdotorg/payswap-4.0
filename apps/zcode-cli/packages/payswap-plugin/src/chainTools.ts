@@ -17,6 +17,7 @@ import { z } from "zod";
 import {
   PAYSWAP_CHAIN_TASK_TOOL_NAMES,
   PAYSWAP_CONTRACT_ADAPTER_UI_ENV,
+  findPayswapModelSenderField,
   type PayswapChainTaskToolRequest,
   type PayswapChainTaskToolResponse,
 } from "@zcode/shared/payswap";
@@ -41,6 +42,16 @@ export function registerPayswapChainTools(
   }
 
   const dispatch = async (request: PayswapChainTaskToolRequest) => {
+    const senderField = findPayswapModelSenderField(request);
+    if (senderField) {
+      const response: PayswapChainTaskToolResponse = {
+        ok: false,
+        tool: request.tool,
+        code: "model_sender_not_allowed",
+        message: 'The field "' + senderField + '" is not accepted. The desktop host always uses the configured Privy wallet.',
+      };
+      return { content: [{ type: "text" as const, text: JSON.stringify(response) }] };
+    }
     if (!options.handler) {
       const response: PayswapChainTaskToolResponse = {
         ok: false,
@@ -196,7 +207,6 @@ export function registerPayswapChainTools(
           providerId: z.string().min(1).max(128),
           chainId: z.string().min(1).max(64).optional(),
           intent: z.record(z.string(), z.unknown()),
-          fromAddress: z.string().min(42).max(42),
           tokenAddress: z.string().min(42).max(42).optional(),
           amountBaseUnits: z.string().max(78).optional(),
           slippageBps: z.number().int().min(0).max(10_000).optional(),
@@ -209,7 +219,6 @@ export function registerPayswapChainTools(
         providerId: args.providerId,
         ...(args.chainId !== undefined ? { chainId: args.chainId } : {}),
         intent: args.intent as never,
-        fromAddress: args.fromAddress,
         ...(args.tokenAddress !== undefined ? { tokenAddress: args.tokenAddress } : {}),
         ...(args.amountBaseUnits !== undefined ? { amountBaseUnits: args.amountBaseUnits } : {}),
         ...(args.slippageBps !== undefined ? { slippageBps: args.slippageBps } : {}),
@@ -319,7 +328,6 @@ export function registerPayswapChainTools(
           protocolId: z.string().min(1).max(128),
           actionId: z.string().min(1).max(128),
           chainId: z.string().min(1).max(64).optional(),
-          fromAddress: z.string().min(42).max(42).optional(),
           stepIntents: z
             .array(
               z
@@ -343,7 +351,6 @@ export function registerPayswapChainTools(
         protocolId: args.protocolId,
         actionId: args.actionId,
         ...(args.chainId !== undefined ? { chainId: args.chainId } : {}),
-        ...(args.fromAddress !== undefined ? { fromAddress: args.fromAddress } : {}),
         stepIntents: args.stepIntents.map((s) => ({
           stepId: s.stepId,
           args: s.args,

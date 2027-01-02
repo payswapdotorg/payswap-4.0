@@ -34,6 +34,7 @@ import {
   parsePayswapAdapterBinding,
   PAYSWAP_CHAIN_TOOLS_BRIDGE_TOKEN_ENV_KEY,
   PAYSWAP_CHAIN_TOOLS_BRIDGE_URL_ENV_KEY,
+  clearCapturedPayswapChainToolsBridgeCredentials,
   PAYSWAP_DESKTOP_CARD_CHANNEL,
   PAYSWAP_UNISWAP_V3_BASE_SEPOLIA_ABIS,
   type PayswapAdapterBindingV2,
@@ -56,6 +57,7 @@ import { installAdapterIpc } from "./adapterInstallIpc.js";
 import { installContractAdapterDraftIpc } from "./contractAdapterDraftIpc.js";
 import { createPrivyCredentialStore } from "./privyCredentialStore.js";
 import { createPayswapDesktopChainRuntime, type PayswapDesktopChainRuntime } from "./chainRuntimeWiring.js";
+import { readPayswapProtocolReleases } from "./protocolInstalledReleases.js";
 import { startPayswapChainToolsBridgeServer, type PayswapChainToolsBridgeHandle } from "./chainToolsBridgeServer.js";
 import {
   createPayswapNetworkRegistryKeyProvider,
@@ -455,6 +457,7 @@ export function installDesktopPayswapConnections(
   const chainRuntime = createPayswapDesktopChainRuntime({
     dataDir: payswapDataDir,
     privyCredentialStore,
+    readInstalledProtocolReleases: () => readPayswapProtocolReleases(runtime.durableState),
     resolveBindingForAlert: (providerId) => resolveInstalledSignedBinding(providerId)?.binding ?? null,
     resolveInstalledContractBundle: (providerId) => {
       const resolved = resolveInstalledSignedBinding(providerId);
@@ -567,6 +570,7 @@ export function installDesktopPayswapConnections(
     registration: {
       host: registration.host,
       unregister() {
+        clearCapturedPayswapChainToolsBridgeCredentials();
         if (chainToolsBridge) {
           void chainToolsBridge.close();
           chainToolsBridge = null;

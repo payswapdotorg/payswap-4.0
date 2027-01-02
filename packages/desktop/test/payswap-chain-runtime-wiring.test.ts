@@ -264,7 +264,6 @@ describe("PaySwap desktop chain runtime wiring (Majors 3, 4, 5)", () => {
     const writeOk = await runtime.dispatchTool({
       tool: "contract_propose_write",
       providerId: signedBinding.providerId,
-      fromAddress: TEST_WALLET,
       tokenAddress: PAYSWAP_BASE_SEPOLIA_USDC_ADDRESS,
       amountBaseUnits: "10000000",
       intent: {
@@ -283,7 +282,6 @@ describe("PaySwap desktop chain runtime wiring (Majors 3, 4, 5)", () => {
     const uninstalled = await runtime.dispatchTool({
       tool: "contract_propose_write",
       providerId: "evil.uninstalled-provider",
-      fromAddress: TEST_WALLET,
       intent: {
         contractAddress: PAYSWAP_BASE_SEPOLIA_USDC_ADDRESS,
         functionName: "transfer",
@@ -310,7 +308,6 @@ describe("PaySwap desktop chain runtime wiring (Majors 3, 4, 5)", () => {
     const tamperedWrite = await runtime.dispatchTool({
       tool: "contract_propose_write",
       providerId: signedBinding.providerId,
-      fromAddress: TEST_WALLET,
       intent: {
         contractAddress: PAYSWAP_BASE_SEPOLIA_USDC_ADDRESS,
         functionName: "transfer",
@@ -326,7 +323,6 @@ describe("PaySwap desktop chain runtime wiring (Majors 3, 4, 5)", () => {
     const overCapOmitted = await runtime.dispatchTool({
       tool: "contract_propose_write",
       providerId: signedBinding.providerId,
-      fromAddress: TEST_WALLET,
       intent: {
         contractAddress: PAYSWAP_BASE_SEPOLIA_USDC_ADDRESS,
         functionName: "transfer",
@@ -339,7 +335,6 @@ describe("PaySwap desktop chain runtime wiring (Majors 3, 4, 5)", () => {
     const liedAmount = await runtime.dispatchTool({
       tool: "contract_propose_write",
       providerId: signedBinding.providerId,
-      fromAddress: TEST_WALLET,
       amountBaseUnits: "1",
       intent: {
         contractAddress: PAYSWAP_BASE_SEPOLIA_USDC_ADDRESS,
@@ -493,6 +488,7 @@ describe("PaySwap desktop chain runtime wiring (Majors 3, 4, 5)", () => {
       dataDir: makeDir(),
       privyCredentialStore: makeMockPrivyStore(),
       isEnabled: () => true,
+      builtinProtocolIds: ["protocol.uniswap-v3"],
       resolveAllowedRpcUrl: (chainId, purpose) => {
         rpcPurposes.push({ chainId, purpose });
         if (purpose === "write") return null; // simulate allowContractWrites: false
@@ -533,7 +529,6 @@ describe("PaySwap desktop chain runtime wiring (Majors 3, 4, 5)", () => {
       const writeRes = await runtime.dispatchTool({
         tool: "contract_propose_write",
         providerId: "test-provider",
-        fromAddress: "0x1111111111111111111111111111111111111111",
         intent: {
           contractAddress: "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
           functionName: "transfer",
@@ -548,7 +543,6 @@ describe("PaySwap desktop chain runtime wiring (Majors 3, 4, 5)", () => {
         protocolId: "protocol.uniswap-v3",
         actionId: "swap_usdc_to_weth",
         chainId: "eip155:84532",
-        fromAddress: "0x1111111111111111111111111111111111111111",
         stepIntents: [],
       });
       expect(planRes.ok).toBe(false);

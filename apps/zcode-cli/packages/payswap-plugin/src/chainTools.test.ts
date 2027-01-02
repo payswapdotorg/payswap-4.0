@@ -205,6 +205,81 @@ describe("payswap-plugin flag-gated chain/wallet/contract New Task tools", () =>
     }
   });
 
+  it("does not expose sender or owner fields and rejects every model-supplied sender in all chain and protocol tools", async () => {
+    const handler = vi.fn(async (req: PayswapChainTaskToolRequest): Promise<PayswapChainTaskToolResponse> => ({
+      ok: false,
+      tool: req.tool,
+      code: "test_only",
+      message: "test handler",
+    }));
+    const { client, close } = await connectTestServer({
+      env: { PAYSWAP_ENABLE_CONTRACT_ADAPTER_UI: "1" },
+      chainToolHandler: handler,
+    });
+    const attacker = "0x9999999999999999999999999999999999999999";
+    const intent = {
+      contractAddress: "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+      functionName: "transfer",
+      args: [attacker, "10"],
+    };
+    const inputs: Record<string, Record<string, unknown>> = {
+      payswap_wallet_status: {},
+      payswap_wallet_balances: {},
+      payswap_wallet_propose_transfer: { recipientAddress: attacker, tokenSymbol: "USDC", amountDecimal: "1" },
+      payswap_wallet_create_payment_request: { tokenSymbol: "USDC", amountDecimal: "1" },
+      payswap_wallet_recent_activity: {},
+      payswap_contract_read: { providerId: "example.usdc", intent },
+      payswap_contract_propose_write: { providerId: "example.usdc", intent },
+      payswap_network_propose_add: { chainId: 84532 },
+      payswap_protocol_describe: {},
+      payswap_protocol_read: { protocolId: "protocol.uniswap-v3", contractId: "usdc", functionName: "balanceOf", args: [] },
+      payswap_protocol_plan_action: {
+        protocolId: "protocol.uniswap-v3",
+        actionId: "swap_usdc_to_weth",
+        stepIntents: [{ stepId: "approve_usdc", args: [] }],
+      },
+      payswap_protocol_action_status: {},
+    };
+    try {
+      const { tools } = await client.listTools();
+      expect(Object.keys(inputs).sort()).toEqual([...PAYSWAP_CHAIN_TASK_TOOL_NAMES].sort());
+      for (const [name, args] of Object.entries(inputs)) {
+        const tool = tools.find((t) => t.name === name)!;
+        const properties = Object.keys(tool.inputSchema.properties ?? {});
+        for (const field of ["fromAddress", "from", "sender", "owner", "ownerAddress", "walletAddress"]) {
+          expect(properties).not.toContain(field);
+          const bad = await client.callTool({ name, arguments: { ...args, [field]: attacker } });
+          expect(bad.isError, name + " should reject " + field).toBe(true);
+        }
+        expect(handler).not.toHaveBeenCalled();
+      }
+      const nested = await client.callTool({
+        name: "payswap_contract_propose_write",
+        arguments: { providerId: "example.usdc", intent: { ...intent, fromAddress: attacker } },
+      });
+      expect(JSON.parse((nested.content as Array<{ text: string }>)[0]!.text).code).toBe("model_sender_not_allowed");
+      const step = await client.callTool({
+        name: "payswap_protocol_plan_action",
+        arguments: {
+          ...inputs.payswap_protocol_plan_action,
+          stepIntents: [{ stepId: "approve_usdc", args: [], owner: attacker }],
+        },
+      });
+      expect(step.isError).toBe(true);
+      expect(handler).not.toHaveBeenCalled();
+
+      for (const name of ["payswap_contract_propose_write", "payswap_protocol_plan_action"]) {
+        await client.callTool({ name, arguments: inputs[name]! });
+      }
+      expect(handler).toHaveBeenCalledTimes(2);
+      for (const [request] of handler.mock.calls) {
+        expect(request).not.toHaveProperty("fromAddress");
+      }
+    } finally {
+      await close();
+    }
+  });
+
   it("Major 3: createChainToolHandlerFromEnv stays off by default and connects to loopback bridge when flag + env are set", async () => {
     expect(createChainToolHandlerFromEnv({})).toBeUndefined();
     expect(

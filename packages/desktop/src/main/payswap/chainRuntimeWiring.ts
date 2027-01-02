@@ -26,6 +26,7 @@ import {
   PAYSWAP_PRIVY_CHAIN_ID,
   PAYSWAP_PRIVY_LIVE_WRITES_ENV,
   checkContractAlertAllowed,
+  refusePayswapModelSenderField,
   computeAbiDigest,
   encodeAlertEventTopics,
   isBlockedMainnetChainId,
@@ -63,7 +64,9 @@ import {
   type RpcDnsLookupFn,
 } from "@zcode/services/node";
 import type { PrivyCredentialStore } from "./privyCredentialStore.js";
-import { createPayswapProtocolToolDispatcher } from "./protocolRuntimeWiring.js";
+import { createPayswapProtocolToolDispatcher, type ProtocolBundleGuardResult, type ProtocolBundleSubmitter } from "./protocolRuntimeWiring.js";
+import type { PayswapProtocolReleaseSnapshot } from "./protocolInstalledReleases.js";
+import { resolveConfiguredPrivyWallet, walletNotConfiguredResponse } from "./configuredPrivyWallet.js";
 
 export interface PayswapDesktopChainRuntimeOptions {
   readonly dataDir: string;
@@ -85,6 +88,9 @@ export interface PayswapDesktopChainRuntimeOptions {
   readonly resolveAbiForAlert?: (providerId: string) => Abi | null;
   readonly alertHttpClient?: PayswapContractHttpClient;
   readonly resolveAllowedRpcUrl?: (chainId: string, purpose?: "read" | "write") => { readonly rpcUrl: string; readonly allowedHosts: readonly string[] } | null;
+  readonly readInstalledProtocolReleases?: () => PayswapProtocolReleaseSnapshot;
+  readonly builtinProtocolIds?: readonly string[];
+  readonly submitProtocolBundleToChain?: ProtocolBundleSubmitter;
   readonly onAlertNotification?: (notification: PayswapContractAlertNotification) => void;
   readonly dnsLookup?: RpcDnsLookupFn;
   readonly alertPollIntervalMs?: number;
@@ -105,6 +111,9 @@ export interface PayswapDesktopChainRuntime {
   stopAlertPoller(): void;
   pollAlertsOnce(): Promise<PayswapContractAlertPollSummary | null>;
   dispatchTool(request: PayswapChainTaskToolRequest): Promise<PayswapChainTaskToolResponse>;
+  /** Trusted host only. Every protocol bundle approval and submission must use these entry points. */
+  approveProtocolBundle(bundleDigest: string): Promise<ProtocolBundleGuardResult>;
+  submitProtocolBundle(bundleDigest: string): Promise<ProtocolBundleGuardResult>;
   dispose(): void;
 }
 
@@ -223,6 +232,11 @@ export function createPayswapDesktopChainRuntime(
     dailySpendLedger,
     resolveAllowedRpcUrl,
     makeRpcClient,
+    isEnabled: () => isEnabled(),
+    isLiveWritesEnabled: () => isLiveWritesEnabled(),
+    ...(options.readInstalledProtocolReleases ? { readInstalledProtocolReleases: options.readInstalledProtocolReleases } : {}),
+    ...(options.builtinProtocolIds ? { builtinProtocolIds: options.builtinProtocolIds } : {}),
+    ...(options.submitProtocolBundleToChain ? { submitProtocolBundleToChain: options.submitProtocolBundleToChain } : {}),
     ...(options.simulatorFactory ? { simulatorFactory: options.simulatorFactory } : {}),
     ...(options.nowIso ? { nowIso: options.nowIso } : {}),
   });
@@ -496,6 +510,9 @@ export function createPayswapDesktopChainRuntime(
       };
     }
 
+    const senderRefusal = refusePayswapModelSenderField(request);
+    if (senderRefusal) return senderRefusal;
+
     if (isWalletToolRequest(request)) {
       return walletTools.executeTool(request);
     }
@@ -676,11 +693,13 @@ export function createPayswapDesktopChainRuntime(
           };
         }
       }
+      const walletAddress = await resolveConfiguredPrivyWallet(options.privyCredentialStore);
+      if (!walletAddress) return walletNotConfiguredResponse(request.tool);
       const prepared = await prepareContractWriteFromSignedBinding({
         bindingBytes: writeBindingBytes,
         abi: resolvedAbi,
         intent: request.intent,
-        fromAddress: request.fromAddress,
+        fromAddress: walletAddress,
         simulator,
         dailySpendLedger,
         ...(tokenAsset !== undefined ? { tokenAsset } : {}),
@@ -758,7 +777,10 @@ export function createPayswapDesktopChainRuntime(
     stopAlertPoller,
     pollAlertsOnce,
     dispatchTool,
+    approveProtocolBundle: protocolTools.approveProtocolBundle,
+    submitProtocolBundle: protocolTools.submitProtocolBundle,
     dispose() {
+      protocolTools.dispose();
       stopAlertPoller();
       pollerCache.clear();
       alertAbiCache.clear();

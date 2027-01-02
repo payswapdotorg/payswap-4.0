@@ -40,7 +40,6 @@ export interface PayswapContractProposeWriteToolRequest {
   readonly providerId: string;
   readonly chainId?: string;
   readonly intent: PayswapContractTypedIntent;
-  readonly fromAddress: string;
   readonly tokenAddress?: string;
   readonly amountBaseUnits?: string;
   readonly slippageBps?: number;
@@ -86,7 +85,6 @@ export interface PayswapProtocolPlanActionToolRequest {
   readonly protocolId: string;
   readonly actionId: string;
   readonly chainId?: string;
-  readonly fromAddress?: string;
   readonly stepIntents: readonly {
     readonly stepId: string;
     readonly args: readonly unknown[];
@@ -187,4 +185,47 @@ export function isPayswapContractAdapterFlagEnabled(
   env: Record<string, string | undefined> = typeof process !== "undefined" ? process.env : {},
 ): boolean {
   return env.PAYSWAP_ENABLE_CONTRACT_ADAPTER_UI === "1";
+}
+
+export const PAYSWAP_MODEL_SENDER_FIELDS = Object.freeze([
+  "fromAddress", "from", "sender", "senderAddress", "owner", "ownerAddress",
+  "ownAddress", "walletAddress", "accountAddress", "payerAddress", "account",
+]);
+const MODEL_SENDER_FIELD_SET = new Set(PAYSWAP_MODEL_SENDER_FIELDS.map((f) => f.toLowerCase()));
+
+/**
+ * Detect model-supplied sender/owner metadata. Contract ABI arguments (intent.args and
+ * stepIntents[].args) are not inspected here: they are function arguments, not the transaction sender.
+ */
+export function refusePayswapModelSenderField(request: { readonly tool: string }): {
+  readonly ok: false;
+  readonly tool: string;
+  readonly code: "model_sender_not_allowed";
+  readonly message: string;
+} | null {
+  const field = findPayswapModelSenderField(request);
+  return field
+    ? {
+        ok: false,
+        tool: request?.tool ?? "unknown",
+        code: "model_sender_not_allowed",
+        message: 'The field "' + field + '" is not accepted. The desktop host always uses the configured Privy wallet.',
+      }
+    : null;
+}
+
+export function findPayswapModelSenderField(request: unknown): string | null {
+  const objects: unknown[] = [request];
+  if (request && typeof request === "object") {
+    const r = request as Record<string, unknown>;
+    objects.push(r.intent);
+    if (Array.isArray(r.stepIntents)) objects.push(...r.stepIntents);
+  }
+  for (const obj of objects) {
+    if (!obj || typeof obj !== "object" || Array.isArray(obj)) continue;
+    for (const key of Object.keys(obj)) {
+      if (MODEL_SENDER_FIELD_SET.has(key.replace(/[_-]/g, "").toLowerCase())) return key;
+    }
+  }
+  return null;
 }

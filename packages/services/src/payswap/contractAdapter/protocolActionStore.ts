@@ -39,6 +39,8 @@ export interface ProtocolActionBundleRecord {
   readonly status: ProtocolStepExecutionStatus;
   /** Host-enforced bundle execution deadline (derived from min rule.maxDeadlineSeconds). */
   readonly expiresAtIso?: string;
+  /** Identity of the installed release (or explicitly allowed built-in) used to plan this bundle. */
+  readonly protocolSourceDigest?: string;
   readonly createdAtIso: string;
   readonly updatedAtIso: string;
   readonly steps: readonly ProtocolActionStepRecord[];
