@@ -270,6 +270,7 @@
   "packages/services/test/payswap-p8-privy-wallet.test.ts",
   "packages/services/test/payswap-p8-wallet-tools.test.ts",
   "packages/services/test/payswap-p8-network-registry.test.ts",
+  "packages/services/test/payswap-p8-protocol-adapter.test.ts",
   "packages/services/test/payswap-p8-contract-adapter-live.test.ts",
   "packages/services/test/payswap-p8-release-policy.test.ts",
   "packages/services/test/payswap-p8-refund-accounting.test.ts",

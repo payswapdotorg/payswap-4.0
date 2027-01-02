@@ -70,3 +70,12 @@ Remove-Item Env:PAYSWAP_LIVE_CHAIN_READS
 ```
 
 The test is skipped by default. It uses the public Base Sepolia RPC (`https://sepolia.base.org`) and Sourcify v2, and only permits read and simulation RPC methods. It uses no keys and signs or broadcasts nothing.
+
+## Desktop Chain Wiring, EVM Network Registry & Multi-Contract Protocol Adapters
+
+All wiring below is opt-in and **off by default** behind existing flags:
+
+- `PAYSWAP_ENABLE_CONTRACT_ADAPTER_UI=1` — enables the desktop chain runtime (`chainRuntimeWiring.ts`), the on-chain alerts poller (starts only when enabled alert rules exist), the EVM network registry & Add-a-network UI, and the 8 flag-gated New Task chain MCP tools (`payswap_wallet_*`, `payswap_contract_read`, `payswap_contract_propose_write`, `payswap_network_propose_add`).
+- `PAYSWAP_ENABLE_PRIVY_LIVE_WRITES=1` — required in addition for live testnet writes (off by default).
+- **Add-a-network (EVM testnets only):** `evm-network-registry.ts` + `networkRegistry.ts` + `PayswapNetworkManagerSection.tsx` support curated EVM testnets and manual EIP-3085 entry, validate `eth_chainId`, `eth_blockNumber`, and HTTPS/public-DNS egress, block mainnets and scam chains, keep saved networks unapproved until explicit merchant policy approval, and reset approval on RPC edits. Until an elevated custodian helper upgrade with a PaySwap-signed `permitted-testnets.signed.json` is installed, writes on non-84532 testnets remain blocked by the installed helper while reads work once approved.
+- **Multi-contract protocol adapters (Steps 1–5):** `protocol-adapter-manifest.ts` + `protocolRuntime.ts` provide a 1-contract compatibility reader for existing bindings, contract-keyed write rules with per-action and per-protocol daily limits, factory + CREATE2 + code-hash child pool verification, ordered bundle simulation with conditional EIP-5792 batching, multi-protocol single Privy policy translation (Permit2 typed-data denied by default), and a verified Uniswap v3 Base Sepolia manifest (UniversalRouter `0x492E6456D9528771018DeB9E87ef7750EF184104`).

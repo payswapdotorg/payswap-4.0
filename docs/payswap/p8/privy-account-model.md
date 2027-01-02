@@ -109,3 +109,9 @@
 11. Privy Pregenerating Wallets — https://docs.privy.io/recipes/pregenerate-wallets
 12. Privy Pricing — https://privy.io/pricing
 13. Privy Get Wallet Balance API — https://docs.privy.io/api-reference/wallets/get-balance
+
+## PaySwap-Run Email-OTP Client Seam
+
+- `packages/services/src/payswap/contractAdapter/managedPrivyClient.ts` defines the `PayswapManagedPrivyClient` interface and an offline dev/mock implementation (`createMockManagedPrivyClient`) gated behind `PAYSWAP_PRIVY_MANAGED_MOCK=1` (off by default).
+- Privy's JS core SDK (`@privy-io/js-sdk-core`) is intentionally **not** imported yet because Privy requires contacting them first.
+- `desktopPayswapBootstrap.ts` wires `resolveManagedPrivyOnboardingClient()` into `privyCredentialStore`; when flags are off it fails closed with zero secrets persisted.
