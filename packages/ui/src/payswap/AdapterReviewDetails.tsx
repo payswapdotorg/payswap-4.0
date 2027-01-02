@@ -12,10 +12,15 @@ function describe(release: PayswapAdapterReview, t: BuilderText, field: BuilderT
     ["version", release.version + " · " + t("revision") + " " + release.revision],
     ["mode", release.simulated ? t("simulation") : t("sandbox")],
     ["domains", release.domains.join(", ") || t("offline")],
+    ...(release.customSetup ? [
+      ["keyDestination", release.customSetup.origin],
+      ["evidence", t(release.customSetup.evidence === "key" ? "keyOnly"
+        : release.customSetup.evidence === "reference" ? "customNeedReference" : "customNeedOwner")],
+    ] as [string, string][] : []),
     ["destinations", release.destinations.join(", ")],
     ["regions", release.regions.join(", ")],
     ["scopes", release.scopes.join(", ") || "—"],
-    ["limit", release.maxAmountMinor ?? t("readOnly")],
+    [release.paymentLimit ? "paymentLimit" : "limit", release.paymentLimit ?? release.maxAmountMinor ?? t("readOnly")],
     ["expiry", release.expiresAt.replace("T", " ").replace(/\.\d+Z$/, " UTC")],
     ...release.operations.map(
       (op) =>

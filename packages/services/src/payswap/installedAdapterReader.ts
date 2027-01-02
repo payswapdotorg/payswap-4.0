@@ -305,7 +305,7 @@ export function createPayswapInstalledAdapterReader(
       },
       connectionId: account.connectionId,
       operation: operation.operation,
-      profile: operation.profile,
+      profile: operation.profile as import("@zcode/shared/payswap").PayswapProviderProfileId,
       fields: projectedOutputs.fields,
     };
   }

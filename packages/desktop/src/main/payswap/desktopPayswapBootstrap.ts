@@ -34,6 +34,9 @@ import {
 } from "@zcode/shared/payswap";
 import { createPayswapAdapterInstaller, getAppConfigDir } from "@zcode/services/node";
 import { installAdapterIpc } from "./adapterInstallIpc.js";
+import { installContractAdapterDraftIpc } from "./contractAdapterDraftIpc.js";
+import { createPrivyCredentialStore } from "./privyCredentialStore.js";
+import { provisionDesktopCustodianBridge } from "./custodianClient.js";
 import type { PayswapAdapterDestination, PayswapCardSettlement, PayswapReleaseTrustAnchor } from "@zcode/shared/payswap";
 import { shouldEnableE2ETestBridge } from "@zcode/shared";
 import {
@@ -375,6 +378,20 @@ export function installDesktopPayswapConnections(
       ? { onInternalError: options.onInternalError }
       : {}),
   });
+  let cachedPrivyCustodian: ReturnType<typeof provisionDesktopCustodianBridge> | null = null;
+  const privyCredentialStore = createPrivyCredentialStore({
+    configPath: join(getAppConfigDir(), "payswap", "privy-wallet-config.json"),
+    getCustodianBridge: () => {
+      if (cachedPrivyCustodian?.state === "active") return cachedPrivyCustodian.bridge;
+      cachedPrivyCustodian = provisionDesktopCustodianBridge();
+      return cachedPrivyCustodian.state === "active" ? cachedPrivyCustodian.bridge : null;
+    },
+  });
+  const removeContractAdapterDraftIpc = installContractAdapterDraftIpc({
+    ipcMain: options.ipcMain ?? ipcMain,
+    getMainWindowFrameUrl: options.getMainWindowFrameUrl,
+    privyCredentialStore,
+  });
   const removeAdapterIpc = installAdapterIpc({
     ipcMain: options.ipcMain ?? ipcMain,
     getMainWindowFrameUrl: options.getMainWindowFrameUrl,
@@ -396,6 +413,7 @@ export function installDesktopPayswapConnections(
     registration: {
       host: registration.host,
       unregister() {
+        removeContractAdapterDraftIpc();
         removeAdapterIpc();
         registration.unregister();
       },

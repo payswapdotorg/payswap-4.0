@@ -648,6 +648,12 @@ export function createPayswapInstalledWriteAdapter(
       return unknown(`read_failed:${error instanceof Error ? error.message : "unknown"}`);
     }
     if (result.kind === "refused") return unknown(`read_refused:${result.code}`);
+    // 已确认创建的托管链接在付款前可能没有交易记录。无记录不能证明写入失败，也不能用于恢复未知写入。
+    if (compiled.customPsp?.missingPaymentMessage && result.fields.status === "no-record") {
+      if (recovering || result.fields.reference !== providerRef.providerObjectId)
+        return unknown("recovery_evidence_unavailable");
+      return { kind: "pending", providerStatus: "awaiting_payment" };
+    }
     // The merchant lookup exposes no guessed PSP settlement timestamp. For the
     // receipt the clock records when the host first confirmed the exact amount.
     if (compiled.customPsp && result.fields.status === "settled") {

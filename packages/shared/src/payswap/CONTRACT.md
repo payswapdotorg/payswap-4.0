@@ -88,6 +88,10 @@ and a built-in provider refuses that key. A connection projection may carry
 currently use; absent or empty means the access is inactive. The refusal
 vocabulary gains `adapter_not_running`.
 
+`adapterReconnectRequired` is an optional status flag for a superseded custom
+PSP connection. The desktop can offer a new connection without revealing a
+merchant identifier, credential or policy digest. It grants no permissions.
+
 ## P8.3 · The wire law of a read
 
 A read through an installed adapter has one shape and one refusal vocabulary,

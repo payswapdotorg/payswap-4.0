@@ -254,6 +254,8 @@
   "packages/services/test/payswap-p8-provider-profiles.test.ts",
   "packages/services/test/payswap-p8-custom-psp.test.ts",
   "packages/services/test/payswap-p8-custom-psp-credential-check.test.ts",
+  "packages/services/test/payswap-p8-custom-psp-guided-builder.test.ts",
+  "packages/services/test/payswap-p8-custom-psp-requested-limit.test.ts",
   "packages/services/test/payswap-p8-read-back-port.test.ts",
   "packages/services/test/payswap-p8-installed-releases.test.ts",
   "packages/services/test/payswap-p8-installed-read.test.ts",
@@ -262,6 +264,12 @@
   "packages/services/test/payswap-p8-installed-release-running.test.ts",
   "packages/services/test/payswap-p8-installed-write.test.ts",
   "packages/services/test/payswap-p8-merchant-install.test.ts",
+  "packages/services/test/payswap-p8-chain-rail-mvp.test.ts",
+  "packages/services/test/payswap-p8-contract-adapter.test.ts",
+  "packages/services/test/payswap-p8-contract-alerts.test.ts",
+  "packages/services/test/payswap-p8-privy-wallet.test.ts",
+  "packages/services/test/payswap-p8-wallet-tools.test.ts",
+  "packages/services/test/payswap-p8-contract-adapter-live.test.ts",
   "packages/services/test/payswap-p8-release-policy.test.ts",
   "packages/services/test/payswap-p8-refund-accounting.test.ts",
   "packages/services/test/payswap-p8-refund-pagination.test.ts",
@@ -315,5 +323,8 @@
   "packages/desktop/test/previewCredentialStoreEnv.test.ts",
   "packages/services/test/preview-credential-isolation.test.ts",
   "packages/desktop/test/payswap-custom-psp-custodian-bridge.test.ts",
-  "packages/desktop/test/payswap-custom-psp-connect-gaps.test.ts"
+  "packages/desktop/test/payswap-custom-psp-connect-gaps.test.ts",
+  "packages/desktop/test/payswap-contract-adapter-draft-ipc.test.ts",
+  "packages/desktop/test/payswap-contract-adapter-privy-ipc.test.ts",
+  "packages/ui/test/payswap-contract-adapter-creator.test.ts"
 ]

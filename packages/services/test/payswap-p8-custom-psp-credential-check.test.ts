@@ -44,10 +44,12 @@ describe("Custom PSP no-input credential check and account pin", () => {
     expect(() => parseCustomPsp(JSON.stringify({ ...paystack, ...change }))).toThrow();
   });
 
-  it("keeps Flutterwave and River mappings valid without the new fields", () => {
+  it("offers Flutterwave's wallet check and keeps older Flutterwave and River mappings valid", () => {
     const flutterwave = customPspSeed("https://developer.flutterwave.com/docs/collections-inflow/flutterwave-standard");
     expect(parseCustomPsp(JSON.stringify({ ...flutterwave, redirectUrl: "https://merchant.example/paid" })).credentialCheckPath)
-      .toBeUndefined();
+      .toBe("/v3/balances");
+    expect(parseCustomPsp(JSON.stringify({...flutterwave,credentialCheckPath:undefined,redirectUrl:"https://merchant.example/paid"}))
+      .credentialCheckPath).toBeUndefined();
     const river = parseCustomPsp(JSON.stringify({
       ...customPspSeed("https://docs.river.example/api"),
       providerId: "lodge.river",

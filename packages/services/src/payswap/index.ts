@@ -591,3 +591,42 @@ export {
   createPaystackSandboxInstalledTransport,
   type PaystackSandboxInstalledTransportDeps,
 } from "./providers/paystack/sandboxInstalledTransport.js";
+export {
+  PAYSWAP_BASE_SEPOLIA_USDC_ASSET,
+  PAYSWAP_BASE_SEPOLIA_USDC_BINDING,
+  PAYSWAP_BASE_SEPOLIA_USDC_BINDING_BYTES,
+  PAYSWAP_BASE_SEPOLIA_USDC_BINDING_DIGEST,
+  PAYSWAP_BASE_SEPOLIA_USDC_CHAIN_ID,
+  PAYSWAP_BASE_SEPOLIA_USDC_CONTRACT,
+  PAYSWAP_BASE_SEPOLIA_USDC_PROVIDER_ID,
+  PAYSWAP_BASE_SEPOLIA_USDC_SERVICE,
+  PAYSWAP_CHAIN_RAIL_ADAPTER_CATALOGUE_BINDINGS,
+} from "./chainRailCatalogue.js";
+export {
+  createPayswapChainOwnershipChallenge,
+  verifyPayswapChainMerchantBinding,
+  verifyPayswapChainOwnershipChallenge,
+  type PayswapChainMerchantBindingResult,
+  type PayswapChainMerchantIdentity,
+  type PayswapChainOwnershipVerifyRefusalCode,
+  type PayswapChainOwnershipVerifyResult,
+  type PayswapChainSignatureVerifier,
+} from "./chainRailIdentity.js";
+export {
+  createPayswapChainReturnLedger,
+  type PayswapChainRecordedCollection,
+  type PayswapChainRecordedReturn,
+  type PayswapChainReturnLedger,
+  type PayswapChainReturnReserveRefusalCode,
+  type PayswapChainReturnReserveResult,
+} from "./chainRailRefundLedger.js";
+export {
+  createBaseSepoliaUsdcTransport,
+  type BaseSepoliaCustodyApiPort,
+  type BaseSepoliaPaymentLookupResult,
+  type BaseSepoliaPaymentRequestResult,
+  type BaseSepoliaReturnTransferResult,
+  type BaseSepoliaRpcPort,
+  type BaseSepoliaUsdcTransportDeps,
+} from "./providers/chain/baseSepoliaUsdcTransport.js";
+export * from "./contractAdapter/index.js";

@@ -389,7 +389,8 @@ async function assemble(
   openInstallations.push(installation);
   const ports = createTappedPairedPorts();
   openServers.push(installation.runtime.serve(ports.server));
-  const client = createPayswapReaderBridgeClient({ port: ports.client, timeoutMs: 5_000 });
+  // 旧的 5 秒覆盖值会在写入已成功但回执稍慢时触发超时。沿用正式桥接的各操作预算，测试总时限仍由 Vitest 控制。
+  const client = createPayswapReaderBridgeClient({ port: ports.client });
   openClients.push(client);
   return { dir, installation, client, examplePay, approval, secrets };
 }
@@ -735,7 +736,7 @@ describe("PaySwap P8.3 — a write through an installed release, on the real des
     const connect = (id: number) => {
       const ports = createTappedPairedPorts();
       openServers.push(host.installation.runtime.serve(ports.server, windows.attach(id)));
-      const client = createPayswapReaderBridgeClient({ port: ports.client, timeoutMs: 5_000 });
+      const client = createPayswapReaderBridgeClient({ port: ports.client });
       openClients.push(client);
       return client;
     };

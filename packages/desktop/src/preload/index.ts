@@ -107,6 +107,7 @@ import {
   PAYSWAP_DESKTOP_CARD_CHANNEL,
   PAYSWAP_DESKTOP_CONNECTION_IPC_CHANNEL,
   PAYSWAP_ADAPTER_INSTALL_CHANNEL,
+  PAYSWAP_CONTRACT_ADAPTER_DRAFT_CHANNEL,
   PAYSWAP_DESKTOP_CUSTOMER_ACTION_CHANNEL,
   PAYSWAP_DESKTOP_CUSTOMER_ACTION_CHECK_CHANNEL,
   PAYSWAP_DESKTOP_CUSTOMER_ACTION_LIST_CHANNEL,
@@ -355,6 +356,8 @@ contextBridge.exposeInMainWorld("zcode", {
     ipcRenderer.invoke(PAYSWAP_DESKTOP_CUSTOMER_ACTION_CHECK_CHANNEL, actionId, view),
   payswapAdapterRpc: (request: unknown) =>
     ipcRenderer.invoke(PAYSWAP_ADAPTER_INSTALL_CHANNEL, request),
+  payswapContractAdapterRpc: (request: unknown) =>
+    ipcRenderer.invoke(PAYSWAP_CONTRACT_ADAPTER_DRAFT_CHANNEL, request),
   /**
    * PaySwap P2.2 账户连接 RPC（ADR-P2-2 Decision 4）：结构化透传 —— 三检/闭集
    * 法则在 desktop main 侧执法；preload 不持有任何判定。operatorSecret 只在

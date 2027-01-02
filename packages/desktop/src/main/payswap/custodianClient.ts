@@ -263,8 +263,7 @@ export function provisionDesktopCustodianBridge(
         registration.stderr.trim(),
     };
   }
-  const bridge: PayswapCustodianBridge = {
-    async provisionCustomPsp(input) {
+  function profileInput(input:import("@zcode/shared/payswap").CustomPspProvisionInput) {
       const fields = [
         input.policyDigest, input.bindingDigest, input.expiresAt, input.apiOrigin,
         input.checkoutPath, input.lookupPath, input.region, input.currency,
@@ -281,11 +280,44 @@ export function provisionDesktopCustodianBridge(
       if (!input.secret.startsWith(input.sandboxKeyPrefix)) {
         throw new Error("Sandbox API key does not match the required test prefix");
       }
-      const options = { stdin: Buffer.from(fields.join("\n"), "utf8").toString("base64") };
-      const result = executeDataOp(helperPath, clientArgs, run, ["--custodian-custom-psp-provision"], options);
-      if (result.exitCode !== 0) throw new Error("Windows credential vault is unavailable");
-      const reply = parseReply(result.stdout) as ClientReply & { ok?: boolean; code?: string };
-      if (!reply.ok) throw new Error("Could not store the sandbox credential in the Windows vault");
+      return {stdin:Buffer.from(fields.join("\n"),"utf8").toString("base64")};
+  }
+  function customReply(result:CustodianClientResult, op:"proof"|"checkout"|"read") {
+    if (result.exitCode !== 0) throw new Error("Sandbox account unavailable");
+    const reply = parseReply(result.stdout) as ClientReply & {merchant?:string;proofReference?:string;country?:string;
+      payload?:string;proofKind?:string;fingerprint?:string;knownPayload?:string;missingMessageDigest?:string};
+    if (reply.status === 400) {
+      if (op !== "read" || !reply.merchant || !reply.country || reply.proofReference !== "" ||
+          reply.payload !== undefined || typeof reply.missingMessageDigest !== "string" ||
+          !/^[0-9a-f]{64}$/.test(reply.missingMessageDigest))
+        throw new Error("Invalid lookup result");
+      return {status:400, merchant:reply.merchant, country:reply.country, proofReference:"", body:"",
+        missingMessageDigest:reply.missingMessageDigest};
+    }
+    const credentialCheck = op === "proof" && reply.proofKind === "credential";
+    if ((reply.status === 401 || reply.status === 403) && op !== "checkout")
+      return {status:reply.status,merchant:"",proofReference:"",country:reply.country ?? "",body:""};
+    if (!reply.status || !reply.payload || !reply.country || typeof reply.merchant !== "string" ||
+        (op !== "proof" && !reply.merchant) || typeof reply.proofReference !== "string" ||
+        (op === "proof" && !credentialCheck && !reply.proofReference))
+      throw new Error("Reviewed sandbox profile unavailable");
+    const decode = (encoded:string) => new TextDecoder("utf-8",{fatal:true}).decode(Buffer.from(encoded,"base64"));
+    return {status:reply.status,merchant:reply.merchant,proofReference:reply.proofReference,
+      country:reply.country,body:decode(reply.payload),
+      ...(credentialCheck ? {proofKind:"credential"} : {}),
+      ...(op === "proof" && reply.fingerprint ? {fingerprint:reply.fingerprint} : {}),
+      ...(credentialCheck && reply.knownPayload ? {knownBody:decode(reply.knownPayload)} : {})};
+  }
+  const bridge: PayswapCustodianBridge = {
+    async probeCustomPsp(input) {
+      const result = executeDataOp(helperPath,clientArgs,run,["--custodian-custom-psp-probe"],profileInput(input));
+      return customReply(result,"proof");
+    },
+    async provisionCustomPsp(input) {
+      if (!input.merchant) throw new Error("Unverified merchant");
+      const result = run(helperPath,clientArgs(["--custodian-custom-psp-provision"]),profileInput(input));
+      if (result.exitCode !== 0 || parseReply(result.stdout).ok !== true)
+        throw new Error("Could not store the sandbox credential in the Windows vault");
     },
     async customPsp(input) {
       const fields = [input.policyDigest, input.bindingDigest, input.op,
@@ -298,22 +330,7 @@ export function provisionDesktopCustodianBridge(
       // A lost response is not permission to re-register and repeat an accepted checkout.
       const result = input.op === "checkout" ? run(helperPath, clientArgs(args),options)
         : executeDataOp(helperPath,clientArgs,run,args,options);
-      if (result.exitCode !== 0) throw new Error("Sandbox account unavailable");
-      const reply = parseReply(result.stdout) as ClientReply & {merchant?: string; proofReference?: string; country?: string; payload?: string; proofKind?: string; fingerprint?: string};
-      // Only the initial proof may omit the merchant; the service layer then learns it
-      // from the provider response and pins it before saving the connection.
-      const learningMerchant = input.op === "proof" && reply.merchant === "";
-      const credentialCheck = input.op === "proof" && reply.proofKind === "credential";
-      // A refused key is reported by status alone so the caller can say the key is invalid.
-      if ((reply.status === 401 || reply.status === 403) && input.op !== "checkout")
-        return {status: reply.status, merchant: "", proofReference: "", country: reply.country ?? "", body: "",
-          ...(credentialCheck ? {proofKind: "credential"} : {})};
-      if (!reply.status || !reply.payload || (!reply.merchant && !learningMerchant) ||
-          (!reply.proofReference && !credentialCheck) || !reply.country)
-        throw new Error("Reviewed sandbox profile unavailable");
-      return {status: reply.status, merchant: reply.merchant ?? "", proofReference: reply.proofReference ?? "",
-        country: reply.country, body: new TextDecoder("utf-8",{fatal:true}).decode(Buffer.from(reply.payload,"base64")),
-        ...(credentialCheck ? {proofKind: "credential", fingerprint: reply.fingerprint ?? ""} : {})};
+      return customReply(result,input.op);
     },
     async push(key: string, slot?: string): Promise<void> {
       const attempt = executeDataOp(
@@ -456,7 +473,39 @@ export function provisionDesktopCustodianBridge(
       const reply = parseReply(attempt.stdout);
       return { status: reply.status ?? 0, body: reply.body ?? "" };
     },
-    async tokenGet(tokenUrl: string, userSlot: string, passSlot: string, dataUrl: string): Promise<{ status: number; body: string }> {
+    async privyRequest(input: {
+      readonly method: "GET" | "POST";
+      readonly path: string;
+      readonly appId: string;
+      readonly secretSlot: string;
+      readonly authSlot?: string;
+      readonly idempotencyKey?: string;
+      readonly body?: string;
+      readonly sign?: boolean;
+    }): Promise<{ status: number; body: string }> {
+      const opArgs: string[] = [
+        "--custodian-privy-request",
+        "--method",
+        input.method,
+        "--path",
+        input.path,
+        "--app-id",
+        input.appId,
+        "--secret-slot",
+        input.secretSlot,
+      ];
+      if (input.authSlot) opArgs.push("--auth-slot", input.authSlot);
+      if (input.idempotencyKey) opArgs.push("--idempotency-key", input.idempotencyKey);
+      if (input.body !== undefined) opArgs.push("--body", input.body);
+      if (input.sign) opArgs.push("--sign", "1");
+      const attempt = executeDataOp(helperPath, clientArgs, run, opArgs);
+      if (attempt.exitCode !== 0) {
+        return { status: 0, body: "custodian-unavailable" };
+      }
+      const reply = parseReply(attempt.stdout);
+      return { status: reply.status ?? 0, body: reply.body ?? "" };
+    },
+        async tokenGet(tokenUrl: string, userSlot: string, passSlot: string, dataUrl: string): Promise<{ status: number; body: string }> {
       const attempt = executeDataOp(helperPath, clientArgs, run, [
         "--custodian-token-get",
         "--token-url", tokenUrl,

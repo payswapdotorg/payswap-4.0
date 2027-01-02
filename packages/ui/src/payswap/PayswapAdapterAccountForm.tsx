@@ -92,7 +92,10 @@ export function PayswapAdapterAccountForm({
   const [customMerchant, setCustomMerchant] = useState("");
   const liveKeyBlocked = needsCustomKey && /^(?:sk|pk|rk)_live_|^FLWSECK-(?!.*TEST)/i.test(customSecret.trim());
   const customCredentials = customPspFormCredentials(customSecret, customMerchant, customReference);
-  const missingCustomKey = needsCustomKey && (liveKeyBlocked || customCredentials === null);
+  const requirement = entry.customSetup?.evidence;
+  const missingEvidence = requirement === "reference" ? !customReference.trim() :
+    requirement === "merchantOrReference" && !customMerchant.trim() && !customReference.trim();
+  const missingCustomKey = needsCustomKey && (liveKeyBlocked || customCredentials === null || missingEvidence);
   const [busy, setBusy] = useState(false);
   // The account's name in the merchant's own words — what every authorization card shows.
   const [name, setName] = useState(() => account?.displayName ?? "");
@@ -179,6 +182,14 @@ export function PayswapAdapterAccountForm({
       )}
       {needsCustomKey && (
         <div className="space-y-3 rounded-lg border border-border/70 bg-muted/20 p-3">
+          {entry.customSetup && (
+            <p className="space-y-1 text-ui-sm text-foreground-subtle">
+              <span className="block">{t("customDestination")}</span>
+              <bdi className="block break-all font-mono text-foreground" data-testid="adapter-custom-destination">
+                {entry.customSetup.origin}
+              </bdi>
+            </p>
+          )}
           <label className="block space-y-1">
             <span className="font-medium">{t("customSecretKey")}</span>
             <input
@@ -199,11 +210,15 @@ export function PayswapAdapterAccountForm({
               </span>
             )}
           </label>
-          <details className="rounded-md border border-border/60 bg-background/40 px-2.5 py-2" data-testid="adapter-custom-advanced">
-            <summary className="cursor-pointer select-none text-ui-sm font-medium text-foreground-muted">{t("customAdvancedOptions")}</summary>
+          <details open={requirement === "reference" || requirement === "merchantOrReference"}
+            className="rounded-md border border-border/60 bg-background/40 px-2.5 py-2" data-testid="adapter-custom-advanced">
+            <summary className="cursor-pointer select-none text-ui-sm font-medium text-foreground-muted">
+              {t(requirement === "reference" ? "customNeedReference" :
+                requirement === "merchantOrReference" ? "customNeedOwner" : "customAdvancedOptions")}
+            </summary>
             <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
               <label className="block space-y-1 text-ui-sm">
-                <span className="font-medium">{t("customKnownReference")}</span>
+                <span className="font-medium">{t(requirement && requirement !== "key" ? "customReferenceLabel" : "customKnownReference")}</span>
                 <input
                   type="text"
                   value={customReference}
@@ -216,13 +231,13 @@ export function PayswapAdapterAccountForm({
                 <span className="block text-ui-sm text-foreground-subtle">{t("customKnownReferenceHint")}</span>
               </label>
               <label className="block space-y-1 text-ui-sm">
-                <span className="font-medium">{t("customMerchantId")}</span>
+                <span className="font-medium">{t(requirement === "merchantOrReference" ? "customMerchantLabel" : "customMerchantId")}</span>
                 <input
                   type="text"
                   value={customMerchant}
                   onChange={(e) => setCustomMerchant(e.target.value)}
                   disabled={busy}
-                  placeholder="Auto"
+                  placeholder={requirement === "merchantOrReference" ? undefined : "Auto"}
                   data-testid="adapter-custom-merchant"
                   className="w-full rounded-md border border-border bg-background px-2.5 py-1.5 text-ui-sm"
                 />
