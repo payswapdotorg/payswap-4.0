@@ -41,6 +41,8 @@ export interface ProtocolActionBundleRecord {
   readonly expiresAtIso?: string;
   /** Identity of the installed release (or explicitly allowed built-in) used to plan this bundle. */
   readonly protocolSourceDigest?: string;
+  /** Digest of the newer plan that replaced this never-approved bundle. */
+  readonly supersededByBundleDigest?: string;
   readonly createdAtIso: string;
   readonly updatedAtIso: string;
   readonly steps: readonly ProtocolActionStepRecord[];
@@ -66,7 +68,10 @@ export class ProtocolTxHashError extends Error {
 }
 
 export interface PayswapProtocolActionStatusStore {
-  saveBundle(record: ProtocolActionBundleRecord): void;
+  saveBundle(
+    record: ProtocolActionBundleRecord,
+    options?: { readonly supersedePending?: boolean },
+  ): void;
   getBundle(bundleDigest: string): ProtocolActionBundleRecord | null;
   listBundles(): readonly ProtocolActionBundleRecord[];
   assertBundleNotExpired(bundleDigest: string, nowIso?: string): ProtocolBundleExpiryCheckResult;
@@ -127,14 +132,63 @@ export function createPayswapProtocolActionStatusStore(options?: {
   }
 
   return {
-    saveBundle(record) {
+    saveBundle(record, options) {
       if (snapshot.bundles[record.bundleDigest]) {
         throw new Error(
           'Protocol action bundle "' + record.bundleDigest + '" already exists and cannot be overwritten.',
         );
       }
-      snapshot.bundles[record.bundleDigest] = record;
-      persist();
+      if (!options?.supersedePending) {
+        snapshot.bundles[record.bundleDigest] = record;
+        persist();
+        return;
+      }
+      const previous = snapshot;
+      const bundles = { ...snapshot.bundles };
+      const nowIso = record.createdAtIso;
+      const nowMs = Date.parse(nowIso);
+      for (const [key, old] of Object.entries(bundles)) {
+        if (
+          old.protocolId !== record.protocolId ||
+          old.actionId !== record.actionId ||
+          old.chainId !== record.chainId ||
+          old.fromAddress.toLowerCase() !== record.fromAddress.toLowerCase()
+        ) continue;
+        if (old.steps.length === 0 || old.steps.some((s) => s.txHash !== undefined)) continue;
+        const pending =
+          old.status === "pending_approval" &&
+          !old.supersededByBundleDigest &&
+          old.steps.every((s) => s.status === "pending_approval");
+        const superseded =
+          old.status === "failed" &&
+          !!old.supersededByBundleDigest &&
+          old.steps.every((s) => s.status === "failed");
+        if (!pending && !superseded) continue;
+        const expMs = old.expiresAtIso ? Date.parse(old.expiresAtIso) : NaN;
+        if (Number.isFinite(expMs) && Number.isFinite(nowMs) && nowMs > expMs) {
+          delete bundles[key];
+        } else if (pending) {
+          bundles[key] = Object.freeze({
+            ...old,
+            status: "failed" as const,
+            supersededByBundleDigest: record.bundleDigest,
+            updatedAtIso: nowIso,
+            steps: Object.freeze(
+              old.steps.map((s) =>
+                Object.freeze({ ...s, status: "failed" as const, error: "bundle_superseded", updatedAtIso: nowIso }),
+              ),
+            ),
+          });
+        }
+      }
+      bundles[record.bundleDigest] = record;
+      snapshot = { schemaVersion: 1, bundles };
+      try {
+        persist();
+      } catch (error) {
+        snapshot = previous;
+        throw error;
+      }
     },
     getBundle(bundleDigest) {
       return snapshot.bundles[bundleDigest] ?? null;
@@ -167,6 +221,8 @@ export function createPayswapProtocolActionStatusStore(options?: {
     updateStepStatus(input) {
       const existing = snapshot.bundles[input.bundleDigest];
       if (!existing) return null;
+      // A superseded bundle is terminal and can never be approved or submitted.
+      if (existing.supersededByBundleDigest) return null;
       const nowIso = input.nowIso ?? new Date().toISOString();
       if (
         (input.status === "approved" || input.status === "submitted") &&

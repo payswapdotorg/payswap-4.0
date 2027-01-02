@@ -772,6 +772,7 @@ export async function planProtocolActionBundle(
           ),
         ),
       }),
+      { supersedePending: true },
     );
   }
 

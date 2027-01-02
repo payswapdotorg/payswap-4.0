@@ -174,8 +174,8 @@ export function createPayswapProtocolToolDispatcher(deps: PayswapProtocolRuntime
     }
     const recordingStore: PayswapProtocolActionStatusStore = {
       ...statusStore,
-      saveBundle(record) {
-        statusStore.saveBundle(Object.freeze({ ...record, protocolSourceDigest: source.sourceDigest }));
+      saveBundle(record, options) {
+        statusStore.saveBundle(Object.freeze({ ...record, protocolSourceDigest: source.sourceDigest }), options);
       },
     };
     return createPayswapProtocolToolsService({
@@ -394,7 +394,9 @@ export function createPayswapProtocolToolDispatcher(deps: PayswapProtocolRuntime
   async function approveProtocolBundle(bundleDigest: string): Promise<ProtocolBundleGuardResult> {
     const checked = await guard(bundleDigest);
     if (!checked.ok) return checked;
-    const bundle = checked.bundle;
+    const bundle = statusStore.getBundle(bundleDigest);
+    if (!bundle) return { ok: false, code: "bundle_not_found", message: "Protocol bundle was not found." };
+    if (bundle.supersededByBundleDigest) return supersededRefusal();
     if (bundle.status !== "pending_approval" || bundle.steps.some((s) => s.status !== "pending_approval")) {
       return { ok: false, code: "invalid_bundle_state", message: "Bundle is " + bundle.status + " and cannot be approved." };
     }
@@ -410,11 +412,21 @@ export function createPayswapProtocolToolDispatcher(deps: PayswapProtocolRuntime
     return { ok: true, bundle: statusStore.getBundle(bundleDigest)! };
   }
 
+  function supersededRefusal(): ProtocolBundleGuardResult {
+    return {
+      ok: false,
+      code: "invalid_bundle_state",
+      message: "This protocol bundle was superseded by a newer plan. Review and approve the newer plan.",
+    };
+  }
+
   /** Trusted host submission. Every protocol bundle submission must pass through here. */
   async function submitProtocolBundle(bundleDigest: string): Promise<ProtocolBundleGuardResult> {
     const checked = await guard(bundleDigest);
     if (!checked.ok) return checked;
-    const bundle = checked.bundle;
+    const bundle = statusStore.getBundle(bundleDigest);
+    if (!bundle) return { ok: false, code: "bundle_not_found", message: "Protocol bundle was not found." };
+    if (bundle.supersededByBundleDigest) return supersededRefusal();
     if (bundle.status !== "approved" || bundle.steps.some((s) => s.status !== "approved")) {
       return {
         ok: false,

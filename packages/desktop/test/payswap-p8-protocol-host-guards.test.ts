@@ -580,12 +580,18 @@ describe("PaySwap P8 — host sender, installed protocol releases and guarded bu
     const t = setup({ submitProtocolBundleToChain: submit });
     t.state.live = true;
 
-    // 1. Replan while pending_approval -> distinct bundleDigest, first bundle stays pending_approval
-    const d1 = await plan(t);
+    // 1. Replan while pending_approval -> distinct bundleDigest, previous pending bundle is superseded
+    const d0 = await plan(t);
     const d2 = await plan(t);
-    expect(d2).not.toBe(d1);
-    expect(t.reload().getBundle(d1)?.status).toBe("pending_approval");
+    expect(d2).not.toBe(d0);
+    expect(t.reload().getBundle(d0)).toMatchObject({ status: "failed", supersededByBundleDigest: d2 });
+    expect(await t.runtime.approveProtocolBundle(d0)).toMatchObject({ ok: false, code: "invalid_bundle_state" });
+    expect(await t.runtime.submitProtocolBundle(d0)).toMatchObject({ ok: false, code: "invalid_bundle_state" });
     expect(t.reload().getBundle(d2)?.status).toBe("pending_approval");
+    expect((await t.runtime.approveProtocolBundle(d2)).ok).toBe(true);
+    const d1 = await plan(t);
+    expect(d1).not.toBe(d2);
+    expect(t.reload().getBundle(d1)?.status).toBe("pending_approval");
 
     // 2. Replan while approved -> approved bundle stays approved, new bundle requires fresh approval
     expect((await t.runtime.approveProtocolBundle(d1)).ok).toBe(true);
@@ -622,15 +628,15 @@ describe("PaySwap P8 — host sender, installed protocol releases and guarded bu
     expect(t.reload().getBundle(d5)?.status).toBe("pending_approval");
 
     // 5. Defense-in-depth: direct saveBundle refuses to overwrite any existing bundle (pending, approved, or submitted)
-    expect((await t.runtime.approveProtocolBundle(d2)).ok).toBe(true);
     const directStore = createPayswapProtocolActionStatusStore({ filePath: join(t.dir, "protocol-actions.json") });
-    for (const digest of [d3, d2, d1]) {
+    for (const digest of [d5, d3, d2, d1]) {
       const existing = directStore.getBundle(digest)!;
       expect(() => directStore.saveBundle({ ...existing, status: "pending_approval" })).toThrow(/already exists/i);
     }
     expect(t.reload().getBundle(d1)?.status).toBe("submitted");
     expect(t.reload().getBundle(d2)?.status).toBe("approved");
-    expect(t.reload().getBundle(d3)?.status).toBe("pending_approval");
+    expect(t.reload().getBundle(d3)?.supersededByBundleDigest).toBe(d4);
+    expect(t.reload().getBundle(d5)?.status).toBe("pending_approval");
   });
   it("records normalized transaction hashes after the desktop submitter returns, even if the bundle expired in flight", async () => {
     let t!: ReturnType<typeof setup>;
@@ -669,5 +675,32 @@ describe("PaySwap P8 — host sender, installed protocol releases and guarded bu
     expect(saved.steps.every((step) => step.txHash === undefined)).toBe(true);
     expect(await t.runtime.submitProtocolBundle(digest)).toMatchObject({ ok: false, code: "invalid_bundle_state" });
     expect(submit).toHaveBeenCalledTimes(1);
+  });
+  it("prunes expired pending and superseded bundles and refuses their approval or submission", async () => {
+    const submit = vi.fn(async () => ({ txHashes: { approve_usdc: "0x" + "a".repeat(64) } }));
+    const t = setup({ submitProtocolBundleToChain: submit });
+    t.state.live = true;
+    const approved = await plan(t);
+    expect((await t.runtime.approveProtocolBundle(approved)).ok).toBe(true);
+    const pending = await plan(t);
+    const approvedBefore = t.reload().getBundle(approved);
+
+    t.state.time = Date.parse("2027-01-02T12:11:00.000Z");
+    const fresh = await plan(t);
+    expect(t.reload().getBundle(pending)).toBeNull();
+    expect(t.reload().getBundle(approved)).toEqual(approvedBefore);
+    expect(await t.runtime.approveProtocolBundle(pending)).toMatchObject({ ok: false, code: "bundle_not_found" });
+    expect(await t.runtime.submitProtocolBundle(pending)).toMatchObject({ ok: false, code: "bundle_not_found" });
+
+    const replacement = await plan(t);
+    const superseded = t.reload().getBundle(fresh)!;
+    expect(superseded.supersededByBundleDigest).toBe(replacement);
+    t.state.time = Date.parse("2027-01-02T12:22:00.000Z");
+    const latest = await plan(t);
+    expect(t.reload().getBundle(fresh)).toBeNull();
+    expect(t.reload().getBundle(replacement)).toBeNull();
+    expect(t.reload().getBundle(latest)?.status).toBe("pending_approval");
+    expect(t.reload().getBundle(approved)).toEqual(approvedBefore);
+    expect(submit).not.toHaveBeenCalled();
   });
 });
