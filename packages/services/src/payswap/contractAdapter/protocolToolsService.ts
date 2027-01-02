@@ -217,6 +217,14 @@ export function createPayswapProtocolToolsService(options: {
         functionName: encoded.functionName,
         data: raw as Hex,
       });
+      const jsonSafe = (v: unknown): unknown =>
+        typeof v === "bigint"
+          ? v.toString()
+          : Array.isArray(v)
+            ? v.map(jsonSafe)
+            : v && typeof v === "object"
+              ? Object.fromEntries(Object.entries(v).map(([k, val]) => [k, jsonSafe(val)]))
+              : v;
       return {
         ok: true as const,
         tool: "protocol_read" as const,
@@ -227,7 +235,7 @@ export function createPayswapProtocolToolsService(options: {
         functionName: encoded.functionName,
         selector: encoded.selector,
         rawResult: raw,
-        decodedResult: decoded,
+        decodedResult: jsonSafe(decoded),
       };
     },
 
@@ -271,6 +279,7 @@ export function createPayswapProtocolToolsService(options: {
         abisByContractId: options.abisByProtocol?.[input.protocolId] ?? {},
         simulator: options.simulator,
         dailySpendLedger: options.dailySpendLedger,
+        ...(options.rpcClient ? { rpcClient: options.rpcClient } : {}),
         statusStore,
         walletSupportsEip5792AtomicBatch: Boolean(walletCaps.eip5792AtomicBatch),
         ...(input.nowIso !== undefined ? { nowIso: input.nowIso } : {}),

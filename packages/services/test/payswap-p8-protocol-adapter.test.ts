@@ -348,13 +348,21 @@ describe("PaySwap P8 — Protocol Adapter security properties & negative probes"
       (req) => {
         // Verify all steps were sent in ONE shared-state sequence call
         sequenceBatchLengths.push(req.encodedCalls.length);
-        return req.encodedCalls.map(() => ({
+        return req.encodedCalls.map((call, idx) => ({
           simulated: true as const,
           simulatorKind: "stub" as const,
           status: "success" as const,
           gasUsedBaseUnits: "60000",
           estimatedFeeBaseUnits: "60000000000000",
-          balanceChanges: [],
+          balanceChanges:
+            idx === 1 && call.functionName === "exactInputSingle"
+              ? [
+                  {
+                    asset: `eip155:84532/erc20:${PAYSWAP_UNISWAP_V3_BASE_SEPOLIA_ADDRESSES.weth9}`,
+                    deltaBaseUnits: "+10000000000000000",
+                  },
+                ]
+              : [],
         }));
       },
     );
@@ -378,7 +386,6 @@ describe("PaySwap P8 — Protocol Adapter security properties & negative probes"
             sqrtPriceLimitX96: "0",
           },
         ],
-        quotedOutputBaseUnits: "10000000000000000",
         deadlineUnixSeconds: Math.floor(Date.parse("2027-01-02T12:00:00.000Z") / 1000) + 300,
       },
     ];
@@ -564,7 +571,6 @@ describe("PaySwap P8 — Protocol Adapter security properties & negative probes"
               sqrtPriceLimitX96: "0",
             },
           ],
-          quotedOutputBaseUnits: "10000000000000000",
         },
       ],
       abisByContractId: PAYSWAP_UNISWAP_V3_BASE_SEPOLIA_ABIS,
@@ -597,7 +603,6 @@ describe("PaySwap P8 — Protocol Adapter security properties & negative probes"
               sqrtPriceLimitX96: "0",
             },
           ],
-          quotedOutputBaseUnits: "10000000000000000",
         },
       ],
       abisByContractId: PAYSWAP_UNISWAP_V3_BASE_SEPOLIA_ABIS,
@@ -631,6 +636,151 @@ describe("PaySwap P8 — Protocol Adapter security properties & negative probes"
     expect(badDeadline.ok).toBe(false);
     if (!badDeadline.ok) expect(badDeadline.code).toBe("deadline_exceeds_max");
 
+    // N2: Caller-supplied quotedOutputBaseUnits is IGNORED; minOut=1 with forged caller quote="1" is refused
+    const forgedCallerQuote = await planProtocolActionBundle({
+      manifest: PAYSWAP_UNISWAP_V3_BASE_SEPOLIA_MANIFEST,
+      actionId: "swap_usdc_to_weth",
+      chainId: "eip155:84532",
+      fromAddress: OWNER,
+      stepIntents: [
+        swapStepIntents[0]!,
+        {
+          stepId: "swap_router",
+          args: [
+            {
+              tokenIn: PAYSWAP_UNISWAP_V3_BASE_SEPOLIA_ADDRESSES.usdc,
+              tokenOut: PAYSWAP_UNISWAP_V3_BASE_SEPOLIA_ADDRESSES.weth9,
+              fee: 500,
+              recipient: OWNER,
+              amountIn: "10000000",
+              amountOutMinimum: "1",
+              sqrtPriceLimitX96: "0",
+            },
+          ],
+          ...({ quotedOutputBaseUnits: "1" } as Record<string, unknown>),
+        },
+      ],
+      abisByContractId: PAYSWAP_UNISWAP_V3_BASE_SEPOLIA_ABIS,
+      simulator: sharedStateSimulator,
+      dailySpendLedger: ledger,
+      walletSupportsEip5792AtomicBatch: false,
+      nowIso: "2027-01-02T12:00:00.000Z",
+    });
+    expect(forgedCallerQuote.ok).toBe(false);
+    if (!forgedCallerQuote.ok) expect(forgedCallerQuote.code).toBe("exceeds_max_slippage");
+
+    // N2: Fails closed with slippage_quote_required when neither QuoterV2 nor simulation yields output
+    const emptySim = createStubContractSimulator(
+      () => ({ simulated: true as const, simulatorKind: "stub" as const, status: "success" as const, gasUsedBaseUnits: "60000", estimatedFeeBaseUnits: "60000000000000", balanceChanges: [] }),
+      (req) => req.encodedCalls.map(() => ({ simulated: true as const, simulatorKind: "stub" as const, status: "success" as const, gasUsedBaseUnits: "60000", estimatedFeeBaseUnits: "60000000000000", balanceChanges: [] })),
+    );
+    const noQuoteFailClosed = await planProtocolActionBundle({
+      manifest: PAYSWAP_UNISWAP_V3_BASE_SEPOLIA_MANIFEST,
+      actionId: "swap_usdc_to_weth",
+      chainId: "eip155:84532",
+      fromAddress: OWNER,
+      stepIntents: [
+        swapStepIntents[0]!,
+        {
+          stepId: "swap_router",
+          args: [
+            {
+              tokenIn: PAYSWAP_UNISWAP_V3_BASE_SEPOLIA_ADDRESSES.usdc,
+              tokenOut: PAYSWAP_UNISWAP_V3_BASE_SEPOLIA_ADDRESSES.weth9,
+              fee: 500,
+              recipient: OWNER,
+              amountIn: "10000000",
+              amountOutMinimum: "1",
+              sqrtPriceLimitX96: "0",
+            },
+          ],
+          ...({ quotedOutputBaseUnits: "1" } as Record<string, unknown>),
+        },
+      ],
+      abisByContractId: PAYSWAP_UNISWAP_V3_BASE_SEPOLIA_ABIS,
+      simulator: emptySim,
+      dailySpendLedger: ledger,
+      walletSupportsEip5792AtomicBatch: false,
+      nowIso: "2027-01-02T12:00:00.000Z",
+    });
+    expect(noQuoteFailClosed.ok).toBe(false);
+    if (!noQuoteFailClosed.ok) expect(noQuoteFailClosed.code).toBe("slippage_quote_required");
+
+    // N2: Host-side QuoterV2 eth_call (using signed quoterV2 address) supplies expected output even with empty sim balanceChanges
+    const quoterRpc: PayswapContractRpcClient = {
+      async call(method, params) {
+        if (method === "eth_call") {
+          const callObj = params[0] as { to: string };
+          expect(callObj.to.toLowerCase()).toBe(PAYSWAP_UNISWAP_V3_BASE_SEPOLIA_ADDRESSES.quoterV2.toLowerCase());
+          return encodeFunctionResult({
+            abi: PAYSWAP_UNISWAP_V3_BASE_SEPOLIA_ABIS.quoterV2!,
+            functionName: "quoteExactInputSingle",
+            result: [10_000_000_000_000_000n, 0n, 0, 50_000n],
+          });
+        }
+        throw new Error(`unexpected rpc ${method}`);
+      },
+    };
+    const quoterPlan = await planProtocolActionBundle({
+      manifest: PAYSWAP_UNISWAP_V3_BASE_SEPOLIA_MANIFEST,
+      actionId: "swap_usdc_to_weth",
+      chainId: "eip155:84532",
+      fromAddress: OWNER,
+      stepIntents: [
+        swapStepIntents[0]!,
+        {
+          stepId: "swap_router",
+          args: [
+            {
+              tokenIn: PAYSWAP_UNISWAP_V3_BASE_SEPOLIA_ADDRESSES.usdc,
+              tokenOut: PAYSWAP_UNISWAP_V3_BASE_SEPOLIA_ADDRESSES.weth9,
+              fee: 500,
+              recipient: OWNER,
+              amountIn: "10000000",
+              amountOutMinimum: "9900000000000000",
+              sqrtPriceLimitX96: "0",
+            },
+          ],
+        },
+      ],
+      abisByContractId: PAYSWAP_UNISWAP_V3_BASE_SEPOLIA_ABIS,
+      simulator: emptySim,
+      rpcClient: quoterRpc,
+      dailySpendLedger: ledger,
+      statusStore,
+      walletSupportsEip5792AtomicBatch: false,
+      nowIso: "2027-01-02T12:00:00.000Z",
+    });
+    expect(quoterPlan.ok).toBe(true);
+    if (quoterPlan.ok) {
+      // N3: Host-side bundle expiry derived from rule.maxDeadlineSeconds (600s) even though SwapRouter02 exactInputSingle has no deadline param
+      expect(quoterPlan.approvalCard.expiresAtIso).toBe("2027-01-02T12:10:00.000Z");
+      const beforeExpiry = statusStore.assertBundleNotExpired(quoterPlan.bundleDigest, "2027-01-02T12:05:00.000Z");
+      expect(beforeExpiry.ok).toBe(true);
+      const afterExpiry = statusStore.assertBundleNotExpired(quoterPlan.bundleDigest, "2027-01-02T12:10:01.000Z");
+      expect(afterExpiry.ok).toBe(false);
+      if (!afterExpiry.ok) expect(afterExpiry.code).toBe("bundle_expired");
+      // Stale execution transition is refused
+      const staleSubmit = statusStore.updateStepStatus({
+        bundleDigest: quoterPlan.bundleDigest,
+        stepId: "swap_router",
+        status: "submitted",
+        nowIso: "2027-01-02T12:10:01.000Z",
+      });
+      expect(staleSubmit).toBeNull();
+    }
+
+    // Other (b): translateProtocolsToSinglePrivyPolicy requires ownAddress and fails closed without it
+    const missingOwnRes = translateProtocolsToSinglePrivyPolicy({
+      policyName: "Missing ownAddress probe",
+      chainIdNum: 84532,
+      manifests: [PAYSWAP_UNISWAP_V3_BASE_SEPOLIA_MANIFEST],
+      abisByContract: PAYSWAP_UNISWAP_V3_BASE_SEPOLIA_ABIS,
+      ownAddress: "" as string,
+    });
+    expect(missingOwnRes.ok).toBe(false);
+    if (!missingOwnRes.ok) expect(missingOwnRes.code).toBe("invalid_own_address");
+
     // Medium 4: tokenIn=attacker WITHOUT tokenCaip19 supplied -> token_not_allowlisted
     const badTokenIn = await planProtocolActionBundle({
       manifest: PAYSWAP_UNISWAP_V3_BASE_SEPOLIA_MANIFEST,
@@ -652,7 +802,6 @@ describe("PaySwap P8 — Protocol Adapter security properties & negative probes"
               sqrtPriceLimitX96: "0",
             },
           ],
-          quotedOutputBaseUnits: "10000000000000000",
         },
       ],
       abisByContractId: PAYSWAP_UNISWAP_V3_BASE_SEPOLIA_ABIS,
@@ -753,7 +902,7 @@ describe("PaySwap P8 — Protocol Adapter security properties & negative probes"
       args: [OWNER],
     });
     expect(readRes.ok).toBe(true);
-    if (readRes.ok) expect(readRes.decodedResult).toBe(42000000n);
+    if (readRes.ok) expect(readRes.decodedResult).toBe("42000000");
 
     // Live child-pool read without childPoolLookup -> refused
     const childNoLookup = await tools.read({

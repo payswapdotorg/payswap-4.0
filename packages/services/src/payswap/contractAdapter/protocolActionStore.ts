@@ -37,15 +37,22 @@ export interface ProtocolActionBundleRecord {
   readonly totalAmountBaseUnits: string;
   readonly totalEstimatedFeeBaseUnits: string;
   readonly status: ProtocolStepExecutionStatus;
+  /** Host-enforced bundle execution deadline (derived from min rule.maxDeadlineSeconds). */
+  readonly expiresAtIso?: string;
   readonly createdAtIso: string;
   readonly updatedAtIso: string;
   readonly steps: readonly ProtocolActionStepRecord[];
 }
 
+export type ProtocolBundleExpiryCheckResult =
+  | { readonly ok: true; readonly bundle: ProtocolActionBundleRecord }
+  | { readonly ok: false; readonly code: "bundle_not_found" | "bundle_expired"; readonly message: string };
+
 export interface PayswapProtocolActionStatusStore {
   saveBundle(record: ProtocolActionBundleRecord): void;
   getBundle(bundleDigest: string): ProtocolActionBundleRecord | null;
   listBundles(): readonly ProtocolActionBundleRecord[];
+  assertBundleNotExpired(bundleDigest: string, nowIso?: string): ProtocolBundleExpiryCheckResult;
   updateStepStatus(input: {
     readonly bundleDigest: string;
     readonly stepId: string;
@@ -108,10 +115,42 @@ export function createPayswapProtocolActionStatusStore(options?: {
     listBundles() {
       return Object.values(snapshot.bundles);
     },
+    assertBundleNotExpired(bundleDigest, nowIsoInput) {
+      const existing = snapshot.bundles[bundleDigest];
+      if (!existing) {
+        return {
+          ok: false,
+          code: "bundle_not_found",
+          message: `Protocol action bundle "${bundleDigest}" was not found.`,
+        };
+      }
+      if (existing.expiresAtIso) {
+        const nowMs = Date.parse(nowIsoInput ?? new Date().toISOString());
+        const expMs = Date.parse(existing.expiresAtIso);
+        if (!Number.isFinite(expMs) || !Number.isFinite(nowMs) || nowMs > expMs) {
+          return {
+            ok: false,
+            code: "bundle_expired",
+            message: `Protocol action bundle "${bundleDigest}" expired at ${existing.expiresAtIso} and cannot be executed.`,
+          };
+        }
+      }
+      return { ok: true, bundle: existing };
+    },
     updateStepStatus(input) {
       const existing = snapshot.bundles[input.bundleDigest];
       if (!existing) return null;
       const nowIso = input.nowIso ?? new Date().toISOString();
+      if (
+        (input.status === "approved" || input.status === "submitted") &&
+        existing.expiresAtIso
+      ) {
+        const nowMs = Date.parse(nowIso);
+        const expMs = Date.parse(existing.expiresAtIso);
+        if (!Number.isFinite(expMs) || !Number.isFinite(nowMs) || nowMs > expMs) {
+          return null;
+        }
+      }
       let found = false;
       const nextSteps = existing.steps.map((s) => {
         if (s.stepId !== input.stepId) return s;

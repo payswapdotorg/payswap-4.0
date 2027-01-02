@@ -1,14 +1,4 @@
-/**
- * PaySwap P8 — Protocol Adapter runtime:
- * - Factory + CREATE2 + code-hash child contract verification (never trusts model-supplied addresses,
- *   never skips on zero hash, uses signed lookupFunction)
- * - Host-side composite action bundle planning from signed action templates, signed address book,
- *   verified ABIs (by signed abiDigest), calldata-derived amounts (no approve+swap double counting),
- *   durable daily spend ledger reads, shared-state sequence simulation, single approval card, and
- *   durable bundle + step status tracking
- * - Curated protocol tools service (protocol_describe, protocol_read, protocol_plan_action,
- *   protocol_action_status; low-level protocol_call OFF by default)
- */
+/** PaySwap P8 — Protocol Adapter composite action bundle planner (host-only quotes + bundle expiry). */
 
 import { createHash } from "node:crypto";
 import { getAddress, isAddress, type Abi, type AbiFunction } from "viem";
@@ -21,9 +11,11 @@ import {
   type PayswapHostEncodedCall,
   type PayswapProtocolManifestV1,
 } from "@zcode/shared/payswap";
+import type { PayswapContractRpcClient } from "./abiFetcher.js";
 import type { PayswapContractSimulator } from "./simulator.js";
 import type { PayswapContractDailySpendLedger } from "./writeExecutor.js";
 import type { PayswapProtocolActionStatusStore } from "./protocolActionStore.js";
+import { resolveHostProtocolQuote } from "./protocolQuoter.js";
 import {
   deriveAmountFromEncodedCall,
   extractDecodedArgs,
@@ -43,8 +35,6 @@ export interface ProtocolActionStepIntent {
   readonly args: readonly unknown[];
   readonly valueBaseUnits?: string;
   readonly tokenCaip19?: string;
-  /** Host-obtained quote output in base units (e.g. from QuoterV2) used to enforce maxSlippageBps. */
-  readonly quotedOutputBaseUnits?: string;
   /** Optional explicit deadline unix timestamp (seconds) when ABI does not embed a deadline param. */
   readonly deadlineUnixSeconds?: number | string;
 }
@@ -72,6 +62,8 @@ export interface ProtocolBundleApprovalCard {
   readonly executionMode: "eip5792_atomic_batch" | "sequential_confirmed";
   readonly totalAmountBaseUnits: string;
   readonly totalEstimatedFeeBaseUnits: string;
+  /** Host-enforced bundle expiry derived from min(rule.maxDeadlineSeconds) across steps. */
+  readonly expiresAtIso?: string;
   readonly createdAtIso: string;
   readonly steps: readonly {
     readonly stepId: string;
@@ -94,6 +86,7 @@ export interface PlanProtocolBundleInput {
   readonly abisByContractId: Readonly<Record<string, Abi>>;
   readonly simulator: PayswapContractSimulator;
   readonly dailySpendLedger: PayswapContractDailySpendLedger;
+  readonly rpcClient?: PayswapContractRpcClient;
   readonly statusStore?: PayswapProtocolActionStatusStore;
   readonly walletSupportsEip5792AtomicBatch: boolean;
   readonly nowIso?: string;
@@ -251,10 +244,13 @@ export async function planProtocolActionBundle(
     readonly slippageCheck?: {
       readonly amountOutMinimum: bigint;
       readonly maxSlippageBps: number;
-      readonly quotedOutputBaseUnits?: bigint;
+      readonly tokenInAddress?: string;
       readonly tokenOutAddress?: string;
+      readonly fee?: bigint;
+      readonly amountIn?: bigint;
     };
   }> = [];
+  let minMaxDeadlineSeconds: number | undefined;
 
   let approvalAmountTotal = 0n;
   let nonApprovalAmountTotal = 0n;
@@ -432,8 +428,13 @@ export async function planProtocolActionBundle(
       }
     }
 
-    // Major 3c: Enforce maxDeadlineSeconds on calldata deadline/expiration or explicit deadlineUnixSeconds
+    // Major 3c / N3: Enforce maxDeadlineSeconds via host-side bundle expiry (expiresAtIso)
+    // AND validate any calldata deadline/expiration or explicit deadlineUnixSeconds when present.
     if (rule.maxDeadlineSeconds !== undefined) {
+      minMaxDeadlineSeconds =
+        minMaxDeadlineSeconds === undefined
+          ? rule.maxDeadlineSeconds
+          : Math.min(minMaxDeadlineSeconds, rule.maxDeadlineSeconds);
       const deadlineCandidates: unknown[] = [
         ...(leafValues.get("deadline") ?? []),
         ...(leafValues.get("expiration") ?? []),
@@ -484,28 +485,25 @@ export async function planProtocolActionBundle(
             message: `amountOutMinimum cannot be 0 when maxSlippageBps (${rule.maxSlippageBps}) is enforced.`,
           };
         }
-        let quotedOut: bigint | undefined;
-        if (intent.quotedOutputBaseUnits !== undefined) {
-          const parsedQuote = tryExtractUint(intent.quotedOutputBaseUnits);
-          if (parsedQuote === null || parsedQuote === 0n) {
-            return {
-              ok: false,
-              code: "slippage_quote_required",
-              message: "quotedOutputBaseUnits must be a positive integer string.",
-            };
-          }
-          quotedOut = parsedQuote;
-        }
+        const tokenInRaw = (leafValues.get("tokenin") ?? [])[0];
+        const tokenInAddress =
+          typeof tokenInRaw === "string" && isAddress(tokenInRaw)
+            ? getAddress(tokenInRaw)
+            : undefined;
         const tokenOutRaw = (leafValues.get("tokenout") ?? [])[0];
         const tokenOutAddress =
           typeof tokenOutRaw === "string" && isAddress(tokenOutRaw)
             ? getAddress(tokenOutRaw)
             : undefined;
+        const feeVal = tryExtractUint((leafValues.get("fee") ?? [])[0]);
+        const amountInVal = tryExtractUint((leafValues.get("amountin") ?? [])[0]);
         slippageCheck = {
           amountOutMinimum: minOut,
           maxSlippageBps: rule.maxSlippageBps,
-          ...(quotedOut !== undefined ? { quotedOutputBaseUnits: quotedOut } : {}),
+          ...(tokenInAddress !== undefined ? { tokenInAddress } : {}),
           ...(tokenOutAddress !== undefined ? { tokenOutAddress } : {}),
+          ...(feeVal !== null ? { fee: feeVal } : {}),
+          ...(amountInVal !== null ? { amountIn: amountInVal } : {}),
         };
       }
     }
@@ -640,16 +638,17 @@ export async function planProtocolActionBundle(
       };
     }
     if (step.slippageCheck) {
-      let expectedOut = step.slippageCheck.quotedOutputBaseUnits;
-      if (expectedOut === undefined && step.slippageCheck.tokenOutAddress) {
-        const expectedAsset = `${input.chainId}/erc20:${step.slippageCheck.tokenOutAddress}`.toLowerCase();
-        const match = sim.balanceChanges.find(
-          (bc) => bc.asset.toLowerCase() === expectedAsset && /^[1-9][0-9]{0,77}$/.test(bc.deltaBaseUnits.replace(/^\+/, "")),
-        );
-        if (match) {
-          expectedOut = BigInt(match.deltaBaseUnits.replace(/^\+/, ""));
-        }
-      }
+      const expectedOut = await resolveHostProtocolQuote({
+        manifest: input.manifest,
+        chainId: input.chainId,
+        abisByContractId: input.abisByContractId,
+        ...(input.rpcClient ? { rpcClient: input.rpcClient } : {}),
+        simulation: sim,
+        ...(step.slippageCheck.tokenInAddress ? { tokenInAddress: step.slippageCheck.tokenInAddress } : {}),
+        ...(step.slippageCheck.tokenOutAddress ? { tokenOutAddress: step.slippageCheck.tokenOutAddress } : {}),
+        ...(step.slippageCheck.fee !== undefined ? { fee: step.slippageCheck.fee } : {}),
+        ...(step.slippageCheck.amountIn !== undefined ? { amountIn: step.slippageCheck.amountIn } : {}),
+      });
       if (expectedOut === undefined || expectedOut <= 0n) {
         return {
           ok: false,
@@ -705,6 +704,11 @@ export async function planProtocolActionBundle(
     )
     .digest("hex");
 
+  const expiresAtIso =
+    minMaxDeadlineSeconds !== undefined
+      ? new Date((Number(nowSec) + minMaxDeadlineSeconds) * 1000).toISOString()
+      : undefined;
+
   const approvalCard: ProtocolBundleApprovalCard = Object.freeze({
     kind: "protocol_action_bundle",
     protocolId: input.manifest.protocolId,
@@ -717,6 +721,7 @@ export async function planProtocolActionBundle(
     executionMode,
     totalAmountBaseUnits: totalActionAmount.toString(),
     totalEstimatedFeeBaseUnits: totalFee.toString(),
+    ...(expiresAtIso !== undefined ? { expiresAtIso } : {}),
     createdAtIso: nowIso,
     steps: Object.freeze(
       stepPlans.map((s, idx) =>
@@ -746,6 +751,7 @@ export async function planProtocolActionBundle(
         totalAmountBaseUnits: totalActionAmount.toString(),
         totalEstimatedFeeBaseUnits: totalFee.toString(),
         status: "pending_approval",
+        ...(expiresAtIso !== undefined ? { expiresAtIso } : {}),
         createdAtIso: nowIso,
         updatedAtIso: nowIso,
         steps: Object.freeze(

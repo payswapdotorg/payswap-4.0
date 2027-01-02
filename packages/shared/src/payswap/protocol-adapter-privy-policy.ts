@@ -63,7 +63,7 @@ export function translateProtocolsToSinglePrivyPolicy(input: {
   readonly chainIdNum: number;
   readonly manifests: readonly PayswapProtocolManifestV1[];
   readonly abisByContract?: Readonly<Record<string, Abi>>;
-  readonly ownAddress?: string;
+  readonly ownAddress: string;
 }): {
   readonly ok: true;
   readonly policy: PayswapPrivyPolicyDocument;
@@ -93,14 +93,14 @@ export function translateProtocolsToSinglePrivyPolicy(input: {
     };
   }
 
-  if (input.ownAddress !== undefined && !isAddress(input.ownAddress)) {
+  if (typeof input.ownAddress !== "string" || !isAddress(input.ownAddress)) {
     return {
       ok: false,
       code: "invalid_own_address",
-      message: `Invalid ownAddress "${input.ownAddress}".`,
+      message: `A valid ownAddress is required to bind recipient/to constraints (got "${String(input.ownAddress ?? "")}").`,
     };
   }
-  const checksumOwn = input.ownAddress ? getAddress(input.ownAddress) : undefined;
+  const checksumOwn = getAddress(input.ownAddress);
   const caip2 = `eip155:${input.chainIdNum}`;
   const rules: PayswapPrivyPolicyRule[] = [
     Object.freeze({
@@ -253,7 +253,7 @@ export function translateProtocolsToSinglePrivyPolicy(input: {
       }
 
       const recipientField = findProtocolAbiParamPath(abiFn, ["recipient", "to"]);
-      if (recipientField && checksumOwn) {
+      if (recipientField) {
         conditions.push(
           Object.freeze({
             field_source: "ethereum_calldata",
