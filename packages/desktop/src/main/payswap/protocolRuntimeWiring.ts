@@ -444,14 +444,8 @@ export function createPayswapProtocolToolDispatcher(deps: PayswapProtocolRuntime
     try {
       const sent = await deps.submitProtocolBundleToChain(statusStore.getBundle(bundleDigest)!);
       const txHashes = sent ? sent.txHashes : undefined;
-      const current = statusStore.getBundle(bundleDigest);
-      if (txHashes && current) {
-        statusStore.saveBundle(Object.freeze({
-          ...current,
-          steps: Object.freeze(current.steps.map((s) =>
-            txHashes[s.stepId] !== undefined ? Object.freeze({ ...s, txHash: txHashes[s.stepId]! }) : s,
-          )),
-        }));
+      if (txHashes) {
+        statusStore.recordStepTxHashes({ bundleDigest, txHashes, nowIso: now() });
       }
     } catch {
       for (const step of bundle.steps) {

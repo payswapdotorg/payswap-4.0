@@ -559,4 +559,77 @@ describe("PaySwap P8 — host sender, installed protocol releases and guarded bu
     expect(failing.reload().getBundle(failedDigest)?.status).toBe("failed");
     expect(await failing.runtime.submitProtocolBundle(failedDigest)).toMatchObject({ ok: false, code: "invalid_bundle_state" });
   });
+
+  it("replanning an identical action while pending, approved, submitting, or submitted never overwrites an existing bundle", async () => {
+    let releaseSubmit!: () => void;
+    const submitStarted = new Promise<void>((resolve) => {
+      releaseSubmit = resolve;
+    });
+    let allowFinish!: () => void;
+    const finishSubmit = new Promise<void>((resolve) => {
+      allowFinish = resolve;
+    });
+    const txHashApprove = "0x" + "a".repeat(64);
+    const txHashSwap = "0x" + "b".repeat(64);
+
+    const submit = vi.fn(async () => {
+      releaseSubmit();
+      await finishSubmit;
+      return { txHashes: { approve_usdc: txHashApprove, swap_router: txHashSwap } };
+    });
+    const t = setup({ submitProtocolBundleToChain: submit });
+    t.state.live = true;
+
+    // 1. Replan while pending_approval -> distinct bundleDigest, first bundle stays pending_approval
+    const d1 = await plan(t);
+    const d2 = await plan(t);
+    expect(d2).not.toBe(d1);
+    expect(t.reload().getBundle(d1)?.status).toBe("pending_approval");
+    expect(t.reload().getBundle(d2)?.status).toBe("pending_approval");
+
+    // 2. Replan while approved -> approved bundle stays approved, new bundle requires fresh approval
+    expect((await t.runtime.approveProtocolBundle(d1)).ok).toBe(true);
+    const d3 = await plan(t);
+    expect(d3).not.toBe(d1);
+    expect(d3).not.toBe(d2);
+    expect(t.reload().getBundle(d1)?.status).toBe("approved");
+    expect(t.reload().getBundle(d3)?.status).toBe("pending_approval");
+    expect(await t.runtime.submitProtocolBundle(d3)).toMatchObject({ ok: false, code: "invalid_bundle_state" });
+
+    // 3. Replan while submitting (mid-flight) -> in-flight bundle stays submitted, finishes with txHashes, new bundle stays pending_approval
+    const inFlight = t.runtime.submitProtocolBundle(d1);
+    await submitStarted;
+    expect(t.reload().getBundle(d1)?.status).toBe("submitted");
+    const d4 = await plan(t);
+    expect(d4).not.toBe(d1);
+    expect(t.reload().getBundle(d1)?.status).toBe("submitted");
+    expect(t.reload().getBundle(d4)?.status).toBe("pending_approval");
+
+    allowFinish();
+    const submittedRes = await inFlight;
+    expect(submittedRes.ok, JSON.stringify(submittedRes)).toBe(true);
+    const submittedRecord = t.reload().getBundle(d1)!;
+    expect(submittedRecord.status).toBe("submitted");
+    expect(submittedRecord.steps.find((s) => s.stepId === "approve_usdc")?.txHash).toBe(txHashApprove);
+    expect(submittedRecord.steps.find((s) => s.stepId === "swap_router")?.txHash).toBe(txHashSwap);
+
+    // 4. Replan while submitted -> submitted bundle keeps submitted status and txHashes intact
+    const d5 = await plan(t);
+    expect(d5).not.toBe(d1);
+    const afterReplan = t.reload().getBundle(d1)!;
+    expect(afterReplan.status).toBe("submitted");
+    expect(afterReplan.steps.find((s) => s.stepId === "approve_usdc")?.txHash).toBe(txHashApprove);
+    expect(t.reload().getBundle(d5)?.status).toBe("pending_approval");
+
+    // 5. Defense-in-depth: direct saveBundle refuses to overwrite any existing bundle (pending, approved, or submitted)
+    expect((await t.runtime.approveProtocolBundle(d2)).ok).toBe(true);
+    const directStore = createPayswapProtocolActionStatusStore({ filePath: join(t.dir, "protocol-actions.json") });
+    for (const digest of [d3, d2, d1]) {
+      const existing = directStore.getBundle(digest)!;
+      expect(() => directStore.saveBundle({ ...existing, status: "pending_approval" })).toThrow(/already exists/i);
+    }
+    expect(t.reload().getBundle(d1)?.status).toBe("submitted");
+    expect(t.reload().getBundle(d2)?.status).toBe("approved");
+    expect(t.reload().getBundle(d3)?.status).toBe("pending_approval");
+  });
 });

@@ -1,6 +1,6 @@
 /** PaySwap P8 — Protocol Adapter composite action bundle planner (host-only quotes + bundle expiry). */
 
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { getAddress, isAddress, type Abi, type AbiFunction } from "viem";
 import {
   computeAbiDigest,
@@ -685,13 +685,21 @@ export async function planProtocolActionBundle(
     ? ("eip5792_atomic_batch" as const)
     : ("sequential_confirmed" as const);
 
+  // Every bundle expires; bundles without a signed maxDeadlineSeconds use a 600-second host limit.
+  const expiresAtIso = new Date((Number(nowSec) + (minMaxDeadlineSeconds ?? 600)) * 1000).toISOString();
+  // Unique per-plan nonce prevents replanning an identical action from overwriting an existing bundle
+  // while keeping approval and submission bound to the exact plan the user saw.
+  const planNonce = randomBytes(16).toString("hex");
+
   const bundleDigest = createHash("sha256")
     .update(
       JSON.stringify({
+        planNonce,
         protocolId: input.manifest.protocolId,
         actionId: input.actionId,
         chainId: input.chainId,
         fromAddress: normalizedFrom.toLowerCase(),
+        expiresAtIso,
         steps: stepPlans.map((s) => ({
           stepId: s.stepId,
           contractId: s.contractId,
@@ -703,9 +711,6 @@ export async function planProtocolActionBundle(
       }),
     )
     .digest("hex");
-
-  // Every bundle expires; bundles without a signed maxDeadlineSeconds use a 600-second host limit.
-  const expiresAtIso = new Date((Number(nowSec) + (minMaxDeadlineSeconds ?? 600)) * 1000).toISOString();
 
   const approvalCard: ProtocolBundleApprovalCard = Object.freeze({
     kind: "protocol_action_bundle",

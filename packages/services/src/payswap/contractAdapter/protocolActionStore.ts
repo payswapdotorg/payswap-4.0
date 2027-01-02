@@ -63,6 +63,11 @@ export interface PayswapProtocolActionStatusStore {
     readonly error?: string;
     readonly nowIso?: string;
   }): ProtocolActionBundleRecord | null;
+  recordStepTxHashes(input: {
+    readonly bundleDigest: string;
+    readonly txHashes: Readonly<Record<string, string>>;
+    readonly nowIso?: string;
+  }): ProtocolActionBundleRecord | null;
 }
 
 interface ActionStatusSnapshot {
@@ -108,6 +113,11 @@ export function createPayswapProtocolActionStatusStore(options?: {
 
   return {
     saveBundle(record) {
+      if (snapshot.bundles[record.bundleDigest]) {
+        throw new Error(
+          'Protocol action bundle "' + record.bundleDigest + '" already exists and cannot be overwritten.',
+        );
+      }
       snapshot.bundles[record.bundleDigest] = record;
       persist();
     },
@@ -169,6 +179,24 @@ export function createPayswapProtocolActionStatusStore(options?: {
       const updated: ProtocolActionBundleRecord = Object.freeze({
         ...existing,
         status: deriveBundleStatus(nextSteps),
+        updatedAtIso: nowIso,
+        steps: Object.freeze(nextSteps),
+      });
+      snapshot.bundles[input.bundleDigest] = updated;
+      persist();
+      return updated;
+    },
+    recordStepTxHashes(input) {
+      const existing = snapshot.bundles[input.bundleDigest];
+      if (!existing) return null;
+      const nowIso = input.nowIso ?? new Date().toISOString();
+      const nextSteps = existing.steps.map((s) =>
+        input.txHashes[s.stepId] !== undefined
+          ? Object.freeze({ ...s, txHash: input.txHashes[s.stepId]!, updatedAtIso: nowIso })
+          : s,
+      );
+      const updated: ProtocolActionBundleRecord = Object.freeze({
+        ...existing,
         updatedAtIso: nowIso,
         steps: Object.freeze(nextSteps),
       });
