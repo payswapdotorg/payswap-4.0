@@ -186,6 +186,25 @@ describe("tool registration (S1 upstream default shape)", () => {
     expect(status).toMatch(/merchantReference first, even in a fresh task/);
   });
 
+  // 2027-01-02，装好的 Preview：plain 问题问一笔 Flutterwave 支付，模型为找 providerId 读了 workspace
+  // 视图 —— 逐账户实读约 60 s，超过 bridge 读时限，同 seq 重试被 replay 守卫拒为 sequence_duplicate。
+  // 发现账户必须走无参的脱敏连接清单（零 provider 读，携带 providerId）。
+  it("the account overview description sends account discovery to the no-argument list, never the workspace view", async () => {
+    const { client, server } = await connectClient({ [FINANCIAL_WORKSPACE_ENV]: "false" });
+    closer = async () => {
+      await client.close();
+      await server.close();
+    };
+    const overview = (await client.listTools()).tools.find((entry) => entry.name === "payswap_get_account_overview")?.description ?? "";
+    // The no-argument call is the sanitized list: no provider read, and it carries the adapter's providerId.
+    expect(overview).toMatch(/call this tool with no arguments first: the sanitized connection list \(connectionId, providerId, displayName, mode, status\) reads nothing from any provider/);
+    expect(overview).toMatch(/the merchant never needs to know that id/);
+    // The workspace view reads every connected account: comparison only, never discovery.
+    expect(overview).toMatch(/Do not use the `workspace` view \(`workspace: \{\}`\) to find an account/);
+    expect(overview).toMatch(/only when the merchant asks to compare several accounts at once/);
+    expect(overview).not.toMatch(/For several accounts pass the `workspace` view instead/);
+  });
+
   // 2026-12-29，装好的应用：十二次回答里七次让商户去 "Copy payment link"，而模拟的 adapter 没有这个
   // 动作；批准卡之后模型还要商户回来说 "I approved the card"。
   it("the descriptions offer no link the answer does not carry, and never ask the merchant to report an approval", async () => {

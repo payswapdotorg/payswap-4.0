@@ -263,6 +263,15 @@ export function createPayswapServer(options: PayswapServerOptions = {}): McpServ
         "`paymentReference`, never the detail view, and name the adapter by the `providerId` its " +
         "connected account carries (the namespaced id, such as `example-labs.example-pay`), " +
         "never by the provider's display name. " +
+        // 2027-01-02：装好的 Preview 上，plain 问题在发现账户时照旧句 "For several accounts pass the
+        // `workspace` view instead" 读了 workspace 视图 —— 逐账户实读约 60 s，超过 bridge 的 30 s
+        // 读时限，同 seq 重试被 replay 守卫拒为 sequence_duplicate。无参调用 = 脱敏连接清单
+        //（零 provider 读，携带 providerId）：发现账户的第一步必须是它。
+        "To find an account or the `providerId` of an installed adapter, call this tool " +
+        "with no arguments first: the sanitized connection list (connectionId, providerId, " +
+        "displayName, mode, status) reads nothing from any provider, so match the provider " +
+        "the merchant named against `displayName` there and take its `providerId` — the " +
+        "merchant never needs to know that id. " +
         "With no connectionId and exactly one connected account, its full detail " +
         "(balance, payment objects, customers, disputes — each with its own status) " +
         "is returned in the same answer; with several connected accounts only the " +
@@ -273,7 +282,9 @@ export function createPayswapServer(options: PayswapServerOptions = {}): McpServ
         "infer them from balances, payment objects, customers or disputes, and never " +
         "treat them as evidence that any operation is available). A category that is " +
         "`refused` or `unavailable` was not read — never report it as zero or empty. " +
-        "For several accounts pass the `workspace` view instead (`workspace: {}`): the unified " +
+        "Do not use the `workspace` view (`workspace: {}`) to find an account: it reads every " +
+        "connected account from its provider, one after another, and can take a minute. Use it " +
+        "only when the merchant asks to compare several accounts at once: the unified " +
         "workspace overview — one typed row per connected account. A row that is `refused`, " +
         "`unavailable` or `failed` was not read — never report it as zero or empty; rows are " +
         "per account with no cross-connection totals and no currency conversion; expired and " +
