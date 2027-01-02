@@ -62,6 +62,26 @@ describe("payswap-plugin flag-gated chain/wallet/contract New Task tools", () =>
       for (const chainTool of PAYSWAP_CHAIN_TASK_TOOL_NAMES) {
         expect(names).toContain(chainTool);
       }
+      expect(names).toContain("payswap_protocol_describe");
+      expect(names).toContain("payswap_protocol_read");
+      expect(names).toContain("payswap_protocol_plan_action");
+      expect(names).toContain("payswap_protocol_action_status");
+      expect(names).not.toContain("payswap_protocol_call");
+
+      // N5: protocol_describe dispatches to host handler
+      handler.mockClear();
+      await client.callTool({ name: "payswap_protocol_describe", arguments: { protocolId: "protocol.uniswap-v3" } });
+      expect(handler).toHaveBeenCalledWith({
+        tool: "protocol_describe",
+        protocolId: "protocol.uniswap-v3",
+      });
+
+      // N5: protocol_action_status dispatches to host handler
+      handler.mockClear();
+      await client.callTool({ name: "payswap_protocol_action_status", arguments: {} });
+      expect(handler).toHaveBeenCalledWith({
+        tool: "protocol_action_status",
+      });
 
       const res = await client.callTool({ name: "payswap_wallet_status", arguments: {} });
       expect(handler).toHaveBeenCalledWith({ tool: "wallet_status" });

@@ -1,4 +1,5 @@
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { encodeFunctionResult } from "viem";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -171,6 +172,18 @@ describe("PaySwap P8 — Real Desktop Bootstrap Wiring, Bridge Token Isolation &
         trustAnchors: [signer.anchor],
         // NOTE: NO contractBindings supplied — real production shape!
       },
+      chainRpcClientFactory: () => ({
+        async call(method) {
+          if (method === "eth_call") {
+            return encodeFunctionResult({
+              abi: PAYSWAP_UNISWAP_V3_BASE_SEPOLIA_ABIS.usdc!,
+              functionName: "balanceOf",
+              result: 42_000_000n,
+            });
+          }
+          throw new Error(`unexpected rpc method ${method}`);
+        },
+      }),
     });
 
     try {
@@ -202,6 +215,21 @@ describe("PaySwap P8 — Real Desktop Bootstrap Wiring, Bridge Token Isolation &
       // Install the signed bundle into the REAL durable installedReleases store
       const installRes = installation.runtime.durableState.installedReleases.install(signedBundle);
       expect(installRes.kind, JSON.stringify(installRes)).toBe("installed");
+
+      // Other (a): Positive end-to-end contract_read (balanceOf) through real installDesktopPayswapConnections + mocked RPC
+      const posRes = await installation.chainRuntime.dispatchTool({
+        tool: "contract_read",
+        providerId,
+        intent: {
+          contractAddress: PAYSWAP_BASE_SEPOLIA_USDC_ADDRESS,
+          functionName: "balanceOf",
+          args: ["0x1111111111111111111111111111111111111111"],
+        },
+      });
+      expect(posRes.ok, JSON.stringify(posRes)).toBe(true);
+      if (posRes.ok && posRes.tool === "contract_read") {
+        expect(posRes.decoded).toBe("42000000");
+      }
 
       // Now contract_read resolves the signed binding directly from current.release.binding
       // (it will proceed past binding & ABI digest verification; if offline/RPC fails, the error is NOT contract_binding_not_installed or abi_digest_mismatch)

@@ -63,6 +63,7 @@ import {
   type RpcDnsLookupFn,
 } from "@zcode/services/node";
 import type { PrivyCredentialStore } from "./privyCredentialStore.js";
+import { createPayswapProtocolToolDispatcher } from "./protocolRuntimeWiring.js";
 
 export interface PayswapDesktopChainRuntimeOptions {
   readonly dataDir: string;
@@ -83,7 +84,7 @@ export interface PayswapDesktopChainRuntimeOptions {
   readonly resolveBindingForAlert?: (providerId: string) => PayswapAdapterBindingV2 | null;
   readonly resolveAbiForAlert?: (providerId: string) => Abi | null;
   readonly alertHttpClient?: PayswapContractHttpClient;
-  readonly resolveAllowedRpcUrl?: (chainId: string) => { readonly rpcUrl: string; readonly allowedHosts: readonly string[] } | null;
+  readonly resolveAllowedRpcUrl?: (chainId: string, purpose?: "read" | "write") => { readonly rpcUrl: string; readonly allowedHosts: readonly string[] } | null;
   readonly onAlertNotification?: (notification: PayswapContractAlertNotification) => void;
   readonly dnsLookup?: RpcDnsLookupFn;
   readonly alertPollIntervalMs?: number;
@@ -215,6 +216,16 @@ export function createPayswapDesktopChainRuntime(
       return coordinator.executeApprovedWrite(input);
     },
   };
+
+  const protocolTools = createPayswapProtocolToolDispatcher({
+    dataDir: options.dataDir,
+    privyCredentialStore: options.privyCredentialStore,
+    dailySpendLedger,
+    resolveAllowedRpcUrl,
+    makeRpcClient,
+    ...(options.simulatorFactory ? { simulatorFactory: options.simulatorFactory } : {}),
+    ...(options.nowIso ? { nowIso: options.nowIso } : {}),
+  });
 
   const walletTools = createPayswapWalletToolsService({
     isEnabled,
@@ -580,7 +591,7 @@ export function createPayswapDesktopChainRuntime(
 
     if (request.tool === "contract_propose_write") {
       const chainId = request.chainId ?? PAYSWAP_PRIVY_CHAIN_ID;
-      const rpcTarget = resolveAllowedRpcUrl(chainId);
+      const rpcTarget = resolveAllowedRpcUrl(chainId, "write");
       if (!rpcTarget) {
         return {
           ok: false,
@@ -705,6 +716,15 @@ export function createPayswapDesktopChainRuntime(
         dailyMaxAmountBaseUnits: prepared.dailyMaxAmountBaseUnits,
         utcDate: prepared.utcDate,
       };
+    }
+
+    if (
+      request.tool === "protocol_describe" ||
+      request.tool === "protocol_read" ||
+      request.tool === "protocol_plan_action" ||
+      request.tool === "protocol_action_status"
+    ) {
+      return protocolTools.dispatchProtocolTool(request);
     }
 
     if (request.tool === "network_propose_add") {

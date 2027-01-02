@@ -486,4 +486,84 @@ describe("PaySwap desktop chain runtime wiring (Majors 3, 4, 5)", () => {
       runtime.dispose();
     }
   });
+
+  it("N4 + N5: enforces allowContractWrites via purpose='write' and dispatches curated protocol tools (protocol_call remains off)", async () => {
+    const rpcPurposes: Array<{ chainId: string; purpose: string | undefined }> = [];
+    const runtime = createPayswapDesktopChainRuntime({
+      dataDir: makeDir(),
+      privyCredentialStore: makeMockPrivyStore(),
+      isEnabled: () => true,
+      resolveAllowedRpcUrl: (chainId, purpose) => {
+        rpcPurposes.push({ chainId, purpose });
+        if (purpose === "write") return null; // simulate allowContractWrites: false
+        return { rpcUrl: "https://sepolia.base.org", allowedHosts: ["sepolia.base.org"] };
+      },
+      rpcClientFactory: () => ({
+        async call() {
+          // balanceOf -> 1000n (32-byte padded hex)
+          return "0x" + (1000n).toString(16).padStart(64, "0");
+        },
+      }),
+    });
+    try {
+      // N5: protocol_describe works
+      const desc = await runtime.dispatchTool({ tool: "protocol_describe" });
+      expect(desc.ok).toBe(true);
+      if (desc.ok && desc.tool === "protocol_describe") {
+        expect(desc.protocols.length).toBeGreaterThanOrEqual(1);
+      }
+
+      // N5: protocol_read works (uses purpose='read')
+      const readRes = await runtime.dispatchTool({
+        tool: "protocol_read",
+        protocolId: "protocol.uniswap-v3",
+        chainId: "eip155:84532",
+        contractId: "usdc",
+        functionName: "balanceOf",
+        args: ["0x1111111111111111111111111111111111111111"],
+      });
+      expect(readRes.ok, JSON.stringify(readRes)).toBe(true);
+      if (readRes.ok && readRes.tool === "protocol_read") expect(readRes.decodedResult).toBe("1000");
+
+      // N5: protocol_action_status works
+      const statusRes = await runtime.dispatchTool({ tool: "protocol_action_status" });
+      expect(statusRes.ok).toBe(true);
+
+      // N4: contract_propose_write and protocol_plan_action pass purpose='write' and are refused when allowContractWrites is false
+      const writeRes = await runtime.dispatchTool({
+        tool: "contract_propose_write",
+        providerId: "test-provider",
+        fromAddress: "0x1111111111111111111111111111111111111111",
+        intent: {
+          contractAddress: "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+          functionName: "transfer",
+          args: ["0x2222222222222222222222222222222222222222", "10"],
+        },
+      });
+      expect(writeRes.ok).toBe(false);
+      if (!writeRes.ok) expect(writeRes.code).toBe("unsupported_chain");
+
+      const planRes = await runtime.dispatchTool({
+        tool: "protocol_plan_action",
+        protocolId: "protocol.uniswap-v3",
+        actionId: "swap_usdc_to_weth",
+        chainId: "eip155:84532",
+        fromAddress: "0x1111111111111111111111111111111111111111",
+        stepIntents: [],
+      });
+      expect(planRes.ok).toBe(false);
+      if (!planRes.ok) expect(planRes.code).toBe("unsupported_chain");
+
+      expect(rpcPurposes.some((p) => p.purpose === "write")).toBe(true);
+
+      // N5: protocol_call is NOT dispatched (remains off)
+      const rawCall = await runtime.dispatchTool({
+        tool: "protocol_call",
+      } as unknown as Parameters<typeof runtime.dispatchTool>[0]);
+      expect(rawCall.ok).toBe(false);
+      if (!rawCall.ok) expect(rawCall.code).toBe("unknown_tool");
+    } finally {
+      runtime.dispose();
+    }
+  });
 });

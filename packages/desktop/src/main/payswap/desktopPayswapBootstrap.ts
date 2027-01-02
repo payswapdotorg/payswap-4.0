@@ -48,6 +48,8 @@ import {
   fetchVerifiedContractAbi,
   getAppConfigDir,
   resolveManagedPrivyOnboardingClient,
+  type PayswapContractRpcClient,
+  type RpcDnsLookupFn,
 } from "@zcode/services/node";
 import type { Abi } from "viem";
 import { installAdapterIpc } from "./adapterInstallIpc.js";
@@ -281,6 +283,9 @@ export interface InstallDesktopPayswapConnectionsOptions {
    * shouldEnableE2ETestBridge(process.env)，与批准桥同门禁）。普通/生产运行不挂。
    */
   e2eBridgeEnabled?: boolean;
+  /** Optional test injection hooks for the P8 chain runtime (never used in production). */
+  chainRpcClientFactory?: (rpcUrl: string, allowlistedHosts: readonly string[]) => PayswapContractRpcClient;
+  chainDnsLookup?: RpcDnsLookupFn;
 }
 
 export interface PayswapDesktopConnectionsInstallation {
@@ -481,9 +486,14 @@ export function installDesktopPayswapConnections(
         },
       };
     },
-    resolveAllowedRpcUrl: (chainId) => {
+    ...(options.chainRpcClientFactory ? { rpcClientFactory: options.chainRpcClientFactory } : {}),
+    ...(options.chainDnsLookup ? { dnsLookup: options.chainDnsLookup } : {}),
+    resolveAllowedRpcUrl: (chainId, purpose = "read") => {
       const net = networkRegistry.getNetworkByCaip2(chainId);
       if (!net || !net.enabled || !net.permissions.rpcApproved || !net.permissions.allowReads || net.rpcUrls.length === 0) {
+        return null;
+      }
+      if (purpose === "write" && !net.permissions.allowContractWrites) {
         return null;
       }
       const rpcUrl = net.rpcUrls[0]!;

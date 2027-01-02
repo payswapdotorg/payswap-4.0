@@ -4041,3 +4041,23 @@ export {
   type PayswapManagedPrivyClient,
   type PayswapManagedPrivyClientCapabilities,
 } from "#src/payswap/index.js";
+
+export {
+  createPayswapProtocolActionStatusStore,
+  type PayswapProtocolActionStatusStore,
+  type ProtocolActionBundleRecord,
+  type ProtocolActionStepRecord,
+  type ProtocolBundleExpiryCheckResult,
+  type ProtocolStepExecutionStatus,
+} from "./payswap/contractAdapter/protocolActionStore.js";
+export {
+  createPayswapProtocolToolsService,
+} from "./payswap/contractAdapter/protocolToolsService.js";
+export {
+  planProtocolActionBundle,
+  type PlanProtocolBundleInput,
+  type PlanProtocolBundleResult,
+  type ProtocolActionStepIntent,
+  type ProtocolActionStepPlan,
+  type ProtocolBundleApprovalCard,
+} from "./payswap/contractAdapter/protocolRuntime.js";

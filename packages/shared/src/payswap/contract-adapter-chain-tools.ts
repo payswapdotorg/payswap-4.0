@@ -19,6 +19,10 @@ export const PAYSWAP_CHAIN_TASK_TOOL_NAMES = Object.freeze([
   "payswap_contract_read",
   "payswap_contract_propose_write",
   "payswap_network_propose_add",
+  "payswap_protocol_describe",
+  "payswap_protocol_read",
+  "payswap_protocol_plan_action",
+  "payswap_protocol_action_status",
 ] as const);
 
 export type PayswapChainTaskToolName = (typeof PAYSWAP_CHAIN_TASK_TOOL_NAMES)[number];
@@ -57,11 +61,55 @@ export interface PayswapNetworkProposeAddToolRequest {
   readonly iconUrls?: readonly string[];
 }
 
+export interface PayswapProtocolDescribeToolRequest {
+  readonly tool: "protocol_describe";
+  readonly protocolId?: string;
+}
+
+export interface PayswapProtocolReadToolRequest {
+  readonly tool: "protocol_read";
+  readonly protocolId: string;
+  readonly chainId?: string;
+  readonly contractId: string;
+  readonly functionName: string;
+  readonly args: readonly unknown[];
+  readonly blockTag?: string;
+  readonly childPoolLookup?: {
+    readonly tokenA: string;
+    readonly tokenB: string;
+    readonly fee: number;
+  };
+}
+
+export interface PayswapProtocolPlanActionToolRequest {
+  readonly tool: "protocol_plan_action";
+  readonly protocolId: string;
+  readonly actionId: string;
+  readonly chainId?: string;
+  readonly fromAddress?: string;
+  readonly stepIntents: readonly {
+    readonly stepId: string;
+    readonly args: readonly unknown[];
+    readonly valueBaseUnits?: string;
+    readonly tokenCaip19?: string;
+    readonly deadlineUnixSeconds?: number | string;
+  }[];
+}
+
+export interface PayswapProtocolActionStatusToolRequest {
+  readonly tool: "protocol_action_status";
+  readonly bundleDigest?: string;
+}
+
 export type PayswapChainTaskToolRequest =
   | PayswapWalletToolRequest
   | PayswapContractReadToolRequest
   | PayswapContractProposeWriteToolRequest
-  | PayswapNetworkProposeAddToolRequest;
+  | PayswapNetworkProposeAddToolRequest
+  | PayswapProtocolDescribeToolRequest
+  | PayswapProtocolReadToolRequest
+  | PayswapProtocolPlanActionToolRequest
+  | PayswapProtocolActionStatusToolRequest;
 
 export type PayswapChainTaskToolResponse =
   | PayswapWalletToolResponse
@@ -93,6 +141,40 @@ export type PayswapChainTaskToolResponse =
       readonly policyExtended: false;
       readonly proposal: unknown;
       readonly userMessage: string;
+    }
+  | {
+      readonly ok: true;
+      readonly tool: "protocol_describe";
+      readonly protocols: readonly unknown[];
+    }
+  | {
+      readonly ok: true;
+      readonly tool: "protocol_read";
+      readonly protocolId: string;
+      readonly chainId: string;
+      readonly contractId: string;
+      readonly contractAddress: string;
+      readonly functionName: string;
+      readonly selector: string;
+      readonly rawResult: string;
+      readonly decodedResult: unknown;
+    }
+  | {
+      readonly ok: true;
+      readonly tool: "protocol_plan_action";
+      readonly approvalRequired: true;
+      readonly bundleDigest: string;
+      readonly executionMode: "eip5792_atomic_batch" | "sequential_confirmed";
+      readonly totalAmountBaseUnits: string;
+      readonly totalEstimatedFeeBaseUnits: string;
+      readonly approvalCard: unknown;
+      readonly stepPlans: readonly unknown[];
+    }
+  | {
+      readonly ok: true;
+      readonly tool: "protocol_action_status";
+      readonly bundle?: unknown;
+      readonly bundles?: readonly unknown[];
     }
   | {
       readonly ok: false;

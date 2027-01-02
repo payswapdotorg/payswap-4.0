@@ -253,5 +253,124 @@ export function registerPayswapChainTools(
       }),
   );
 
+  server.registerTool(
+    "payswap_protocol_describe",
+    {
+      description:
+        "Describe curated installed PaySwap protocols (contracts, signed addresses, read selectors, and composite actions).",
+      inputSchema: z
+        .object({
+          protocolId: z.string().min(1).max(128).optional(),
+        })
+        .strict(),
+    },
+    async (args) =>
+      dispatch({
+        tool: "protocol_describe",
+        ...(args.protocolId !== undefined ? { protocolId: args.protocolId } : {}),
+      }),
+  );
+
+  server.registerTool(
+    "payswap_protocol_read",
+    {
+      description:
+        "Execute a read-only protocol contract call (including verified child pool lookups) using signed ABIs and address books.",
+      inputSchema: z
+        .object({
+          protocolId: z.string().min(1).max(128),
+          chainId: z.string().min(1).max(64).optional(),
+          contractId: z.string().min(1).max(128),
+          functionName: z.string().min(1).max(128),
+          args: z.array(z.unknown()),
+          blockTag: z.string().min(1).max(66).optional(),
+          childPoolLookup: z
+            .object({
+              tokenA: z.string().min(42).max(42),
+              tokenB: z.string().min(42).max(42),
+              fee: z.number().int().positive(),
+            })
+            .strict()
+            .optional(),
+        })
+        .strict(),
+    },
+    async (args) =>
+      dispatch({
+        tool: "protocol_read",
+        protocolId: args.protocolId,
+        ...(args.chainId !== undefined ? { chainId: args.chainId } : {}),
+        contractId: args.contractId,
+        functionName: args.functionName,
+        args: args.args,
+        ...(args.blockTag !== undefined ? { blockTag: args.blockTag } : {}),
+        ...(args.childPoolLookup !== undefined ? { childPoolLookup: args.childPoolLookup } : {}),
+      }),
+  );
+
+  server.registerTool(
+    "payswap_protocol_plan_action",
+    {
+      description:
+        "Plan a curated multi-step protocol action bundle from signed action templates, verified ABIs, host-only quotes, " +
+        "and shared-state simulation. Returns a single approval-required bundle card; never broadcasts automatically.",
+      inputSchema: z
+        .object({
+          protocolId: z.string().min(1).max(128),
+          actionId: z.string().min(1).max(128),
+          chainId: z.string().min(1).max(64).optional(),
+          fromAddress: z.string().min(42).max(42).optional(),
+          stepIntents: z
+            .array(
+              z
+                .object({
+                  stepId: z.string().min(1).max(128),
+                  args: z.array(z.unknown()),
+                  valueBaseUnits: z.string().max(78).optional(),
+                  tokenCaip19: z.string().min(1).max(128).optional(),
+                  deadlineUnixSeconds: z.union([z.number().int().positive(), z.string().min(1).max(32)]).optional(),
+                })
+                .strict(),
+            )
+            .min(1)
+            .max(8),
+        })
+        .strict(),
+    },
+    async (args) =>
+      dispatch({
+        tool: "protocol_plan_action",
+        protocolId: args.protocolId,
+        actionId: args.actionId,
+        ...(args.chainId !== undefined ? { chainId: args.chainId } : {}),
+        ...(args.fromAddress !== undefined ? { fromAddress: args.fromAddress } : {}),
+        stepIntents: args.stepIntents.map((s) => ({
+          stepId: s.stepId,
+          args: s.args,
+          ...(s.valueBaseUnits !== undefined ? { valueBaseUnits: s.valueBaseUnits } : {}),
+          ...(s.tokenCaip19 !== undefined ? { tokenCaip19: s.tokenCaip19 } : {}),
+          ...(s.deadlineUnixSeconds !== undefined ? { deadlineUnixSeconds: s.deadlineUnixSeconds } : {}),
+        })),
+      }),
+  );
+
+  server.registerTool(
+    "payswap_protocol_action_status",
+    {
+      description:
+        "Inspect durable per-step status and expiry for planned PaySwap protocol action bundles.",
+      inputSchema: z
+        .object({
+          bundleDigest: z.string().min(1).max(128).optional(),
+        })
+        .strict(),
+    },
+    async (args) =>
+      dispatch({
+        tool: "protocol_action_status",
+        ...(args.bundleDigest !== undefined ? { bundleDigest: args.bundleDigest } : {}),
+      }),
+  );
+
   return true;
 }
