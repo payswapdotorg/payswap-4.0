@@ -632,4 +632,42 @@ describe("PaySwap P8 — host sender, installed protocol releases and guarded bu
     expect(t.reload().getBundle(d2)?.status).toBe("approved");
     expect(t.reload().getBundle(d3)?.status).toBe("pending_approval");
   });
+  it("records normalized transaction hashes after the desktop submitter returns, even if the bundle expired in flight", async () => {
+    let t!: ReturnType<typeof setup>;
+    const upper = "0x" + "AB".repeat(32);
+    t = setup({
+      submitProtocolBundleToChain: async (b) => {
+        expect(b.status).toBe("submitted");
+        t.state.time = Date.parse("2027-01-02T12:11:00.000Z");
+        return { txHashes: { approve_usdc: upper, swap_router: "0x" + "CD".repeat(32) } };
+      },
+    });
+    t.state.live = true;
+    const digest = await plan(t);
+    expect((await t.runtime.approveProtocolBundle(digest)).ok).toBe(true);
+    const res = await t.runtime.submitProtocolBundle(digest);
+    expect(res.ok, JSON.stringify(res)).toBe(true);
+    const saved = t.reload().getBundle(digest)!;
+    expect(saved.status).toBe("submitted");
+    expect(saved.steps.map((step) => step.txHash)).toEqual([upper.toLowerCase(), "0x" + "cd".repeat(32)]);
+  });
+
+  it.each([
+    ["invalid_tx_hash", { approve_usdc: "0x1234" }],
+    ["unknown_step", { unknown: "0x" + "a".repeat(64) }],
+  ] as const)("desktop submission refuses %s and keeps the sent bundle submitted without resending", async (code, txHashes) => {
+    const submit = vi.fn(async () => ({ txHashes }));
+    const t = setup({ submitProtocolBundleToChain: submit });
+    t.state.live = true;
+    const digest = await plan(t);
+    expect((await t.runtime.approveProtocolBundle(digest)).ok).toBe(true);
+    const res = await t.runtime.submitProtocolBundle(digest);
+    expect(res).toMatchObject({ ok: false, code: "protocol_tx_hash_recording_failed" });
+    if (!res.ok) expect(res.message).toContain(code);
+    const saved = t.reload().getBundle(digest)!;
+    expect(saved.status).toBe("submitted");
+    expect(saved.steps.every((step) => step.txHash === undefined)).toBe(true);
+    expect(await t.runtime.submitProtocolBundle(digest)).toMatchObject({ ok: false, code: "invalid_bundle_state" });
+    expect(submit).toHaveBeenCalledTimes(1);
+  });
 });

@@ -4044,6 +4044,8 @@ export {
 
 export {
   createPayswapProtocolActionStatusStore,
+  ProtocolTxHashError,
+  type ProtocolTxHashRefusalCode,
   type PayswapProtocolActionStatusStore,
   type ProtocolActionBundleRecord,
   type ProtocolActionStepRecord,

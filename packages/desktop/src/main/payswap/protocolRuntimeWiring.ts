@@ -22,6 +22,7 @@ import {
   createFetchContractHttpClient,
   createPayswapProtocolActionStatusStore,
   createPayswapProtocolToolsService,
+  ProtocolTxHashError,
   fetchVerifiedContractAbi,
   type PayswapContractDailySpendLedger,
   type PayswapContractRpcClient,
@@ -441,12 +442,9 @@ export function createPayswapProtocolToolDispatcher(deps: PayswapProtocolRuntime
         return { ok: false, code: "invalid_bundle_state", message: "Could not claim the bundle for submission." };
       }
     }
+    let sent: Awaited<ReturnType<ProtocolBundleSubmitter>>;
     try {
-      const sent = await deps.submitProtocolBundleToChain(statusStore.getBundle(bundleDigest)!);
-      const txHashes = sent ? sent.txHashes : undefined;
-      if (txHashes) {
-        statusStore.recordStepTxHashes({ bundleDigest, txHashes, nowIso: now() });
-      }
+      sent = await deps.submitProtocolBundleToChain(statusStore.getBundle(bundleDigest)!);
     } catch {
       for (const step of bundle.steps) {
         statusStore.updateStepStatus({
@@ -458,6 +456,23 @@ export function createPayswapProtocolToolDispatcher(deps: PayswapProtocolRuntime
         });
       }
       return { ok: false, code: "protocol_submission_failed", message: "Protocol bundle submission failed." };
+    }
+    const txHashes = sent ? sent.txHashes : undefined;
+    if (txHashes) {
+      // The submitter has returned, so a refused hash must not mark a sent transaction as failed.
+      try {
+        const recorded = statusStore.recordStepTxHashes({ bundleDigest, txHashes, nowIso: now() });
+        if (!recorded) {
+          return { ok: false, code: "protocol_tx_hash_recording_failed", message: "Transaction hashes could not be recorded." };
+        }
+      } catch (error) {
+        const code = error instanceof ProtocolTxHashError ? error.code : "unknown";
+        return {
+          ok: false,
+          code: "protocol_tx_hash_recording_failed",
+          message: "The protocol bundle was sent, but its transaction hashes could not be recorded (" + code + ").",
+        };
+      }
     }
     return { ok: true, bundle: statusStore.getBundle(bundleDigest)! };
   }

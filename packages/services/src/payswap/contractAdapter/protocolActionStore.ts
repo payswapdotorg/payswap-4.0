@@ -50,6 +50,21 @@ export type ProtocolBundleExpiryCheckResult =
   | { readonly ok: true; readonly bundle: ProtocolActionBundleRecord }
   | { readonly ok: false; readonly code: "bundle_not_found" | "bundle_expired"; readonly message: string };
 
+export type ProtocolTxHashRefusalCode =
+  | "invalid_bundle_state"
+  | "unknown_step"
+  | "invalid_tx_hash"
+  | "tx_hash_conflict";
+
+export class ProtocolTxHashError extends Error {
+  readonly code: ProtocolTxHashRefusalCode;
+  constructor(code: ProtocolTxHashRefusalCode, message: string) {
+    super(message);
+    this.name = "ProtocolTxHashError";
+    this.code = code;
+  }
+}
+
 export interface PayswapProtocolActionStatusStore {
   saveBundle(record: ProtocolActionBundleRecord): void;
   getBundle(bundleDigest: string): ProtocolActionBundleRecord | null;
@@ -189,10 +204,41 @@ export function createPayswapProtocolActionStatusStore(options?: {
     recordStepTxHashes(input) {
       const existing = snapshot.bundles[input.bundleDigest];
       if (!existing) return null;
+      const status: string = existing.status;
+      if (status !== "submitting" && status !== "submitted") {
+        throw new ProtocolTxHashError(
+          "invalid_bundle_state",
+          "Transaction hashes can only be recorded for a submitting or submitted protocol bundle; bundle is " + status + ".",
+        );
+      }
+      const txHashes = input.txHashes;
+      if (!txHashes || typeof txHashes !== "object" || Array.isArray(txHashes)) {
+        throw new ProtocolTxHashError("invalid_tx_hash", "Transaction hashes must be a map of step IDs to transaction hashes.");
+      }
+      const changes = new Map<string, string>();
+      for (const [stepId, hash] of Object.entries(txHashes)) {
+        const step = existing.steps.find((s) => s.stepId === stepId);
+        if (!step) {
+          throw new ProtocolTxHashError("unknown_step", 'Unknown step "' + stepId + '" in protocol bundle.');
+        }
+        if (typeof hash !== "string" || !/^0x[0-9a-fA-F]{64}$/.test(hash) || hash.length !== 66) {
+          throw new ProtocolTxHashError("invalid_tx_hash", 'Invalid transaction hash for step "' + stepId + '".');
+        }
+        const normalized = hash.toLowerCase();
+        if (step.txHash !== undefined) {
+          if (typeof step.txHash === "string" && step.txHash.toLowerCase() === normalized) continue;
+          throw new ProtocolTxHashError(
+            "tx_hash_conflict",
+            'Step "' + stepId + '" already has a different transaction hash and cannot be overwritten.',
+          );
+        }
+        changes.set(stepId, normalized);
+      }
+      if (changes.size === 0) return existing;
       const nowIso = input.nowIso ?? new Date().toISOString();
       const nextSteps = existing.steps.map((s) =>
-        input.txHashes[s.stepId] !== undefined
-          ? Object.freeze({ ...s, txHash: input.txHashes[s.stepId]!, updatedAtIso: nowIso })
+        changes.has(s.stepId)
+          ? Object.freeze({ ...s, txHash: changes.get(s.stepId)!, updatedAtIso: nowIso })
           : s,
       );
       const updated: ProtocolActionBundleRecord = Object.freeze({
@@ -202,7 +248,7 @@ export function createPayswapProtocolActionStatusStore(options?: {
       });
       snapshot.bundles[input.bundleDigest] = updated;
       persist();
-      return updated;
+      return updated
     },
   };
 }
