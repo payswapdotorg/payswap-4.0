@@ -1,7 +1,7 @@
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { describe, expect, it, vi } from "vitest";
-import { PAYSWAP_CHAIN_TASK_TOOL_NAMES } from "@zcode/shared/payswap";
+import { PAYSWAP_CHAIN_TASK_TOOL_NAMES, type PayswapChainTaskToolRequest, type PayswapChainTaskToolResponse } from "@zcode/shared/payswap";
 import { TOOL_NAMES } from "./contract.ts";
 import { createPayswapServer } from "./server.ts";
 
@@ -68,6 +68,55 @@ describe("payswap-plugin flag-gated chain/wallet/contract New Task tools", () =>
       const parsed = JSON.parse(text);
       expect(parsed.ok).toBe(true);
       expect(parsed.liveWritesEnabled).toBe(false);
+    } finally {
+      await close();
+    }
+  });
+
+  it("maps transfer recipients to the wallet request and refuses unsupported payment expiry", async () => {
+    const handler = vi.fn(async (req: PayswapChainTaskToolRequest): Promise<PayswapChainTaskToolResponse> => ({
+      ok: false,
+      tool: req.tool,
+      code: "test_only",
+      message: "test handler",
+    }));
+    const { client, close } = await connectTestServer({
+      env: { PAYSWAP_ENABLE_CONTRACT_ADAPTER_UI: "1" },
+      chainToolHandler: handler,
+    });
+    try {
+      await client.callTool({
+        name: "payswap_wallet_propose_transfer",
+        arguments: {
+          recipientAddress: "0x2222222222222222222222222222222222222222",
+          tokenSymbol: "USDC",
+          amountDecimal: "1",
+        },
+      });
+      expect(handler).toHaveBeenCalledWith({
+        tool: "wallet_propose_transfer",
+        toAddress: "0x2222222222222222222222222222222222222222",
+        tokenSymbol: "USDC",
+        amountDecimal: "1",
+      });
+      handler.mockClear();
+      const refused = await client.callTool({
+        name: "payswap_wallet_create_payment_request",
+        arguments: { tokenSymbol: "USDC", amountDecimal: "1", expiresInMinutes: 10 },
+      });
+      expect(handler).not.toHaveBeenCalled();
+      const text = (refused.content as Array<{ text: string }>)[0]?.text ?? "";
+      expect(JSON.parse(text).code).toBe("invalid_input");
+
+      await client.callTool({
+        name: "payswap_wallet_create_payment_request",
+        arguments: { tokenSymbol: "USDC", amountDecimal: "1" },
+      });
+      expect(handler).toHaveBeenCalledWith({
+        tool: "wallet_create_payment_request",
+        tokenSymbol: "USDC",
+        amountDecimal: "1",
+      });
     } finally {
       await close();
     }

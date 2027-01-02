@@ -324,4 +324,131 @@ describe("createPayswapDesktopChainRuntime", () => {
     rt.dispose();
     expect(rt.isAlertPollerRunning()).toBe(false);
   });
+
+  it("polls alerts per provider, notifies once, exposes recent alerts, and refuses mismatched rules", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "payswap-chain-rt-alerts-"));
+    tempDirs.push(dir);
+    const secondBinding: PayswapAdapterBindingV2 = {
+      ...makeSignedBinding(),
+      providerId: "example-contract.second-usdc",
+    };
+    const transferTopic = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef" as const;
+    const pad = (address: string) => ("0x" + "0".repeat(24) + address.slice(2)) as `0x${string}`;
+    let logIndex = 0;
+    const logQueries: unknown[] = [];
+    const rpcCall = vi.fn(async (method: string, params: readonly unknown[]) => {
+      if (method === "eth_blockNumber") return "0x20";
+      if (method === "eth_getBlockByNumber") return { hash: "0x" + "ab".repeat(32) };
+      if (method === "eth_getLogs") {
+        logQueries.push(params[0]);
+        logIndex += 1;
+        return [{
+          address: PAYSWAP_BASE_SEPOLIA_USDC_ADDRESS,
+          topics: [transferTopic, pad(TEST_WALLET), pad(TEST_RECIPIENT)],
+          data: ("0x" + "0".repeat(63) + "a") as `0x${string}`,
+          blockNumber: "0x1d",
+          blockHash: "0x" + "ab".repeat(32),
+          transactionHash: ("0x" + logIndex.toString(16).padStart(64, "0")) as `0x${string}`,
+          logIndex: "0x" + logIndex.toString(16),
+        }];
+      }
+      throw new Error("unexpected rpc method: " + method);
+    });
+    const notified: string[] = [];
+    const http = vi.fn(async () => ({ status: 404, body: {} }));
+    const rt = createPayswapDesktopChainRuntime({
+      dataDir: dir,
+      privyCredentialStore: makeMockPrivyStore(),
+      isEnabled: () => true,
+      isLiveWritesEnabled: () => false,
+      rpcClientFactory: () => ({ call: rpcCall }),
+      resolveBindingForAlert: (providerId) =>
+        providerId === secondBinding.providerId ? secondBinding
+          : providerId === "example-contract.base-sepolia-usdc" ? makeSignedBinding() : null,
+      alertHttpClient: { getJson: http },
+      onAlertNotification: (n) => notified.push(n.alertId),
+      dnsLookup: async () => [{ address: "1.1.1.1", family: 4 }],
+    });
+    const baseRule = {
+      providerId: "example-contract.base-sepolia-usdc",
+      chainId: PAYSWAP_PRIVY_CHAIN_ID,
+      contractAddress: PAYSWAP_BASE_SEPOLIA_USDC_ADDRESS,
+      eventName: "Transfer",
+      topic0: transferTopic,
+      enabled: true,
+    };
+    rt.alertStore.upsertRule({ ...baseRule, alertId: "first" });
+    rt.alertStore.upsertRule({ ...baseRule, alertId: "second", providerId: secondBinding.providerId });
+    rt.alertStore.upsertRule({ ...baseRule, alertId: "unknown-provider", providerId: "example-contract.missing" });
+    rt.alertStore.upsertRule({ ...baseRule, alertId: "mainnet", chainId: "eip155:1" });
+    rt.alertStore.upsertRule({ ...baseRule, alertId: "wrong-event", eventName: "Approval" });
+
+    const summary = await rt.pollAlertsOnce();
+    expect(notified.sort(), JSON.stringify(summary)).toEqual(["first", "second"]);
+    expect(summary?.notifications).toHaveLength(2);
+    expect(summary?.refusedRules?.map((r) => r.alertId).sort()).toEqual(["mainnet", "unknown-provider", "wrong-event"]);
+    expect(logQueries).toHaveLength(2);
+    expect(http).not.toHaveBeenCalled();
+
+    const activity = await rt.dispatchTool({ tool: "wallet_recent_activity" });
+    expect(activity.ok).toBe(true);
+    if (activity.ok && activity.tool === "wallet_recent_activity") {
+      expect(activity.items).toHaveLength(2);
+    }
+    rt.dispose();
+  });
+
+  it("accepts JSON string bindings for write proposals and enforces provider, network, token and amount", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "payswap-chain-rt-write-"));
+    tempDirs.push(dir);
+    const rpcCall = vi.fn(async () => "0x");
+    const rt = createPayswapDesktopChainRuntime({
+      dataDir: dir,
+      privyCredentialStore: makeMockPrivyStore(),
+      isEnabled: () => true,
+      isLiveWritesEnabled: () => false,
+      rpcClientFactory: () => ({ call: rpcCall }),
+      simulatorFactory: () => createStubContractSimulator(() => ({
+        simulated: true,
+        simulatorKind: "stub",
+        status: "success",
+        gasUsedBaseUnits: "65000",
+        estimatedFeeBaseUnits: "65000000000",
+        balanceChanges: [],
+      })),
+    });
+    const request = {
+      tool: "contract_propose_write" as const,
+      providerId: "example-contract.base-sepolia-usdc",
+      bindingBytes: new TextDecoder().decode(canonicalizePayswapAdapterBinding(makeSignedBinding())),
+      abi: ERC20_ABI,
+      intent: {
+        contractAddress: PAYSWAP_BASE_SEPOLIA_USDC_ADDRESS,
+        functionName: "transfer",
+        args: [TEST_RECIPIENT, "10000000"],
+      },
+      fromAddress: TEST_WALLET,
+      tokenAddress: PAYSWAP_BASE_SEPOLIA_USDC_ADDRESS,
+      amountBaseUnits: "10000000",
+    };
+    const ok = await rt.dispatchTool(request);
+    if (!ok.ok) throw new Error(ok.code + ": " + ok.message);
+    expect(ok.ok).toBe(true);
+
+    const cases = [
+      [{ ...request, providerId: "example-contract.other" }, "invalid_binding"],
+      [{ ...request, bindingBytes: "{}" }, "invalid_binding"],
+      [{ ...request, amountBaseUnits: "50000001" }, "exceeds_per_call_limit"],
+      [{ ...request, amountBaseUnits: "not-a-number" }, "invalid_input"],
+      [{ ...request, tokenAddress: TEST_RECIPIENT }, "token_not_allowlisted"],
+      [{ ...request, chainId: "eip155:1" }, "unsupported_chain"],
+    ] as const;
+    for (const [req, code] of cases) {
+      const res = await rt.dispatchTool({ ...req, abi: ERC20_ABI, intent: request.intent });
+      expect(res.ok).toBe(false);
+      if (!res.ok) expect(res.code).toBe(code);
+    }
+    rt.dispose();
+  });
+
 });

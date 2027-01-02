@@ -19,12 +19,20 @@
  */
 
 import { join } from "node:path";
+import { getAddress, isAddress, type Abi } from "viem";
 import {
   PAYSWAP_CONTRACT_ADAPTER_CHAINS,
   PAYSWAP_CONTRACT_ADAPTER_UI_ENV,
   PAYSWAP_PRIVY_CHAIN_ID,
   PAYSWAP_PRIVY_LIVE_WRITES_ENV,
+  checkContractAlertAllowed,
+  computeAbiDigest,
+  encodeAlertEventTopics,
+  isBlockedMainnetChainId,
+  parseEvmChainId,
+  parsePayswapAdapterBinding,
   type PayswapAdapterBindingV2,
+  type PayswapContractAlertRule,
   type PayswapChainTaskToolRequest,
   type PayswapChainTaskToolResponse,
   type PayswapContractAlertNotification,
@@ -32,7 +40,11 @@ import {
   type PayswapWalletToolRequest,
 } from "@zcode/shared/payswap";
 import {
+  checkReviewedRpcEgressUrl,
   computePrivyWriteCallDigest,
+  createFetchContractHttpClient,
+  fetchVerifiedContractAbi,
+  type PayswapContractHttpClient,
   createEthSimulateV1Simulator,
   createGuardedJsonRpcClient,
   createPayswapContractDailySpendLedger,
@@ -61,6 +73,8 @@ export interface PayswapDesktopChainRuntimeOptions {
   readonly simulatorFactory?: (rpcClient: PayswapContractRpcClient) => PayswapContractSimulator;
   readonly writePolicy?: PayswapContractWritePolicy;
   readonly resolveBindingForAlert?: (providerId: string) => PayswapAdapterBindingV2 | null;
+  readonly resolveAbiForAlert?: (providerId: string) => Abi | null;
+  readonly alertHttpClient?: PayswapContractHttpClient;
   readonly resolveAllowedRpcUrl?: (chainId: string) => { readonly rpcUrl: string; readonly allowedHosts: readonly string[] } | null;
   readonly onAlertNotification?: (notification: PayswapContractAlertNotification) => void;
   readonly dnsLookup?: RpcDnsLookupFn;
@@ -96,6 +110,38 @@ function defaultResolveRpc(chainId: string): { readonly rpcUrl: string; readonly
   } catch {
     return null;
   }
+}
+
+const DEFAULT_ALERT_ABI: Abi = [
+  {
+    type: "event",
+    name: "Transfer",
+    anonymous: false,
+    inputs: [
+      { name: "from", type: "address", indexed: true },
+      { name: "to", type: "address", indexed: true },
+      { name: "value", type: "uint256", indexed: false },
+    ],
+  },
+  {
+    type: "event",
+    name: "Approval",
+    anonymous: false,
+    inputs: [
+      { name: "owner", type: "address", indexed: true },
+      { name: "spender", type: "address", indexed: true },
+      { name: "value", type: "uint256", indexed: false },
+    ],
+  },
+] as const;
+
+function abiMatchesAlertRule(abi: Abi, rule: PayswapContractAlertRule): boolean {
+  const encoded = encodeAlertEventTopics({
+    abi,
+    eventName: rule.eventName,
+    ...(rule.addressFilters ? { addressFilters: rule.addressFilters } : {}),
+  });
+  return encoded.kind === "encoded" && encoded.topic0.toLowerCase() === rule.topic0.toLowerCase();
 }
 
 function isWalletToolRequest(req: PayswapChainTaskToolRequest): req is PayswapWalletToolRequest {
@@ -145,8 +191,9 @@ export function createPayswapDesktopChainRuntime(
       const client = options.privyCredentialStore.createCustodianPrivyClient();
       if (!client) {
         return {
-          ok: false,
-          code: "custodian_unavailable",
+          kind: "refused" as const,
+          code: "custodian_unavailable" as const,
+          mayHaveSubmitted: false,
           message:
             "Privy custodian client is not available. Connect a Privy wallet in Settings → Contract Adapter first.",
         };
@@ -179,37 +226,206 @@ export function createPayswapDesktopChainRuntime(
     ...(options.writePolicy ? { writePolicy: options.writePolicy } : {}),
     dailySpendLedger,
     writeCoordinator: lazyWriteCoordinator,
-    listRecentAlerts: async () => alertStore.listHistory(25),
+    listRecentAlerts: async () => alertStore.listNotifications({ limit: 25 }),
     nowIso,
   });
 
-  let poller: PayswapContractAlertPoller | null = null;
+  interface AlertPollerEntry {
+    readonly signature: string;
+    readonly poller: PayswapContractAlertPoller;
+    allowedAlertIds: Set<string>;
+  }
+  const pollerCache = new Map<string, AlertPollerEntry>();
+  const alertAbiCache = new Map<string, Abi>();
   let pollerTimer: ReturnType<typeof setInterval> | null = null;
   let pollerRunning = false;
+  let pollInFlight: Promise<PayswapContractAlertPollSummary> | null = null;
 
-  function ensurePoller(): PayswapContractAlertPoller | null {
-    if (!options.resolveBindingForAlert) return null;
-    if (!poller) {
-      poller = new PayswapContractAlertPoller({
-        store: alertStore,
-        resolveBinding: options.resolveBindingForAlert,
-        createRpcClient: (rpcUrl, allowedHosts) => makeRpcClient(rpcUrl, allowedHosts),
-        ...(options.onAlertNotification
-          ? {
-              onNotification: (n: PayswapContractAlertNotification) => {
-                walletTools.reconcileWatchesWithAlerts([n]);
-                options.onAlertNotification?.(n);
-              },
-            }
-          : {
-              onNotification: (n: PayswapContractAlertNotification) => {
-                walletTools.reconcileWatchesWithAlerts([n]);
-              },
-            }),
+  const multiProviderPoller = {
+    pollOnce(): Promise<PayswapContractAlertPollSummary> {
+      if (!pollInFlight) {
+        pollInFlight = runAlertPoll().finally(() => {
+          pollInFlight = null;
+        });
+      }
+      return pollInFlight;
+    },
+  };
+
+  async function runAlertPoll(): Promise<PayswapContractAlertPollSummary> {
+    const notifications: PayswapContractAlertNotification[] = [];
+    const refusedRules: { alertId: string; code: string; message: string }[] = [];
+    const summaries: PayswapContractAlertPollSummary[] = [];
+    const groups = new Map<string, PayswapContractAlertRule[]>();
+    const enabledRules = isEnabled() ? alertStore.listRules().filter((r) => r.enabled) : [];
+    for (const rule of enabledRules) {
+      const key = JSON.stringify([rule.providerId, rule.chainId]);
+      const group = groups.get(key);
+      if (group) group.push(rule);
+      else groups.set(key, [rule]);
+    }
+    for (const key of pollerCache.keys()) {
+      if (!groups.has(key)) pollerCache.delete(key);
+    }
+    const refuseGroup = (rules: readonly PayswapContractAlertRule[], code: string, message: string) => {
+      for (const rule of rules) refusedRules.push({ alertId: rule.alertId, code, message });
+    };
+
+    for (const [key, rules] of groups) {
+      const first = rules[0]!;
+      const binding = options.resolveBindingForAlert?.(first.providerId) ?? null;
+      if (!binding) {
+        refuseGroup(rules, "binding_invalid", "A signed v2 smart-contract binding is required for alerts");
+        continue;
+      }
+      const chainNum = parseEvmChainId(first.chainId);
+      if (
+        chainNum === null ||
+        isBlockedMainnetChainId(chainNum) ||
+        binding.providerId !== first.providerId ||
+        binding.rail.chainId !== first.chainId
+      ) {
+        refuseGroup(rules, "binding_invalid", "Alert rule does not match an approved testnet binding");
+        continue;
+      }
+
+      const checked: { rule: PayswapContractAlertRule; abiDigest: string }[] = [];
+      for (const rule of rules) {
+        const policy = checkContractAlertAllowed({
+          binding,
+          contractAddress: rule.contractAddress,
+          topic0: rule.topic0,
+        });
+        if (policy.kind === "refused") {
+          refusedRules.push({ alertId: rule.alertId, code: policy.code, message: policy.message });
+        } else {
+          checked.push({ rule, abiDigest: policy.target.abiDigest });
+        }
+      }
+      if (checked.length === 0) continue;
+
+      const rpcTarget = resolveAllowedRpcUrl(first.chainId);
+      if (!rpcTarget) {
+        refuseGroup(checked.map((c) => c.rule), "unsupported_chain", "Alert network is not an approved testnet");
+        continue;
+      }
+      const signedHosts = new Set(binding.rail.infrastructure.map((h) => h.toLowerCase()));
+      const allowedHosts = rpcTarget.allowedHosts
+        .map((h) => h.toLowerCase())
+        .filter((h) => signedHosts.has(h));
+      const egress = await checkReviewedRpcEgressUrl({
+        rpcUrl: rpcTarget.rpcUrl,
+        allowedHosts,
         ...(options.dnsLookup ? { dnsLookup: options.dnsLookup } : {}),
       });
+      if (egress.kind === "blocked") {
+        refuseGroup(checked.map((c) => c.rule), egress.code, "Alert RPC endpoint is blocked by the egress policy");
+        continue;
+      }
+      if (!isEnabled()) break;
+
+      const rpcClient = makeRpcClient(rpcTarget.rpcUrl, allowedHosts);
+      const providedAbi = options.resolveAbiForAlert?.(first.providerId) ?? null;
+      const abi: Abi[number][] = [...(providedAbi ?? DEFAULT_ALERT_ABI)];
+      const allowed = new Set<string>();
+      for (const { rule, abiDigest } of checked) {
+        const eventExists = abi.some((item) => item.type === "event" && item.name === rule.eventName);
+        if (!providedAbi && !eventExists && !abiMatchesAlertRule(abi, rule)) {
+          const cacheKey = JSON.stringify([first.chainId, rule.contractAddress.toLowerCase(), abiDigest]);
+          let fetchedAbi = alertAbiCache.get(cacheKey);
+          if (!fetchedAbi) {
+            try {
+              const fetched = await fetchVerifiedContractAbi({
+                chainId: first.chainId,
+                contractAddress: rule.contractAddress,
+                httpClient: options.alertHttpClient ?? createFetchContractHttpClient(),
+                rpcClient,
+              });
+              if (fetched.kind === "verified" && computeAbiDigest(fetched.abi) === abiDigest) {
+                fetchedAbi = fetched.abi;
+                alertAbiCache.set(cacheKey, fetchedAbi);
+              }
+            } catch {
+              // Keep the rule refused for this poll; the next poll can retry.
+            }
+          }
+          if (fetchedAbi) {
+            for (const item of fetchedAbi) {
+              if (item.type === "event" && !abi.some((existing) =>
+                existing.type === "event" && existing.name === item.name)) {
+                abi.push(item);
+              }
+            }
+          }
+        }
+        if (abiMatchesAlertRule(abi, rule)) allowed.add(rule.alertId);
+        else refusedRules.push({
+          alertId: rule.alertId,
+          code: "unknown_event",
+          message: `Event "${rule.eventName}" does not match the verified contract ABI`,
+        });
+      }
+      if (allowed.size === 0 || !isEnabled()) continue;
+
+      const signature = JSON.stringify([binding, rpcTarget.rpcUrl, allowedHosts, abi]);
+      let entry = pollerCache.get(key);
+      if (!entry || entry.signature !== signature) {
+        const state = { allowedAlertIds: allowed };
+        const poller = new PayswapContractAlertPoller({
+          store: alertStore,
+          ruleFilter: (rule) => state.allowedAlertIds.has(rule.alertId),
+          rpcUrl: rpcTarget.rpcUrl,
+          abi,
+          binding,
+          allowedHosts,
+          rpcClient,
+          waitForMinRequestInterval: true,
+          ...(options.dnsLookup ? { dnsLookup: options.dnsLookup } : {}),
+          onNotifications: (items) => {
+            walletTools.reconcileWatchesWithAlerts([...items]);
+            if (options.onAlertNotification) {
+              for (const item of items) options.onAlertNotification(item);
+            }
+          },
+        });
+        entry = { signature, poller, get allowedAlertIds() { return state.allowedAlertIds; }, set allowedAlertIds(v) { state.allowedAlertIds = v; } };
+        pollerCache.set(key, entry);
+      } else {
+        entry.allowedAlertIds = allowed;
+      }
+      const summary = await entry.poller.pollOnce();
+      summaries.push(summary);
+      notifications.push(...summary.notifications);
+      if (summary.refusedRules) refusedRules.push(...summary.refusedRules);
     }
-    return poller;
+
+    const failed = summaries.find((s) => s.kind === "error")
+      ?? summaries.find((s) => s.kind === "backoff")
+      ?? summaries.find((s) => s.kind === "rate_limited")
+      ?? summaries.find((s) => s.kind === "refused");
+    const allRefused = summaries.length === 0 && refusedRules.length > 0;
+    const latest = summaries.find((s) => s.latestBlock !== undefined);
+    return Object.freeze({
+      kind: failed ? failed.kind : allRefused ? "refused" as const : "ok" as const,
+      notifications: Object.freeze(notifications),
+      reorgDetected: summaries.some((s) => s.reorgDetected),
+      chunksScanned: summaries.reduce((sum, s) => sum + s.chunksScanned, 0),
+      ...(latest?.latestBlock !== undefined ? { latestBlock: latest.latestBlock } : {}),
+      ...(latest?.safeHead !== undefined ? { safeHead: latest.safeHead } : {}),
+      ...(refusedRules.length > 0 ? { refusedRules: Object.freeze(refusedRules) } : {}),
+      ...(failed?.retryAfterMs !== undefined ? { retryAfterMs: failed.retryAfterMs } : {}),
+      ...(failed?.errorCode !== undefined
+        ? { errorCode: failed.errorCode }
+        : allRefused ? { errorCode: refusedRules[0]!.code } : {}),
+      ...(failed?.errorMessage !== undefined
+        ? { errorMessage: failed.errorMessage }
+        : allRefused ? { errorMessage: refusedRules[0]!.message } : {}),
+    });
+  }
+
+  function ensurePoller(): typeof multiProviderPoller | null {
+    if (!options.resolveBindingForAlert) return null;
+    return multiProviderPoller;
   }
 
   function startAlertPoller(): boolean {
@@ -324,16 +540,55 @@ export function createPayswapDesktopChainRuntime(
       const simulator = options.simulatorFactory
         ? options.simulatorFactory(rpcClient)
         : createEthSimulateV1Simulator(rpcClient);
+      const writeBindingBytes = typeof request.bindingBytes === "string"
+        ? new TextEncoder().encode(request.bindingBytes)
+        : request.bindingBytes;
+      const writeBinding = parsePayswapAdapterBinding(writeBindingBytes);
+      if (
+        writeBinding.kind !== "valid" ||
+        writeBinding.binding.schemaVersion !== 2 ||
+        writeBinding.binding.providerId !== request.providerId ||
+        writeBinding.binding.rail.chainId !== chainId
+      ) {
+        return {
+          ok: false,
+          tool: "contract_propose_write",
+          code: "invalid_binding",
+          message: "The signed binding is invalid or does not match the requested provider and network.",
+        };
+      }
+      if (request.amountBaseUnits !== undefined && !/^[0-9]{1,78}$/.test(request.amountBaseUnits)) {
+        return {
+          ok: false,
+          tool: "contract_propose_write",
+          code: "invalid_input",
+          message: "amountBaseUnits must be a non-negative integer in base units.",
+        };
+      }
+      let tokenAsset: string | undefined;
+      if (request.tokenAddress !== undefined) {
+        if (isAddress(request.tokenAddress)) {
+          tokenAsset = chainId + "/erc20:" + getAddress(request.tokenAddress);
+        } else if (request.tokenAddress.startsWith(chainId + "/")) {
+          tokenAsset = request.tokenAddress;
+        } else {
+          return {
+            ok: false,
+            tool: "contract_propose_write",
+            code: "token_not_allowlisted",
+            message: "The requested token is not a valid token on the selected network.",
+          };
+        }
+      }
       const prepared = await prepareContractWriteFromSignedBinding({
-        providerId: request.providerId,
-        bindingBytes: request.bindingBytes,
+        bindingBytes: writeBindingBytes,
         abi: request.abi,
         intent: request.intent,
         fromAddress: request.fromAddress,
         simulator,
         dailySpendLedger,
-        ...(request.tokenAddress !== undefined ? { tokenAddress: request.tokenAddress } : {}),
-        ...(request.amountBaseUnits !== undefined ? { amountBaseUnits: request.amountBaseUnits } : {}),
+        ...(tokenAsset !== undefined ? { tokenAsset } : {}),
+        ...(request.amountBaseUnits !== undefined ? { requestedAmountBaseUnits: request.amountBaseUnits } : {}),
         ...(request.slippageBps !== undefined ? { slippageBps: request.slippageBps } : {}),
         ...(request.erc7730 !== undefined ? { erc7730: request.erc7730 } : {}),
         nowIso: nowIso(),
@@ -400,6 +655,8 @@ export function createPayswapDesktopChainRuntime(
     dispatchTool,
     dispose() {
       stopAlertPoller();
+      pollerCache.clear();
+      alertAbiCache.clear();
     },
   };
 }

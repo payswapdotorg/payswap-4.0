@@ -43,7 +43,8 @@ export interface PayswapContractProposeWriteToolRequest {
   readonly providerId: string;
   readonly chainId?: string;
   readonly rpcUrl?: string;
-  readonly bindingBytes: string;
+  /** UTF-8 JSON sent over the tool protocol, or the canonical bytes used in-process. */
+  readonly bindingBytes: string | Uint8Array;
   readonly abi: Abi;
   readonly intent: PayswapContractTypedIntent;
   readonly fromAddress: string;

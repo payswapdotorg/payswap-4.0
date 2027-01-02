@@ -98,7 +98,7 @@ export function registerPayswapChainTools(
     async (args) =>
       dispatch({
         tool: "wallet_propose_transfer",
-        recipientAddress: args.recipientAddress,
+        toAddress: args.recipientAddress,
         tokenSymbol: args.tokenSymbol,
         amountDecimal: args.amountDecimal,
         ...(args.memo !== undefined ? { memo: args.memo } : {}),
@@ -116,18 +116,28 @@ export function registerPayswapChainTools(
           tokenSymbol: ADDRESS_OR_TOKEN_SCHEMA,
           amountDecimal: z.string().min(1).max(64),
           memo: z.string().max(240).optional(),
-          expiresInMinutes: z.number().int().positive().max(10_080).optional(),
+          expiresInMinutes: z.number().int().positive().max(10_080).optional()
+            .describe("Not supported for EIP-681 payment requests. Omit this field; requests that set it are refused."),
         })
         .strict(),
     },
-    async (args) =>
-      dispatch({
+    async (args) => {
+      if (args.expiresInMinutes !== undefined) {
+        const response: PayswapChainTaskToolResponse = {
+          ok: false,
+          tool: "wallet_create_payment_request",
+          code: "invalid_input",
+          message: "EIP-681 payment requests do not support expiresInMinutes. Omit this field and try again.",
+        };
+        return { content: [{ type: "text" as const, text: JSON.stringify(response) }] };
+      }
+      return dispatch({
         tool: "wallet_create_payment_request",
         tokenSymbol: args.tokenSymbol,
         amountDecimal: args.amountDecimal,
         ...(args.memo !== undefined ? { memo: args.memo } : {}),
-        ...(args.expiresInMinutes !== undefined ? { expiresInMinutes: args.expiresInMinutes } : {}),
-      }),
+      });
+    },
   );
 
   server.registerTool(
