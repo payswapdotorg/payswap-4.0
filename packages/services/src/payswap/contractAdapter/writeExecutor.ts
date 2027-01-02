@@ -217,6 +217,8 @@ export type PayswapContractWritePrepareRefusalCode =
   | "invalid_binding"
   | "contract_not_in_binding"
   | "abi_digest_mismatch"
+  | "amount_derivation_failed"
+  | "amount_mismatch"
   | "missing_signed_write_policy"
   | "static_read_cannot_be_sent"
   | "raw_calldata_forbidden"
@@ -373,6 +375,79 @@ export async function prepareContractWriteFromSignedBinding(input: {
     resolvedContractId = "target";
   }
 
+  // Medium 7: Derive base-unit amount directly from host-encoded calldata (never let omitting amountBaseUnits bypass caps)
+  const AMOUNT_PARAM_NAMES = new Set([
+    "amount",
+    "amountin",
+    "value",
+    "wad",
+    "assets",
+    "shares",
+    "qty",
+    "quantity",
+    "amount0",
+    "amount1",
+  ]);
+  let derivedAmountBaseUnits: string | undefined;
+  let hasAmountParam = false;
+  for (let i = 0; i < abiFunction.inputs.length; i++) {
+    const inp = abiFunction.inputs[i]!;
+    const arg = input.intent.args[i];
+    if (inp.name && AMOUNT_PARAM_NAMES.has(inp.name.toLowerCase())) {
+      hasAmountParam = true;
+      if (typeof arg === "bigint" && arg >= 0n) {
+        derivedAmountBaseUnits = arg.toString();
+      } else if (typeof arg === "number" && Number.isInteger(arg) && arg >= 0) {
+        derivedAmountBaseUnits = BigInt(arg).toString();
+      } else if (typeof arg === "string" && /^[0-9]{1,78}$/.test(arg)) {
+        derivedAmountBaseUnits = arg;
+      }
+      break;
+    }
+    if (
+      inp.type === "tuple" &&
+      "components" in inp &&
+      Array.isArray(inp.components) &&
+      arg &&
+      typeof arg === "object"
+    ) {
+      const obj = arg as Record<string, unknown>;
+      for (const comp of inp.components) {
+        if (comp.name && AMOUNT_PARAM_NAMES.has(comp.name.toLowerCase())) {
+          hasAmountParam = true;
+          const v = obj[comp.name];
+          if (typeof v === "bigint" && v >= 0n) derivedAmountBaseUnits = v.toString();
+          else if (typeof v === "number" && Number.isInteger(v) && v >= 0) derivedAmountBaseUnits = BigInt(v).toString();
+          else if (typeof v === "string" && /^[0-9]{1,78}$/.test(v)) derivedAmountBaseUnits = v;
+          break;
+        }
+      }
+      if (hasAmountParam) break;
+    }
+  }
+  if (derivedAmountBaseUnits === undefined && encoded.valueBaseUnits !== "0") {
+    derivedAmountBaseUnits = encoded.valueBaseUnits;
+  }
+  if (hasAmountParam && derivedAmountBaseUnits === undefined) {
+    return {
+      kind: "refused",
+      code: "amount_derivation_failed",
+      message: `Could not derive base-unit amount from calldata for value-moving function "${encoded.functionName}".`,
+    };
+  }
+  if (
+    derivedAmountBaseUnits !== undefined &&
+    input.requestedAmountBaseUnits !== undefined &&
+    BigInt(derivedAmountBaseUnits) !== BigInt(input.requestedAmountBaseUnits)
+  ) {
+    return {
+      kind: "refused",
+      code: "amount_mismatch",
+      message: `Caller-supplied amountBaseUnits (${input.requestedAmountBaseUnits}) does not match calldata-derived amount (${derivedAmountBaseUnits}).`,
+    };
+  }
+  const effectiveAmountBaseUnits = derivedAmountBaseUnits ?? input.requestedAmountBaseUnits;
+
   // Enforce signed writePolicy BEFORE simulation and BEFORE approval card.
   const decision = evaluateContractWritePolicy({
     encodedCall: encoded,
@@ -380,8 +455,8 @@ export async function prepareContractWriteFromSignedBinding(input: {
     abiVerified: target.abiVerified,
     policy: contractBlock.writePolicy,
     ...(resolvedContractId !== undefined ? { contractId: resolvedContractId } : {}),
-    ...(input.requestedAmountBaseUnits !== undefined
-      ? { requestedAmountBaseUnits: input.requestedAmountBaseUnits }
+    ...(effectiveAmountBaseUnits !== undefined
+      ? { requestedAmountBaseUnits: effectiveAmountBaseUnits }
       : {}),
     dailySpentBaseUnits: dailySpentBefore,
     ...(input.tokenAsset !== undefined ? { tokenAsset: input.tokenAsset } : {}),

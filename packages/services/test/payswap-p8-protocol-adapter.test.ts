@@ -200,13 +200,13 @@ describe("PaySwap P8 — Protocol Adapter security properties & negative probes"
     });
     expect(badPlaceholderDigest.kind).toBe("invalid");
 
-    // Runtime fails closed if a zero expectedCodeHash reaches resolveAndVerifyChildPool
+    // Runtime fails closed if a zero initCodeHash reaches resolveAndVerifyChildPool
     const zeroRuleManifest = {
       ...PAYSWAP_UNISWAP_V3_BASE_SEPOLIA_MANIFEST,
       childRules: [
         {
           ...PAYSWAP_UNISWAP_V3_BASE_SEPOLIA_MANIFEST.childRules[0]!,
-          expectedCodeHash: zeroHash,
+          initCodeHash: zeroHash,
         },
       ],
     };
@@ -222,7 +222,7 @@ describe("PaySwap P8 — Protocol Adapter security properties & negative probes"
     expect(zeroRes.ok).toBe(false);
     if (!zeroRes.ok) expect(zeroRes.code).toBe("invalid_child_rule");
 
-    // Positive + negative probes with custom signed lookupFunction and real code hash verification
+    // POOL CHECK agreed design: signed factory + signed lookupFunction + CREATE2 + non-empty code + token0/token1/fee + selector check
     const usdc = getAddress(PAYSWAP_UNISWAP_V3_BASE_SEPOLIA_ADDRESSES.usdc);
     const weth = getAddress(PAYSWAP_UNISWAP_V3_BASE_SEPOLIA_ADDRESSES.weth9);
     const [token0, token1] = usdc.toLowerCase() < weth.toLowerCase() ? [usdc, weth] : [weth, usdc];
@@ -237,49 +237,66 @@ describe("PaySwap P8 — Protocol Adapter security properties & negative probes"
       }),
     );
 
-    const matchingRuntimeBytecode = "0x60806040526004361061001e5760003560e01c" as Hex;
-    const matchingCodeHash = keccak256(matchingRuntimeBytecode);
     const customLookupManifest = {
       ...PAYSWAP_UNISWAP_V3_BASE_SEPOLIA_MANIFEST,
       childRules: [
         {
           ...PAYSWAP_UNISWAP_V3_BASE_SEPOLIA_MANIFEST.childRules[0]!,
           lookupFunction: "findCustomPool",
-          expectedCodeHash: matchingCodeHash,
         },
       ],
     };
+    const expectedCustomSelector = toFunctionSelector("findCustomPool(address,address,uint24)");
+    const token0Sel = toFunctionSelector("token0()");
+    const token1Sel = toFunctionSelector("token1()");
+    const feeSel = toFunctionSelector("fee()");
 
     const observedSelectors: string[] = [];
-    const expectedCustomSelector = toFunctionSelector("findCustomPool(address,address,uint24)");
-
-    // Fake/mismatched bytecode MUST be refused (code_hash_mismatch)
-    const mismatched = await resolveAndVerifyChildPool({
+    // Negative probe: mismatched fee() returned by pool MUST be refused (pool_params_mismatch)
+    const badFee = await resolveAndVerifyChildPool({
       manifest: customLookupManifest,
       chainId: "eip155:84532",
       childContractId: "pool",
       tokenA: usdc,
       tokenB: weth,
       fee: 500,
+      requestedSelector: "0x3850c7bd",
       rpcClient: {
         async call(method, params) {
+          if (method === "eth_getCode") return "0x6080604052";
           if (method === "eth_call") {
             const tx = params[0] as { data: string };
-            observedSelectors.push(tx.data.slice(0, 10));
-            return encodeAbiParameters([{ type: "address" }], [expectedPool]);
+            const sel = tx.data.slice(0, 10);
+            observedSelectors.push(sel);
+            if (sel === expectedCustomSelector) return encodeAbiParameters([{ type: "address" }], [expectedPool]);
+            if (sel === token0Sel) return encodeAbiParameters([{ type: "address" }], [token0]);
+            if (sel === token1Sel) return encodeAbiParameters([{ type: "address" }], [token1]);
+            if (sel === feeSel) return encodeAbiParameters([{ type: "uint24" }], [3000]); // wrong fee!
           }
-          if (method === "eth_getCode") return "0x60006000fd";
           return "0x";
         },
       },
     });
-    expect(mismatched.ok).toBe(false);
-    if (!mismatched.ok) expect(mismatched.code).toBe("code_hash_mismatch");
-    // Proves signed lookupFunction was used instead of hardcoded 0x1698ee82
+    expect(badFee.ok).toBe(false);
+    if (!badFee.ok) expect(badFee.code).toBe("pool_params_mismatch");
     expect(observedSelectors[0]).toBe(expectedCustomSelector);
     expect(observedSelectors[0]).not.toBe("0x1698ee82");
 
-    // Matching CREATE2 + matching runtime code hash succeeds
+    // Negative probe: disallowed selector on child rule MUST be refused
+    const badSel = await resolveAndVerifyChildPool({
+      manifest: customLookupManifest,
+      chainId: "eip155:84532",
+      childContractId: "pool",
+      tokenA: usdc,
+      tokenB: weth,
+      fee: 500,
+      requestedSelector: "0xdeadbeef",
+      rpcClient: { call: async () => "0x" },
+    });
+    expect(badSel.ok).toBe(false);
+    if (!badSel.ok) expect(badSel.code).toBe("selector_not_allowed");
+
+    // Positive: matching factory + CREATE2 + non-empty code + matching token0/token1/fee + allowed selector
     const verified = await resolveAndVerifyChildPool({
       manifest: customLookupManifest,
       chainId: "eip155:84532",
@@ -287,10 +304,18 @@ describe("PaySwap P8 — Protocol Adapter security properties & negative probes"
       tokenA: usdc,
       tokenB: weth,
       fee: 500,
+      requestedSelector: "0x3850c7bd",
       rpcClient: {
-        async call(method) {
-          if (method === "eth_call") return encodeAbiParameters([{ type: "address" }], [expectedPool]);
-          if (method === "eth_getCode") return matchingRuntimeBytecode;
+        async call(method, params) {
+          if (method === "eth_getCode") return "0x6080604052";
+          if (method === "eth_call") {
+            const tx = params[0] as { data: string };
+            const sel = tx.data.slice(0, 10);
+            if (sel === expectedCustomSelector) return encodeAbiParameters([{ type: "address" }], [expectedPool]);
+            if (sel === token0Sel) return encodeAbiParameters([{ type: "address" }], [token0]);
+            if (sel === token1Sel) return encodeAbiParameters([{ type: "address" }], [token1]);
+            if (sel === feeSel) return encodeAbiParameters([{ type: "uint24" }], [500]);
+          }
           return "0x";
         },
       },
@@ -298,7 +323,9 @@ describe("PaySwap P8 — Protocol Adapter security properties & negative probes"
     expect(verified.ok).toBe(true);
     if (verified.ok) {
       expect(verified.poolAddress).toBe(expectedPool);
-      expect(verified.codeHash).toBe(matchingCodeHash);
+      expect(verified.token0).toBe(token0);
+      expect(verified.token1).toBe(token1);
+      expect(verified.fee).toBe(500);
     }
   });
 
@@ -347,11 +374,12 @@ describe("PaySwap P8 — Protocol Adapter security properties & negative probes"
             fee: 500,
             recipient: OWNER,
             amountIn: "10000000",
-            amountOutMinimum: "1",
+            amountOutMinimum: "9900000000000000",
             sqrtPriceLimitX96: "0",
           },
         ],
-        tokenCaip19: `eip155:84532/erc20:${PAYSWAP_UNISWAP_V3_BASE_SEPOLIA_ADDRESSES.usdc}`,
+        quotedOutputBaseUnits: "10000000000000000",
+        deadlineUnixSeconds: Math.floor(Date.parse("2027-01-02T12:00:00.000Z") / 1000) + 300,
       },
     ];
 
@@ -376,6 +404,11 @@ describe("PaySwap P8 — Protocol Adapter security properties & negative probes"
     expect(sequenceBatchLengths).toEqual([2]); // one shared-state sequence call
     expect(plan.approvalCard.bundleDigest).toBe(plan.bundleDigest);
     expect(plan.approvalCard.steps).toHaveLength(2);
+    // Major 3: approval card displays decoded arguments for every step
+    expect(plan.approvalCard.steps[0]!.decodedArgs["spender"]).toBe(
+      getAddress(PAYSWAP_UNISWAP_V3_BASE_SEPOLIA_ADDRESSES.swapRouter02),
+    );
+    expect(plan.approvalCard.steps[1]!.decodedArgs["params.recipient"]).toBe(getAddress(OWNER));
     expect(plan.stepPlans[0]!.encodedCall.contractAddress).toBe(PAYSWAP_UNISWAP_V3_BASE_SEPOLIA_ADDRESSES.usdc);
     expect(plan.stepPlans[1]!.encodedCall.contractAddress).toBe(PAYSWAP_UNISWAP_V3_BASE_SEPOLIA_ADDRESSES.swapRouter02);
 
@@ -461,6 +494,7 @@ describe("PaySwap P8 — Protocol Adapter security properties & negative probes"
       simulator: sharedStateSimulator,
       dailySpendLedger: badLedger,
       walletSupportsEip5792AtomicBatch: false,
+      nowIso: "2027-01-02T12:00:00.000Z",
     });
     expect(negLedger.ok).toBe(false);
     if (!negLedger.ok) expect(negLedger.code).toBe("invalid_ledger_spend");
@@ -483,16 +517,222 @@ describe("PaySwap P8 — Protocol Adapter security properties & negative probes"
       simulator: revertingSim,
       dailySpendLedger: ledger,
       walletSupportsEip5792AtomicBatch: false,
+      nowIso: "2027-01-02T12:00:00.000Z",
     });
     expect(reverted.ok).toBe(false);
     if (!reverted.ok) expect(reverted.code).toBe("step_simulation_reverted");
 
-    // 7. Curated tools service: protocol_read, protocol_plan_action, protocol_action_status all work; protocol_call off by default
+    // 6b. Major 3 + Medium 4 + Medium 5 negative probes
+    const ATTACKER = "0x9999999999999999999999999999999999999999";
+    // Attacker as approval spender -> invalid_spender
+    const badSpender = await planProtocolActionBundle({
+      manifest: PAYSWAP_UNISWAP_V3_BASE_SEPOLIA_MANIFEST,
+      actionId: "swap_usdc_to_weth",
+      chainId: "eip155:84532",
+      fromAddress: OWNER,
+      stepIntents: [
+        { stepId: "approve_usdc", args: [ATTACKER, "10000000"] },
+        swapStepIntents[1]!,
+      ],
+      abisByContractId: PAYSWAP_UNISWAP_V3_BASE_SEPOLIA_ABIS,
+      simulator: sharedStateSimulator,
+      dailySpendLedger: ledger,
+      walletSupportsEip5792AtomicBatch: false,
+      nowIso: "2027-01-02T12:00:00.000Z",
+    });
+    expect(badSpender.ok).toBe(false);
+    if (!badSpender.ok) expect(badSpender.code).toBe("invalid_spender");
+
+    // Attacker as swap recipient -> invalid_recipient
+    const badRecipient = await planProtocolActionBundle({
+      manifest: PAYSWAP_UNISWAP_V3_BASE_SEPOLIA_MANIFEST,
+      actionId: "swap_usdc_to_weth",
+      chainId: "eip155:84532",
+      fromAddress: OWNER,
+      stepIntents: [
+        swapStepIntents[0]!,
+        {
+          stepId: "swap_router",
+          args: [
+            {
+              tokenIn: PAYSWAP_UNISWAP_V3_BASE_SEPOLIA_ADDRESSES.usdc,
+              tokenOut: PAYSWAP_UNISWAP_V3_BASE_SEPOLIA_ADDRESSES.weth9,
+              fee: 500,
+              recipient: ATTACKER,
+              amountIn: "10000000",
+              amountOutMinimum: "9900000000000000",
+              sqrtPriceLimitX96: "0",
+            },
+          ],
+          quotedOutputBaseUnits: "10000000000000000",
+        },
+      ],
+      abisByContractId: PAYSWAP_UNISWAP_V3_BASE_SEPOLIA_ABIS,
+      simulator: sharedStateSimulator,
+      dailySpendLedger: ledger,
+      walletSupportsEip5792AtomicBatch: false,
+      nowIso: "2027-01-02T12:00:00.000Z",
+    });
+    expect(badRecipient.ok).toBe(false);
+    if (!badRecipient.ok) expect(badRecipient.code).toBe("invalid_recipient");
+
+    // amountOutMinimum=0 despite maxSlippageBps=100 -> exceeds_max_slippage
+    const zeroMinOut = await planProtocolActionBundle({
+      manifest: PAYSWAP_UNISWAP_V3_BASE_SEPOLIA_MANIFEST,
+      actionId: "swap_usdc_to_weth",
+      chainId: "eip155:84532",
+      fromAddress: OWNER,
+      stepIntents: [
+        swapStepIntents[0]!,
+        {
+          stepId: "swap_router",
+          args: [
+            {
+              tokenIn: PAYSWAP_UNISWAP_V3_BASE_SEPOLIA_ADDRESSES.usdc,
+              tokenOut: PAYSWAP_UNISWAP_V3_BASE_SEPOLIA_ADDRESSES.weth9,
+              fee: 500,
+              recipient: OWNER,
+              amountIn: "10000000",
+              amountOutMinimum: "0",
+              sqrtPriceLimitX96: "0",
+            },
+          ],
+          quotedOutputBaseUnits: "10000000000000000",
+        },
+      ],
+      abisByContractId: PAYSWAP_UNISWAP_V3_BASE_SEPOLIA_ABIS,
+      simulator: sharedStateSimulator,
+      dailySpendLedger: ledger,
+      walletSupportsEip5792AtomicBatch: false,
+      nowIso: "2027-01-02T12:00:00.000Z",
+    });
+    expect(zeroMinOut.ok).toBe(false);
+    if (!zeroMinOut.ok) expect(zeroMinOut.code).toBe("exceeds_max_slippage");
+
+    // Deadline exceeding maxDeadlineSeconds (600s) -> deadline_exceeds_max
+    const badDeadline = await planProtocolActionBundle({
+      manifest: PAYSWAP_UNISWAP_V3_BASE_SEPOLIA_MANIFEST,
+      actionId: "swap_usdc_to_weth",
+      chainId: "eip155:84532",
+      fromAddress: OWNER,
+      stepIntents: [
+        swapStepIntents[0]!,
+        {
+          ...swapStepIntents[1]!,
+          deadlineUnixSeconds: Math.floor(Date.parse("2027-01-02T12:00:00.000Z") / 1000) + 9999,
+        },
+      ],
+      abisByContractId: PAYSWAP_UNISWAP_V3_BASE_SEPOLIA_ABIS,
+      simulator: sharedStateSimulator,
+      dailySpendLedger: ledger,
+      walletSupportsEip5792AtomicBatch: false,
+      nowIso: "2027-01-02T12:00:00.000Z",
+    });
+    expect(badDeadline.ok).toBe(false);
+    if (!badDeadline.ok) expect(badDeadline.code).toBe("deadline_exceeds_max");
+
+    // Medium 4: tokenIn=attacker WITHOUT tokenCaip19 supplied -> token_not_allowlisted
+    const badTokenIn = await planProtocolActionBundle({
+      manifest: PAYSWAP_UNISWAP_V3_BASE_SEPOLIA_MANIFEST,
+      actionId: "swap_usdc_to_weth",
+      chainId: "eip155:84532",
+      fromAddress: OWNER,
+      stepIntents: [
+        swapStepIntents[0]!,
+        {
+          stepId: "swap_router",
+          args: [
+            {
+              tokenIn: ATTACKER,
+              tokenOut: PAYSWAP_UNISWAP_V3_BASE_SEPOLIA_ADDRESSES.weth9,
+              fee: 500,
+              recipient: OWNER,
+              amountIn: "10000000",
+              amountOutMinimum: "9900000000000000",
+              sqrtPriceLimitX96: "0",
+            },
+          ],
+          quotedOutputBaseUnits: "10000000000000000",
+        },
+      ],
+      abisByContractId: PAYSWAP_UNISWAP_V3_BASE_SEPOLIA_ABIS,
+      simulator: sharedStateSimulator,
+      dailySpendLedger: ledger,
+      walletSupportsEip5792AtomicBatch: false,
+      nowIso: "2027-01-02T12:00:00.000Z",
+    });
+    expect(badTokenIn.ok).toBe(false);
+    if (!badTokenIn.ok) expect(badTokenIn.code).toBe("token_not_allowlisted");
+
+    // Medium 5: approving 50 USDC for a 1 USDC swap -> approval_exceeds_action_amount
+    const overApproval = await planProtocolActionBundle({
+      manifest: PAYSWAP_UNISWAP_V3_BASE_SEPOLIA_MANIFEST,
+      actionId: "swap_usdc_to_weth",
+      chainId: "eip155:84532",
+      fromAddress: OWNER,
+      stepIntents: [
+        { stepId: "approve_usdc", args: [PAYSWAP_UNISWAP_V3_BASE_SEPOLIA_ADDRESSES.swapRouter02, "50000000"] },
+        {
+          stepId: "swap_router",
+          args: [
+            {
+              tokenIn: PAYSWAP_UNISWAP_V3_BASE_SEPOLIA_ADDRESSES.usdc,
+              tokenOut: PAYSWAP_UNISWAP_V3_BASE_SEPOLIA_ADDRESSES.weth9,
+              fee: 500,
+              recipient: OWNER,
+              amountIn: "1000000",
+              amountOutMinimum: "990000000000000",
+              sqrtPriceLimitX96: "0",
+            },
+          ],
+          quotedOutputBaseUnits: "1000000000000000",
+        },
+      ],
+      abisByContractId: PAYSWAP_UNISWAP_V3_BASE_SEPOLIA_ABIS,
+      simulator: sharedStateSimulator,
+      dailySpendLedger: ledger,
+      walletSupportsEip5792AtomicBatch: false,
+      nowIso: "2027-01-02T12:00:00.000Z",
+    });
+    expect(overApproval.ok).toBe(false);
+    if (!overApproval.ok) expect(overApproval.code).toBe("approval_exceeds_action_amount");
+
+    // 7. Curated tools service: live child-pool verifier + host-derived EIP-5792 capability
+    const usdcAddr = getAddress(PAYSWAP_UNISWAP_V3_BASE_SEPOLIA_ADDRESSES.usdc);
+    const wethAddr = getAddress(PAYSWAP_UNISWAP_V3_BASE_SEPOLIA_ADDRESSES.weth9);
+    const [t0, t1] = usdcAddr.toLowerCase() < wethAddr.toLowerCase() ? [usdcAddr, wethAddr] : [wethAddr, usdcAddr];
+    const poolSalt = keccak256(
+      encodeAbiParameters([{ type: "address" }, { type: "address" }, { type: "uint24" }], [t0, t1, 500]),
+    );
+    const livePool = getAddress(
+      getCreate2Address({
+        from: PAYSWAP_UNISWAP_V3_BASE_SEPOLIA_ADDRESSES.factory,
+        salt: poolSalt,
+        bytecodeHash: UNISWAP_V3_POOL_INIT_CODE_HASH,
+      }),
+    );
+
     const tools = createPayswapProtocolToolsService({
       manifests: [PAYSWAP_UNISWAP_V3_BASE_SEPOLIA_MANIFEST],
       abisByProtocol: { "protocol.uniswap-v3": PAYSWAP_UNISWAP_V3_BASE_SEPOLIA_ABIS },
       rpcClient: {
-        async call() {
+        async call(method, params) {
+          if (method === "eth_getCode") return "0x6080604052";
+          const tx = params[0] as { to: string; data: string };
+          const sel = tx.data.slice(0, 10);
+          if (sel === toFunctionSelector("getPool(address,address,uint24)")) {
+            return encodeAbiParameters([{ type: "address" }], [livePool]);
+          }
+          if (sel === toFunctionSelector("token0()")) return encodeAbiParameters([{ type: "address" }], [t0]);
+          if (sel === toFunctionSelector("token1()")) return encodeAbiParameters([{ type: "address" }], [t1]);
+          if (sel === toFunctionSelector("fee()")) return encodeAbiParameters([{ type: "uint24" }], [500]);
+          if (sel === "0x3850c7bd") {
+            return encodeFunctionResult({
+              abi: PAYSWAP_UNISWAP_V3_BASE_SEPOLIA_ABIS.pool!,
+              functionName: "slot0",
+              result: [1000n, 0, 0, 0, 0, 0, true],
+            });
+          }
           return encodeFunctionResult({
             abi: PAYSWAP_UNISWAP_V3_BASE_SEPOLIA_ABIS.usdc!,
             functionName: "balanceOf",
@@ -503,6 +743,7 @@ describe("PaySwap P8 — Protocol Adapter security properties & negative probes"
       simulator: sharedStateSimulator,
       dailySpendLedger: ledger,
       statusStore,
+      resolveWalletCapabilities: () => ({ eip5792AtomicBatch: true }),
     });
     const readRes = await tools.read({
       protocolId: "protocol.uniswap-v3",
@@ -514,13 +755,36 @@ describe("PaySwap P8 — Protocol Adapter security properties & negative probes"
     expect(readRes.ok).toBe(true);
     if (readRes.ok) expect(readRes.decodedResult).toBe(42000000n);
 
+    // Live child-pool read without childPoolLookup -> refused
+    const childNoLookup = await tools.read({
+      protocolId: "protocol.uniswap-v3",
+      chainId: "eip155:84532",
+      contractId: "pool",
+      functionName: "slot0",
+      args: [],
+    });
+    expect(childNoLookup.ok).toBe(false);
+    if (!childNoLookup.ok) expect(childNoLookup.code).toBe("child_pool_lookup_required");
+
+    // Live child-pool read WITH childPoolLookup -> verifies factory + CREATE2 + code + token0/token1/fee + selector
+    const childOk = await tools.read({
+      protocolId: "protocol.uniswap-v3",
+      chainId: "eip155:84532",
+      contractId: "pool",
+      functionName: "slot0",
+      args: [],
+      childPoolLookup: { tokenA: usdcAddr, tokenB: wethAddr, fee: 500 },
+    });
+    expect(childOk.ok).toBe(true);
+    if (childOk.ok) expect(childOk.contractAddress).toBe(livePool);
+
     const plannedViaTool = await tools.planAction({
       protocolId: "protocol.uniswap-v3",
       actionId: "swap_usdc_to_weth",
       chainId: "eip155:84532",
       fromAddress: OWNER,
       stepIntents: swapStepIntents,
-      walletSupportsEip5792AtomicBatch: true,
+      nowIso: "2027-01-02T12:00:00.000Z",
     });
     expect(plannedViaTool.ok).toBe(true);
     if (plannedViaTool.ok) {
@@ -532,12 +796,38 @@ describe("PaySwap P8 — Protocol Adapter security properties & negative probes"
     expect(tools.callLowLevel().ok).toBe(false);
   });
 
-  it("Major 9: translateProtocolsToSinglePrivyPolicy enforces function_name, all 4 explicit denies, and testnet-only restriction", () => {
+  it("Major 9 + Medium 6: translateProtocolsToSinglePrivyPolicy enforces ABI, per-tx caps, argument constraints, all 4 denies, and testnet-only restriction", () => {
     const legacyManifest = readBindingAsProtocolManifest(PAYSWAP_BASE_SEPOLIA_USDC_CONTRACT_BINDING)!;
+
+    // Medium 6 negative probe: omitting ABI for a non-curated manifest fails closed (never emits function_name without ABI)
+    const missingAbi = translateProtocolsToSinglePrivyPolicy({
+      policyName: "Missing ABI Policy",
+      chainIdNum: 84532,
+      ownAddress: OWNER,
+      manifests: [legacyManifest],
+    });
+    expect(missingAbi.ok).toBe(false);
+    if (!missingAbi.ok) expect(missingAbi.code).toBe("missing_abi_for_policy");
+
     const translated = translateProtocolsToSinglePrivyPolicy({
       policyName: "PaySwap Combined Testnet Policy",
       chainIdNum: 84532,
+      ownAddress: OWNER,
       manifests: [PAYSWAP_UNISWAP_V3_BASE_SEPOLIA_MANIFEST, legacyManifest],
+      abisByContract: {
+        target: [
+          {
+            type: "function",
+            name: "transfer",
+            stateMutability: "nonpayable",
+            inputs: [
+              { name: "to", type: "address" },
+              { name: "value", type: "uint256" },
+            ],
+            outputs: [{ name: "", type: "bool" }],
+          },
+        ],
+      },
     });
     expect(translated.ok).toBe(true);
     if (!translated.ok) return;
@@ -551,14 +841,21 @@ describe("PaySwap P8 — Protocol Adapter security properties & negative probes"
     expect(deniedMethods.has("eth_signTransaction")).toBe(true);
     expect(deniedMethods.has("eth_signTypedData_v4")).toBe(true);
 
-    // Every ALLOW rule must include chain_id, to, AND ethereum_calldata function_name
+    // Every ALLOW rule must include chain_id, to, function_name WITH abi, AND a per-tx lte amount cap
     const allowRules = translated.policy.rules.filter((r) => r.action === "ALLOW");
     expect(allowRules.length).toBeGreaterThanOrEqual(2);
     for (const rule of allowRules) {
       expect(rule.conditions.some((c) => c.field_source === "ethereum_transaction" && c.field === "chain_id" && c.value === "84532")).toBe(true);
       expect(rule.conditions.some((c) => c.field_source === "ethereum_transaction" && c.field === "to")).toBe(true);
-      expect(rule.conditions.some((c) => c.field_source === "ethereum_calldata" && c.field === "function_name")).toBe(true);
+      const fnCond = rule.conditions.find((c) => c.field_source === "ethereum_calldata" && c.field === "function_name");
+      expect(fnCond).toBeDefined();
+      expect(Array.isArray(fnCond?.abi) && fnCond.abi.length === 1).toBe(true);
+      expect(rule.conditions.some((c) => c.operator === "lte")).toBe(true);
     }
+    const approveRule = allowRules.find((r) => r.name.endsWith(":approve"));
+    expect(approveRule?.conditions.some((c) => c.field === "approve.spender" && c.operator === "in")).toBe(true);
+    const swapRule = allowRules.find((r) => r.name.endsWith(":exactInputSingle"));
+    expect(swapRule?.conditions.some((c) => c.field === "exactInputSingle.params.recipient" && c.operator === "eq" && c.value === getAddress(OWNER))).toBe(true);
 
     // Negative probe: mainnet chain IDs (including Unichain 130, World Chain 480, Berachain 80094, Ethereum 1, Base 8453) MUST be refused
     for (const mainnetId of [1, 130, 480, 8453, 80094]) {

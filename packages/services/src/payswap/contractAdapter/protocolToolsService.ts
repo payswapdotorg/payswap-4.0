@@ -18,6 +18,7 @@ import {
 } from "./protocolActionStore.js";
 import {
   planProtocolActionBundle,
+  resolveAndVerifyChildPool,
   type ProtocolActionStepIntent,
 } from "./protocolRuntime.js";
 
@@ -29,6 +30,13 @@ export function createPayswapProtocolToolsService(options: {
   readonly dailySpendLedger?: PayswapContractDailySpendLedger;
   readonly statusStore?: PayswapProtocolActionStatusStore;
   readonly allowLowLevelProtocolCall?: boolean;
+  /** Host-side wallet capability resolver (derives EIP-5792 atomic batch support; never trusted from caller). */
+  readonly resolveWalletCapabilities?: (input: {
+    readonly fromAddress: string;
+    readonly chainId: string;
+  }) =>
+    | Promise<{ readonly eip5792AtomicBatch: boolean }>
+    | { readonly eip5792AtomicBatch: boolean };
 }) {
   const allowLowLevel = options.allowLowLevelProtocolCall === true;
   const statusStore = options.statusStore ?? createPayswapProtocolActionStatusStore();
@@ -64,6 +72,12 @@ export function createPayswapProtocolToolsService(options: {
       readonly functionName: string;
       readonly args: readonly unknown[];
       readonly blockTag?: string;
+      /** Required when reading a discovered child contract (e.g. UniswapV3Pool). */
+      readonly childPoolLookup?: {
+        readonly tokenA: string;
+        readonly tokenB: string;
+        readonly fee: number;
+      };
     }) {
       if (!options.rpcClient) {
         return {
@@ -91,15 +105,6 @@ export function createPayswapProtocolToolsService(options: {
           message: `Contract "${input.contractId}" is not declared in "${input.protocolId}".`,
         };
       }
-      const addrEntry = manifest.addressesByNetwork[input.chainId]?.[input.contractId];
-      if (!addrEntry || !isAddress(addrEntry.address)) {
-        return {
-          ok: false as const,
-          tool: "protocol_read" as const,
-          code: "contract_not_in_address_book" as const,
-          message: `Signed address for "${input.contractId}" is missing on ${input.chainId}.`,
-        };
-      }
       const abi = options.abisByProtocol?.[input.protocolId]?.[input.contractId];
       if (!abi || computeAbiDigest(abi) !== contract.abiDigest) {
         return {
@@ -109,10 +114,67 @@ export function createPayswapProtocolToolsService(options: {
           message: `ABI for "${input.contractId}" is missing or does not match signed abiDigest.`,
         };
       }
+      let targetAddress: string;
+      if (contract.discoveryMode === "discovered") {
+        if (!input.childPoolLookup) {
+          return {
+            ok: false as const,
+            tool: "protocol_read" as const,
+            code: "child_pool_lookup_required" as const,
+            message: `Discovered child contract "${input.contractId}" requires childPoolLookup (tokenA, tokenB, fee) for factory + CREATE2 verification.`,
+          };
+        }
+        const preEncode = validateAndEncodeTypedIntent({
+          abi,
+          intent: {
+            contractAddress: "0x0000000000000000000000000000000000000001",
+            functionName: input.functionName,
+            args: input.args,
+          },
+        });
+        if (preEncode.kind === "refused") {
+          return {
+            ok: false as const,
+            tool: "protocol_read" as const,
+            code: "invalid_read_intent" as const,
+            message: preEncode.message,
+          };
+        }
+        const verified = await resolveAndVerifyChildPool({
+          manifest,
+          chainId: input.chainId,
+          childContractId: input.contractId,
+          tokenA: input.childPoolLookup.tokenA,
+          tokenB: input.childPoolLookup.tokenB,
+          fee: input.childPoolLookup.fee,
+          rpcClient: options.rpcClient,
+          requestedSelector: preEncode.encoded.selector,
+        });
+        if (!verified.ok) {
+          return {
+            ok: false as const,
+            tool: "protocol_read" as const,
+            code: verified.code,
+            message: verified.message,
+          };
+        }
+        targetAddress = verified.poolAddress;
+      } else {
+        const addrEntry = manifest.addressesByNetwork[input.chainId]?.[input.contractId];
+        if (!addrEntry || !isAddress(addrEntry.address)) {
+          return {
+            ok: false as const,
+            tool: "protocol_read" as const,
+            code: "contract_not_in_address_book" as const,
+            message: `Signed address for "${input.contractId}" is missing on ${input.chainId}.`,
+          };
+        }
+        targetAddress = getAddress(addrEntry.address);
+      }
       const encodedRes = validateAndEncodeTypedIntent({
         abi,
         intent: {
-          contractAddress: getAddress(addrEntry.address),
+          contractAddress: targetAddress,
           functionName: input.functionName,
           args: input.args,
         },
@@ -175,7 +237,6 @@ export function createPayswapProtocolToolsService(options: {
       readonly chainId: string;
       readonly fromAddress: string;
       readonly stepIntents: readonly ProtocolActionStepIntent[];
-      readonly walletSupportsEip5792AtomicBatch: boolean;
       readonly nowIso?: string;
     }) {
       const manifest = findManifest(input.protocolId);
@@ -195,6 +256,12 @@ export function createPayswapProtocolToolsService(options: {
           message: "Protocol planner requires simulator and durable dailySpendLedger.",
         };
       }
+      const walletCaps = options.resolveWalletCapabilities
+        ? await options.resolveWalletCapabilities({
+            fromAddress: input.fromAddress,
+            chainId: input.chainId,
+          })
+        : { eip5792AtomicBatch: false };
       const result = await planProtocolActionBundle({
         manifest,
         actionId: input.actionId,
@@ -205,7 +272,7 @@ export function createPayswapProtocolToolsService(options: {
         simulator: options.simulator,
         dailySpendLedger: options.dailySpendLedger,
         statusStore,
-        walletSupportsEip5792AtomicBatch: input.walletSupportsEip5792AtomicBatch,
+        walletSupportsEip5792AtomicBatch: Boolean(walletCaps.eip5792AtomicBatch),
         ...(input.nowIso !== undefined ? { nowIso: input.nowIso } : {}),
       });
       return {

@@ -35,7 +35,8 @@ export interface PayswapProtocolChildRule {
   readonly factoryContractId: string;
   readonly lookupFunction: string; // e.g. "getPool"
   readonly initCodeHash: string; // 0x... 32-byte hash for CREATE2
-  readonly expectedCodeHash: string; // 0x... 32-byte runtime code hash
+  /** Deprecated: replaced by factory getPool + CREATE2 + non-empty code + token0/token1/fee verification. */
+  readonly expectedCodeHash?: string;
   readonly allowedChildSelectors: readonly string[];
   readonly allowDirectWrite: false;
 }

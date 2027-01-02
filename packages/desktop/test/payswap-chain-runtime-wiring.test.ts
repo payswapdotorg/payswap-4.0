@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { encodeFunctionResult, type Abi } from "viem";
 import {
   canonicalizePayswapAdapterBinding,
@@ -320,10 +320,42 @@ describe("PaySwap desktop chain runtime wiring (Majors 3, 4, 5)", () => {
     expect(tamperedWrite.ok).toBe(false);
     if (!tamperedWrite.ok) expect(tamperedWrite.code).toBe("abi_digest_mismatch");
 
+    // Medium 7 negative probes: omitting amountBaseUnits STILL enforces per-call limit from calldata,
+    // and passing a smaller amountBaseUnits than calldata fails closed with amount_mismatch.
+    returnTamperedAbi = false;
+    const overCapOmitted = await runtime.dispatchTool({
+      tool: "contract_propose_write",
+      providerId: signedBinding.providerId,
+      fromAddress: TEST_WALLET,
+      intent: {
+        contractAddress: PAYSWAP_BASE_SEPOLIA_USDC_ADDRESS,
+        functionName: "transfer",
+        args: [TEST_RECIPIENT, "999999999999"],
+      },
+    });
+    expect(overCapOmitted.ok).toBe(false);
+    if (!overCapOmitted.ok) expect(overCapOmitted.code).toBe("exceeds_per_call_limit");
+
+    const liedAmount = await runtime.dispatchTool({
+      tool: "contract_propose_write",
+      providerId: signedBinding.providerId,
+      fromAddress: TEST_WALLET,
+      amountBaseUnits: "1",
+      intent: {
+        contractAddress: PAYSWAP_BASE_SEPOLIA_USDC_ADDRESS,
+        functionName: "transfer",
+        args: [TEST_RECIPIENT, "10000000"],
+      },
+    });
+    expect(liedAmount.ok).toBe(false);
+    if (!liedAmount.ok) expect(liedAmount.code).toBe("amount_mismatch");
+
     runtime.dispose();
   });
 
   it("Major 5: alert rule IPC writes rules, starts poller with resolveBindingForAlert, and polls RPC", async () => {
+    vi.useFakeTimers();
+    try {
     const signedBinding = makeSignedBinding();
     let getLogsCalls = 0;
 
@@ -397,7 +429,9 @@ describe("PaySwap desktop chain runtime wiring (Majors 3, 4, 5)", () => {
       expect(listed.pollerRunning).toBe(true);
     }
 
-    const polled = await invoke({ kind: "alertPollNow" });
+    const pollPromise = invoke({ kind: "alertPollNow" });
+    await vi.advanceTimersByTimeAsync(5_000);
+    const polled = await pollPromise;
     expect(polled.kind).toBe("alertPollResult");
     if (polled.kind === "alertPollResult") {
       expect(polled.ok).toBe(true);
@@ -413,6 +447,9 @@ describe("PaySwap desktop chain runtime wiring (Majors 3, 4, 5)", () => {
 
     removeIpc();
     runtime.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("Major 3: authenticated loopback chain tools bridge serves dispatchTool with valid bearer token and rejects unauthorized calls", async () => {

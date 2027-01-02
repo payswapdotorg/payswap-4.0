@@ -165,8 +165,16 @@ export function evaluateContractWritePolicy(input: {
     }
   }
 
-  // Per-call and daily spending limits
-  if (input.requestedAmountBaseUnits !== undefined) {
+  // Per-call and daily spending limits (fail closed when rule caps spending and amount is missing)
+  if (input.requestedAmountBaseUnits === undefined) {
+    if (rule.maxAmountBaseUnits !== undefined) {
+      return {
+        kind: "refused",
+        code: "invalid_amount",
+        message: `amountBaseUnits is required to enforce spending limits on "${encodedCall.functionName}"`,
+      };
+    }
+  } else {
     if (!/^[0-9]{1,78}$/.test(input.requestedAmountBaseUnits)) {
       return {
         kind: "refused",

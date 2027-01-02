@@ -299,23 +299,28 @@ export function parsePayswapProtocolManifest(raw: unknown): PayswapProtocolManif
           ? r.initCodeHash.toLowerCase()
           : null;
       if (!initCodeHash) ctx.fail(`${p}.initCodeHash`, "initCodeHash must be a non-zero 0x + 64 hex hash");
-      const expectedCodeHash =
-        typeof r.expectedCodeHash === "string" &&
-        HASH32_RE.test(r.expectedCodeHash) &&
-        r.expectedCodeHash.toLowerCase() !== ZERO_HASH32
-          ? r.expectedCodeHash.toLowerCase()
-          : null;
-      if (!expectedCodeHash) ctx.fail(`${p}.expectedCodeHash`, "expectedCodeHash must be a non-zero 0x + 64 hex hash");
+      let expectedCodeHash: string | undefined;
+      if (r.expectedCodeHash !== undefined) {
+        if (
+          typeof r.expectedCodeHash === "string" &&
+          HASH32_RE.test(r.expectedCodeHash) &&
+          r.expectedCodeHash.toLowerCase() !== ZERO_HASH32
+        ) {
+          expectedCodeHash = r.expectedCodeHash.toLowerCase();
+        } else {
+          ctx.fail(`${p}.expectedCodeHash`, "expectedCodeHash must be a non-zero 0x + 64 hex hash when provided");
+        }
+      }
       const sels = ctx.selectors(r.allowedChildSelectors, `${p}.allowedChildSelectors`, 32);
       if (r.allowDirectWrite !== false) ctx.fail(`${p}.allowDirectWrite`, "allowDirectWrite must be false; children are reached through the router");
       if (child && childRules.some((x) => x.childContractId === child.contractId)) ctx.fail(`${p}.childContractId`, "duplicate child rule");
-      if (child && factory && lookupFunction && initCodeHash && expectedCodeHash && sels) {
+      if (child && factory && lookupFunction && initCodeHash && sels && (r.expectedCodeHash === undefined || expectedCodeHash !== undefined)) {
         childRules.push(Object.freeze({
           childContractId: child.contractId,
           factoryContractId: factory.contractId,
           lookupFunction,
           initCodeHash,
-          expectedCodeHash,
+          ...(expectedCodeHash !== undefined ? { expectedCodeHash } : {}),
           allowedChildSelectors: Object.freeze(sels),
           allowDirectWrite: false as const,
         }));

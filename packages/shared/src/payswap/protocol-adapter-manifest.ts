@@ -19,18 +19,10 @@
  *    durable ledger stays the strict spend limit).
  */
 
-import { getAddress, isAddress, type Abi, type AbiFunction } from "viem";
+
+import { getAddress, type Abi } from "viem";
 import type { PayswapAdapterBindingV2 } from "./chain-rail-binding.js";
 import { computeAbiDigest } from "./contract-adapter-abi.js";
-import {
-  isBlockedMainnetChainId,
-  PAYSWAP_CURATED_EVM_TESTNETS,
-} from "./evm-network-registry.js";
-import type {
-  PayswapPrivyPolicyCondition,
-  PayswapPrivyPolicyDocument,
-  PayswapPrivyPolicyRule,
-} from "./contract-adapter-privy.js";
 
 export const PAYSWAP_PROTOCOL_TOOL_NAMES = Object.freeze([
   "protocol_describe",
@@ -174,13 +166,6 @@ export const PAYSWAP_UNISWAP_V3_BASE_SEPOLIA_ADDRESSES = Object.freeze({
 
 export const UNISWAP_V3_POOL_INIT_CODE_HASH =
   "0xe34f199b19b2b4f47f68442619d555527d244f78a3297ea89325f843f87b8b54" as const;
-
-/**
- * Verified runtime bytecode keccak256 of the deployed Base Sepolia USDC/WETH 0.05%
- * UniswapV3Pool (0x94bfc0574FF48E92cE43d495376C477B1d0EEeC0).
- */
-export const UNISWAP_V3_BASE_SEPOLIA_USDC_WETH_500_POOL_CODE_HASH =
-  "0x9355520b8c27706336ff49823a7385426f38897fcdff443810ca2263974e11e0" as const;
 
 export const PAYSWAP_UNISWAP_V3_BASE_SEPOLIA_ABIS: Readonly<Record<string, Abi>> = Object.freeze({
   factory: [
@@ -490,7 +475,6 @@ export const PAYSWAP_UNISWAP_V3_BASE_SEPOLIA_MANIFEST: PayswapProtocolManifestV1
       factoryContractId: "factory",
       lookupFunction: "getPool",
       initCodeHash: UNISWAP_V3_POOL_INIT_CODE_HASH,
-      expectedCodeHash: UNISWAP_V3_BASE_SEPOLIA_USDC_WETH_500_POOL_CODE_HASH,
       allowedChildSelectors: Object.freeze(["0x3850c7bd"]),
       allowDirectWrite: false,
     }),
@@ -539,7 +523,10 @@ export const PAYSWAP_UNISWAP_V3_BASE_SEPOLIA_MANIFEST: PayswapProtocolManifestV1
       enabled: true,
       maxAmountBaseUnits: "50000000",
       dailyMaxAmountBaseUnits: "200000000",
-      allowedTokens: Object.freeze([`eip155:84532/erc20:${PAYSWAP_UNISWAP_V3_BASE_SEPOLIA_ADDRESSES.usdc}`]),
+      allowedTokens: Object.freeze([
+        `eip155:84532/erc20:${PAYSWAP_UNISWAP_V3_BASE_SEPOLIA_ADDRESSES.usdc}`,
+        `eip155:84532/erc20:${PAYSWAP_UNISWAP_V3_BASE_SEPOLIA_ADDRESSES.weth9}`,
+      ]),
       maxSlippageBps: 100,
       maxDeadlineSeconds: 600,
     }),
@@ -551,166 +538,3 @@ export const PAYSWAP_UNISWAP_V3_BASE_SEPOLIA_MANIFEST: PayswapProtocolManifestV1
 export const PAYSWAP_CURATED_PROTOCOL_MANIFESTS: readonly PayswapProtocolManifestV1[] = Object.freeze([
   PAYSWAP_UNISWAP_V3_BASE_SEPOLIA_MANIFEST,
 ]);
-
-/**
- * Migration Step 5: Multi-protocol single Privy policy translator.
- * Combines ALL installed protocol manifests for a wallet into ONE default-deny
- * Privy policy document. Keeps EIP-712 Permit2 typed-data signing denied by default,
- * and relies on PaySwap's own durable ledger as the strict spend cap (Privy caps
- * shared apps at 10 stateful aggregations).
- */
-const ALLOWED_PRIVY_TESTNET_CHAIN_IDS = new Set<number>(
-  PAYSWAP_CURATED_EVM_TESTNETS.map((n) => n.chainIdNum),
-);
-
-export function translateProtocolsToSinglePrivyPolicy(input: {
-  readonly policyName: string;
-  readonly chainIdNum: number;
-  readonly manifests: readonly PayswapProtocolManifestV1[];
-  readonly abisByContract?: Readonly<Record<string, Abi>>;
-}): {
-  readonly ok: true;
-  readonly policy: PayswapPrivyPolicyDocument;
-  readonly contractCount: number;
-  readonly permit2TypedDataDenied: true;
-} | {
-  readonly ok: false;
-  readonly code:
-    | "no_enabled_rules"
-    | "invalid_contract_address"
-    | "mainnet_chain_refused"
-    | "forbidden_function_refused";
-  readonly message: string;
-} {
-  if (
-    !Number.isInteger(input.chainIdNum) ||
-    input.chainIdNum <= 0 ||
-    isBlockedMainnetChainId(input.chainIdNum) ||
-    !ALLOWED_PRIVY_TESTNET_CHAIN_IDS.has(input.chainIdNum)
-  ) {
-    return {
-      ok: false,
-      code: "mainnet_chain_refused",
-      message: `Privy protocol policies are restricted to curated testnets; chainId ${input.chainIdNum} is refused.`,
-    };
-  }
-
-  const caip2 = `eip155:${input.chainIdNum}`;
-  const rules: PayswapPrivyPolicyRule[] = [
-    Object.freeze({
-      name: "Deny private key export",
-      method: "exportPrivateKey",
-      action: "DENY",
-      conditions: Object.freeze([]),
-    }),
-    Object.freeze({
-      name: "Deny raw eth_sign",
-      method: "eth_sign",
-      action: "DENY",
-      conditions: Object.freeze([]),
-    }),
-    Object.freeze({
-      name: "Deny unsigned raw eth_signTransaction",
-      method: "eth_signTransaction",
-      action: "DENY",
-      conditions: Object.freeze([]),
-    }),
-    Object.freeze({
-      name: "deny:permit2_and_typed_data_by_default",
-      method: "eth_signTypedData_v4",
-      action: "DENY",
-      conditions: Object.freeze([]),
-    }),
-  ];
-  const seenAddresses = new Set<string>();
-
-  for (const manifest of input.manifests) {
-    const netBook = manifest.addressesByNetwork[caip2];
-    if (!netBook) continue;
-
-    for (const writeRule of manifest.writeRules) {
-      if (!writeRule.enabled) continue;
-      if (writeRule.functionName.trim().toLowerCase() === "setapprovalforall") {
-        return {
-          ok: false,
-          code: "forbidden_function_refused",
-          message: "setApprovalForAll is unconditionally forbidden in Privy wallet policies.",
-        };
-      }
-      const cid =
-        writeRule.contractId ??
-        (manifest.contracts.length === 1 ? manifest.contracts[0]!.contractId : undefined);
-      if (!cid) continue;
-      const addrEntry = netBook[cid];
-      if (!addrEntry) continue;
-      if (!isAddress(addrEntry.address)) {
-        return {
-          ok: false,
-          code: "invalid_contract_address",
-          message: `Invalid address "${addrEntry.address}" for ${manifest.protocolId}.${cid} on ${caip2}.`,
-        };
-      }
-      const checksummed = getAddress(addrEntry.address);
-      seenAddresses.add(checksummed.toLowerCase());
-      const contractAbi =
-        input.abisByContract?.[`${manifest.protocolId}:${cid}`] ??
-        input.abisByContract?.[cid] ??
-        (manifest.protocolId === "protocol.uniswap-v3"
-          ? PAYSWAP_UNISWAP_V3_BASE_SEPOLIA_ABIS[cid]
-          : undefined);
-      const abiFn = contractAbi?.find(
-        (item): item is AbiFunction =>
-          item.type === "function" && item.name === writeRule.functionName,
-      );
-      const conditions: PayswapPrivyPolicyCondition[] = [
-        Object.freeze({
-          field_source: "ethereum_transaction",
-          field: "chain_id",
-          operator: "eq",
-          value: String(input.chainIdNum),
-        }),
-        Object.freeze({
-          field_source: "ethereum_transaction",
-          field: "to",
-          operator: "eq",
-          value: checksummed,
-        }),
-        Object.freeze({
-          field_source: "ethereum_calldata",
-          field: "function_name",
-          operator: "eq",
-          value: writeRule.functionName,
-          ...(abiFn ? { abi: Object.freeze([abiFn]) } : {}),
-        }),
-      ];
-      rules.push({
-        name: `allow:${manifest.protocolId}:${cid}:${writeRule.functionName}`,
-        method: "eth_sendTransaction",
-        action: "ALLOW",
-        conditions: Object.freeze(conditions),
-      });
-    }
-  }
-
-  if (seenAddresses.size === 0) {
-    return {
-      ok: false,
-      code: "no_enabled_rules",
-      message: `No enabled protocol write rules found for network ${caip2}.`,
-    };
-  }
-
-  const policy: PayswapPrivyPolicyDocument = {
-    version: "1.0",
-    name: input.policyName,
-    chain_type: "ethereum",
-    rules,
-  };
-
-  return {
-    ok: true,
-    policy,
-    contractCount: seenAddresses.size,
-    permit2TypedDataDenied: true,
-  };
-}

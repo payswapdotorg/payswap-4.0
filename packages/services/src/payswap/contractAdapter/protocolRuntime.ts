@@ -24,8 +24,13 @@ import {
 import type { PayswapContractSimulator } from "./simulator.js";
 import type { PayswapContractDailySpendLedger } from "./writeExecutor.js";
 import type { PayswapProtocolActionStatusStore } from "./protocolActionStore.js";
-
-const UINT_RE = /^[0-9]{1,78}$/;
+import {
+  deriveAmountFromEncodedCall,
+  extractDecodedArgs,
+  isApprovalFunctionName,
+  tryExtractUint,
+  UINT_RE,
+} from "./protocolCalldataArgs.js";
 
 export {
   resolveAndVerifyChildPool,
@@ -38,6 +43,10 @@ export interface ProtocolActionStepIntent {
   readonly args: readonly unknown[];
   readonly valueBaseUnits?: string;
   readonly tokenCaip19?: string;
+  /** Host-obtained quote output in base units (e.g. from QuoterV2) used to enforce maxSlippageBps. */
+  readonly quotedOutputBaseUnits?: string;
+  /** Optional explicit deadline unix timestamp (seconds) when ABI does not embed a deadline param. */
+  readonly deadlineUnixSeconds?: number | string;
 }
 
 export interface ProtocolActionStepPlan {
@@ -72,70 +81,8 @@ export interface ProtocolBundleApprovalCard {
     readonly selector: string;
     readonly derivedAmountBaseUnits: string;
     readonly description: string;
+    readonly decodedArgs: Readonly<Record<string, string>>;
   }[];
-}
-
-function isApprovalFunctionName(name: string): boolean {
-  const lower = name.trim().toLowerCase();
-  return lower === "approve" || lower === "increaseallowance";
-}
-
-function tryExtractUint(value: unknown): bigint | null {
-  if (typeof value === "bigint") return value >= 0n ? value : null;
-  if (typeof value === "number" && Number.isInteger(value) && value >= 0) return BigInt(value);
-  if (typeof value === "string" && UINT_RE.test(value)) return BigInt(value);
-  return null;
-}
-
-/**
- * Derives the base-unit amount directly from host-encoded ABI arguments so the model
- * can never under-report a step's spend amount.
- */
-function deriveAmountFromEncodedCall(
-  abiFn: AbiFunction,
-  encodedCall: PayswapHostEncodedCall,
-): bigint | null {
-  const fnLower = abiFn.name.trim().toLowerCase();
-  const args = encodedCall.normalizedArgs;
-
-  // Standard ERC-20 approve(spender, amount) / increaseAllowance(spender, addedValue) / transfer(to, amount)
-  if (
-    (fnLower === "approve" || fnLower === "increaseallowance" || fnLower === "transfer") &&
-    args.length >= 2
-  ) {
-    return tryExtractUint(args[1]);
-  }
-  if (fnLower === "transferfrom" && args.length >= 3) {
-    return tryExtractUint(args[2]);
-  }
-
-  // Named amount parameter (top-level or inside a tuple/struct such as SwapRouter02 exactInputSingle(params))
-  const AMOUNT_NAMES = new Set(["amountin", "amount", "value", "addedvalue", "assets", "shares"]);
-  for (let i = 0; i < abiFn.inputs.length; i++) {
-    const param = abiFn.inputs[i]!;
-    const arg = args[i];
-    const pName = (param.name ?? "").toLowerCase();
-    if (AMOUNT_NAMES.has(pName)) {
-      const n = tryExtractUint(arg);
-      if (n !== null) return n;
-    }
-    if (typeof arg === "object" && arg !== null && !Array.isArray(arg)) {
-      const rec = arg as Record<string, unknown>;
-      for (const [k, v] of Object.entries(rec)) {
-        if (AMOUNT_NAMES.has(k.toLowerCase())) {
-          const n = tryExtractUint(v);
-          if (n !== null) return n;
-        }
-      }
-    }
-  }
-
-  // Native value fallback for payable calls with no explicit uint amount arg
-  if (UINT_RE.test(encodedCall.valueBaseUnits) && BigInt(encodedCall.valueBaseUnits) > 0n) {
-    return BigInt(encodedCall.valueBaseUnits);
-  }
-
-  return null;
 }
 
 export interface PlanProtocolBundleInput {
@@ -178,6 +125,14 @@ export type PlanProtocolBundleResult =
         | "unlimited_approval_refused"
         | "write_rule_not_found"
         | "token_not_allowlisted"
+        | "invalid_spender"
+        | "invalid_recipient"
+        | "slippage_quote_required"
+        | "exceeds_max_slippage"
+        | "deadline_expired"
+        | "deadline_exceeds_max"
+        | "approval_exceeds_action_amount"
+        | "approval_below_action_amount"
         | "amount_derivation_failed"
         | "exceeds_step_limit"
         | "exceeds_action_limit"
@@ -272,6 +227,17 @@ export async function planProtocolActionBundle(
     };
   }
 
+  // Precompute signed allowed spenders (router + approval_manager roles) for approve/increaseAllowance checks
+  const signedAllowedSpenders = new Set<string>(
+    input.manifest.contracts
+      .filter((c) => c.role === "router" || c.role === "approval_manager")
+      .map((c) => netBook[c.contractId]?.address)
+      .filter((a): a is string => typeof a === "string" && isAddress(a))
+      .map((a) => getAddress(a).toLowerCase()),
+  );
+  const nowIso = input.nowIso ?? new Date().toISOString();
+  const nowSec = BigInt(Math.floor(Date.parse(nowIso) / 1000));
+
   // 2. Host-build, verify ABI digests, encode calldata, derive amounts, and enforce write rules
   const builtSteps: Array<{
     readonly stepId: string;
@@ -281,6 +247,13 @@ export async function planProtocolActionBundle(
     readonly derivedAmount: bigint;
     readonly isApprovalStep: boolean;
     readonly tokenCaip19?: string;
+    readonly decodedArgs: Readonly<Record<string, string>>;
+    readonly slippageCheck?: {
+      readonly amountOutMinimum: bigint;
+      readonly maxSlippageBps: number;
+      readonly quotedOutputBaseUnits?: bigint;
+      readonly tokenOutAddress?: string;
+    };
   }> = [];
 
   let approvalAmountTotal = 0n;
@@ -376,16 +349,6 @@ export async function planProtocolActionBundle(
       };
     }
 
-    if (intent.tokenCaip19 !== undefined && rule.allowedTokens.length > 0) {
-      if (!rule.allowedTokens.includes(intent.tokenCaip19)) {
-        return {
-          ok: false,
-          code: "token_not_allowlisted",
-          message: `Token "${intent.tokenCaip19}" is not allowlisted for step "${spec.stepId}".`,
-        };
-      }
-    }
-
     const abiFn = abi.find(
       (item): item is AbiFunction => item.type === "function" && item.name === spec.functionName,
     );
@@ -395,6 +358,156 @@ export async function planProtocolActionBundle(
         code: "invalid_step_intent",
         message: `ABI function "${spec.functionName}" not found on "${spec.contractId}".`,
       };
+    }
+
+    const { decodedArgs, leafValues } = extractDecodedArgs(abiFn, intent.args);
+    const isApprovalStep = isApprovalFunctionName(encoded.functionName);
+
+    // Medium 4: Derive tokens directly from calldata and ALWAYS enforce rule.allowedTokens
+    if (rule.allowedTokens.length > 0) {
+      const allowedLower = new Set(rule.allowedTokens.map((t) => t.toLowerCase()));
+      const tokensToCheck: string[] = [];
+      if (intent.tokenCaip19 !== undefined) {
+        tokensToCheck.push(intent.tokenCaip19);
+      }
+      if (isApprovalStep) {
+        tokensToCheck.push(`${input.chainId}/erc20:${signedAddress}`);
+      }
+      for (const key of ["tokenin", "tokenout", "token", "asset"]) {
+        const vals = leafValues.get(key) ?? [];
+        for (const v of vals) {
+          if (typeof v === "string" && isAddress(v)) {
+            tokensToCheck.push(`${input.chainId}/erc20:${getAddress(v)}`);
+          }
+        }
+      }
+      if (tokensToCheck.length === 0) {
+        return {
+          ok: false,
+          code: "token_not_allowlisted",
+          message: `Could not derive an allowlisted token from calldata for step "${spec.stepId}".`,
+        };
+      }
+      for (const tok of tokensToCheck) {
+        if (!allowedLower.has(tok.toLowerCase())) {
+          return {
+            ok: false,
+            code: "token_not_allowlisted",
+            message: `Token "${tok}" is not allowlisted for step "${spec.stepId}".`,
+          };
+        }
+      }
+    }
+
+    // Major 3a: On approve/increaseAllowance, tie spender strictly to signed router or Permit2
+    if (isApprovalStep) {
+      const spenderVals = leafValues.get("spender") ?? leafValues.get("operator") ?? [];
+      const spender = spenderVals[0];
+      if (
+        typeof spender !== "string" ||
+        !isAddress(spender) ||
+        !signedAllowedSpenders.has(getAddress(spender).toLowerCase())
+      ) {
+        return {
+          ok: false,
+          code: "invalid_spender",
+          message: `Approval spender "${String(spender)}" is not a signed router or approval_manager on ${input.chainId}.`,
+        };
+      }
+    }
+
+    // Major 3b: Tie recipient/to strictly to the signer wallet (normalizedFrom)
+    const recipientVals = leafValues.get("recipient") ?? leafValues.get("to") ?? [];
+    for (const rec of recipientVals) {
+      if (
+        typeof rec !== "string" ||
+        !isAddress(rec) ||
+        getAddress(rec).toLowerCase() !== normalizedFrom.toLowerCase()
+      ) {
+        return {
+          ok: false,
+          code: "invalid_recipient",
+          message: `Recipient "${String(rec)}" must match the signer wallet ${normalizedFrom}.`,
+        };
+      }
+    }
+
+    // Major 3c: Enforce maxDeadlineSeconds on calldata deadline/expiration or explicit deadlineUnixSeconds
+    if (rule.maxDeadlineSeconds !== undefined) {
+      const deadlineCandidates: unknown[] = [
+        ...(leafValues.get("deadline") ?? []),
+        ...(leafValues.get("expiration") ?? []),
+      ];
+      if (intent.deadlineUnixSeconds !== undefined) {
+        deadlineCandidates.push(intent.deadlineUnixSeconds);
+      }
+      for (const rawDeadline of deadlineCandidates) {
+        const dl = tryExtractUint(rawDeadline);
+        if (dl === null || dl <= nowSec) {
+          return {
+            ok: false,
+            code: "deadline_expired",
+            message: `Deadline ${String(rawDeadline)} is missing, invalid, or already expired.`,
+          };
+        }
+        if (dl > nowSec + BigInt(rule.maxDeadlineSeconds)) {
+          return {
+            ok: false,
+            code: "deadline_exceeds_max",
+            message: `Deadline ${dl.toString()} exceeds maxDeadlineSeconds (${rule.maxDeadlineSeconds}s).`,
+          };
+        }
+      }
+    }
+
+    // Major 3d: Capture slippage check parameters (enforced with quote or simulated output)
+    let slippageCheck:
+      | {
+          readonly amountOutMinimum: bigint;
+          readonly maxSlippageBps: number;
+          readonly quotedOutputBaseUnits?: bigint;
+          readonly tokenOutAddress?: string;
+        }
+      | undefined;
+    if (rule.maxSlippageBps !== undefined) {
+      const minOutVals =
+        leafValues.get("amountoutminimum") ??
+        leafValues.get("amountoutmin") ??
+        leafValues.get("minamountout") ??
+        [];
+      if (minOutVals.length > 0) {
+        const minOut = tryExtractUint(minOutVals[0]);
+        if (minOut === null || minOut === 0n) {
+          return {
+            ok: false,
+            code: "exceeds_max_slippage",
+            message: `amountOutMinimum cannot be 0 when maxSlippageBps (${rule.maxSlippageBps}) is enforced.`,
+          };
+        }
+        let quotedOut: bigint | undefined;
+        if (intent.quotedOutputBaseUnits !== undefined) {
+          const parsedQuote = tryExtractUint(intent.quotedOutputBaseUnits);
+          if (parsedQuote === null || parsedQuote === 0n) {
+            return {
+              ok: false,
+              code: "slippage_quote_required",
+              message: "quotedOutputBaseUnits must be a positive integer string.",
+            };
+          }
+          quotedOut = parsedQuote;
+        }
+        const tokenOutRaw = (leafValues.get("tokenout") ?? [])[0];
+        const tokenOutAddress =
+          typeof tokenOutRaw === "string" && isAddress(tokenOutRaw)
+            ? getAddress(tokenOutRaw)
+            : undefined;
+        slippageCheck = {
+          amountOutMinimum: minOut,
+          maxSlippageBps: rule.maxSlippageBps,
+          ...(quotedOut !== undefined ? { quotedOutputBaseUnits: quotedOut } : {}),
+          ...(tokenOutAddress !== undefined ? { tokenOutAddress } : {}),
+        };
+      }
     }
 
     const derivedAmount = deriveAmountFromEncodedCall(abiFn, encoded);
@@ -414,7 +527,6 @@ export async function planProtocolActionBundle(
       };
     }
 
-    const isApprovalStep = isApprovalFunctionName(encoded.functionName);
     if (isApprovalStep) {
       approvalAmountTotal += derivedAmount;
     } else {
@@ -429,15 +541,33 @@ export async function planProtocolActionBundle(
       derivedAmount,
       isApprovalStep,
       ...(intent.tokenCaip19 !== undefined ? { tokenCaip19: intent.tokenCaip19 } : {}),
+      decodedArgs: Object.freeze(decodedArgs),
+      ...(slippageCheck !== undefined ? { slippageCheck } : {}),
     });
+  }
+
+  // Medium 5: Require exact approval amount when composite bundle has both approve and swap/spend steps
+  if (approvalAmountTotal > 0n && nonApprovalAmountTotal > 0n) {
+    if (approvalAmountTotal > nonApprovalAmountTotal) {
+      return {
+        ok: false,
+        code: "approval_exceeds_action_amount",
+        message: `Approval amount ${approvalAmountTotal.toString()} exceeds action amount ${nonApprovalAmountTotal.toString()}; exact-amount approval is required.`,
+      };
+    }
+    if (approvalAmountTotal < nonApprovalAmountTotal) {
+      return {
+        ok: false,
+        code: "approval_below_action_amount",
+        message: `Approval amount ${approvalAmountTotal.toString()} is less than action amount ${nonApprovalAmountTotal.toString()}; exact-amount approval is required.`,
+      };
+    }
   }
 
   // 3. Per-action total: avoid double counting approve + swap in one composite action
   const totalActionAmount =
     approvalAmountTotal > 0n && nonApprovalAmountTotal > 0n
-      ? approvalAmountTotal > nonApprovalAmountTotal
-        ? approvalAmountTotal
-        : nonApprovalAmountTotal
+      ? nonApprovalAmountTotal
       : approvalAmountTotal + nonApprovalAmountTotal;
 
   if (action.maxActionAmountBaseUnits && totalActionAmount > BigInt(action.maxActionAmountBaseUnits)) {
@@ -449,7 +579,6 @@ export async function planProtocolActionBundle(
   }
 
   // 4. Read cumulative protocol daily spend from the durable ledger (never trust caller-supplied spend)
-  const nowIso = input.nowIso ?? new Date().toISOString();
   const utcDate = nowIso.slice(0, 10);
   const rawSpentToday = input.dailySpendLedger.getProtocolDailySpentBaseUnits
     ? input.dailySpendLedger.getProtocolDailySpentBaseUnits({
@@ -510,6 +639,34 @@ export async function planProtocolActionBundle(
         message: `Bundle step "${step.stepId}" reverted during shared-state simulation: ${sim.revertReason ?? "unknown revert"}. Approval card refused.`,
       };
     }
+    if (step.slippageCheck) {
+      let expectedOut = step.slippageCheck.quotedOutputBaseUnits;
+      if (expectedOut === undefined && step.slippageCheck.tokenOutAddress) {
+        const expectedAsset = `${input.chainId}/erc20:${step.slippageCheck.tokenOutAddress}`.toLowerCase();
+        const match = sim.balanceChanges.find(
+          (bc) => bc.asset.toLowerCase() === expectedAsset && /^[1-9][0-9]{0,77}$/.test(bc.deltaBaseUnits.replace(/^\+/, "")),
+        );
+        if (match) {
+          expectedOut = BigInt(match.deltaBaseUnits.replace(/^\+/, ""));
+        }
+      }
+      if (expectedOut === undefined || expectedOut <= 0n) {
+        return {
+          ok: false,
+          code: "slippage_quote_required",
+          message: `Step "${step.stepId}" requires a quote or simulated output to verify maxSlippageBps (${step.slippageCheck.maxSlippageBps}).`,
+        };
+      }
+      const minRequired =
+        (expectedOut * BigInt(10_000 - step.slippageCheck.maxSlippageBps)) / 10_000n;
+      if (step.slippageCheck.amountOutMinimum < minRequired) {
+        return {
+          ok: false,
+          code: "exceeds_max_slippage",
+          message: `Step "${step.stepId}" amountOutMinimum ${step.slippageCheck.amountOutMinimum.toString()} is below minimum ${minRequired.toString()} for maxSlippageBps ${step.slippageCheck.maxSlippageBps}.`,
+        };
+      }
+    }
     totalFee += BigInt(sim.estimatedFeeBaseUnits);
     stepPlans.push(
       Object.freeze({
@@ -562,7 +719,7 @@ export async function planProtocolActionBundle(
     totalEstimatedFeeBaseUnits: totalFee.toString(),
     createdAtIso: nowIso,
     steps: Object.freeze(
-      stepPlans.map((s) =>
+      stepPlans.map((s, idx) =>
         Object.freeze({
           stepId: s.stepId,
           contractId: s.contractId,
@@ -571,6 +728,7 @@ export async function planProtocolActionBundle(
           selector: s.encodedCall.selector,
           derivedAmountBaseUnits: s.derivedAmountBaseUnits,
           description: s.description,
+          decodedArgs: builtSteps[idx]!.decodedArgs,
         }),
       ),
     ),

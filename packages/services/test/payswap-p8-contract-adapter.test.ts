@@ -484,12 +484,22 @@ describe("PaySwap P8 Smart-Contract Adapter Foundation (offline)", () => {
       });
       expect(badToken.kind === "refused" && badToken.code).toBe("token_not_allowlisted");
 
+      // Medium 7 negative probe: omitting requestedAmountBaseUnits on a capped rule fails closed
+      const missingAmt = evaluateContractWritePolicy({
+        encodedCall: okEncoded.encoded,
+        abiFunction: transferFn,
+        abiVerified: true,
+        policy,
+      });
+      expect(missingAmt.kind === "refused" && missingAmt.code).toBe("invalid_amount");
+
       // Slippage exceeded
       const badSlip = evaluateContractWritePolicy({
         encodedCall: okEncoded.encoded,
         abiFunction: transferFn,
         abiVerified: true,
         policy,
+        requestedAmountBaseUnits: "5000000",
         slippageBps: 100,
       });
       expect(badSlip.kind === "refused" && badSlip.code).toBe("exceeds_max_slippage");
@@ -509,6 +519,7 @@ describe("PaySwap P8 Smart-Contract Adapter Foundation (offline)", () => {
           abiFunction: transferFn,
           abiVerified: true,
           policy,
+          requestedAmountBaseUnits: "5000000",
         });
         expect(res.kind === "refused" && res.code).toBe("argument_constraint_violated");
       }
