@@ -28,14 +28,41 @@ import { BrowserWindow, ipcMain, safeStorage, webContents, type IpcMain, type Me
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
+  computeAbiDigest,
   createPayswapDesktopApprovalHost,
-  type PayswapDesktopApprovalHost,
+  isPayswapExtensionProviderId,
+  parsePayswapAdapterBinding,
+  PAYSWAP_CHAIN_TOOLS_BRIDGE_TOKEN_ENV_KEY,
+  PAYSWAP_CHAIN_TOOLS_BRIDGE_URL_ENV_KEY,
+  clearCapturedPayswapChainToolsBridgeCredentials,
   PAYSWAP_DESKTOP_CARD_CHANNEL,
+  PAYSWAP_UNISWAP_V3_BASE_SEPOLIA_ABIS,
+  type PayswapAdapterBindingV2,
+  type PayswapChainToolsBridgeCredentials,
+  type PayswapDesktopApprovalHost,
 } from "@zcode/shared/payswap";
-import { createPayswapAdapterInstaller, getAppConfigDir } from "@zcode/services/node";
+import {
+  createFetchContractHttpClient,
+  createGuardedJsonRpcClient,
+  createPayswapAdapterInstaller,
+  createPayswapEvmNetworkRegistry,
+  fetchVerifiedContractAbi,
+  getAppConfigDir,
+  resolveManagedPrivyOnboardingClient,
+  type PayswapContractRpcClient,
+  type RpcDnsLookupFn,
+} from "@zcode/services/node";
+import type { Abi } from "viem";
 import { installAdapterIpc } from "./adapterInstallIpc.js";
 import { installContractAdapterDraftIpc } from "./contractAdapterDraftIpc.js";
 import { createPrivyCredentialStore } from "./privyCredentialStore.js";
+import { createPayswapDesktopChainRuntime, type PayswapDesktopChainRuntime } from "./chainRuntimeWiring.js";
+import { readPayswapProtocolReleases } from "./protocolInstalledReleases.js";
+import { startPayswapChainToolsBridgeServer, type PayswapChainToolsBridgeHandle } from "./chainToolsBridgeServer.js";
+import {
+  createPayswapNetworkRegistryKeyProvider,
+  PAYSWAP_NETWORK_REGISTRY_KEY_FILE_NAME,
+} from "./networkRegistryKeyStore.js";
 import { provisionDesktopCustodianBridge } from "./custodianClient.js";
 import type { PayswapAdapterDestination, PayswapCardSettlement, PayswapReleaseTrustAnchor } from "@zcode/shared/payswap";
 import { shouldEnableE2ETestBridge } from "@zcode/shared";
@@ -178,6 +205,7 @@ export interface InstallDesktopPayswapConnectionsOptions {
   adapterCatalogue?: {
     trustAnchors: readonly PayswapReleaseTrustAnchor[];
     bindings: readonly PayswapAdapterDestination[];
+    contractBindings?: readonly { readonly bindingDigest: string; readonly binding: PayswapAdapterBindingV2 }[];
     /**
      * P8.3：已安装 adapter 的服务账户与 transport（宿主供给；发行版两者皆无 —— 不发明）。
      * bindings 在位即账户路径装配：能安装 adapter 的宿主也能持有其账户（法则 10）。
@@ -257,6 +285,9 @@ export interface InstallDesktopPayswapConnectionsOptions {
    * shouldEnableE2ETestBridge(process.env)，与批准桥同门禁）。普通/生产运行不挂。
    */
   e2eBridgeEnabled?: boolean;
+  /** Optional test injection hooks for the P8 chain runtime (never used in production). */
+  chainRpcClientFactory?: (rpcUrl: string, allowlistedHosts: readonly string[]) => PayswapContractRpcClient;
+  chainDnsLookup?: RpcDnsLookupFn;
 }
 
 export interface PayswapDesktopConnectionsInstallation {
@@ -264,6 +295,12 @@ export interface PayswapDesktopConnectionsInstallation {
   runtime: PayswapDesktopAccountRuntime;
   /** 连接 IPC 注册（host + unregister）。 */
   registration: PayswapDesktopConnectionIpcRegistration;
+  /** P8 chain/wallet/contract runtime & alerts poller (flag-gated, off by default). */
+  chainRuntime: PayswapDesktopChainRuntime;
+  /** Awaits loopback chain-tools bridge startup before the host/agent starts (returns null when disabled). */
+  waitForChainToolsBridgeReady(): Promise<PayswapChainToolsBridgeCredentials | null>;
+  /** Returns targeted env entries for ONLY the host utility process (never written to desktop process.env). */
+  getChainToolsBridgeEnv(): Record<string, string>;
   /**
    * P2.2 slice 9（ADR-P2-2 Addendum B）：为窗口 host spawn 铸造 reader 桥端口（每窗口
    * host 一个通道 —— port1 serve、port2 转移；见 accountReaderBridgeEntry.ts）。铸造
@@ -379,6 +416,7 @@ export function installDesktopPayswapConnections(
       : {}),
   });
   let cachedPrivyCustodian: ReturnType<typeof provisionDesktopCustodianBridge> | null = null;
+  const managedOnboardingClient = resolveManagedPrivyOnboardingClient();
   const privyCredentialStore = createPrivyCredentialStore({
     configPath: join(getAppConfigDir(), "payswap", "privy-wallet-config.json"),
     getCustodianBridge: () => {
@@ -386,11 +424,130 @@ export function installDesktopPayswapConnections(
       cachedPrivyCustodian = provisionDesktopCustodianBridge();
       return cachedPrivyCustodian.state === "active" ? cachedPrivyCustodian.bridge : null;
     },
+    ...(managedOnboardingClient ? { managedOnboardingClient } : {}),
   });
+  const payswapDataDir = join(getAppConfigDir(), "payswap");
+  const networkRegistryKeyProvider = createPayswapNetworkRegistryKeyProvider({
+    safeStorage: options.safeStorage ?? safeStorage,
+    platform: process.platform,
+    resolveKeyStorePath: () => join(payswapDataDir, PAYSWAP_NETWORK_REGISTRY_KEY_FILE_NAME),
+  });
+  const networkRegistry = createPayswapEvmNetworkRegistry({
+    filePath: join(payswapDataDir, "evm-networks.json"),
+    approvalKeyProvider: networkRegistryKeyProvider,
+  });
+  const knownAbisByDigest = new Map<string, Abi>();
+  for (const abi of Object.values(PAYSWAP_UNISWAP_V3_BASE_SEPOLIA_ABIS)) {
+    knownAbisByDigest.set(computeAbiDigest(abi), abi);
+  }
+
+  function resolveInstalledSignedBinding(
+    providerId: string,
+  ): { readonly binding: PayswapAdapterBindingV2; readonly bindingBytes: Uint8Array } | null {
+    if (!isPayswapExtensionProviderId(providerId)) return null;
+    const current = runtime.durableState.installedReleases.resolve(providerId);
+    if (current.kind !== "active") return null;
+    const parsed = parsePayswapAdapterBinding(current.release.binding);
+    if (parsed.kind !== "valid" || parsed.binding.schemaVersion !== 2 || !parsed.binding.contract) {
+      return null;
+    }
+    return { binding: parsed.binding, bindingBytes: current.release.binding };
+  }
+
+  const chainRuntime = createPayswapDesktopChainRuntime({
+    dataDir: payswapDataDir,
+    privyCredentialStore,
+    readInstalledProtocolReleases: () => readPayswapProtocolReleases(runtime.durableState),
+    resolveBindingForAlert: (providerId) => resolveInstalledSignedBinding(providerId)?.binding ?? null,
+    resolveInstalledContractBundle: (providerId) => {
+      const resolved = resolveInstalledSignedBinding(providerId);
+      if (!resolved) return null;
+      return {
+        bindingBytes: resolved.bindingBytes,
+        resolveAbiByDigest: async ({ abiDigest, contractAddress, chainId }) => {
+          const cached = knownAbisByDigest.get(abiDigest);
+          if (cached) return cached;
+          const net = networkRegistry.getNetworkByCaip2(chainId);
+          if (!net || !net.enabled || !net.permissions.rpcApproved || !net.permissions.allowReads || net.rpcUrls.length === 0) {
+            return null;
+          }
+          const rpcUrl = net.rpcUrls[0]!;
+          const rpcClient = createGuardedJsonRpcClient({
+            rpcUrl,
+            allowedHosts: [new URL(rpcUrl).hostname.toLowerCase()],
+          });
+          const fetched = await fetchVerifiedContractAbi({
+            chainId,
+            contractAddress,
+            httpClient: createFetchContractHttpClient(),
+            rpcClient,
+          });
+          if (fetched.kind !== "verified") return null;
+          if (computeAbiDigest(fetched.abi) !== abiDigest) return null;
+          knownAbisByDigest.set(abiDigest, fetched.abi);
+          return fetched.abi;
+        },
+      };
+    },
+    ...(options.chainRpcClientFactory ? { rpcClientFactory: options.chainRpcClientFactory } : {}),
+    ...(options.chainDnsLookup ? { dnsLookup: options.chainDnsLookup } : {}),
+    resolveAllowedRpcUrl: (chainId, purpose = "read") => {
+      const net = networkRegistry.getNetworkByCaip2(chainId);
+      if (!net || !net.enabled || !net.permissions.rpcApproved || !net.permissions.allowReads || net.rpcUrls.length === 0) {
+        return null;
+      }
+      if (purpose === "write" && !net.permissions.allowContractWrites) {
+        return null;
+      }
+      const rpcUrl = net.rpcUrls[0]!;
+      try {
+        return { rpcUrl, allowedHosts: [new URL(rpcUrl).hostname.toLowerCase()] };
+      } catch {
+        return null;
+      }
+    },
+    proposeNetworkAddition: async (req) => {
+      const curated = networkRegistry.listNetworks();
+      void curated;
+      const res = await networkRegistry.proposeNetworkForApproval({
+        chainId: req.chainId,
+        chainName: req.chainName ?? "",
+        nativeCurrency: req.nativeCurrency ?? { name: "Ether", symbol: "ETH", decimals: 18 },
+        rpcUrls: req.rpcUrls ?? [],
+        ...(req.blockExplorerUrls ? { blockExplorerUrls: req.blockExplorerUrls } : {}),
+        ...(req.iconUrls ? { iconUrls: req.iconUrls } : {}),
+      });
+      if (!res.ok) {
+        return { ok: false, tool: "network_propose_add", code: res.code, message: res.message };
+      }
+      return {
+        ok: true,
+        tool: "network_propose_add",
+        approvalRequired: true,
+        saved: false,
+        policyExtended: false,
+        proposal: res.proposal,
+        userMessage: `Network ${res.proposal.candidate.chainName} (${res.proposal.candidate.caip2}) passed validation. Merchant approval is required before saving or extending policy.`,
+      };
+    },
+  });
+  chainRuntime.startAlertPoller();
+  let chainToolsBridge: PayswapChainToolsBridgeHandle | null = null;
+  const chainToolsBridgeReadyPromise: Promise<PayswapChainToolsBridgeCredentials | null> =
+    chainRuntime.isEnabled()
+      ? startPayswapChainToolsBridgeServer(chainRuntime)
+          .then((handle) => {
+            chainToolsBridge = handle;
+            return { url: handle.url, token: handle.token };
+          })
+          .catch(() => null)
+      : Promise.resolve(null);
   const removeContractAdapterDraftIpc = installContractAdapterDraftIpc({
     ipcMain: options.ipcMain ?? ipcMain,
     getMainWindowFrameUrl: options.getMainWindowFrameUrl,
     privyCredentialStore,
+    networkRegistry,
+    chainRuntime,
   });
   const removeAdapterIpc = installAdapterIpc({
     ipcMain: options.ipcMain ?? ipcMain,
@@ -413,10 +570,25 @@ export function installDesktopPayswapConnections(
     registration: {
       host: registration.host,
       unregister() {
+        clearCapturedPayswapChainToolsBridgeCredentials();
+        if (chainToolsBridge) {
+          void chainToolsBridge.close();
+          chainToolsBridge = null;
+        }
+        chainRuntime.dispose();
         removeContractAdapterDraftIpc();
         removeAdapterIpc();
         registration.unregister();
       },
+    },
+    chainRuntime,
+    waitForChainToolsBridgeReady: () => chainToolsBridgeReadyPromise,
+    getChainToolsBridgeEnv: (): Record<string, string> => {
+      if (!chainToolsBridge) return {};
+      return {
+        [PAYSWAP_CHAIN_TOOLS_BRIDGE_URL_ENV_KEY]: chainToolsBridge.url,
+        [PAYSWAP_CHAIN_TOOLS_BRIDGE_TOKEN_ENV_KEY]: chainToolsBridge.token,
+      };
     },
     mintReaderBridgePortForUtilityProcess: createPayswapReaderBridgePortMinter(runtime),
   };

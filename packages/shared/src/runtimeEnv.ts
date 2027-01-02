@@ -3,11 +3,20 @@ import {
   PAYSWAP_BROKER_HELPER_PATH_ENV_KEY,
   PAYSWAP_BROKER_HELPER_SHA256_ENV_KEY,
   PAYSWAP_BROKER_HOST_ID_ENV_KEY,
+  PAYSWAP_CHAIN_TOOLS_BRIDGE_TOKEN_ENV_KEY,
+  PAYSWAP_CHAIN_TOOLS_BRIDGE_URL_ENV_KEY,
   PAYSWAP_BROKER_INSTANCE_ID_ENV_KEY,
   PAYSWAP_BROKER_SOCKET_ENV_KEY,
   PAYSWAP_BROKER_TOKEN_ENV_KEY,
   PAYSWAP_BROKER_VERIFY_KEY_ENV_KEY,
+  capturePayswapChainToolsBridgeCredentialsFromEnv,
+  capturePayswapChainToolsBridgeCredentialsAtStartup,
+  clearCapturedPayswapChainToolsBridgeCredentials,
+  isPayswapChainToolsBridgeCaptureSealed,
+  readCapturedPayswapChainToolsBridgeCredentials,
+  readCapturedPayswapChainToolsBridgeEnv,
   readPayswapBrokerCredentialTupleFromEnv,
+  resetCapturedPayswapChainToolsBridgeCredentialsForTest,
   type PayswapBrokerCredentialTuple,
 } from "./payswap/broker-env.js";
 
@@ -106,6 +115,8 @@ const SANITIZED_RUNTIME_ENV_KEYS = [
   // 同款剔除 —— 不得随子进程 env 传播（子进程对 helper 的存在/位置无任何合法需求）。
   PAYSWAP_BROKER_HELPER_PATH_ENV_KEY,
   PAYSWAP_BROKER_HELPER_SHA256_ENV_KEY,
+  PAYSWAP_CHAIN_TOOLS_BRIDGE_URL_ENV_KEY,
+  PAYSWAP_CHAIN_TOOLS_BRIDGE_TOKEN_ENV_KEY,
   // Agent OTLP Endpoint/Auth/Identity 只属于 CLI telemetry bootstrap，不能继续泄漏给
   // Bash、MCP 或模型工具子进程。sanitize 前会捕获到本进程私有 Map，供 Agent 启动边界读取。
   "OTEL_EXPORTER_OTLP_ENDPOINT",
@@ -153,6 +164,8 @@ const NON_TOOL_PASSTHROUGH_RUNTIME_ENV_KEYS = [
   // ADR-13 D13.9：helper 供给键同款双表纪律 —— tool-env-passthrough 亦不得恢复。
   PAYSWAP_BROKER_HELPER_PATH_ENV_KEY,
   PAYSWAP_BROKER_HELPER_SHA256_ENV_KEY,
+  PAYSWAP_CHAIN_TOOLS_BRIDGE_URL_ENV_KEY,
+  PAYSWAP_CHAIN_TOOLS_BRIDGE_TOKEN_ENV_KEY,
 ] as const;
 
 const SANITIZED_PACKAGE_MANAGER_ENV_PATTERN =
@@ -328,6 +341,15 @@ export function resetCapturedPayswapBrokerHelperSupplyForTest(): void {
   capturedPayswapBrokerHelperSupply = undefined;
 }
 
+export {
+  capturePayswapChainToolsBridgeCredentialsAtStartup,
+  clearCapturedPayswapChainToolsBridgeCredentials,
+  isPayswapChainToolsBridgeCaptureSealed,
+  readCapturedPayswapChainToolsBridgeCredentials,
+  readCapturedPayswapChainToolsBridgeEnv,
+  resetCapturedPayswapChainToolsBridgeCredentialsForTest,
+};
+
 export function resetCapturedZCodeAgentTelemetryEnvForTest(): void {
   for (const key of Object.keys(capturedZCodeAgentTelemetryEnv)) {
     delete capturedZCodeAgentTelemetryEnv[key];
@@ -341,6 +363,7 @@ export function sanitizeZCodeRuntimeEnv<T extends Record<string, string | undefi
   captureZCodeAgentTelemetryEnv(env);
   capturePayswapBrokerCredentials(env);
   capturePayswapBrokerHelperSupply(env);
+  capturePayswapChainToolsBridgeCredentialsFromEnv(env);
   const sanitized: Record<string, string> = {};
   for (const [key, value] of Object.entries(env)) {
     if (value === undefined || shouldSanitizeZCodeRuntimeEnvKey(key)) {
@@ -397,6 +420,7 @@ export function sanitizeZCodeRuntimeEnvInPlace(env: Record<string, string | unde
   captureZCodeAgentTelemetryEnv(env);
   capturePayswapBrokerCredentials(env);
   capturePayswapBrokerHelperSupply(env);
+  capturePayswapChainToolsBridgeCredentialsFromEnv(env);
   for (const key of Object.keys(env)) {
     if (shouldSanitizeZCodeRuntimeEnvKey(key)) {
       delete env[key];

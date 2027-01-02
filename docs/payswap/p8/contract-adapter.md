@@ -70,3 +70,33 @@ Remove-Item Env:PAYSWAP_LIVE_CHAIN_READS
 ```
 
 The test is skipped by default. It uses the public Base Sepolia RPC (`https://sepolia.base.org`) and Sourcify v2, and only permits read and simulation RPC methods. It uses no keys and signs or broadcasts nothing.
+
+## Desktop Chain Wiring, EVM Network Registry & Multi-Contract Protocol Adapters
+
+All wiring below is opt-in and **off by default** behind existing flags:
+
+- `PAYSWAP_ENABLE_CONTRACT_ADAPTER_UI=1` — enables the desktop chain runtime (`chainRuntimeWiring.ts`), the on-chain alerts poller (starts only when enabled alert rules exist), the EVM network registry & Add-a-network UI, and the 8 flag-gated New Task chain MCP tools (`payswap_wallet_*`, `payswap_contract_read`, `payswap_contract_propose_write`, `payswap_network_propose_add`).
+- `PAYSWAP_ENABLE_PRIVY_LIVE_WRITES=1` — required in addition for live testnet writes (off by default).
+- **Add-a-network (EVM testnets only):** `evm-network-registry.ts` + `networkRegistry.ts` + `PayswapNetworkManagerSection.tsx` support curated EVM testnets and manual EIP-3085 entry, validate `eth_chainId`, `eth_blockNumber`, and HTTPS/public-DNS egress, block mainnets and scam chains, keep saved networks unapproved until explicit merchant policy approval, and reset approval on RPC edits. Until an elevated custodian helper upgrade with a PaySwap-signed `permitted-testnets.signed.json` is installed, writes on non-84532 testnets remain blocked by the installed helper while reads work once approved.
+- **Multi-contract protocol adapters (Steps 1–5):** `protocol-adapter-manifest.ts` + `protocolRuntime.ts` provide a 1-contract compatibility reader for existing bindings, contract-keyed write rules with per-action and per-protocol daily limits, factory + CREATE2 + code-hash child pool verification, ordered bundle simulation with conditional EIP-5792 batching, multi-protocol single Privy policy translation (Permit2 typed-data denied by default), and a verified Uniswap v3 Base Sepolia manifest (UniversalRouter `0x492E6456D9528771018DeB9E87ef7750EF184104`).
+- **Protocol adapter authoring (Step 6):** Settings creator can author a protocol bundle of 1-16 contracts behind PAYSWAP_ENABLE_CONTRACT_ADAPTER_UI. Contracts have roles, a per-network address book, contract-keyed write rules, per-action and per-protocol daily limits, and factory/child rules. The unsigned draft embeds the manifest in binding.contract.protocolManifest, so bindingDigest and the existing reviewer release.sig cover it. Single-contract authoring is unchanged. Marketplace publishing and upgrade flows are deferred.
+
+### Protocol tool authority and host senders
+
+- The model cannot choose the sender. Chain and protocol tool requests do not accept `fromAddress`, sender or owner fields. The plugin and the desktop dispatcher reject such fields with `model_sender_not_allowed`. The desktop always uses the configured Privy wallet and refuses with `wallet_not_configured` if none is configured.
+- Protocol tools resolve manifests from the durable installed-release store on every call. Revoked releases return `protocol_revoked`; paused, removed or expired releases return `protocol_not_enabled`; protocols that are not installed return `protocol_not_installed`. A curated built-in manifest is used only when the host explicitly lists that protocol in `builtinProtocolIds`, and production bootstrap lists none. An installed release always takes precedence and its revocation also blocks a built-in fallback.
+
+### Required protocol bundle approval and submission path
+
+This branch plans protocol bundles but does not yet provide a user approval UI or live submission for them. Every future approval UI, IPC handler and submission path **must** use the trusted-host methods on the desktop chain runtime:
+
+1. `chainRuntime.approveProtocolBundle(bundleDigest)` after the user approves the bundle in the trusted desktop UI.
+2. `chainRuntime.submitProtocolBundle(bundleDigest)` to submit it. Live submission should be supplied as the host-only `submitProtocolBundleToChain` callback and must not be called directly from anywhere else.
+
+Both methods first call `assertBundleNotExpired`, then re-check expiry after the asynchronous wallet lookup. They also require the feature flag, the same configured Privy wallet, the same active installed release, and a testnet with contract writes enabled. Submission additionally requires an approved bundle and `PAYSWAP_ENABLE_PRIVY_LIVE_WRITES=1`, and claims the bundle before calling the submitter to prevent duplicate submission. Every new bundle has a host expiry: the smallest signed `maxDeadlineSeconds`, or 600 seconds if no rule sets one. Older stored bundles without an expiry are refused with `bundle_expiry_missing` and must be planned again. Each plan includes a unique random nonce in its `bundleDigest`, and `protocolActionStore.saveBundle` refuses to overwrite any existing bundle digest, so replanning an identical action never resets a pending, approved, in-flight, or submitted bundle.
+
+recordStepTxHashes accepts only 0x followed by 64 hexadecimal characters, stores hashes in lowercase, and accepts only step IDs that belong to the bundle. A step's hash is written once; recording the same hash again is a no-op, and a different hash is refused. The bundle must be submitting or submitted. The desktop submission path marks the bundle submitted before calling the submitter and then records the returned hashes. If the submitter returned but its hashes are refused, the host returns protocol_tx_hash_recording_failed, leaves the bundle's current status unchanged, and does not send it again.
+
+When the planner saves a new bundle, older bundles with the same protocol, action, sender and chain that are still entirely pending approval are marked superseded (status failed, error bundle_superseded). Superseded bundles cannot be approved or submitted. Matching pending or superseded bundles whose expiry has passed are removed at the same time. Approved, submitting, submitted, confirmed, and other failed bundles are retained unchanged.
+
+These methods are not exposed to the model or to the chain-tools bridge. Do not approve or submit protocol bundles by writing to `protocol-actions.json` or by calling the status store directly. A multi-transaction submitter must re-check expiry and release state before each subsequent transaction.

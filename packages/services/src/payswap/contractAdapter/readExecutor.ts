@@ -53,7 +53,7 @@ export async function executeContractRead(input: {
   readonly allowStaticCallNonpayable?: boolean;
 }): Promise<PayswapContractReadExecutionResult> {
   const unverifiedCheck = evaluateUnverifiedReadPolicy({
-    abiVerified: input.abiVerified ?? true,
+    abiVerified: input.abiVerified ?? false,
     unverifiedPolicy: input.unverifiedPolicy ?? "read_only",
   });
   if (unverifiedCheck.kind === "refused") {

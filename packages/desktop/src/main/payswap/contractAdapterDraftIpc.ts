@@ -1,6 +1,11 @@
 import type { IpcMain } from "electron";
 import { PAYSWAP_PRIVY_CHAIN_ID, PAYSWAP_PRIVY_LIVE_WRITES_ENV } from "@zcode/shared/payswap";
+import type { PayswapEvmNetworkRegistry } from "@zcode/services/node";
 import type { PrivyCredentialStore } from "./privyCredentialStore.js";
+import type { PayswapDesktopChainRuntime } from "./chainRuntimeWiring.js";
+import { handleAlertIpcRequest, isAlertIpcRequest } from "./contractAlertIpc.js";
+import { handleNetworkIpcRequest, isNetworkIpcRequest, resolveRegistryChainOptions } from "./networkRegistryIpc.js";
+import { handleProtocolBundleIpc } from "./protocolBundleDraftIpc.js";
 import { encodeProviderDraft, inspectProviderDraft } from "@zcode/shared/payswap-provider-draft";
 import { getAddress, isAddress } from "viem";
 import {
@@ -178,10 +183,13 @@ export function installContractAdapterDraftIpc(options: {
   sourcifyBaseUrl?: string;
   explorerBaseUrl?: string;
   privyCredentialStore?: PrivyCredentialStore;
+  networkRegistry?: PayswapEvmNetworkRegistry;
+  chainRuntime?: PayswapDesktopChainRuntime;
 }) {
   const isEnabled =
     options.isEnabled ?? (() => process.env[PAYSWAP_CONTRACT_ADAPTER_UI_ENV] === "1");
-  const chains = options.chains ?? REVIEWED_CHAINS;
+  const fallbackChains = options.chains ?? REVIEWED_CHAINS;
+  const getChains = () => resolveRegistryChainOptions(options.networkRegistry, fallbackChains);
   const getHttp = options.createHttpClient ?? (() => createFetchContractHttpClient());
   const getRpc = options.createRpcClient ?? ((chain) => createJsonRpcContractClient(chain.rpcUrl));
 
@@ -216,6 +224,18 @@ export function installContractAdapterDraftIpc(options: {
 
         const req = payload as unknown as PayswapContractAdapterDraftRequest;
         const enabled = isEnabled();
+        const chains = getChains();
+
+        if (isNetworkIpcRequest(req)) {
+          if (!enabled) {
+            return {
+              kind: "refused",
+              code: "disabled",
+              message: `Smart-contract adapter UI is disabled. Set ${PAYSWAP_CONTRACT_ADAPTER_UI_ENV}=1 to enable.`,
+            };
+          }
+          return handleNetworkIpcRequest(req, options.networkRegistry);
+        }
 
         if (req.kind === "privyStatus") {
           if (!options.privyCredentialStore) {
@@ -352,6 +372,10 @@ export function installContractAdapterDraftIpc(options: {
             code: "disabled",
             message: `Smart-contract adapter authoring is disabled. Set ${PAYSWAP_CONTRACT_ADAPTER_UI_ENV}=1 to enable.`,
           };
+        }
+
+        if (isAlertIpcRequest(req)) {
+          return handleAlertIpcRequest(req, options.chainRuntime);
         }
 
         if (req.kind === "inspect") {
@@ -661,8 +685,29 @@ export function installContractAdapterDraftIpc(options: {
           };
         }
 
+
+        if (req.kind === "protocolInspectContract" || req.kind === "protocolExportDraft") {
+          const protocolResponse = await handleProtocolBundleIpc(req, {
+            chains,
+            parseChain,
+            getHttp,
+            getRpc,
+            sourcifyBaseUrl: options.sourcifyBaseUrl,
+            explorerBaseUrl: options.explorerBaseUrl,
+            isPlainObject,
+            isSwapLikeFunctionName,
+            validateWriteRules,
+            normalizeTokens,
+            providerIdRe: PROVIDER_ID_RE,
+            publisherRe: PUBLISHER_RE,
+            semverRe: SEMVER_RE,
+          });
+          if (protocolResponse) return protocolResponse;
+        }
+
         return {
           kind: "refused",
+
           code: "unavailable",
           message: "Unsupported request kind",
         };

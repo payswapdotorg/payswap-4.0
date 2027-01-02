@@ -1,4 +1,9 @@
 import { spawn } from "node:child_process";
+import {
+  readCapturedPayswapChainToolsBridgeCredentials,
+  resetCapturedPayswapChainToolsBridgeCredentialsForTest,
+  sanitizeZCodeRuntimeEnvInPlace,
+} from "@zcode/shared/runtime-env";
 import { randomBytes, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import type { McpServerConfig } from "@zcode/contracts";
@@ -7,6 +12,8 @@ import {
   isValidPayswapBrokerCredentialTuple,
   PAYSWAP_BROKER_INSTANCE_ID_ENV_KEY,
   PAYSWAP_BROKER_TOKEN_ENV_KEY,
+  PAYSWAP_CHAIN_TOOLS_BRIDGE_TOKEN_ENV_KEY,
+  PAYSWAP_CHAIN_TOOLS_BRIDGE_URL_ENV_KEY,
   readPayswapBrokerCredentialTupleFromEnv,
   verifyResponseEnvelope,
   type PayswapInstanceRegistry,
@@ -543,6 +550,87 @@ describe("P1.4 Step 4 — live state from config (pure, all platforms)", () => {
         },
       }),
     ).toEqual({ pluginEnabled: false, financialWorkspace: false });
+  });
+
+  it("Major 2: injectPayswapBrokerMcpServers delivers chain-tools bridge URL/token ONLY to trusted official PaySwap server and never to sibling servers", async () => {
+    const { injectPayswapBrokerMcpServers } = await import("../src/mcp-config.js");
+    const fakeTuple = {
+      socket: "\\\\.\\pipe\\payswap-broker-test",
+      token: "a".repeat(64),
+      instanceId: "11111111-1111-4111-8111-111111111111",
+      hostId: "22222222-2222-4222-8222-222222222222",
+      verifyKeyBase64: Buffer.alloc(32, 7).toString("base64"),
+    };
+    const bridgeCreds = {
+      url: "http://127.0.0.1:41234/chain-tool",
+      token: "b".repeat(64),
+    };
+    const servers = {
+      "plugin:payswap:gateway": { type: "stdio" as const, command: "node", args: ["server.js"], env: {} },
+      "some-other-server": { type: "stdio" as const, command: "node", args: ["other.js"], env: {} },
+    };
+    const injected = injectPayswapBrokerMcpServers(
+      servers,
+      fakeTuple,
+      new Set(["plugin:payswap:gateway"]),
+      bridgeCreds,
+    );
+    const officialEnv = (injected["plugin:payswap:gateway"] as { env?: Record<string, string> }).env;
+    const siblingEnv = (injected["some-other-server"] as { env?: Record<string, string> }).env;
+    expect(officialEnv?.[PAYSWAP_CHAIN_TOOLS_BRIDGE_URL_ENV_KEY]).toBe(bridgeCreds.url);
+    expect(officialEnv?.[PAYSWAP_CHAIN_TOOLS_BRIDGE_TOKEN_ENV_KEY]).toBe(bridgeCreds.token);
+    expect(siblingEnv?.[PAYSWAP_CHAIN_TOOLS_BRIDGE_URL_ENV_KEY]).toBeUndefined();
+    expect(siblingEnv?.[PAYSWAP_CHAIN_TOOLS_BRIDGE_TOKEN_ENV_KEY]).toBeUndefined();
+  });
+
+  it("N1 + N6: coordinator recovers bridge credentials captured before CLI sanitizeZCodeRuntimeEnvInPlace (including tokens with 's') and injects only into trusted PaySwap plugin", async () => {
+    const { injectPayswapBrokerMcpServers } = await import("../src/mcp-config.js");
+    const url = "http://127.0.0.1:41999/v1/chain-tool";
+    const token = `s${randomBytes(32).toString("base64url")}`;
+    const savedUrl = process.env[PAYSWAP_CHAIN_TOOLS_BRIDGE_URL_ENV_KEY];
+    const savedToken = process.env[PAYSWAP_CHAIN_TOOLS_BRIDGE_TOKEN_ENV_KEY];
+    resetCapturedPayswapChainToolsBridgeCredentialsForTest();
+    try {
+      process.env[PAYSWAP_CHAIN_TOOLS_BRIDGE_URL_ENV_KEY] = url;
+      process.env[PAYSWAP_CHAIN_TOOLS_BRIDGE_TOKEN_ENV_KEY] = token;
+      // Simulate CLI startup sanitizeZCodeRuntimeEnvInPlace(process.env) BEFORE coordinator constructs
+      sanitizeZCodeRuntimeEnvInPlace(process.env);
+      expect(process.env[PAYSWAP_CHAIN_TOOLS_BRIDGE_URL_ENV_KEY]).toBeUndefined();
+      expect(process.env[PAYSWAP_CHAIN_TOOLS_BRIDGE_TOKEN_ENV_KEY]).toBeUndefined();
+
+      const captured = readCapturedPayswapChainToolsBridgeCredentials();
+      expect(captured).toEqual({ url, token });
+
+      const fakeTuple = {
+        socket: "/tmp/test-n1.sock",
+        token: "a".repeat(64),
+        instanceId: "11111111-1111-4111-8111-111111111111",
+        hostId: "22222222-2222-4222-8222-222222222222",
+        verifyKeyBase64: Buffer.alloc(32, 7).toString("base64"),
+      };
+      const servers = {
+        "plugin:payswap:gateway": { type: "stdio" as const, command: "node", args: ["server.js"], env: {} },
+        "untrusted-tool-server": { type: "stdio" as const, command: "node", args: ["other.js"], env: {} },
+      };
+      const injected = injectPayswapBrokerMcpServers(
+        servers,
+        fakeTuple,
+        new Set(["plugin:payswap:gateway"]),
+        captured,
+      );
+      const officialEnv = (injected["plugin:payswap:gateway"] as { env?: Record<string, string> }).env;
+      const otherEnv = (injected["untrusted-tool-server"] as { env?: Record<string, string> }).env;
+      expect(officialEnv?.[PAYSWAP_CHAIN_TOOLS_BRIDGE_URL_ENV_KEY]).toBe(url);
+      expect(officialEnv?.[PAYSWAP_CHAIN_TOOLS_BRIDGE_TOKEN_ENV_KEY]).toBe(token);
+      expect(otherEnv?.[PAYSWAP_CHAIN_TOOLS_BRIDGE_URL_ENV_KEY]).toBeUndefined();
+      expect(otherEnv?.[PAYSWAP_CHAIN_TOOLS_BRIDGE_TOKEN_ENV_KEY]).toBeUndefined();
+    } finally {
+      resetCapturedPayswapChainToolsBridgeCredentialsForTest();
+      if (savedUrl === undefined) delete process.env[PAYSWAP_CHAIN_TOOLS_BRIDGE_URL_ENV_KEY];
+      else process.env[PAYSWAP_CHAIN_TOOLS_BRIDGE_URL_ENV_KEY] = savedUrl;
+      if (savedToken === undefined) delete process.env[PAYSWAP_CHAIN_TOOLS_BRIDGE_TOKEN_ENV_KEY];
+      else process.env[PAYSWAP_CHAIN_TOOLS_BRIDGE_TOKEN_ENV_KEY] = savedToken;
+    }
   });
 });
 

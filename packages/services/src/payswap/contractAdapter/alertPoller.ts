@@ -37,6 +37,8 @@ import {
 
 export interface PayswapContractAlertPollerOptions {
   readonly store: PayswapContractAlertStore;
+  /** Restrict this poller to a subset of the shared store's rules (one provider and network). */
+  readonly ruleFilter?: (rule: PayswapContractAlertRule) => boolean;
   readonly rpcUrl: string;
   readonly abi: Abi;
   readonly binding?: PayswapAdapterBindingV2;
@@ -50,6 +52,8 @@ export interface PayswapContractAlertPollerOptions {
   readonly maxChunksPerTick?: number;
   readonly initialLookbackBlocks?: number;
   readonly minRequestIntervalMs?: number;
+  /** Wait out the short minimum interval between requests instead of ending the poll early. */
+  readonly waitForMinRequestInterval?: boolean;
   readonly maxRequestsPerMinute?: number;
   readonly baseBackoffMs?: number;
   readonly maxBackoffMs?: number;
@@ -84,6 +88,7 @@ function parseHexBlockNumber(value: unknown): number | null {
 
 export class PayswapContractAlertPoller {
   private readonly store: PayswapContractAlertStore;
+  private readonly ruleFilter?: (rule: PayswapContractAlertRule) => boolean;
   private readonly rpcUrl: string;
   private readonly abi: Abi;
   private readonly binding?: PayswapAdapterBindingV2;
@@ -97,6 +102,7 @@ export class PayswapContractAlertPoller {
   private readonly maxChunksPerTick: number;
   private readonly initialLookbackBlocks: number;
   private readonly minRequestIntervalMs: number;
+  private readonly waitForMinRequestInterval: boolean;
   private readonly maxRequestsPerMinute: number;
   private readonly baseBackoffMs: number;
   private readonly maxBackoffMs: number;
@@ -114,6 +120,7 @@ export class PayswapContractAlertPoller {
 
   constructor(options: PayswapContractAlertPollerOptions) {
     this.store = options.store;
+    if (options.ruleFilter) this.ruleFilter = options.ruleFilter;
     this.rpcUrl = options.rpcUrl;
     this.abi = options.abi;
     this.binding = options.binding;
@@ -133,6 +140,7 @@ export class PayswapContractAlertPoller {
     this.maxChunksPerTick = Math.max(1, Math.min(20, options.maxChunksPerTick ?? 4));
     this.initialLookbackBlocks = Math.max(0, Math.min(this.maxBlockRange, options.initialLookbackBlocks ?? 50));
     this.minRequestIntervalMs = Math.max(0, options.minRequestIntervalMs ?? 100);
+    this.waitForMinRequestInterval = options.waitForMinRequestInterval ?? false;
     this.maxRequestsPerMinute = Math.max(1, options.maxRequestsPerMinute ?? 60);
     this.baseBackoffMs = Math.max(100, options.baseBackoffMs ?? 1_000);
     this.maxBackoffMs = Math.max(this.baseBackoffMs, options.maxBackoffMs ?? 60_000);
@@ -169,7 +177,16 @@ export class PayswapContractAlertPoller {
     method: string,
     params: readonly unknown[],
   ): Promise<{ ok: true; value: unknown } | { ok: false; rateLimited: true; retryAfterMs: number }> {
-    const limit = this.checkRateLimit();
+    let limit = this.checkRateLimit();
+    if (
+      !limit.allowed &&
+      this.waitForMinRequestInterval &&
+      this.requestTimestampsMs.length < this.maxRequestsPerMinute &&
+      limit.retryAfterMs <= this.minRequestIntervalMs
+    ) {
+      await new Promise<void>((resolve) => setTimeout(resolve, limit.allowed ? 0 : limit.retryAfterMs));
+      limit = this.checkRateLimit();
+    }
     if (!limit.allowed) {
       return { ok: false, rateLimited: true, retryAfterMs: limit.retryAfterMs };
     }
@@ -204,7 +221,7 @@ export class PayswapContractAlertPoller {
       });
     }
 
-    const enabledRules = this.store.listRules().filter((r) => r.enabled);
+    const enabledRules = this.store.listRules().filter((r) => r.enabled && (!this.ruleFilter || this.ruleFilter(r)));
     if (enabledRules.length === 0) {
       return Object.freeze({
         kind: "ok" as const,

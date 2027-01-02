@@ -22,6 +22,8 @@ export type PayswapContractArgConstraint =
     };
 
 export interface PayswapContractWriteRule {
+  /** Protocol adapters: the manifest contractId this rule applies to (required for multi-contract bundles). */
+  readonly contractId?: string;
   readonly enabled: boolean;
   readonly selector: string;
   readonly functionName: string;
@@ -167,10 +169,19 @@ export function parseContractWritePolicyBlock(
           "allowedTokens",
           "maxSlippageBps",
           "argumentConstraints",
+          "contractId",
         ],
         rp,
         issues,
       );
+      let contractId: string | undefined;
+      if (item.contractId !== undefined) {
+        if (typeof item.contractId === "string" && /^[a-z][a-zA-Z0-9_]{0,47}$/.test(item.contractId)) {
+          contractId = item.contractId;
+        } else {
+          issues.push({ code: "binding_invalid_field", path: rp + ".contractId", message: "contractId must be a manifest contract id" });
+        }
+      }
       const enabled = typeof item.enabled === "boolean" ? item.enabled : null;
       if (enabled === null) {
         issues.push({ code: "binding_invalid_field", path: `${rp}.enabled`, message: "enabled must be boolean" });
@@ -181,10 +192,10 @@ export function parseContractWritePolicyBlock(
           : null;
       if (selector === null) {
         issues.push({ code: "binding_invalid_field", path: `${rp}.selector`, message: "selector must be 0x + 8 hex" });
-      } else if (seenSelectors.has(selector)) {
-        issues.push({ code: "binding_invalid_field", path: `${rp}.selector`, message: "duplicate selector in writePolicy.rules" });
+      } else if (seenSelectors.has((contractId ?? "") + ":" + selector)) {
+        issues.push({ code: "binding_invalid_field", path: `${rp}.selector`, message: contractId ? "duplicate selector " + selector + " for contractId " + contractId : "duplicate selector in writePolicy.rules" });
       } else {
-        seenSelectors.add(selector);
+        seenSelectors.add((contractId ?? "") + ":" + selector);
       }
       const functionName =
         typeof item.functionName === "string" && item.functionName.trim().length > 0 && item.functionName.length <= 128
@@ -283,6 +294,7 @@ export function parseContractWritePolicyBlock(
       if (enabled !== null && selector && functionName && maxStr && dailyStr) {
         rulesOut.push(
           Object.freeze({
+            ...(contractId ? { contractId } : {}),
             enabled,
             selector,
             functionName,

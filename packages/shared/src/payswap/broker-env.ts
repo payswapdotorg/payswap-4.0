@@ -39,6 +39,8 @@ export type PayswapBrokerEnvKey = (typeof PAYSWAP_BROKER_ENV_KEYS)[number];
  */
 export const PAYSWAP_BROKER_HELPER_PATH_ENV_KEY = "PAYSWAP_BROKER_HELPER_PATH";
 export const PAYSWAP_BROKER_HELPER_SHA256_ENV_KEY = "PAYSWAP_BROKER_HELPER_SHA256";
+export const PAYSWAP_CHAIN_TOOLS_BRIDGE_URL_ENV_KEY = "PAYSWAP_CHAIN_TOOLS_BRIDGE_URL";
+export const PAYSWAP_CHAIN_TOOLS_BRIDGE_TOKEN_ENV_KEY = "PAYSWAP_CHAIN_TOOLS_BRIDGE_TOKEN";
 
 /**
  * 官方 PaySwap 插件的注册身份（`payswap@zcode-plugins-official`）。
@@ -167,4 +169,115 @@ export function hasAnyPayswapBrokerEnvKey(env: Record<string, string | undefined
     const value = env[key];
     return value !== undefined && value.trim() !== "";
   });
+}
+
+export interface PayswapChainToolsBridgeCredentials {
+  readonly url: string;
+  readonly token: string;
+}
+
+export function isValidPayswapChainToolsBridgeCredentials(
+  creds: object | null | undefined,
+): creds is PayswapChainToolsBridgeCredentials {
+  if (!creds || typeof creds !== "object") return false;
+  const candidate = creds as Partial<PayswapChainToolsBridgeCredentials>;
+  if (typeof candidate.url !== "string" || typeof candidate.token !== "string") return false;
+  const url = candidate.url.trim();
+  const token = candidate.token.trim();
+  if (!token || token.length < 32 || /\s/.test(token)) return false;
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === "http:" && parsed.hostname === "127.0.0.1";
+  } catch {
+    return false;
+  }
+}
+
+let capturedPayswapChainToolsBridgeCredentials: { url: string; token: string } | undefined;
+let payswapChainToolsBridgeCaptureState: "initial" | "captured" | "cleared" = "initial";
+let warnedIgnoredPayswapChainToolsBridgeCredentials = false;
+
+function bridgeLifecycleProcess() {
+  return typeof process !== "undefined" && process && process.env ? process : null;
+}
+
+/** Capture the bridge credentials exactly once, from this process's environment at startup. */
+export function capturePayswapChainToolsBridgeCredentialsAtStartup(): void {
+  if (payswapChainToolsBridgeCaptureState !== "initial") return;
+  payswapChainToolsBridgeCaptureState = "captured";
+  const proc = bridgeLifecycleProcess();
+  if (!proc) return;
+  const creds = readPayswapChainToolsBridgeCredentialsFromEnv(proc.env);
+  if (!creds) return;
+  capturedPayswapChainToolsBridgeCredentials = { url: creds.url, token: creds.token };
+  proc.once("exit", clearCapturedPayswapChainToolsBridgeCredentials);
+  proc.once("beforeExit", clearCapturedPayswapChainToolsBridgeCredentials);
+}
+
+/** Sanitizers may capture only from process.env, and only before the first capture. */
+export function capturePayswapChainToolsBridgeCredentialsFromEnv(
+  env: Record<string, string | undefined>,
+): void {
+  if (payswapChainToolsBridgeCaptureState === "initial" && env === bridgeLifecycleProcess()?.env) {
+    capturePayswapChainToolsBridgeCredentialsAtStartup();
+    return;
+  }
+  const url = env[PAYSWAP_CHAIN_TOOLS_BRIDGE_URL_ENV_KEY]?.trim();
+  const token = env[PAYSWAP_CHAIN_TOOLS_BRIDGE_TOKEN_ENV_KEY]?.trim();
+  if (!url && !token) return;
+  const current = capturedPayswapChainToolsBridgeCredentials;
+  if (current && current.url === url && current.token === token) return;
+  if (!warnedIgnoredPayswapChainToolsBridgeCredentials) {
+    warnedIgnoredPayswapChainToolsBridgeCredentials = true;
+    console.warn("[payswap] Ignored bridge credentials that were not captured from process.env at startup.");
+  }
+}
+
+/** True once startup captured (or sealed the absence of) bridge credentials, and after shutdown. */
+export function isPayswapChainToolsBridgeCaptureSealed(): boolean {
+  return payswapChainToolsBridgeCaptureState !== "initial";
+}
+
+/** Clear captured credentials on shutdown. Cleared credentials are never recaptured in this process. */
+export function clearCapturedPayswapChainToolsBridgeCredentials(): void {
+  if (capturedPayswapChainToolsBridgeCredentials) {
+    capturedPayswapChainToolsBridgeCredentials.url = "";
+    capturedPayswapChainToolsBridgeCredentials.token = "";
+  }
+  capturedPayswapChainToolsBridgeCredentials = undefined;
+  payswapChainToolsBridgeCaptureState = "cleared";
+  const proc = bridgeLifecycleProcess();
+  proc?.removeListener("exit", clearCapturedPayswapChainToolsBridgeCredentials);
+  proc?.removeListener("beforeExit", clearCapturedPayswapChainToolsBridgeCredentials);
+}
+
+export function readCapturedPayswapChainToolsBridgeCredentials(): PayswapChainToolsBridgeCredentials | null {
+  return capturedPayswapChainToolsBridgeCredentials
+    ? { ...capturedPayswapChainToolsBridgeCredentials }
+    : null;
+}
+
+export function readCapturedPayswapChainToolsBridgeEnv(): Record<string, string> | null {
+  return capturedPayswapChainToolsBridgeCredentials
+    ? {
+        [PAYSWAP_CHAIN_TOOLS_BRIDGE_URL_ENV_KEY]: capturedPayswapChainToolsBridgeCredentials.url,
+        [PAYSWAP_CHAIN_TOOLS_BRIDGE_TOKEN_ENV_KEY]: capturedPayswapChainToolsBridgeCredentials.token,
+      }
+    : null;
+}
+
+export function resetCapturedPayswapChainToolsBridgeCredentialsForTest(): void {
+  clearCapturedPayswapChainToolsBridgeCredentials();
+  payswapChainToolsBridgeCaptureState = "initial";
+  warnedIgnoredPayswapChainToolsBridgeCredentials = false;
+}
+
+export function readPayswapChainToolsBridgeCredentialsFromEnv(
+  env: Record<string, string | undefined>,
+): PayswapChainToolsBridgeCredentials | null {
+  const url = env[PAYSWAP_CHAIN_TOOLS_BRIDGE_URL_ENV_KEY]?.trim();
+  const token = env[PAYSWAP_CHAIN_TOOLS_BRIDGE_TOKEN_ENV_KEY]?.trim();
+  if (!url || !token) return null;
+  const creds: PayswapChainToolsBridgeCredentials = { url, token };
+  return isValidPayswapChainToolsBridgeCredentials(creds) ? creds : null;
 }

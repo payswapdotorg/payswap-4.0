@@ -14,6 +14,7 @@ import { dirname } from "node:path";
 import { getAddress, isAddress, type Abi, type AbiFunction } from "viem";
 import {
   buildContractCallApprovalCard,
+  computeAbiDigest,
   evaluateContractWritePolicy,
   parsePayswapAdapterBinding,
   validateAndEncodeTypedIntent,
@@ -49,6 +50,11 @@ export interface PayswapContractDailySpendLedger {
     readonly chainId: string;
     readonly contractAddress: string;
     readonly selector: string;
+    readonly utcDate: string;
+  }): string;
+  getProtocolDailySpentBaseUnits?(query: {
+    readonly providerId: string;
+    readonly chainId: string;
     readonly utcDate: string;
   }): string;
   reserveSpend(entry: {
@@ -133,6 +139,22 @@ export function createPayswapContractDailySpendLedger(options?: {
       return sumSpent(query).toString();
     },
 
+    getProtocolDailySpentBaseUnits(query) {
+      let total = 0n;
+      for (const r of snapshot.records) {
+        if (
+          r.state !== "failed" &&
+          r.providerId === query.providerId &&
+          r.chainId === query.chainId &&
+          r.utcDate === query.utcDate &&
+          /^[0-9]{1,78}$/.test(r.amountBaseUnits)
+        ) {
+          total += BigInt(r.amountBaseUnits);
+        }
+      }
+      return total.toString();
+    },
+
     reserveSpend(entry) {
       if (snapshot.records.some((r) => r.idempotencyKey === entry.idempotencyKey)) {
         return {
@@ -194,6 +216,9 @@ export function createPayswapContractDailySpendLedger(options?: {
 export type PayswapContractWritePrepareRefusalCode =
   | "invalid_binding"
   | "contract_not_in_binding"
+  | "abi_digest_mismatch"
+  | "amount_derivation_failed"
+  | "amount_mismatch"
   | "missing_signed_write_policy"
   | "static_read_cannot_be_sent"
   | "raw_calldata_forbidden"
@@ -277,6 +302,15 @@ export async function prepareContractWriteFromSignedBinding(input: {
     };
   }
 
+  const actualAbiDigest = computeAbiDigest(input.abi);
+  if (actualAbiDigest !== target.abiDigest) {
+    return {
+      kind: "refused",
+      code: "abi_digest_mismatch",
+      message: `ABI digest ${actualAbiDigest} does not match signed target abiDigest ${target.abiDigest}`,
+    };
+  }
+
   const selectorLower = encoded.selector.toLowerCase();
   if ((target.staticCallReadSelectors ?? []).some((s) => s.toLowerCase() === selectorLower)) {
     return {
@@ -324,14 +358,105 @@ export async function prepareContractWriteFromSignedBinding(input: {
     utcDate,
   });
 
+  // Resolve signed contractId for contract-keyed write policy matching (Major 8).
+  let resolvedContractId: string | undefined;
+  const manifestNetBook = contractBlock.protocolManifest?.addressesByNetwork[binding.rail.chainId];
+  if (manifestNetBook) {
+    for (const [cid, entry] of Object.entries(manifestNetBook)) {
+      if (entry.address.toLowerCase() === encoded.contractAddress.toLowerCase()) {
+        resolvedContractId = cid;
+        break;
+      }
+    }
+  } else if (
+    contractBlock.contracts.length === 1 &&
+    contractBlock.writePolicy.rules.some((r) => r.contractId === "target")
+  ) {
+    resolvedContractId = "target";
+  }
+
+  // Medium 7: Derive base-unit amount directly from host-encoded calldata (never let omitting amountBaseUnits bypass caps)
+  const AMOUNT_PARAM_NAMES = new Set([
+    "amount",
+    "amountin",
+    "value",
+    "wad",
+    "assets",
+    "shares",
+    "qty",
+    "quantity",
+    "amount0",
+    "amount1",
+  ]);
+  let derivedAmountBaseUnits: string | undefined;
+  let hasAmountParam = false;
+  for (let i = 0; i < abiFunction.inputs.length; i++) {
+    const inp = abiFunction.inputs[i]!;
+    const arg = input.intent.args[i];
+    if (inp.name && AMOUNT_PARAM_NAMES.has(inp.name.toLowerCase())) {
+      hasAmountParam = true;
+      if (typeof arg === "bigint" && arg >= 0n) {
+        derivedAmountBaseUnits = arg.toString();
+      } else if (typeof arg === "number" && Number.isInteger(arg) && arg >= 0) {
+        derivedAmountBaseUnits = BigInt(arg).toString();
+      } else if (typeof arg === "string" && /^[0-9]{1,78}$/.test(arg)) {
+        derivedAmountBaseUnits = arg;
+      }
+      break;
+    }
+    if (
+      inp.type === "tuple" &&
+      "components" in inp &&
+      Array.isArray(inp.components) &&
+      arg &&
+      typeof arg === "object"
+    ) {
+      const obj = arg as Record<string, unknown>;
+      for (const comp of inp.components) {
+        if (comp.name && AMOUNT_PARAM_NAMES.has(comp.name.toLowerCase())) {
+          hasAmountParam = true;
+          const v = obj[comp.name];
+          if (typeof v === "bigint" && v >= 0n) derivedAmountBaseUnits = v.toString();
+          else if (typeof v === "number" && Number.isInteger(v) && v >= 0) derivedAmountBaseUnits = BigInt(v).toString();
+          else if (typeof v === "string" && /^[0-9]{1,78}$/.test(v)) derivedAmountBaseUnits = v;
+          break;
+        }
+      }
+      if (hasAmountParam) break;
+    }
+  }
+  if (derivedAmountBaseUnits === undefined && encoded.valueBaseUnits !== "0") {
+    derivedAmountBaseUnits = encoded.valueBaseUnits;
+  }
+  if (hasAmountParam && derivedAmountBaseUnits === undefined) {
+    return {
+      kind: "refused",
+      code: "amount_derivation_failed",
+      message: `Could not derive base-unit amount from calldata for value-moving function "${encoded.functionName}".`,
+    };
+  }
+  if (
+    derivedAmountBaseUnits !== undefined &&
+    input.requestedAmountBaseUnits !== undefined &&
+    BigInt(derivedAmountBaseUnits) !== BigInt(input.requestedAmountBaseUnits)
+  ) {
+    return {
+      kind: "refused",
+      code: "amount_mismatch",
+      message: `Caller-supplied amountBaseUnits (${input.requestedAmountBaseUnits}) does not match calldata-derived amount (${derivedAmountBaseUnits}).`,
+    };
+  }
+  const effectiveAmountBaseUnits = derivedAmountBaseUnits ?? input.requestedAmountBaseUnits;
+
   // Enforce signed writePolicy BEFORE simulation and BEFORE approval card.
   const decision = evaluateContractWritePolicy({
     encodedCall: encoded,
     abiFunction,
     abiVerified: target.abiVerified,
     policy: contractBlock.writePolicy,
-    ...(input.requestedAmountBaseUnits !== undefined
-      ? { requestedAmountBaseUnits: input.requestedAmountBaseUnits }
+    ...(resolvedContractId !== undefined ? { contractId: resolvedContractId } : {}),
+    ...(effectiveAmountBaseUnits !== undefined
+      ? { requestedAmountBaseUnits: effectiveAmountBaseUnits }
       : {}),
     dailySpentBaseUnits: dailySpentBefore,
     ...(input.tokenAsset !== undefined ? { tokenAsset: input.tokenAsset } : {}),

@@ -43,7 +43,8 @@ export type PayswapContractWritePolicyRefusalCode =
   | "exceeds_per_call_limit"
   | "exceeds_daily_limit"
   | "exceeds_max_slippage"
-  | "argument_constraint_violated";
+  | "argument_constraint_violated"
+  | "invalid_amount";
 
 export type PayswapContractWritePolicyDecision =
   | { readonly kind: "allowed"; readonly rule: PayswapContractWriteRule }
@@ -72,6 +73,7 @@ export function evaluateContractWritePolicy(input: {
   readonly abiFunction: AbiFunction;
   readonly abiVerified: boolean;
   readonly policy: PayswapContractWritePolicy;
+  readonly contractId?: string;
   readonly requestedAmountBaseUnits?: string;
   readonly dailySpentBaseUnits?: string;
   readonly tokenAsset?: string;
@@ -122,11 +124,27 @@ export function evaluateContractWritePolicy(input: {
     }
   }
 
-  const rule = policy.rules.find(
-    (r) =>
-      r.selector.toLowerCase() === encodedCall.selector.toLowerCase() &&
-      r.functionName === encodedCall.functionName,
+  const rulesUseContractId = policy.rules.some(
+    (r) => typeof r.contractId === "string" && r.contractId.length > 0,
   );
+  const effectiveContractId = input.contractId?.trim();
+  if (rulesUseContractId && !effectiveContractId) {
+    return {
+      kind: "refused",
+      code: "write_function_not_enabled",
+      message: `write function "${encodedCall.functionName}" (${encodedCall.selector}) requires an explicit contractId`,
+    };
+  }
+  const rule = policy.rules.find((r) => {
+    const selectorMatch =
+      r.selector.toLowerCase() === encodedCall.selector.toLowerCase() &&
+      r.functionName === encodedCall.functionName;
+    if (!selectorMatch) return false;
+    if (effectiveContractId !== undefined || rulesUseContractId) {
+      return r.contractId === effectiveContractId;
+    }
+    return true;
+  });
   if (!rule || !rule.enabled) {
     return {
       kind: "refused",
@@ -147,8 +165,31 @@ export function evaluateContractWritePolicy(input: {
     }
   }
 
-  // Per-call and daily spending limits
-  if (input.requestedAmountBaseUnits !== undefined) {
+  // Per-call and daily spending limits (fail closed when rule caps spending and amount is missing)
+  if (input.requestedAmountBaseUnits === undefined) {
+    if (rule.maxAmountBaseUnits !== undefined) {
+      return {
+        kind: "refused",
+        code: "invalid_amount",
+        message: `amountBaseUnits is required to enforce spending limits on "${encodedCall.functionName}"`,
+      };
+    }
+  } else {
+    if (!/^[0-9]{1,78}$/.test(input.requestedAmountBaseUnits)) {
+      return {
+        kind: "refused",
+        code: "invalid_amount",
+        message: "requestedAmountBaseUnits must be a non-negative integer string",
+      };
+    }
+    const rawSpentToday = input.dailySpentBaseUnits ?? "0";
+    if (!/^[0-9]{1,78}$/.test(rawSpentToday)) {
+      return {
+        kind: "refused",
+        code: "invalid_amount",
+        message: "dailySpentBaseUnits must be a non-negative integer string",
+      };
+    }
     const requested = BigInt(input.requestedAmountBaseUnits);
     const perCallMax = BigInt(rule.maxAmountBaseUnits);
     if (requested > perCallMax) {
@@ -158,7 +199,7 @@ export function evaluateContractWritePolicy(input: {
         message: `amount ${requested.toString()} exceeds per-call limit ${perCallMax.toString()}`,
       };
     }
-    const spentToday = BigInt(input.dailySpentBaseUnits ?? "0");
+    const spentToday = BigInt(rawSpentToday);
     const dailyMax = BigInt(rule.dailyMaxAmountBaseUnits);
     if (spentToday + requested > dailyMax) {
       return {

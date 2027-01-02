@@ -347,6 +347,11 @@ jobs:
       # .NET Framework 编译器（windows-latest 必备路径；/warnaserror+ 对应
       # gates-macos 的 -Werror）；脚本同时把编译产物留在 native/…/out/（平台
       # 套件 fallback）。
+      - name: Verify Windows custodian helper compiles cleanly (/warnaserror+)
+        run: pnpm run check:payswap-helper:compile
+        env:
+          PAYSWAP_REQUIRE_CSC: "1"
+
       - name: Prepare the Windows peer-verification helper (packaging discipline)
         id: payswap-helper
         shell: pwsh

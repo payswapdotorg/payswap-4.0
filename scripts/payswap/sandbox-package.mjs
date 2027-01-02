@@ -130,12 +130,30 @@ function contractReviewRelease(bundle, terms) {
   check(bindingObj.rail.infrastructure.every(host => host === "sepolia.base.org" || host === "sourcify.dev"),
     "Contract draft names an unapproved infrastructure host.");
   const contract = bindingObj.contract;
+  const protocolManifest = contract.protocolManifest;
+  const protocolBundle = protocolManifest !== undefined;
   check(contract.environment === "testnet" && contract.verificationPolicy === "require-verified" &&
-    contract.contracts.length === 1 && contract.contracts[0].abiVerified === true,
+    contract.contracts.length >= 1 && contract.contracts.length <= 16 &&
+    contract.contracts.every(entry => entry.abiVerified === true) &&
+    (protocolBundle || contract.contracts.length === 1),
     "Only verified Base Sepolia contract drafts can be reviewed.");
   const target = contract.contracts[0];
   check(typeof bundle.contractAddress === "string" && bundle.contractAddress.toLowerCase() === target.address.toLowerCase(),
     "Contract address does not match the binding.");
+  if (protocolBundle) {
+    const fixed = Array.isArray(protocolManifest.contracts)
+      ? protocolManifest.contracts.filter(entry => entry.discoveryMode === "fixed")
+      : [];
+    check(fixed.length === contract.contracts.length, "Protocol manifest fixed contracts must match the binding contracts.");
+    const book = protocolManifest.addressesByNetwork && protocolManifest.addressesByNetwork[bundle.chainId];
+    check(plain(book), "Protocol manifest address book is missing the draft network.");
+    fixed.forEach((entry, index) => {
+      const booked = book[entry.contractId];
+      check(booked && typeof booked.address === "string" &&
+        booked.address.toLowerCase() === contract.contracts[index].address.toLowerCase(),
+        "Protocol address book does not match binding contract " + entry.contractId + ".");
+    });
+  }
   const hasWrites = draft.requestedOperations.some(op => op.profile === "contract-call-write-v1");
   const enabled = contract.writePolicy ? contract.writePolicy.rules.filter(rule => rule.enabled) : [];
   if (target.allowedWriteSelectors.length > 0 || hasWrites) {
@@ -143,10 +161,27 @@ function contractReviewRelease(bundle, terms) {
       "Signed binding.contract.writePolicy is mandatory whenever writes are enabled.");
     check(JSON.stringify(contract.writePolicy.allowedTokens) === JSON.stringify(contract.allowlistedTokens),
       "Signed writePolicy token allowlist does not match contract.allowlistedTokens.");
+    if (protocolBundle) {
+      const keyed = enabled.map(rule => String(rule.contractId ?? "") + ":" + String(rule.selector).toLowerCase());
+      check(enabled.every(rule => typeof rule.contractId === "string" && rule.contractId.length > 0) &&
+        new Set(keyed).size === keyed.length,
+        "Protocol bundle write rules must be keyed by contractId.");
+      for (const entry of protocolManifest.contracts) {
+        const expected = (entry.allowedWriteSelectors ?? []).map(x => String(x).toLowerCase()).sort();
+        const actual = enabled.filter(rule => rule.contractId === entry.contractId).map(rule => String(rule.selector).toLowerCase()).sort();
+        check(JSON.stringify(expected) === JSON.stringify(actual),
+          "Enabled signed writePolicy rules do not match allowedWriteSelectors on " + entry.contractId + ".");
+      }
+      const bindingSelectors = contract.contracts.flatMap(entry => entry.allowedWriteSelectors.map(x => String(x).toLowerCase())).sort();
+      const manifestSelectors = protocolManifest.contracts.flatMap(entry => (entry.allowedWriteSelectors ?? []).map(x => String(x).toLowerCase())).sort();
+      check(JSON.stringify(bindingSelectors) === JSON.stringify(manifestSelectors),
+        "Binding write selectors do not match the protocol manifest.");
+    } else {
     const selectors = enabled.map(rule => String(rule.selector).toLowerCase());
     check(new Set(selectors).size === selectors.length &&
       JSON.stringify([...selectors].sort()) === JSON.stringify(target.allowedWriteSelectors.map(x => x.toLowerCase()).sort()),
       "Enabled signed writePolicy rules do not match allowedWriteSelectors.");
+    }
     for (const rule of enabled) {
       check(!rule.allowedTokens || rule.allowedTokens.every(token => contract.allowlistedTokens.includes(token)),
         "Signed writePolicy rule contains a token outside contract.allowlistedTokens.");

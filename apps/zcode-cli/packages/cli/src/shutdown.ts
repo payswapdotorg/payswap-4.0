@@ -1,4 +1,5 @@
 import { takeCoverage } from "node:v8";
+import { clearCapturedPayswapChainToolsBridgeCredentials } from "@zcode/shared/payswap";
 
 const DEFAULT_SHUTDOWN_CLEANUP_TIMEOUT_MS = 2_000;
 export const DEFAULT_CLI_CLEANUP_TIMEOUT_MS = 6_000;
@@ -54,6 +55,7 @@ export function registerCliShutdownHandlers(options: CliShutdownOptions): () => 
   const shutdown = async (signal: NodeJS.Signals) => {
     if (shuttingDown) return;
     shuttingDown = true;
+    clearCapturedPayswapChainToolsBridgeCredentials();
     // detached shell processes form their own process group, so parent
     // process shutdown must explicitly close the app before Node exits.
     options.abort?.(signal);

@@ -3758,6 +3758,8 @@ export {
   PAYSWAP_CONTRACT_ADAPTER_CATALOGUE_BINDINGS,
   BASE_SEPOLIA_UNISWAP_QUOTER_V2_STATIC_READ_SELECTORS,
   createContractAdapterDraftFromAddress,
+  createProtocolAdapterDraft,
+  inspectProtocolContract,
   createPayswapContractDailySpendLedger,
   getReviewedStaticCallReadSelectors,
   prepareContractWriteFromSignedBinding,
@@ -4024,3 +4026,40 @@ export {
   type PayswapWalletToolsDependencies,
   type PayswapWalletToolsService,
 } from "#src/payswap/index.js";
+
+export {
+  type PayswapContractDailySpendLedger,
+  type PayswapContractSimulator,
+  createPayswapEvmNetworkRegistry,
+  type ApproveNetworkPolicyInput,
+  type ApproveNetworkPolicyResult,
+  type PayswapEvmNetworkRegistry,
+  type PayswapEvmNetworkRegistryOptions,
+  PAYSWAP_PRIVY_MANAGED_MOCK_ENV,
+  createMockManagedPrivyClient,
+  resolveManagedPrivyOnboardingClient,
+  type PayswapManagedPrivyClient,
+  type PayswapManagedPrivyClientCapabilities,
+} from "#src/payswap/index.js";
+
+export {
+  createPayswapProtocolActionStatusStore,
+  ProtocolTxHashError,
+  type ProtocolTxHashRefusalCode,
+  type PayswapProtocolActionStatusStore,
+  type ProtocolActionBundleRecord,
+  type ProtocolActionStepRecord,
+  type ProtocolBundleExpiryCheckResult,
+  type ProtocolStepExecutionStatus,
+} from "./payswap/contractAdapter/protocolActionStore.js";
+export {
+  createPayswapProtocolToolsService,
+} from "./payswap/contractAdapter/protocolToolsService.js";
+export {
+  planProtocolActionBundle,
+  type PlanProtocolBundleInput,
+  type PlanProtocolBundleResult,
+  type ProtocolActionStepIntent,
+  type ProtocolActionStepPlan,
+  type ProtocolBundleApprovalCard,
+} from "./payswap/contractAdapter/protocolRuntime.js";

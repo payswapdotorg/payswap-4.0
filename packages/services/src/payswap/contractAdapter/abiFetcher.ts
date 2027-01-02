@@ -15,6 +15,8 @@
  * - Fallback: Block explorer API (Etherscan/Basescan v2 shape `?chainid=...&module=contract&action=getabi&address=...`)
  */
 
+import { lookup as dnsLookupPromise } from "node:dns/promises";
+import { BlockList, isIP } from "node:net";
 import { getAddress, isAddress, type Abi } from "viem";
 import type { PayswapContractAbiSource, PayswapContractProxyKind } from "@zcode/shared/payswap";
 
@@ -301,15 +303,79 @@ export function createFetchContractHttpClient(options?: {
   };
 }
 
+const RPC_BLOCKLIST = (() => {
+  const bl = new BlockList();
+  bl.addSubnet("0.0.0.0", 8, "ipv4");
+  bl.addSubnet("10.0.0.0", 8, "ipv4");
+  bl.addSubnet("100.64.0.0", 10, "ipv4");
+  bl.addSubnet("127.0.0.0", 8, "ipv4");
+  bl.addSubnet("169.254.0.0", 16, "ipv4");
+  bl.addSubnet("172.16.0.0", 12, "ipv4");
+  bl.addSubnet("192.168.0.0", 16, "ipv4");
+  bl.addSubnet("224.0.0.0", 4, "ipv4");
+  bl.addSubnet("240.0.0.0", 4, "ipv4");
+  bl.addAddress("::", "ipv6");
+  bl.addAddress("::1", "ipv6");
+  bl.addSubnet("fc00::", 7, "ipv6");
+  bl.addSubnet("fe80::", 10, "ipv6");
+  bl.addSubnet("ff00::", 8, "ipv6");
+  return bl;
+})();
+
+async function assertPublicRpcEgressAtUseTime(
+  rpcUrl: string,
+  dnsLookup?: (hostname: string) => Promise<readonly { readonly address: string; readonly family: number }[]>,
+): Promise<void> {
+  let parsed: URL;
+  try {
+    parsed = new URL(rpcUrl);
+  } catch {
+    throw new Error(`Refused JSON-RPC egress: invalid URL "${rpcUrl}"`);
+  }
+  if (parsed.protocol !== "https:") {
+    throw new Error(`Refused JSON-RPC egress: HTTPS is required (got ${parsed.protocol})`);
+  }
+  if (parsed.username || parsed.password) {
+    throw new Error("Refused JSON-RPC egress: credentials in URL are forbidden");
+  }
+  const hostname = parsed.hostname.toLowerCase();
+  if (!hostname || hostname === "localhost" || hostname.endsWith(".localhost") || isIP(hostname) !== 0) {
+    throw new Error(`Refused JSON-RPC egress: disallowed hostname "${hostname}"`);
+  }
+  const lookup =
+    dnsLookup ??
+    (async (host: string) =>
+      (await dnsLookupPromise(host, { all: true })) as readonly { address: string; family: number }[]);
+  const addrs = await lookup(hostname);
+  if (!addrs || addrs.length === 0) {
+    throw new Error(`Refused JSON-RPC egress: DNS returned no addresses for "${hostname}"`);
+  }
+  for (const entry of addrs) {
+    const ip = entry.address.replace(/^::ffff:/i, "");
+    const fam = isIP(ip);
+    if (fam === 0) {
+      throw new Error(`Refused JSON-RPC egress: invalid DNS IP "${entry.address}"`);
+    }
+    if (RPC_BLOCKLIST.check(ip, fam === 6 ? "ipv6" : "ipv4")) {
+      throw new Error(`Refused JSON-RPC egress: host "${hostname}" resolved to non-public IP ${entry.address}`);
+    }
+  }
+}
+
 export function createJsonRpcContractClient(
   rpcUrl: string,
-  options?: { readonly timeoutMs?: number; readonly fetchImpl?: typeof fetch },
+  options?: {
+    readonly timeoutMs?: number;
+    readonly fetchImpl?: typeof fetch;
+    readonly dnsLookup?: (hostname: string) => Promise<readonly { readonly address: string; readonly family: number }[]>;
+  },
 ): PayswapContractRpcClient {
   const timeoutMs = options?.timeoutMs ?? 15_000;
   const fetchFn = options?.fetchImpl ?? globalThis.fetch;
   let nextId = 1;
   return {
     async call(method, params) {
+      await assertPublicRpcEgressAtUseTime(rpcUrl, options?.dnsLookup);
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), timeoutMs);
       try {
