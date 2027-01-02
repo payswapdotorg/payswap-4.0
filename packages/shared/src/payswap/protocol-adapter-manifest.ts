@@ -253,6 +253,26 @@ export const PAYSWAP_UNISWAP_V3_BASE_SEPOLIA_MANIFEST: PayswapProtocolManifestV1
       allowedReadSelectors: Object.freeze(["0x3850c7bd"]), // slot0()
       allowedWriteSelectors: Object.freeze([]),
     }),
+    Object.freeze({
+      contractId: "positionManager",
+      label: "NonfungiblePositionManager",
+      role: "position_manager" as const,
+      discoveryMode: "fixed" as const,
+      abiDigest: "sha256:uniswap-v3-position-manager-v1",
+      abiVerified: true,
+      allowedReadSelectors: Object.freeze(["0x99fbab88"]), // positions(uint256)
+      allowedWriteSelectors: Object.freeze([]), // liquidity management writes remain disabled
+    }),
+    Object.freeze({
+      contractId: "multicall",
+      label: "Multicall",
+      role: "multicall" as const,
+      discoveryMode: "fixed" as const,
+      abiDigest: "sha256:uniswap-v3-multicall-v1",
+      abiVerified: true,
+      allowedReadSelectors: Object.freeze([]),
+      allowedWriteSelectors: Object.freeze([]),
+    }),
   ]),
   addressesByNetwork: Object.freeze({
     "eip155:84532": Object.freeze({
@@ -330,6 +350,10 @@ export const PAYSWAP_UNISWAP_V3_BASE_SEPOLIA_MANIFEST: PayswapProtocolManifestV1
   protocolDailyMaxAmountBaseUnits: "250000000",
   allowPermit2TypedData: false,
 });
+
+export const PAYSWAP_CURATED_PROTOCOL_MANIFESTS: readonly PayswapProtocolManifestV1[] = Object.freeze([
+  PAYSWAP_UNISWAP_V3_BASE_SEPOLIA_MANIFEST,
+]);
 
 /**
  * Migration Step 5: Multi-protocol single Privy policy translator.

@@ -3,6 +3,8 @@ import {
   canonicalizePayswapAdapterBinding,
   parsePayswapAdapterBinding,
   parsePayswapProtocolManifest,
+  PAYSWAP_CURATED_PROTOCOL_MANIFESTS,
+  PAYSWAP_UNISWAP_V3_BASE_SEPOLIA_ADDRESSES,
   PAYSWAP_UNISWAP_V3_BASE_SEPOLIA_MANIFEST,
 } from "@zcode/shared/payswap";
 import {
@@ -86,14 +88,58 @@ function baseInput() {
 }
 
 describe("protocol adapter bundle authoring", () => {
-  it("rejects the curated Uniswap manifest where the address book names contracts that are not listed", () => {
-    const parsed = parsePayswapProtocolManifest({ ...PAYSWAP_UNISWAP_V3_BASE_SEPOLIA_MANIFEST, protocolId: "uniswap-v3" });
+  it("strictly parses every curated protocol manifest", async () => {
+    const shared = await import("@zcode/shared/payswap");
+    const curated = Object.entries(shared).filter(([name, value]) =>
+      name.endsWith("_MANIFEST") && typeof value === "object" && value !== null && "contracts" in value && "addressesByNetwork" in value,
+    );
+    expect(curated.length).toBeGreaterThan(0);
+    for (const [name, manifest] of curated) {
+      const parsed = parsePayswapProtocolManifest(manifest);
+      expect(parsed.kind === "invalid" ? parsed.issues : [], name).toEqual([]);
+      expect(parsed.kind, name).toBe("valid");
+      expect(PAYSWAP_CURATED_PROTOCOL_MANIFESTS, name).toContain(manifest);
+    }
+    for (const manifest of PAYSWAP_CURATED_PROTOCOL_MANIFESTS) {
+      const parsed = parsePayswapProtocolManifest(manifest);
+      expect(parsed.kind === "invalid" ? parsed.issues : [], manifest.protocolId).toEqual([]);
+      expect(parsed.kind, manifest.protocolId).toBe("valid");
+    }
+  });
+
+  it("includes read-only position manager and multicall entries from the official Base Sepolia deployments", () => {
+    const parsed = parsePayswapProtocolManifest(PAYSWAP_UNISWAP_V3_BASE_SEPOLIA_MANIFEST);
+    expect(parsed.kind).toBe("valid");
+    if (parsed.kind !== "valid") return;
+    const book = parsed.manifest.addressesByNetwork["eip155:84532"];
+    expect(book?.positionManager?.address).toBe("0x27F971cb582BF9E50F397e4d29a5C7A34f11faA2");
+    expect(book?.multicall?.address).toBe("0xd867e273eAbD6c853fCd0Ca0bFB6a3aE6491d2C1");
+    expect(book?.universalRouter?.address).toBe(PAYSWAP_UNISWAP_V3_BASE_SEPOLIA_ADDRESSES.universalRouter);
+    for (const [contractId, role] of [["positionManager", "position_manager"], ["multicall", "multicall"]] as const) {
+      const entry = parsed.manifest.contracts.find((c) => c.contractId === contractId);
+      expect(entry?.role).toBe(role);
+      expect(entry?.discoveryMode).toBe("fixed");
+      expect(entry?.allowedWriteSelectors).toEqual([]);
+    }
+  });
+
+  it("rejects a protocol manifest whose address book names a contract that is not listed", () => {
+    const book = PAYSWAP_UNISWAP_V3_BASE_SEPOLIA_MANIFEST.addressesByNetwork["eip155:84532"];
+    const parsed = parsePayswapProtocolManifest({
+      ...PAYSWAP_UNISWAP_V3_BASE_SEPOLIA_MANIFEST,
+      addressesByNetwork: {
+        "eip155:84532": {
+          ...book,
+          unlisted: { address: "0x1111111111111111111111111111111111111111" },
+        },
+      },
+    });
     expect(parsed.kind).toBe("invalid");
   });
 
   it("builds a signed-manifest draft whose digest covers the protocol manifest", async () => {
     const result = await createProtocolAdapterDraft(baseInput());
-    if (result.kind !== "created") console.log("REFUSAL", result); expect(result.kind).toBe("created");
+    expect(result.kind).toBe("created");
     if (result.kind !== "created") return;
     expect(result.binding.contract?.contracts).toHaveLength(2);
     expect(result.binding.contract?.protocolManifest?.protocolId).toBe("uniswap-v3");
