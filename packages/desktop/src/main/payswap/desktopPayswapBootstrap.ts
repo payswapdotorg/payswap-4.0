@@ -32,7 +32,7 @@ import {
   type PayswapDesktopApprovalHost,
   PAYSWAP_DESKTOP_CARD_CHANNEL,
 } from "@zcode/shared/payswap";
-import { createPayswapAdapterInstaller, createPayswapEvmNetworkRegistry, getAppConfigDir } from "@zcode/services/node";
+import { createPayswapAdapterInstaller, createPayswapEvmNetworkRegistry, getAppConfigDir, resolveManagedPrivyOnboardingClient } from "@zcode/services/node";
 import { installAdapterIpc } from "./adapterInstallIpc.js";
 import { installContractAdapterDraftIpc } from "./contractAdapterDraftIpc.js";
 import { createPrivyCredentialStore } from "./privyCredentialStore.js";
@@ -382,6 +382,7 @@ export function installDesktopPayswapConnections(
       : {}),
   });
   let cachedPrivyCustodian: ReturnType<typeof provisionDesktopCustodianBridge> | null = null;
+  const managedOnboardingClient = resolveManagedPrivyOnboardingClient();
   const privyCredentialStore = createPrivyCredentialStore({
     configPath: join(getAppConfigDir(), "payswap", "privy-wallet-config.json"),
     getCustodianBridge: () => {
@@ -389,6 +390,7 @@ export function installDesktopPayswapConnections(
       cachedPrivyCustodian = provisionDesktopCustodianBridge();
       return cachedPrivyCustodian.state === "active" ? cachedPrivyCustodian.bridge : null;
     },
+    ...(managedOnboardingClient ? { managedOnboardingClient } : {}),
   });
   const payswapDataDir = join(getAppConfigDir(), "payswap");
   const networkRegistry = createPayswapEvmNetworkRegistry({

@@ -4033,4 +4033,9 @@ export {
   type ApproveNetworkPolicyResult,
   type PayswapEvmNetworkRegistry,
   type PayswapEvmNetworkRegistryOptions,
+  PAYSWAP_PRIVY_MANAGED_MOCK_ENV,
+  createMockManagedPrivyClient,
+  resolveManagedPrivyOnboardingClient,
+  type PayswapManagedPrivyClient,
+  type PayswapManagedPrivyClientCapabilities,
 } from "#src/payswap/index.js";
